@@ -216,6 +216,7 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            s.behind.iter_mut().for_each(|b| b.want.after_restart());
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
@@ -1624,6 +1625,39 @@ mod tests {
         });
         assert_eq!(again.on_steered_prompt("s1", "end with BANANA").await, None);
         assert!(again.with("s1", |s| s.external.is_empty()).unwrap());
+    }
+
+    // Prevents: a message that waited for a card running without permission
+    // questions after a restart, though the person turned them on meanwhile.
+    #[tokio::test]
+    async fn a_waiting_message_runs_with_questions_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let mut s = Sess::new("s1", "/w");
+        s.started = true;
+        for skip in [Some(true), Some(false), None] {
+            s.behind.push(crate::cli::behind::Behind {
+                message: json!("late"),
+                entry: None,
+                want: crate::cli::sess::Want {
+                    effort: Some("high".into()),
+                    skip_permissions: skip,
+                    ..Default::default()
+                },
+                tries: 0,
+            });
+        }
+        w.world().sessions.insert("s1".into(), s);
+        w.save_pending.store(true, Ordering::SeqCst);
+        w.write_state();
+
+        let again = worker(dir.path());
+        again.load_state().await;
+        let wants = again.with("s1", |s| s.behind.iter().map(|b| b.want.clone()).collect());
+        let wants: Vec<crate::cli::sess::Want> = wants.unwrap();
+        let skips: Vec<_> = wants.iter().map(|w| w.skip_permissions).collect();
+        assert_eq!(skips, [Some(false), Some(false), None]);
+        assert!(wants.iter().all(|w| w.effort.as_deref() == Some("high")));
     }
 
     #[tokio::test]
