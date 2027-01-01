@@ -98,13 +98,17 @@ describe('one pull request', () => {
     await host.press('merge')
     expect(called(host, 'github::pr::merge')).toEqual([])
     expect(read(host, 'asks')[0]).toBe('Squash into main?')
-    // The last button is where Merge was.
-    const row = host.find('asks')
-    expect(
-      Object.values(row.slots ?? {})
+    const inside = (tag: string) =>
+      Object.values(host.find(tag).slots ?? {})
         .flat()
-        .map((n) => n.props?.testTag),
-    ).toEqual([undefined, 'yes', 'no'])
+        .map((n) => n.props?.testTag)
+    // The last button is where Merge was. With no room for both beside the question, whole, they go under it.
+    expect([inside('asks'), inside('answers')]).toEqual([
+      ['question', 'answers'],
+      ['yes', 'no'],
+    ])
+    expect(host.find('asks').props).toMatchObject({ wrap: true, justify: 'spaceBetween' })
+    expect(host.find('question').props?.weight ?? 0).toBe(0)
     await host.press('no')
     expect([called(host, 'github::pr::merge'), shown(host, 'merge')]).toEqual([[], true])
     await host.press('merge')
