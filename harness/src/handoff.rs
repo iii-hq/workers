@@ -302,6 +302,108 @@ fn escape_close_tags(text: &str) -> String {
     escaped
 }
 
+/// How the header of an item starts, after its bracket. No item is called `user`,
+/// but a model takes it for the person.
+const HEADERS: [&str; 13] = [
+    "person",
+    "user",
+    "message from another chat",
+    "message from somebody else",
+    "switch failed",
+    "notification",
+    "teammate message",
+    "assistant",
+    "call",
+    "card",
+    "switch",
+    "notice",
+    "error",
+];
+/// How the lines of a card and of a call start.
+const FIELDS: [&str; 7] = [
+    "question:",
+    "answer:",
+    "function:",
+    "title:",
+    "input:",
+    "result:",
+    "result (error):",
+];
+
+/// What a reader does not see: blanks, controls and characters with no shape. The
+/// worker of an agent in a terminal takes out the same ones, so no header comes to
+/// light there.
+fn unseen(c: char) -> bool {
+    c.is_whitespace() || iii_attachment_names::unseen(c)
+}
+
+/// `text` with a backslash in front of each line that `marked` names, after
+/// what nobody sees there.
+fn mark_lines(text: &str, marked: impl Fn(&str) -> bool) -> String {
+    let ends = |c: char| "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}".contains(c);
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive(ends) {
+        let start = line.trim_start_matches(unseen);
+        out.push_str(&line[..line.len() - start.len()]);
+        if marked(start) {
+            out.push('\\');
+        }
+        out.push_str(start);
+    }
+    out
+}
+
+/// Whether a line reads as the header of an item: a bracket, plain or
+/// full-width, and a kind, in capitals or not.
+fn is_header(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix(['[', '［', '【', '〔']) else {
+        return false;
+    };
+    // The full-width letters are the plain ones, 0xFEE0 further on.
+    let plain = |c: char| match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        c => c,
+    };
+    // Blanks in a row count as one, so many of them hide no word.
+    let mut after_blank = true;
+    let kind: String = rest
+        .chars()
+        .map(plain)
+        .filter(|c| c.is_whitespace() || !unseen(*c))
+        .filter(|c| {
+            let again = after_blank && c.is_whitespace();
+            after_blank = c.is_whitespace();
+            !again
+        })
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    // Its words apart by one blank each, and with none at all.
+    let apart: String = kind.split_whitespace().collect::<Vec<_>>().join(" ");
+    let joined = apart.replace(' ', "");
+    let begins = |kind: &str, header: &str| {
+        kind.strip_prefix(header)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))
+    };
+    HEADERS
+        .iter()
+        .any(|header| begins(&apart, header) || begins(&joined, &header.replace(' ', "")))
+}
+
+/// A value in a card or a call: its further lines are told apart from the
+/// lines around it.
+fn value(text: &str) -> String {
+    mark_lines(text, |line| {
+        let line = line.to_ascii_lowercase();
+        FIELDS.iter().any(|field| line.starts_with(field))
+    })
+}
+
+/// An id or a name in a line of its own item.
+fn on_a_line(name: &str) -> String {
+    crate::description::one_line(name, INPUT_CAP)
+}
+
 /// The entries before `before_entry_id` (the whole path when it is not on
 /// it) as framed text, or `None` when none of them renders.
 pub fn render_entries(
@@ -364,12 +466,16 @@ pub fn render_entries(
         let between = match asked {
             // By its id: a newer message of the person's can be among those left
             // out, if its entry doesn't say that it is theirs.
-            Some(i) if i > kept_head => format!(", except {}, which is above", items[i].entry_id),
+            Some(i) if i > kept_head => {
+                format!(", except {}, which is above", on_a_line(&items[i].entry_id))
+            }
             _ => String::new(),
         };
         format!(
             "Items left out for size: {} (entries {} to {}{between}).",
-            o.count, o.from_entry_id, o.to_entry_id
+            o.count,
+            on_a_line(&o.from_entry_id),
+            on_a_line(&o.to_entry_id)
         )
     });
     let kept: Vec<&Item> = items[..kept_head]
@@ -427,22 +533,27 @@ fn items(
         .take_while(|entry| entry.entry_id != before_entry_id)
         .filter(|entry| goes_along(entry))
     {
-        let id = &entry.entry_id;
-        let mut push = |text: String, kind: Kind| {
+        let entry_id = &entry.entry_id;
+        let id = &on_a_line(entry_id);
+        // The one way into the block: a message's lines, and those of anything
+        // else in an item, are told apart from the headers.
+        let mut push = |header: String, body: &str, kind: Kind| {
+            let body = mark_lines(&escape_close_tags(body), is_header);
             items.push(Item {
-                entry_id: id.clone(),
-                text: escape_close_tags(&text),
+                entry_id: entry_id.clone(),
+                text: escape_close_tags(&header) + &body,
                 kind,
             });
         };
         if let Some((custom_type, data)) = custom_of(entry) {
-            push(line(id, custom_type, data, limits), Kind::Line);
+            let (kind, body) = line(custom_type, data, limits);
+            push(format!("[{kind}] {id}: "), &body, Kind::Line);
             continue;
         }
         match &entry.message {
             Some(AgentMessage::User(user)) => {
                 let speaker = speaker(entry);
-                let mut lines = vec![format!("[{speaker}] {id}")];
+                let mut lines = Vec::new();
                 let content = listed(&user.content, &files, Reader::Agent);
                 let body = ContentBlock::join_text(&content);
                 if !body.is_empty() {
@@ -455,10 +566,11 @@ fn items(
                     None => Kind::Sent,
                     Some(_) => Kind::Message,
                 };
-                push(lines.join("\n"), kind);
+                let end = if lines.is_empty() { "" } else { "\n" };
+                push(format!("[{speaker}] {id}{end}"), &lines.join("\n"), kind);
             }
             Some(AgentMessage::Assistant(assistant)) => {
-                let provider = &assistant.provider;
+                let provider = &on_a_line(&assistant.provider);
                 let body = ContentBlock::join_text(&assistant.content);
                 let mut lines = Vec::new();
                 if !body.trim().is_empty() {
@@ -468,9 +580,9 @@ fn items(
                 if !lines.is_empty() {
                     // Still marked as streaming: its worker stopped halfway.
                     let cut_off = if assistant.streaming { ", cut off" } else { "" };
-                    let body = lines.join("\n");
                     push(
-                        format!("[assistant {provider}{cut_off}] {id}\n{body}"),
+                        format!("[assistant {provider}{cut_off}] {id}\n"),
+                        &lines.join("\n"),
                         Kind::Message,
                     );
                 }
@@ -489,13 +601,13 @@ fn items(
                     if is_function(&target, SET_DESCRIPTION_ID) {
                         continue;
                     }
-                    let text = if is_function(&target, ASK_FUNCTION) {
-                        card(provider, id, call_id, &arguments, answers, limits)
+                    let (kind, body) = if is_function(&target, ASK_FUNCTION) {
+                        ("card", card(call_id, &arguments, answers, limits))
                     } else {
                         let result = results.get(call_id.as_str()).copied();
-                        call(provider, id, &target, &arguments, result, limits)
+                        ("call", call(&target, &arguments, result, limits))
                     };
-                    push(text, Kind::Call);
+                    push(format!("[{kind} {provider}] {id}\n"), &body, Kind::Call);
                 }
             }
             _ => {}
@@ -507,22 +619,25 @@ fn items(
 /// A file or a picture of a message, by name: what is in it does not go along.
 fn attached(block: &ContentBlock) -> Option<String> {
     match block {
-        ContentBlock::File { name, .. } => Some(format!("attachment: {name}")),
+        ContentBlock::File { name, .. } => Some(format!("attachment: {}", on_a_line(name))),
         // A picture has no name of its own, only the id it is stored under.
         ContentBlock::Image {
             mime,
             attachment_id,
             ..
-        } => Some(match attachment_id {
-            Some(id) => format!("picture: {mime}, attachment {id}"),
-            None => format!("picture: {mime}"),
-        }),
+        } => {
+            let mime = on_a_line(mime);
+            Some(match attachment_id {
+                Some(id) => format!("picture: {mime}, attachment {}", on_a_line(id)),
+                None => format!("picture: {mime}"),
+            })
+        }
         _ => None,
     }
 }
 
-/// A notice, an error or a switch, on one line.
-fn line(id: &str, custom_type: &str, data: &Value, limits: Limits) -> String {
+/// A notice, an error or a switch: what its header calls it, and its one line.
+fn line<'a>(custom_type: &'a str, data: &Value, limits: Limits) -> (&'a str, String) {
     let field = |key: &str| {
         data[key]
             .as_str()
@@ -536,50 +651,42 @@ fn line(id: &str, custom_type: &str, data: &Value, limits: Limits) -> String {
         )
     };
     match custom_type {
-        SWITCH_ENTRY => format!("[switch] {id}: {}", moved()),
-        SWITCH_FAILED_ENTRY => format!("[switch failed] {id}: {}", moved()),
+        SWITCH_ENTRY => ("switch", moved()),
+        SWITCH_FAILED_ENTRY => ("switch failed", moved()),
         _ => {
             let message = field("message").or_else(|| field("reason"));
-            format!(
-                "[{custom_type}] {id}: {}",
-                cut(&message.unwrap_or_default(), limits.text)
-            )
+            (custom_type, cut(&message.unwrap_or_default(), limits.text))
         }
     }
 }
 
+/// The lines of a card.
 fn card(
-    provider: &str,
-    entry_id: &str,
     call_id: &str,
     arguments: &Value,
     answers: &HashMap<String, String>,
     limits: Limits,
 ) -> String {
-    let mut lines = vec![format!("[card {provider}] {entry_id}")];
+    let mut lines = Vec::new();
     for question in arguments["questions"].as_array().into_iter().flatten() {
         let question = question["question"].as_str().unwrap_or_default();
-        lines.push(format!("question: {}", capped(question)));
+        lines.push(format!("question: {}", value(&capped(question))));
     }
     let answer = answers
         .get(call_id)
         .map_or("no recorded answer", String::as_str);
-    lines.push(format!("answer: {}", cut(answer, limits.text)));
+    lines.push(format!("answer: {}", value(&cut(answer, limits.text))));
     lines.join("\n")
 }
 
+/// The lines of a call.
 fn call(
-    provider: &str,
-    entry_id: &str,
     function_id: &str,
     arguments: &Value,
     result: Option<&FunctionResultMessage>,
     limits: Limits,
 ) -> String {
-    let mut lines = vec![
-        format!("[call {provider}] {entry_id}"),
-        format!("function: {function_id}"),
-    ];
+    let mut lines = vec![format!("function: {}", on_a_line(function_id))];
     // An agent worker's call holds its input beside a title and a kind; any
     // other call's arguments are the input, whatever their names.
     let of_agent = function_id.starts_with(AGENT_CALLS);
@@ -587,7 +694,7 @@ fn call(
         .as_str()
         .filter(|title| !title.is_empty());
     if let Some(title) = title.filter(|_| of_agent) {
-        lines.push(format!("title: {}", capped(title)));
+        lines.push(format!("title: {}", value(&capped(title))));
     }
     let input = match &arguments["input"] {
         _ if !of_agent => arguments.clone(),

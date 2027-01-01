@@ -472,6 +472,10 @@
   `session_boundary: true`.
 - A copy of a held session (`session::fork`) is held as well: its first
   turn keeps the folder and the functions of the conversation it was copied from.
+- **A hand-off tells an item's lines apart from the headers.**
+  `harness::handoff::render` puts a backslash in front of a line inside an item
+  that reads as the header of one (`[person]`), in messages, replies, calls,
+  results, cards and notices.
 
 ### Added
 
