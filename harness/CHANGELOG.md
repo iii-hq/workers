@@ -206,6 +206,19 @@
   then names. A multi-account family's `used_by.conversations` counts each
   account's conversations; a single-account family's counts those its
   turns named too.
+- **An agent can say that its own conversation is done**: `harness::settle`, with a
+  session-manager that has `session::settle`, also as the target of an observer
+  ("once these pull requests are merged"). It reaches no other conversation.
+  While something in a settled conversation waits for the person, it is open.
+  A pinned conversation, and one in which a message the person wrote still waits,
+  is settled by nobody but them.
+- **A snoozed conversation is back when it needs the person**, with a
+  session-manager that has `session::snooze`. A question, an approval or
+  anything else in the Needs-you index ends the snooze of its main conversation,
+  a sub-agent's and a side chat's too, and so do a turn that failed and a message
+  the person sends. A question that was open when they put it to sleep does not.
+  `harness::needs-you::list` answers `wakes_snoozed: true`: a client offers snooze
+  only when it is there.
 
 ### Fixed
 

@@ -164,7 +164,7 @@ fn writes_files(function_id: &str) -> bool {
 /// counts until it is listed here among those that don't. `devin::session::*`
 /// are the conversations of Devin's cloud, not chats.
 fn writes_session(function_id: &str) -> bool {
-    const OPEN: [&str; 19] = [
+    const OPEN: [&str; 20] = [
         "get",
         "list",
         "messages",
@@ -173,6 +173,7 @@ fn writes_session(function_id: &str) -> bool {
         "get-message",
         "search",
         "sizes",
+        "groups::list",
         "get-attachment",
         "list-attachments",
         "read-attachment",
@@ -721,7 +722,8 @@ async fn judge(
         return hooked;
     }
     // A tool of the turn, which reaches nothing but it.
-    if function_id == crate::todo::TODO_ID
+    let own = [crate::todo::TODO_ID, crate::functions::settle::ID];
+    if own.contains(&function_id)
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {

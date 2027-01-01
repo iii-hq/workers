@@ -27,6 +27,7 @@ pub mod outside;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
+pub mod settle;
 pub mod spawn;
 pub mod status;
 pub mod stop;
@@ -424,6 +425,9 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
     );
+    register(iii, deps, settle::ID, settle::DESC, |d, r| async move {
+        settle::handle(&d, r).await
+    });
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
     let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
@@ -1035,6 +1039,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::subscriptions::ON_SESSION_DELETED_DESC,
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::subscriptions::ON_SESSION_SETTLED_ID,
+        crate::subscriptions::ON_SESSION_SETTLED_DESC,
+        |d, r| async move { crate::settled::handle_delivered(&d, r).await },
+    );
 
     tracing::info!("all harness::* functions registered");
 }
@@ -1162,7 +1173,7 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::agent::extend` and
+    /// `harness::link-card`) plus `harness::settle`, `harness::agent::extend` and
     /// `harness::todo`, which the model must find. The sidechat functions
     /// of phase 2 are control-plane too (D37), and so are phase 4's
     /// `harness::retry` and `harness::metrics::account-split`.
@@ -1257,6 +1268,7 @@ mod tests {
                 "harness::observers::list",
                 "harness::peers",
                 "harness::session-tree",
+                "harness::settle",
                 "harness::spawn",
                 "harness::status",
                 "harness::tell",

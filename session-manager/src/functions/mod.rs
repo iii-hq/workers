@@ -1,6 +1,8 @@
-//! The 37 `session::*` functions: 33 session operations (among them
+//! The 45 `session::*` functions: 41 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! `session::unarchive`, `session::settle`, `session::reopen`,
+//! `session::snooze`, `session::unsnooze`,
+//! `session::groups::*` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -23,6 +25,10 @@ pub mod fork;
 pub mod get;
 pub mod get_attachment;
 pub mod get_message;
+pub mod groups_assign;
+pub mod groups_delete;
+pub mod groups_list;
+pub mod groups_save;
 pub mod list;
 pub mod list_attachments;
 pub mod mention;
@@ -32,15 +38,19 @@ pub mod messages_tail;
 pub mod patch_meta;
 pub mod put_attachment;
 pub mod read_attachment;
+pub mod reopen;
 pub mod search;
 pub mod set_active_leaf;
 pub mod set_draft;
 pub mod set_harness;
 pub mod set_meta;
 pub mod set_status;
+pub mod settle;
 pub mod sizes;
+pub mod snooze;
 pub mod store_protocol;
 pub mod unarchive;
+pub mod unsnooze;
 pub mod update_message;
 pub mod upload_abort;
 pub mod upload_chunk;
@@ -172,7 +182,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::list",
-        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc), status/kinds/harnesses/roots/metadata/archived filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
+        "List sessions with pagination, ordering (created/updated, archived_desc, size_desc, snoozed_asc, settled_desc), status/kinds/harnesses/roots/metadata/archived/settled/snoozed/grouped filters, and optional tree sizes (include_size, the page's trees unless size_desc or include_totals needs them all) and totals over the whole filtered set (include_totals; limit 0 returns only the totals). In size_desc and archived_desc, pages can skip or repeat a session whose size or archive date changed between calls: dedupe by id.",
         false,
         |d, r| async move { list::handle(&d, r).await },
     );
@@ -211,6 +221,72 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Unarchive a root conversation: remove metadata.archived_at under the session's write lock without bumping updated_at, so it returns to its old place in the list. Not archived: changed false, no event. Calls session::on-meta-updated.",
         false,
         |d, r| async move { unarchive::handle(&d, r).await },
+    );
+    // Listed for the same reason: a client offers settling, snooze and groups
+    // only when the engine has them. iii-permissions.yaml denies the writes to agents.
+    register(
+        iii,
+        state,
+        settle::FUNCTION_ID,
+        "Settle a root conversation: it is done, and still there. Sets metadata.settled under the session's write lock without bumping updated_at; transcript and files stay as they are. It opens again by itself when somebody writes in it, a new turn begins or a turn fails, and while anything in it still works it counts as open. Ends a snooze; an archived one is refused. Settled already: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed once nothing in it works.",
+        false,
+        |d, r| async move { settle::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        reopen::FUNCTION_ID,
+        "Open a settled root conversation again: remove metadata.settled under the session's write lock without bumping updated_at. Not settled: changed false, no event. Calls session::on-meta-updated, and session::on-settled-changed unless something in it still worked.",
+        false,
+        |d, r| async move { reopen::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        snooze::FUNCTION_ID,
+        "Put a root conversation to sleep until `until` (epoch ms, after now), or, without it, until session::unsnooze: set metadata.snoozed under the session's write lock without bumping updated_at. Asleep already: the new time counts. Its sub-agents and side chats sleep with it, and an archived one is refused. session::list compares it with now. Calls session::on-meta-updated, and once more when the time has come, with metadata.snoozed.woke_at.",
+        false,
+        |d, r| async move { snooze::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        unsnooze::FUNCTION_ID,
+        "Wake a snoozed root conversation: remove metadata.snoozed under the session's write lock without bumping updated_at. With `since` (epoch ms) a snooze that began later stays. Nothing to end: changed false, no event. Calls session::on-meta-updated.",
+        false,
+        |d, r| async move { unsnooze::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_list::FUNCTION_ID,
+        "The person's chat groups by position, each with the ids of its conversations, archived and snoozed ones included. A group exists as long as a conversation carries it (metadata.chat_group).",
+        false,
+        |d, r| async move { groups_list::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_save::FUNCTION_ID,
+        "Make a chat group, or change its name, icon, colour or place, for all of its conversations at once; `session_ids` join it. `revision` guards against a change made meanwhile (session/conflict). Calls session::on-meta-updated for each conversation that changed.",
+        false,
+        |d, r| async move { groups_save::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_assign::FUNCTION_ID,
+        "Move root conversations into a chat group, or, without group_id, out of theirs. Calls session::on-meta-updated for each one that moved.",
+        false,
+        |d, r| async move { groups_assign::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        groups_delete::FUNCTION_ID,
+        "End a chat group: take it off its conversations, which stay. Answers with the group and their ids, which session::groups::save takes to bring it back. Calls session::on-meta-updated for each.",
+        false,
+        |d, r| async move { groups_delete::handle(&d, r).await },
     );
     register(
         iii,

@@ -7,6 +7,9 @@
 //! change.
 
 use crate::archive::ARCHIVED_AT_KEY;
+use crate::groups::GROUP_KEY;
+use crate::settled::SETTLED_KEY;
+use crate::snooze::SNOOZED_KEY;
 use crate::types::JsonMap;
 
 /// What a person keeps in a conversation's Context: a list that each of their
@@ -15,9 +18,15 @@ use crate::types::JsonMap;
 /// / `session::ensure`, and copied by `session::fork`.
 pub const CONTEXT_KEPT_KEY: &str = "context_kept";
 
-/// Every key `session::set-meta` keeps as stored: `archived_at`, which only
-/// `session::archive` and `session::unarchive` write, and `context_kept`.
-pub const STORED_KEYS: [&str; 2] = [ARCHIVED_AT_KEY, CONTEXT_KEPT_KEY];
+/// Every key `session::set-meta` keeps as stored: those that only their own
+/// functions write ([`crate::reserved`]), and `context_kept`.
+pub const STORED_KEYS: [&str; 5] = [
+    ARCHIVED_AT_KEY,
+    SETTLED_KEY,
+    SNOOZED_KEY,
+    GROUP_KEY,
+    CONTEXT_KEPT_KEY,
+];
 
 /// `next`, about to replace `stored`, with each of [`STORED_KEYS`] as it is
 /// there: its value, or none.

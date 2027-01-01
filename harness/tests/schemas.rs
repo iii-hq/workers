@@ -116,6 +116,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "iii::background::read",
             "iii::background::stop",
             "harness::link-card",
+            "harness::settle",
             "harness::tell",
             "harness::peers",
             "harness::chat-key::register",

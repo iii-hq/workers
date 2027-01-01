@@ -42,6 +42,7 @@ const SESSION_READS: &[&str] = &[
     "session::read-attachment",
     "session::search",
     "session::sizes",
+    "session::groups::list",
     "session::mention::search",
     "session::mention::get",
 ];
@@ -382,6 +383,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // person's name.
         || function_id == "shell::kill-session-jobs"
         || function_id.ends_with("::shell::kill-session-jobs")
+        // Any conversation. An agent says it of its own with a call of its
+        // turn, never from a script.
+        || function_id == "harness::settle"
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
         || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
