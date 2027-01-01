@@ -4,7 +4,15 @@
    argv form, cwd-scoped to the browsed root, so nothing is shell-tokenized. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
+import {
+  type GitComparisonEntry,
+  type GitFileStatus,
+  IN_ENGLISH,
+  type NameStatusEntry,
+  parseNameStatus,
+  READ_ONLY,
+} from './git'
+import { gitFiltered, literal } from './git-actions'
 
 interface ExecResponse {
   exit_code: number | null
@@ -25,6 +33,7 @@ function git(host: Host, cwd: string, args: string[]): Promise<ExecResponse> {
     args: [READ_ONLY, ...args],
     cwd,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
 }
 
@@ -308,20 +317,36 @@ const MAX_NEW_FILES = 20
 
 /** The text Generate describes: a stat and a unified diff of the selected
     tracked files against HEAD (or the empty tree before the first commit),
-    followed by up to 20 selected unversioned files as additions. */
+    followed by up to 20 selected unversioned files as additions. It goes to a
+    model, so files with a filter are only named (see `gitFiltered`). */
 export async function gitDescribeChanges(
   host: Host,
   root: string,
   entries: readonly Pick<GitComparisonEntry, 'path' | 'status' | 'renameFrom'>[],
   budget = 60_000,
+  /** Files whose content must not be in it. */
+  without: readonly string[] = [],
 ): Promise<string> {
-  const tracked = entries.filter((entry) => entry.status !== 'untracked')
-  const untracked = entries.filter((entry) => entry.status === 'untracked')
+  const filtered = await gitFiltered(
+    host,
+    root,
+    entries.map((entry) => entry.path),
+  )
+  const shown = entries.filter((entry) => !filtered.includes(entry.path))
+  const tracked = shown.filter((entry) => entry.status !== 'untracked')
+  const untracked = shown.filter((entry) => entry.status === 'untracked')
   const sections: string[] = []
+  if (filtered.length > 0) sections.push(`[not shown, a git filter changes them on commit: ${filtered.join(', ')}]`)
   if (tracked.length > 0) {
     const head = await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     const base = head.exit_code === 0 ? 'HEAD' : EMPTY_TREE
-    const paths = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
+    // A changed file can also be a folder by now, so what is left out is named too.
+    const names = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    const paths = [
+      ...literal(names),
+      ...without.map((path) => `:(exclude,literal)${path}`),
+    ]
     const [stat, patch] = await Promise.all([
       run(
         host,

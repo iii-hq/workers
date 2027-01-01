@@ -229,6 +229,7 @@ mod tests {
             max: 1,
             idle_timeout_ms: 1_000,
             acquire_timeout_ms: 500,
+            ..Default::default()
         };
         let tls = TlsConfig {
             mode: TlsMode::Disable,
@@ -251,6 +252,113 @@ mod tests {
                 !body.contains(forbidden),
                 "leaked `{forbidden}` in RPC body: {body}"
             );
+        }
+    }
+
+    /// A self-signed certificate for `localhost` alone and its key, made by the
+    /// openssl CLI (`None` without it). It is no CA, or nobody takes it from a
+    /// server.
+    fn certificate_for_localhost() -> Option<(String, rustls::ServerConfig)> {
+        let dir = tempfile::tempdir().ok()?;
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(
+            at("c.cnf"),
+            "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n\
+             [ext]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\n",
+        )
+        .ok()?;
+        let made = std::process::Command::new("openssl")
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+            ])
+            .arg("-config")
+            .arg(at("c.cnf"))
+            .arg("-keyout")
+            .arg(at("k.pem"))
+            .arg("-out")
+            .arg(at("c.pem"))
+            .output()
+            .ok()?;
+        assert!(made.status.success(), "{made:?}");
+        let [cert, key] = ["c.pem", "k.pem"].map(|name| std::fs::read(at(name)).unwrap());
+        let chain = rustls_pemfile::certs(&mut cert.as_slice())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut key.as_slice())
+            .unwrap()
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
+        Some((String::from_utf8(cert).unwrap(), config))
+    }
+
+    /// As much of a MySQL server as the driver needs to ask for TLS. Answers
+    /// whether the driver took its certificate, then hangs up.
+    fn greets_then_speaks_tls(
+        listener: std::net::TcpListener,
+        config: Arc<rustls::ServerConfig>,
+    ) -> std::thread::JoinHandle<bool> {
+        use std::io::{Read, Write};
+        // LONG_PASSWORD, PROTOCOL_41, SSL, SECURE_CONNECTION, PLUGIN_AUTH.
+        const CAPABILITIES: u32 = 0x1 | 0x200 | 0x800 | 0x8000 | 0x8_0000;
+        let capabilities = CAPABILITIES.to_le_bytes();
+        let mut greeting = b"\x0a8.4.0\0\x01\0\0\0saltsalt\0".to_vec();
+        greeting.extend(&capabilities[..2]);
+        greeting.extend([45, 2, 0]);
+        greeting.extend(&capabilities[2..]);
+        greeting.push(21);
+        greeting.extend([0; 10]);
+        greeting.extend(b"saltsaltsalt\0mysql_native_password\0");
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&[greeting.len() as u8, 0, 0, 0]).unwrap();
+            stream.write_all(&greeting).unwrap();
+            // Its header and the 32 bytes that ask for TLS.
+            stream.read_exact(&mut [0; 36]).unwrap();
+            let mut tls = rustls::ServerConnection::new(config).unwrap();
+            while tls.is_handshaking() {
+                if tls.complete_io(&mut stream).is_err() {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
+    /// What the README, the schema and the Settings say of the modes. Once the
+    /// driver leaves the name out when it is asked to, this fails, and they
+    /// have to change with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mysql_checks_the_host_name_in_every_mode() {
+        let Some((cert, config)) = certificate_for_localhost() else {
+            return;
+        };
+        let config = Arc::new(config);
+        for mode in [
+            TlsMode::Prefer,
+            TlsMode::Require,
+            TlsMode::VerifyCa,
+            TlsMode::VerifyFull,
+        ] {
+            for (host, named) in [("localhost", true), ("127.0.0.1", false)] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let server = greets_then_speaks_tls(listener, config.clone());
+                let tls = TlsConfig {
+                    mode,
+                    ca_cert: Some(cert.clone()),
+                    ..Default::default()
+                };
+                let url = format!("mysql://u:p@{host}:{port}/shop");
+                let pool = MysqlPool::new(&url, &PoolConfig::default(), &tls).unwrap();
+                assert!(pool.acquire().await.is_err(), "the server hung up");
+                assert_eq!(server.join().unwrap(), named, "{mode:?} at {host}");
+            }
         }
     }
 

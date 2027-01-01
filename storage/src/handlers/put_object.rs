@@ -169,6 +169,7 @@ mod tests {
                 etag: "\"e\"".into(),
                 last_modified: chrono::Utc::now(),
                 size: 4,
+                may_need_key: false,
             }));
             responses.get = Some(Ok(crate::backend::GetResp {
                 body: b"%PDF".to_vec(),

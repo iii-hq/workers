@@ -60,6 +60,12 @@ pub struct RecoveryKicks {
     /// The Needs-you index's reconcile with approval-gate's held calls; see
     /// [`crate::needs_you::approvals`].
     pub needs_you: Arc<Notify>,
+    /// The comparison of background jobs with the shells that run them; see
+    /// [`crate::background`].
+    pub background: Arc<Notify>,
+    /// The private forms that wait for a person; see
+    /// [`crate::private_form`].
+    pub private_forms: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -113,6 +119,8 @@ pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.turns.notify_one();
     kicks.ext_turns.notify_one();
     kicks.needs_you.notify_one();
+    kicks.background.notify_one();
+    kicks.private_forms.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }
@@ -180,17 +188,26 @@ pub fn register(deps: &Arc<Deps>) {
 
 /// Refresh the function registry (re-reading every schema, which a worker
 /// restart may have changed without changing the id set) and the skill
-/// catalog once per announce.
+/// catalog once per announce, and again when not all of the registry was read.
 pub async fn run_catalog(deps: Arc<Deps>) {
     loop {
         deps.kicks.catalog.notified().await;
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
-        let count = crate::discovery::refresh(&deps.iii, &deps.functions, timeout_ms).await;
-        tracing::debug!(
-            count,
-            "function-registry cache refreshed on worker announce"
-        );
+        let read = crate::discovery::refresh(&deps.iii, &deps.functions, timeout_ms).await;
+        if read.listed {
+            tracing::debug!(
+                count = read.count,
+                "function-registry cache refreshed on worker announce"
+            );
+        }
+        // A shell back from a restart is only known to answer from here on.
+        deps.kicks.background.notify_one();
         crate::skills::refresh(&deps.iii, &deps.skills, timeout_ms).await;
+        // A contract that changed under an unchanged id is read only here.
+        if !read.whole {
+            tokio::time::sleep(crate::discovery::READ_AGAIN_AFTER).await;
+            deps.kicks.catalog.notify_one();
+        }
     }
 }
 

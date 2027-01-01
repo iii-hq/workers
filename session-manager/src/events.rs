@@ -52,7 +52,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::types::{AgentMessage, CustomPayload, JsonMap, SessionStatus, StatusFailure};
+use crate::types::{
+    AgentMessage, CustomPayload, EarlierHarness, JsonMap, SessionStatus, StatusFailure,
+};
 
 pub const ON_CREATED_FN: &str = "session::on-created";
 pub const ON_MESSAGE_ADDED_FN: &str = "session::on-message-added";
@@ -124,6 +126,9 @@ pub struct SessionCreatedEvent {
     /// none was, which reads as `metadata.agent`, then `iii`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `SessionMeta.earlier_harnesses`: a fork starts with its source's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
     pub created_at: i64,
 }
 
@@ -141,6 +146,9 @@ pub struct MessageAddedEvent {
     /// Writer-supplied correlation (e.g. `{ turn_id }`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<JsonMap>,
+    /// Who sent the message, as on `session::messages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::sender::MessageSender>,
     pub timestamp: i64,
 }
 
@@ -192,6 +200,11 @@ pub struct MetaUpdatedEvent {
     /// holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// `SessionMeta.earlier_harnesses` after this write, on every meta write;
+    /// absent when there are none and from an older session-manager, so a
+    /// reader keeps the ones it holds (a move never empties them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_harnesses: Option<Vec<EarlierHarness>>,
     pub timestamp: i64,
 }
 
@@ -817,6 +830,10 @@ mod tests {
                 }),
                 custom: None,
                 origin: Some(map(json!({ "turn_id": "t_1" }))),
+                sender: Some(
+                    serde_json::from_value(json!({ "kind": "session", "session_id": "s_2" }))
+                        .unwrap(),
+                ),
                 timestamp: 2,
             }),
             session_metadata: Some(map(json!({ "owner": "u_1" }))),
@@ -838,7 +855,11 @@ mod tests {
                     description: "d".into(),
                     status: SessionStatus::Idle,
                     forked_from: Some("s_0".into()),
-                    harness: Some("iii".into()),
+                    harness: Some("codex".into()),
+                    earlier_harnesses: Some(vec![EarlierHarness {
+                        harness: "iii".into(),
+                        message_count: 2,
+                    }]),
                     created_at: 7,
                 }),
                 session_metadata: Some(map(json!({ "owner": "u_1" }))),

@@ -56,7 +56,7 @@ pub const COMMAND_ROW: &str = "command";
 pub const STATUS_REASON: &str = "compacting context";
 
 const NOTICE: &str = "notice";
-const RECORD: &str = "compaction";
+pub(crate) const RECORD: &str = "compaction";
 const STARTED: &str = "compacting the conversation…";
 const ALREADY_RUNNING: &str = "compaction skipped — this conversation is already being compacted; its result will appear here.";
 const LEASE_BUSY: &str = "compaction skipped — another compaction of this conversation is in progress; try /compact again when it finishes.";
@@ -93,6 +93,16 @@ pub fn parse(text: &str) -> Option<Command> {
     Some(Command {
         instructions: (!instructions.is_empty()).then(|| instructions.to_string()),
     })
+}
+
+/// Whether `text` compacts a conversation in some harness: [`parse`]'s
+/// command, also by the name it has in a Claude Code chat (`alias` in
+/// `provider-claude-code/src/cli/catalog.rs`), or with characters in it that
+/// draw nothing, which that chat's worker doesn't type.
+pub fn compacts_somewhere(text: &str) -> bool {
+    let typed = |c: &char| c.is_whitespace() || !iii_attachment_names::unseen(*c);
+    let text: String = text.chars().filter(typed).collect();
+    parse(&text.replacen("/claude-compact", COMMAND, 1)).is_some()
 }
 
 /// A user message that is the command: text blocks only — an attached file
@@ -1315,6 +1325,31 @@ mod tests {
     }
 
     #[test]
+    fn the_command_is_known_as_any_harness_reads_it() {
+        for text in [
+            "/compact keep the ids",
+            " /claude-compact",
+            "/claude-compact\nkeep the ids",
+            "\u{200b}/compact",
+            "/\u{ad}compact\u{feff}",
+            "\u{200b}\n/compact",
+        ] {
+            assert!(compacts_somewhere(text), "{text:?}");
+        }
+        for text in [
+            "/claude-compactor",
+            "/compaction",
+            "what does /claude-compact do?",
+            "/context",
+            "",
+        ] {
+            assert!(!compacts_somewhere(text), "{text:?}");
+        }
+        // To iii that name is no command.
+        assert_eq!(parse("/claude-compact"), None);
+    }
+
+    #[test]
     fn only_a_text_only_user_message_is_the_command() {
         assert!(parse_message(&AgentMessage::user_text("/compact")).is_some());
         let with_file: AgentMessage = serde_json::from_value(json!({
@@ -1408,6 +1443,7 @@ mod tests {
                 data: Value::Null,
             }),
             origin: None,
+            sender: None,
         };
         let entries = vec![entry("a"), entry("b"), entry("c")];
         assert_eq!(first_after(&entries, Some("a")).as_deref(), Some("b"));

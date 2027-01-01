@@ -4,9 +4,9 @@
 //!
 //! - **Asks.** An open (or `answering`) question card is an item: a
 //!   `permission`, `trust`, `terminal` or held-message (`message`) card by
-//!   its v2 object, any other a `question`. An answered card whose answer
-//!   the worker's agent did not take (`relay.state: failed`) is a
-//!   `relay_failed` item.
+//!   its v2 object, a private form a `form`, any other a `question`. An
+//!   answered card whose answer the worker's agent did not take
+//!   (`relay.state: failed`) is a `relay_failed` item.
 //! - **Approvals.** A call approval-gate holds for a person is an `approval`
 //!   item from `approval::on-pending-created` until
 //!   `approval::on-pending-resolved` ([`approvals`]).
@@ -39,7 +39,7 @@ use crate::types::message::AgentMessage;
 pub const LIST_ID: &str = "harness::needs-you::list";
 pub const LIST_DESC: &str = "Internal: what waits on a person across every session of this \
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
-     (permission, question, trust, terminal, message), answers a worker's agent did not take \
+     (permission, question, trust, terminal, message, form), answers a worker's agent did not take \
      (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
      session_id; items are ordered by since_ms. A permission item's quick holds two \
      harness::ask::answer call templates: the caller adds by before it calls. \
@@ -82,6 +82,9 @@ pub enum ItemKind {
     Message,
     RelayFailed,
     Approval,
+    /// A private form: a key, a password or an address the person types where
+    /// no agent reads it. Never answered from a notification.
+    Form,
 }
 
 /// Whether a notification may carry actions (`normal`) or the person must
@@ -370,6 +373,15 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
             entry.asked_at,
         ));
     }
+    if let Some(form) = &card.form {
+        let title = text(form, &["title"]).unwrap_or("Private form");
+        return Some(base(
+            ItemKind::Form,
+            title.to_owned(),
+            Risk::High,
+            entry.asked_at,
+        ));
+    }
     let lead = entry
         .questions
         .first()
@@ -612,12 +624,23 @@ struct Index {
     touched: HashMap<String, u64>,
     /// Approvals resolved, by when: a created event that arrives after its
     /// resolved one (delivery is unordered) sets nothing.
-    resolved: HashMap<String, i64>,
+    resolved: HashMap<String, Resolved>,
+    /// Approvals that a whole list of the gate's no longer had, by when they were held:
+    /// their created event can still be on its way. It says nothing against a later list,
+    /// since a gate that is away for a moment lists nothing either.
+    unlisted: HashMap<String, Resolved>,
     /// The trees of items, by item id, from lookups that answered.
     trees: HashMap<String, Tree>,
     /// The revision's high-water mark to keep in state, and the one kept.
     reserved: u64,
     written: u64,
+}
+
+/// A resolved approval. Two clocks: the gate's says which of two calls with one id an
+/// event is about, the harness's own how long it is remembered.
+struct Resolved {
+    resolved_at: i64,
+    heard_at: i64,
 }
 
 /// How long a resolved approval keeps a late created event out.
@@ -639,6 +662,7 @@ impl NeedsYou {
                 generation: 0,
                 touched: HashMap::new(),
                 resolved: HashMap::new(),
+                unlisted: HashMap::new(),
                 trees: HashMap::new(),
                 reserved: 0,
                 written: 0,
@@ -774,11 +798,17 @@ impl NeedsYou {
     }
 
     /// A live `on-pending-created`: set the item unless its resolved event
-    /// came first (within [`RESOLVED_MEMORY_MS`]).
+    /// came first (within [`RESOLVED_MEMORY_MS`]). One held after that is another
+    /// call: a model can use an id again. An event of an earlier call than the one
+    /// shown changes nothing.
     pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.forget_resolved(now_ms);
-        if index.resolved.contains_key(&item.id) {
+        let current = index.items.get(&item.id);
+        if current.is_some_and(|current| current.since_ms > item.since_ms) {
+            return Vec::new();
+        }
+        if index.resolved_after(&item) || is_over(&index.unlisted, &item) {
             index.trees.remove(&item.id);
             return Vec::new();
         }
@@ -789,14 +819,30 @@ impl NeedsYou {
         apply_locked(&mut index, &id, Some(item))
     }
 
-    /// A live `on-pending-resolved`: clear the item, and remember it.
-    pub(crate) fn approval_resolved(&self, id: &str, now_ms: i64) -> Vec<NeedsYouEvent> {
+    /// A live `on-pending-resolved` of a call the gate resolved at `resolved_at`: clear the
+    /// item, and remember it. One held after that has the id again, and stays.
+    pub(crate) fn approval_resolved(
+        &self,
+        id: &str,
+        resolved_at: i64,
+        now_ms: i64,
+    ) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.generation += 1;
         let generation = index.generation;
-        index.touched.insert(id.to_owned(), generation);
         index.forget_resolved(now_ms);
-        index.resolved.insert(id.to_owned(), now_ms);
+        // An earlier call's event can come last: the latest time counts.
+        let known = index.resolved.get(id).map(|known| known.resolved_at);
+        let resolved = Resolved {
+            resolved_at: known.map_or(resolved_at, |known| known.max(resolved_at)),
+            heard_at: now_ms,
+        };
+        index.resolved.insert(id.to_owned(), resolved);
+        let current = index.items.get(id);
+        if current.is_some_and(|item| item.since_ms > resolved_at) {
+            return Vec::new();
+        }
+        index.touched.insert(id.to_owned(), generation);
         apply_locked(&mut index, id, None)
     }
 
@@ -829,11 +875,23 @@ impl NeedsYou {
         let mut events = Vec::new();
         for id in ids {
             if index.touched.get(&id).is_some_and(|at| *at > started)
-                || (index.resolved.contains_key(&id) && pending.contains_key(&id))
+                || pending
+                    .get(&id)
+                    .is_some_and(|item| index.resolved_after(item))
             {
                 continue;
             }
-            events.extend(apply_locked(&mut index, &id, pending.get(&id).cloned()));
+            let listed = pending.get(&id).cloned();
+            if listed.is_none()
+                && let Some(gone) = index.items.get(&id)
+            {
+                let gone = Resolved {
+                    resolved_at: gone.since_ms,
+                    heard_at: now_ms,
+                };
+                index.unlisted.insert(id.clone(), gone);
+            }
+            events.extend(apply_locked(&mut index, &id, listed));
         }
         index.touched.retain(|_, at| *at > started);
         let Index { trees, items, .. } = &mut *index;
@@ -843,11 +901,17 @@ impl NeedsYou {
 }
 
 impl Index {
+    /// Whether the call of `item` was resolved since it was held.
+    fn resolved_after(&self, item: &Item) -> bool {
+        is_over(&self.resolved, item)
+    }
+
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
     /// created event or a gate listing after that is the truth again.
     fn forget_resolved(&mut self, now_ms: i64) {
-        self.resolved
-            .retain(|_, at| now_ms.saturating_sub(*at) < RESOLVED_MEMORY_MS);
+        for over in [&mut self.resolved, &mut self.unlisted] {
+            over.retain(|_, one| now_ms.saturating_sub(one.heard_at) < RESOLVED_MEMORY_MS);
+        }
     }
 
     /// The revision moved on: keep the high-water mark well ahead of it.
@@ -856,6 +920,11 @@ impl Index {
             self.reserved = self.revision.saturating_add(REVISION_RESERVE);
         }
     }
+}
+
+fn is_over(over: &HashMap<String, Resolved>, item: &Item) -> bool {
+    over.get(&item.id)
+        .is_some_and(|one| item.since_ms <= one.resolved_at)
 }
 
 /// Set `id` to `item` (`None` clears it): one change, one revision. The

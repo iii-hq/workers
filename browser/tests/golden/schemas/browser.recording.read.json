@@ -1,0 +1,65 @@
+{
+  "function_id": "browser::recording::read",
+  "description": "Bytes of a recording's video by range, base64, at most 768 KiB a call; `size` is the whole file's. The shape the iii app's Video and Image take as a file ({ fn, payload, key }). `poster: true` reads its still instead.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RecordingReadInput",
+    "type": "object",
+    "required": [
+      "recording_id"
+    ],
+    "properties": {
+      "length": {
+        "description": "Bytes wanted, at most 786432 (768 KiB), which is also what a call without it gets.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "offset": {
+        "description": "First byte wanted.",
+        "default": 0,
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "poster": {
+        "description": "Read the still instead of the video.",
+        "default": false,
+        "type": "boolean"
+      },
+      "recording_id": {
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RecordingReadOutput",
+    "type": "object",
+    "required": [
+      "data",
+      "mime",
+      "size"
+    ],
+    "properties": {
+      "data": {
+        "description": "The bytes, base64. Empty past the end of the file.",
+        "type": "string"
+      },
+      "mime": {
+        "description": "`video/mp4`, `video/webm`, or `image/jpeg` for the still.",
+        "type": "string"
+      },
+      "size": {
+        "description": "The whole file's length in bytes.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      }
+    }
+  }
+}

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 pub const SCOPE: &str = "harness_ask";
@@ -271,10 +272,11 @@ pub struct RelayRequest {
     pub detail: Option<String>,
 }
 
-/// Who calls `harness::ask::relay`, as the engine stamps it from the calling
-/// connection (iii 0.27+: `caller.worker_id` is the connection's id and
-/// `caller.worker_name` its name, whatever the SDK asserted), and whether
-/// the call is an observer's activation rather than the worker's own call.
+/// Who calls `harness::ask::relay` or `harness::function::resolve`, as the
+/// engine stamps it from the calling connection (iii 0.26+: `caller.worker_id`
+/// is the connection's id and `caller.worker_name` its name, whatever the SDK
+/// asserted), and whether the call is an observer's activation rather than the
+/// worker's own call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayCaller {
     pub worker_id: Option<String>,
@@ -286,12 +288,16 @@ impl RelayCaller {
     /// The current invocation's caller.
     pub fn current() -> Self {
         let ctx = iii_sdk::current_invocation();
-        let activation = ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some());
-        let caller = ctx.and_then(|ctx| ctx.caller);
+        ctx.as_ref().map(Self::of).unwrap_or_default()
+    }
+
+    /// The caller of `ctx`.
+    pub fn of(ctx: &iii_sdk::InvocationCtx) -> Self {
+        let caller = ctx.caller.as_ref();
         Self {
-            activation,
-            worker_id: caller.as_ref().and_then(|caller| caller.worker_id.clone()),
-            worker_name: caller.and_then(|caller| caller.worker_name),
+            activation: ctx.activation.is_some(),
+            worker_id: caller.and_then(|caller| caller.worker_id.clone()),
+            worker_name: caller.and_then(|caller| caller.worker_name.clone()),
         }
     }
 }
@@ -703,6 +709,9 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 }
 
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
+    if is_form(&entry) {
+        return Box::pin(crate::private_form::put_off(deps, &entry)).await;
+    }
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
         // A side chat's own card: its call is held here.
@@ -711,6 +720,10 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         }
         // So is the one a conversation's limits ask about.
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
+        // Another chat's message, which waits here too.
+        Some(crate::tell::held::DELIVER_TO) => {
+            boxed(|| crate::tell::held::answered(deps, &entry)).await?
+        }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -745,6 +758,51 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
             return Ok(current);
         }
         before = current;
+    }
+}
+
+/// The card of a private form: `secrets` says what becomes of it, whoever
+/// closes the card.
+fn is_form(entry: &Entry) -> bool {
+    entry.deliver_to.as_deref() == Some(crate::private_form::DELIVER_TO)
+}
+
+/// Close a private form's card with the state `secrets` gave the form.
+pub(crate) async fn close_form(
+    deps: &Deps,
+    entry: &Entry,
+    form_state: &str,
+    outcome: Outcome,
+    delivered: bool,
+) -> Result<Entry, HarnessError> {
+    let mut before = entry.clone();
+    loop {
+        let mut closed = Entry {
+            state: match outcome {
+                Outcome::Answered => AskState::Answered,
+                Outcome::Dismissed => AskState::Dismissed,
+                _ => AskState::Withdrawn,
+            },
+            outcome: Some(if delivered {
+                outcome
+            } else {
+                Outcome::NotDelivered
+            }),
+            settled_at: Some(AgentMessage::now_ms()),
+            ..before.clone()
+        };
+        if let Some(form) = &mut closed.card.form {
+            form.insert("state".into(), json!(form_state));
+        }
+        if cas(deps, Some(&before), &closed).await? {
+            announce(deps, crate::events::ON_ASK_SETTLED_FN, &closed).await;
+            crate::needs_you::note_ask(deps, &closed.session_id, &closed.question_id).await;
+            return Ok(closed);
+        }
+        before = get(deps, &before.session_id, &before.question_id).await?;
+        if !before.is_open() && before.state != AskState::Answering {
+            return Ok(before);
+        }
     }
 }
 
@@ -811,6 +869,8 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
     match tokio::time::timeout(timeout, call).await {
         Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
         Ok(Err(error)) => {
+            let error = error.to_string();
+            let error = crate::private_form::for_the_log(&error);
             tracing::warn!(%function_id, %error, "a worker's question answer failed");
             false
         }
@@ -828,6 +888,9 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     let before = get(deps, &req.session_id, &req.question_id).await?;
     if !before.is_open() {
         return Err(before.already_answered());
+    }
+    if is_form(&before) {
+        return Box::pin(crate::private_form::take_back(deps, &before)).await;
     }
     let withdraw = (req.reason.is_some() || req.detail.is_some()).then(|| Withdrawal {
         reason: req.reason,
@@ -884,7 +947,7 @@ fn check_attach(value: &str) -> Result<(), HarnessError> {
     Ok(())
 }
 
-/// How long the owner lookup of `harness::ask::relay` may take.
+/// How long the lookup of the connection that calls may take ([`is_registrant`]).
 const RELAY_OWNER_TIMEOUT_MS: u64 = 5_000;
 
 /// The refusal of a relay state from anyone but the worker an answered
@@ -940,15 +1003,15 @@ async fn connected_worker(
     }
 }
 
-/// Whether `caller` is the connection that registered `answer_fn` in this
+/// Whether `caller` is the connection that registered `function_id` in this
 /// harness's namespace: the worker the engine knows by the caller's name
 /// there must be the caller's own connection (same id), and must register
-/// `answer_fn`. A name alone is no proof: names are unique per namespace
+/// `function_id`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
-async fn is_registrant(
+pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
-    answer_fn: &str,
+    function_id: &str,
 ) -> Result<bool, HarnessError> {
     let (Some(id), Some(name), false) = (
         caller.worker_id.as_deref(),
@@ -960,7 +1023,7 @@ async fn is_registrant(
     Ok(connected_worker(deps, name)
         .await?
         .is_some_and(|(worker, functions)| {
-            worker == id && functions.iter().any(|f| f == answer_fn)
+            worker == id && functions.iter().any(|f| f == function_id)
         }))
 }
 
@@ -1218,13 +1281,23 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     if !before.is_open() {
         return Err(before.already_answered());
     }
+    if is_form(&before) {
+        return Box::pin(crate::private_form::put_off(deps, &before)).await;
+    }
+    // Another chat's message: its sender has to hear the no, so it is carried
+    // out as an answer is.
+    let held = before.deliver_to.as_deref() == Some(crate::tell::held::DELIVER_TO);
     let next = Entry {
-        state: AskState::Dismissed,
+        state: if held {
+            AskState::Answering
+        } else {
+            AskState::Dismissed
+        },
         answers: None,
         answer_text: None,
         by: Some(req.by),
         outcome: Some(Outcome::Dismissed),
-        settled_at: Some(AgentMessage::now_ms()),
+        settled_at: (!held).then(AgentMessage::now_ms),
         ..before.clone()
     };
     if !cas(deps, Some(&before), &next).await? {
@@ -1234,6 +1307,10 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
+    if held {
+        crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+        return deliver(deps, next).await;
+    }
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
@@ -1934,6 +2011,8 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     Ok(ListResponse { entries, cursor })
 }
 
+/// The chat's own questions that wait for the person. Not another chat's
+/// message: nothing here waits for that answer.
 pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessError> {
     Ok(all(deps)
         .await?
@@ -1942,6 +2021,7 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
         // must not park a card between the reservation and the delivery.
         .filter(|entry| {
             entry.session_id == session_id
+                && entry.deliver_to.as_deref() != Some(crate::tell::held::DELIVER_TO)
                 && (entry.is_open() || entry.state == AskState::Answering)
         })
         .count())

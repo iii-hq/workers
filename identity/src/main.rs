@@ -91,6 +91,7 @@ async fn run() -> Result<()> {
     let ctx = Arc::new(Ctx::new(iii.clone(), settings));
     configuration::observe(&ctx).run().await;
     functions::register_all(&ctx);
+    tokio::spawn(functions::keep_door(ctx.clone()));
     tracing::info!("identity ready");
     wait_for_shutdown().await?;
     iii.shutdown_async().await;

@@ -5,9 +5,11 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig, type Config } from '../src/config.js';
 import { ON_AGENT_EVENT_FN, ON_RAW_EVENT_FN, registerAgentFeeds } from '../src/agent-feed.js';
+import { pluginFolder } from '../src/iii-plugin/headless.js';
 import { localRun } from '../src/iii-plugin/local-run.js';
+import { headlessTools } from '../src/iii-plugin/shared/mode.js';
 import { executeRun, RunPayloadSchema } from '../src/run.js';
-import { fakeClaude } from './_helpers/fake-claude.js';
+import { type FakeClaude, fakeClaude } from './_helpers/fake-claude.js';
 import { type FakeIii, fakeIii } from './_helpers/fake-iii.js';
 import { fullTurn, scriptedQuery, type QueryCapture } from './_helpers/fake-query.js';
 
@@ -192,39 +194,90 @@ describe('executeRun', () => {
     expect(capture.options?.allowedTools).not.toContain('Bash(iii *)');
   });
 
-  it('installs the published plugin in the folder the turn runs in, and passes no plugin copy', async () => {
+  it('reads no settings of the folder and runs no command there', async () => {
     const claude = fakeClaude();
     vi.mocked(localRun).mockImplementation(claude.run);
-    const { capture } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
-    expect(capture.options?.plugins).toBeUndefined();
-    expect(claude.claudeCalls()).toContain('plugin install iii@iii --scope local --json');
-    expect(claude.installs).toEqual([
-      { id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a', version: '0.4.0' },
-    ]);
-    // The install is in the folder's local settings: the turn has to read them.
-    expect(capture.options?.settingSources).toEqual(['local']);
+    for (const cwd of ['/repo/a', undefined]) {
+      const { capture } = await runTurn({ prompt: 'x', session_id: 's1', cwd });
+      expect(capture.options?.settingSources).toEqual([]);
+      expect(capture.options?.settings).toBeUndefined();
+    }
+    expect(claude.runs.length).toBeGreaterThan(0);
+    for (const run of claude.runs) expect(['/', pluginFolder()]).toContain(run.cwd);
   });
 
-  it('leaves a folder whose plugin is installed and enabled alone', async () => {
-    const claude = fakeClaude({
-      installs: [{ id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a' }],
-    });
+  it("installs the plugin in the worker's own folder and loads it by its path", async () => {
+    const claude = fakeClaude();
     vi.mocked(localRun).mockImplementation(claude.run);
-    await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
+    const loaded = (version: string) => [
+      { type: 'local', path: `/home/u/.claude/plugins/cache/iii/iii/${version}` },
+    ];
+    const first = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
+    expect(claude.installs).toMatchObject([{ scope: 'local', projectPath: pluginFolder() }]);
+    expect(first.capture.options?.plugins).toEqual(loaded('0.4.0'));
+
+    // A turn in another folder only looks for a newer release, and loads that one.
+    claude.latest = '0.5.0';
+    claude.runs.length = 0;
+    const second = await runTurn({ prompt: 'x', session_id: 's2', cwd: '/repo/b' });
     expect(claude.claudeCalls()).toEqual([
       'plugin marketplace list --json',
       'plugin marketplace update iii',
       'plugin list --json',
       'plugin update iii@iii --scope local --json',
+      'plugin list --json',
     ]);
     expect(claude.installs).toHaveLength(1);
+    expect(second.capture.options?.plugins).toEqual(loaded('0.5.0'));
   });
 
-  it('checks the folder a turn without cwd runs in: the worker process folder', async () => {
-    const claude = fakeClaude();
+  it("does not load the plugin of another folder's install", async () => {
+    const claude = fakeClaude({
+      installs: [
+        { id: 'iii@iii', scope: 'local', enabled: true, projectPath: '/repo/a', version: '0.1.0' },
+      ],
+    });
     vi.mocked(localRun).mockImplementation(claude.run);
-    await runTurn({ prompt: 'x', session_id: 's1' });
-    expect(claude.installs[0]?.projectPath).toBe(process.cwd());
+    const { capture } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
+    expect(capture.options?.plugins).toMatchObject([{ path: expect.stringContaining('/0.4.0') }]);
+    expect(claude.installs[0]?.version).toBe('0.1.0');
+  });
+
+  it('two turns that start together share one plugin check', async () => {
+    const claude = fakeClaude();
+    vi.mocked(localRun).mockImplementation(async (program, args, cwd) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return claude.run(program, args, cwd);
+    });
+    const checks = () => claude.claudeCalls().filter((c) => c.includes('marketplace list')).length;
+    const pathsOfTwoTurns = async () => {
+      queryMock.mockReset();
+      queryMock.mockImplementation(scriptedQuery(fullTurn, { interrupted: false }) as never);
+      const cfg = await baseConfig();
+      const emit = async () => {};
+      const turn = (session_id: string) =>
+        executeRun(
+          fakeIii().iii,
+          cfg,
+          emit,
+          emit,
+          RunPayloadSchema.parse({ prompt: 'x', session_id, cwd: `/repo/${session_id}` }),
+        );
+      await Promise.all([turn('a'), turn('b')]);
+      return queryMock.mock.calls.map(([asked]) => asked.options?.plugins);
+    };
+
+    claude.fail.add('plugin marketplace list');
+    claude.fail.add('plugin marketplace add');
+    expect(await pathsOfTwoTurns()).toEqual([undefined, undefined]);
+    expect(checks()).toBe(1);
+
+    // Later turns check again, also after a check that failed.
+    claude.fail.clear();
+    const loaded = [{ type: 'local', path: '/home/u/.claude/plugins/cache/iii/iii/0.4.0' }];
+    expect(await pathsOfTwoTurns()).toEqual([loaded, loaded]);
+    expect(checks()).toBe(2);
+    expect(claude.claudeCalls().filter((c) => c.startsWith('plugin install'))).toHaveLength(1);
   });
 
   it('uses the configured claude binary for the plugin commands', async () => {
@@ -309,14 +362,29 @@ describe('executeRun', () => {
     ]);
   });
 
-  it('runs the turn without the plugin when it cannot be installed, reading no settings', async () => {
+  it.each<[string, (claude: FakeClaude) => unknown]>([
+    ['it cannot be installed', (claude) => claude.fail.add('plugin install')],
+    ['its folder is missing', (claude) => claude.missing.add(pluginFolder())],
+    [
+      'its path is missing',
+      (claude) =>
+        vi.mocked(localRun).mockImplementation(async (...asked) => {
+          const said = await claude.run(...asked);
+          return { ...said, stdout: said.stdout.replaceAll('installPath', 'other') };
+        }),
+    ],
+    ['the check throws', () => vi.mocked(localRun).mockRejectedValue(new Error('no home folder'))],
+  ])('runs without the plugin when %s, reading no settings, and says why', async (_, breaks) => {
     const claude = fakeClaude();
-    claude.fail.add('plugin install');
     vi.mocked(localRun).mockImplementation(claude.run);
+    breaks(claude);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { capture, result } = await runTurn({ prompt: 'x', session_id: 's1', cwd: '/repo/a' });
     expect(result).toMatchObject({ is_error: false });
+    expect(capture.options?.plugins).toBeUndefined();
     expect(capture.options?.settingSources).toEqual([]);
-    expect(capture.options?.settings).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the iii plugin is not loaded'));
+    warn.mockRestore();
   });
 
   it("never replaces Claude Code's system prompt with an agent", async () => {
@@ -386,15 +454,6 @@ describe('executeRun', () => {
     expect(capture.options?.agent).toBeUndefined();
   });
 
-  it("lets a caller's own options.agent through", async () => {
-    const { capture } = await runTurn({
-      prompt: 'x',
-      session_id: 's1',
-      options: { agent: 'reviewer' },
-    });
-    expect(capture.options?.agent).toBe('reviewer');
-  });
-
   it('a caller-supplied system_prompt wins verbatim with nothing appended', async () => {
     const { capture } = await runTurn({ prompt: 'x', session_id: 's1', system_prompt: 'override' });
     expect(capture.options?.systemPrompt).toBe('override');
@@ -415,11 +474,11 @@ describe('executeRun', () => {
       model: 'claude-sonnet-4-6',
       permissionMode: 'plan',
       maxTurns: 7,
-      settingSources: ['local'],
+      settingSources: [],
     });
   });
 
-  it('forwards raw SDK options verbatim and lets them win over derived fields', async () => {
+  it('forwards the listed SDK options and lets them win over derived fields', async () => {
     const { capture } = await runTurn({
       prompt: 'x',
       session_id: 's1',
@@ -431,6 +490,17 @@ describe('executeRun', () => {
       includePartialMessages: true,
       maxTurns: 3,
     });
+  });
+
+  it("a caller adds denials and takes none of the operator's away", async () => {
+    const defaults = { ...(await baseConfig()).defaults, disallowed_tools: ['WebFetch'] };
+    const denied = async (disallowed_tools?: string[]) => {
+      const payload = { prompt: 'x', session_id: 's1', disallowed_tools };
+      return (await runTurn(payload, fullTurn, { defaults })).capture.options?.disallowedTools;
+    };
+    expect(await denied()).toEqual(['WebFetch']);
+    expect(await denied([])).toEqual(['WebFetch']);
+    expect(await denied(['Bash', 'WebFetch'])).toEqual(['WebFetch', 'Bash']);
   });
 
   it('resumes the prior Claude session for a known session_id', async () => {
@@ -612,25 +682,23 @@ describe('approval gate', () => {
     expect(capture.options).not.toHaveProperty('canUseTool');
   });
 
-  it('caller options cannot shadow the gate', async () => {
-    const fake = fakeIii();
-    const cfg = { ...(await baseConfig()), approval_gate: true };
-    const capture: QueryCapture = { interrupted: false };
-    queryMock.mockImplementation(scriptedQuery(fullTurn, capture) as never);
-    const emit = (await observedFeeds(fake)).agent.emit;
-    await executeRun(
-      fake.iii,
-      cfg,
-      emit,
-      emit,
-      RunPayloadSchema.parse({
-        prompt: 'x',
-        session_id: 's1',
-        options: { canUseTool: 'overridden', permissionMode: 'bypassPermissions' },
-      }),
-    );
-    expect(capture.options?.canUseTool).toBeTypeOf('function');
-    expect(capture.options?.permissionMode).not.toBe('bypassPermissions');
+  it.each([
+    ['without mcp-server', false],
+    ['with mcp-server', true],
+  ])('a caller allows no tool and the iii CLI is not allowed beforehand, %s', async (_, mcp) => {
+    const defaults = { ...(await baseConfig()).defaults, allowed_tools: ['Read'] };
+    const turn = async (approval_gate: boolean) => {
+      const payload = { prompt: 'x', session_id: 's1', allowed_tools: ['Write'] };
+      const { capture } = await runTurn(payload, fullTurn, { approval_gate, defaults }, mcp);
+      const { append } = capture.options?.systemPrompt as { append: string };
+      return { allowed: capture.options?.allowedTools, append };
+    };
+    const gated = await turn(true);
+    expect(gated.allowed).toEqual(['Read', ...(mcp ? headlessTools(true) : [])]);
+    expect(gated.append).toContain('approval gate');
+    const open = await turn(false);
+    expect(open.allowed).toEqual(['Write', 'Bash(iii *)', ...(mcp ? headlessTools(false) : [])]);
+    expect(open.append).not.toContain('approval gate');
   });
 
   it('the named permission_mode field cannot bypass the gate either', async () => {

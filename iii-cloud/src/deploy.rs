@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use crate::allowed::Allowed;
 use crate::check::{Selected, differing_keys, fetch_plan, plan_digest, remote_head};
 use crate::cloud::{Req, cloud_error};
 use crate::ctx::Ctx;
@@ -761,7 +762,7 @@ pub(crate) fn take(ctx: &Ctx, env: &EnvironmentInfo) -> Res<Sending> {
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
     let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
     let _sending = take(ctx, &sel.env)?;
-    send(ctx, request, sel, None).await
+    send(ctx, request, sel, Sender::Person).await
 }
 
 /// An agent's deploy, under the permit it was given: asked again before each write.
@@ -770,15 +771,55 @@ pub(crate) async fn deploy_for(
     request: DeployRequest,
     permit: &Permit,
 ) -> Res<Deploy> {
-    send(ctx, request, permit.sel.clone(), Some(permit)).await
+    send(ctx, request, permit.sel.clone(), Sender::HandOff(permit)).await
+}
+
+/// Any agent's, where the person lets them: asked again before each write too.
+pub(crate) async fn deploy_allowed(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    allowed: &Allowed,
+) -> Res<Deploy> {
+    send(ctx, request, allowed.sel.clone(), Sender::Allowed(allowed)).await
+}
+
+/// Who a deploy is by, and what lets them.
+#[derive(Clone, Copy)]
+enum Sender<'a> {
+    Person,
+    HandOff(&'a Permit),
+    Allowed(&'a Allowed),
+}
+
+impl Sender<'_> {
+    /// An agent's deploy asks again before each write; the person's own needs nobody's word.
+    async fn asked_again(self) -> Res<()> {
+        match self {
+            Self::Person => Ok(()),
+            Self::HandOff(permit) => permit.writing().await,
+            Self::Allowed(allowed) => allowed.writing().await,
+        }
+    }
+
+    fn by(self) -> Option<DeployBy> {
+        match self {
+            Self::Person => None,
+            Self::HandOff(permit) => Some(permit.by()),
+            Self::Allowed(allowed) => Some(allowed.by()),
+        }
+    }
 }
 
 async fn send(
     ctx: &Arc<Ctx>,
     request: DeployRequest,
     mut sel: Selected,
-    permit: Option<&Permit>,
+    sender: Sender<'_>,
 ) -> Res<Deploy> {
+    let permit = match sender {
+        Sender::HandOff(permit) => Some(permit),
+        Sender::Person | Sender::Allowed(_) => None,
+    };
     let cfg = ctx.config().await;
     ctx.credential().await?;
     // 1. The check: deployable, the local run aside (`is_deployable`).
@@ -1017,7 +1058,7 @@ async fn send(
                     if permit.is_some() {
                         crate::pull::no_queue(&cfg.gh_bin, &sel.workspace, &repo, number).await?;
                     }
-                    asked_again(permit).await?;
+                    sender.asked_again().await?;
                     let refused = match tool::run(
                         &cfg.gh_bin,
                         &[
@@ -1305,14 +1346,20 @@ async fn send(
                                 ),
                             ));
                         }
-                        asked_again(permit).await?;
+                        sender.asked_again().await?;
                         let pushed =
                             push_env_branch(&sel.workspace, &own, &check.commit, old.as_deref())
                                 .await;
                         push_told(permit, &pushed, &own);
                         pushed?;
                     }
-                    asked_again(permit).await?;
+                    sender.asked_again().await.map_err(|mut e| {
+                        e.message = format!(
+                            "{} GitHub has {own} with this commit, and {} does not follow it: nothing was deployed.",
+                            e.message, sel.env.name
+                        );
+                        e
+                    })?;
                     // One write: the branch, and the compose file when this deploy switches it.
                     sel.env = set_branch(ctx, &sel, &own, switch.as_deref()).await?;
                     switched = switch.is_some();
@@ -1363,11 +1410,14 @@ async fn send(
                                 format!("{was_on} moved since the check. Check again."),
                             ));
                         }
-                        asked_again(permit).await?;
+                        sender.asked_again().await?;
                         // Before the push: the push deployment it starts plans the new file.
                         if let Some(to) = &switch {
                             set_manifest(ctx, &sel, to).await?;
                             switched = true;
+                            if let Err(e) = sender.asked_again().await {
+                                return Err(switch_back(ctx, &sel, current.as_deref(), to, e).await);
+                            }
                         }
                         let pushed = push_env_branch(
                             &sel.workspace,
@@ -1508,7 +1558,7 @@ async fn send(
     // waiting one.
     let late = switch.is_some() && !switched;
     if late {
-        asked_again(permit).await.map_err(&after_move)?;
+        sender.asked_again().await.map_err(&after_move)?;
     }
     if let (true, Some(to)) = (late, &switch) {
         set_manifest(ctx, &sel, to).await?;
@@ -1530,7 +1580,7 @@ async fn send(
         Some(adopted) => (adopted, false),
         None => {
             // Stopped or lowered since the merge: what is merged is said, and no deployment is made.
-            if let Err(e) = asked_again(permit).await {
+            if let Err(e) = sender.asked_again().await {
                 return Err(after_move(match &switch {
                     Some(to) if late => switch_back(ctx, &sel, current.as_deref(), to, e).await,
                     _ => after_merge(e),
@@ -1605,7 +1655,7 @@ async fn send(
     record_.approved_by_worker = approved;
     record_.checked_ready = check.ready;
     record_.check_id = Some(check.id.clone());
-    record_.by = permit.map(Permit::by);
+    record_.by = sender.by();
     if record_.environment_id.is_empty() {
         record_.environment_id = sel.env.id.clone();
     }
@@ -1625,14 +1675,6 @@ async fn send(
         follow(ctx, record_.id.clone());
     }
     Ok(record_)
-}
-
-/// An agent's deploy asks again before each write; the person's own needs nobody's word.
-async fn asked_again(permit: Option<&Permit>) -> Res<()> {
-    match permit {
-        Some(p) => p.writing().await,
-        None => Ok(()),
-    }
 }
 
 /// What a push became, for the act's record. Only a lost answer leaves it open.

@@ -124,6 +124,10 @@
   gap: 0;
   padding: 0;
 }
+/* The Console's row brings its own 12px: its words start where the other panels' do. */
+[data-iii-ui='iii-cloud'] .iii-cloud-agents-row {
+  margin: -12px;
+}
 [data-iii-ui='iii-cloud'] .cl-panel[data-tone='warn'] {
   border-color: color-mix(in oklab, var(--color-warn) 55%, transparent);
 }

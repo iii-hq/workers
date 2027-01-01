@@ -2,6 +2,7 @@
 //! under `tests/` can drive them at the public-API level. Both targets
 //! share source files via Cargo's two-target compile.
 
+pub mod background;
 pub mod calls;
 pub mod code;
 pub mod config;
@@ -15,9 +16,11 @@ pub mod functions;
 pub mod git_events;
 pub mod job_events;
 pub mod jobs;
+mod kept_secrets;
 pub mod observed;
 pub mod path;
 pub mod pty;
+mod quiet_git;
 pub mod scode;
 pub mod target;
 pub mod telemetry;

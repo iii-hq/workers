@@ -52,6 +52,7 @@ export function Thumb({ tree, place, clock, wide }: ThumbProps) {
             tree={shifted}
             place="page"
             windowClass={wide ? 'wide' : 'compact'}
+            ownPages
             style={{
               width,
               height: (size?.h ?? 0) / scale,
@@ -63,7 +64,9 @@ export function Thumb({ tree, place, clock, wide }: ThumbProps) {
       </div>
     )
   }
-  return <div className="thumb">{shifted ? <NativeUiStill tree={shifted} calls={calls} ns="docs" /> : null}</div>
+  return (
+    <div className="thumb">{shifted ? <NativeUiStill tree={shifted} calls={calls} ns="docs" ownPages /> : null}</div>
+  )
 }
 
 /** The moments in the props of each type that has them, however deep (a Timeline's in its tracks). */

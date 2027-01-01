@@ -77,11 +77,16 @@ impl Engine {
             PathBuf::from(&binary).is_absolute(),
             "III_ENGINE_BIN must be absolute"
         );
-        let port = StdListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // A free port, or the one the machine sets aside for tests: then
+        // with `--test-threads=1`.
+        let port = match std::env::var("III_ENGINE_PORT") {
+            Ok(port) => port.parse().expect("III_ENGINE_PORT must be a port"),
+            Err(_) => StdListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port(),
+        };
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("engine.yaml");
         std::fs::write(

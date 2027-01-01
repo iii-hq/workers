@@ -144,7 +144,7 @@ kanban::ticket::create {
 
 `status` takes a configured column id (`backlog`, `todo`, `in_progress`, `in_review`, `done` by default — read them from `kanban::config::info`); `priority` is one of `low`, `medium`, `high`, `urgent`.
 
-Assigning is a **separate decision**. Leave `assignee` null unless the user names who does the work; then use the profile id `kanban::agent::list {}` returned — `senior-software-engineer`, never the display name "Senior Software Engineer".
+Assigning is a **separate decision**. Leave `assignee` null unless the user names who does the work; then use the profile id `kanban::agent::list {}` returned — `senior-software-engineer`, never the display name "Senior Software Engineer". A person can be named too: use their `id` from `kanban::member::list {}`.
 
 ## Traps
 
@@ -165,4 +165,4 @@ Assigning is a **separate decision**. Leave `assignee` null unless the user name
 - [ ] A multi-outcome feature has one feature ticket, and each outcome is a subtask created with `parent` (one level only).
 - [ ] Each ticket of a project with milestones is in the one it is needed for, or in none on purpose; every milestone's date came from the user.
 - [ ] `project` / `release` are set only to ids or names `kanban::project::list` / `kanban::release::list` returned, and passed on each subtask explicitly.
-- [ ] `actor: "product-manager"` on every write; `assignee` only set to an id `kanban::agent::list` actually returned.
+- [ ] `actor: "product-manager"` on every write; `assignee` only set to an id `kanban::agent::list` or `kanban::member::list` actually returned.

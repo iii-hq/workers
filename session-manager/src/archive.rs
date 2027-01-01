@@ -24,7 +24,8 @@ use crate::types::{JsonMap, SessionMeta, SessionSize};
 /// The metadata key that marks a root conversation archived. Written only by
 /// `session::archive` and `session::unarchive` (D16): `create`, `ensure`,
 /// `patch-meta` and `set-harness` refuse it, `session::set-meta` keeps the
-/// stored value whatever map it is given, and `session::fork` drops it.
+/// stored value whatever map it is given (`crate::stored_keys`), and
+/// `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 
 /// The session's own archive mark: `metadata.archived_at` as epoch ms, when
@@ -39,21 +40,6 @@ pub fn archived_at_in(metadata: &JsonMap) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_f64().map(|ms| ms as i64))
-}
-
-/// Keep the stored `archived_at` across a write that replaces the whole
-/// metadata map (`session::set-meta`): only `session::archive` and
-/// `session::unarchive` change it, so a client holding an old copy neither
-/// unarchives nor re-archives the conversation by writing it back.
-pub fn keep_archived_at(stored: Option<&JsonMap>, next: &mut JsonMap) {
-    match stored.and_then(|metadata| metadata.get(ARCHIVED_AT_KEY)) {
-        Some(value) => {
-            next.insert(ARCHIVED_AT_KEY.to_string(), value.clone());
-        }
-        None => {
-            next.remove(ARCHIVED_AT_KEY);
-        }
-    }
 }
 
 fn meta_str<'a>(meta: &'a SessionMeta, key: &str) -> Option<&'a str> {
@@ -278,6 +264,7 @@ mod tests {
             status_since: None,
             kind: SessionKind::User,
             harness: None,
+            earlier_harnesses: None,
             metadata: Some(metadata),
             forked_from: None,
             draft: None,
