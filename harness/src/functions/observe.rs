@@ -38,6 +38,7 @@ use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -646,6 +647,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
+        // What the workers know of any conversation it is asked about, for the
+        // person's Context.
+        || function_id == crate::context_widgets::LIST_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
@@ -807,7 +811,11 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    match boxed(|| {
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true)
+    })
+    .await
+    {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(
@@ -2194,7 +2202,7 @@ async fn approval_verdict(
     arguments: &Value,
     limited: bool,
 ) -> Result<Verdict, String> {
-    let gated = Box::pin(deps.hooks.gate_settled(None)).await?;
+    let gated = boxed(|| deps.hooks.gate_settled(None)).await?;
     // No approval gate in this project: the same verdict as its absence below,
     // without an engine error per observe.
     if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
@@ -3763,6 +3771,7 @@ pub(crate) mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::context-widgets",
             "acp-client::agents::probe",
             "acp-client::sessions::preview",
             "claude-code::sessions::list",

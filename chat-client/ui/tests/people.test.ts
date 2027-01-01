@@ -19,6 +19,7 @@ const person = (display_name: string, more: Partial<Person> = {}): Person => ({
   avatar_url: null,
   me: false,
   admin: false,
+  joined_at: null,
   active: true,
   in_chat: true,
   key_changed: false,

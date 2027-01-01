@@ -1593,7 +1593,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions, auto_compact } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1616,6 +1616,13 @@ or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
 
+`claude_code.auto_compact` is `"default"` or `"model_limit"` (`null` goes back to
+the default): where a Claude Code conversation compacts by itself when no
+[Autocompact](#autocompact) size applies to it. A size of the conversation, its
+project or the global setting goes first, and "off" at the conversation or its
+project means the model's limit. Every `claude-code` turn carries the outcome as
+`auto_compact { tokens, default? }`; Claude Code does the compacting.
+
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
 Settings. The harness does not apply it to sends (clients send the model).
@@ -1628,6 +1635,28 @@ is over 200 characters, and a `thinking_level` that is empty or over 32
 characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
+
+**Workers' widgets beside a conversation.** `harness::context-widgets
+{ session_id }` answers what the workers of this engine know of a conversation,
+for the Context pane of the iii app: `{ widgets: [{ ns, widget, params, line,
+quiet, pip? }] }`, by namespace and then as each worker declares them. A worker
+declares a widget with the place `context` in its `<ns>::native-ui` metadata
+(`packages/native-ui`, "Beside a conversation"), with the function to ask and,
+if it has one, the event that says that the answer changed. The harness asks
+each one with `{ session_id }`, at most once in 2 s for a conversation; `null`
+is not listed, and neither is an answer that breaks the limits (an object of at
+most 32 KiB in `params`, a `line` of 1 to 120 characters; a `pip.text` over the
+same 120 is dropped). Three widgets of a worker count, the first it declares,
+and 32 in all: past that every worker has one before any has a second. Nobody
+waits for a slow worker: the answer comes after 600 ms at the latest, with what
+the late one said last, and the event follows when it does answer. The same goes
+for the list of workers, which is read again when one comes or goes: what was
+known serves meanwhile. After 2 s a worker is left out, as one that fails is.
+`harness::on-context-widgets-changed { session_id }` (internal; observe it) says
+to ask again: a worker's own event, one that came or went, or a late answer. The
+workers' events are only followed while somebody observes this one. Agents can't
+call it: it answers for any conversation. Which of them show, and in which order, is the person's
+choice, kept by the `home` worker.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

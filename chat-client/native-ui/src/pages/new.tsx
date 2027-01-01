@@ -1,5 +1,4 @@
 import {
-  Avatar,
   Button,
   Column,
   createMemo,
@@ -24,7 +23,7 @@ import {
 import type { Conversation, Person } from '../api'
 import { act, call } from '../api'
 import { dot } from '../own'
-import { LEAD, Section } from '../parts'
+import { Face, Section } from '../parts'
 import { conversation, invitePeople, online, openWith, outside, people, readLists, setOpen } from '../state'
 
 const why = (p: Person) => (!p.in_chat ? 'Has not opened the chat yet' : p.key_changed ? 'Security key changed' : null)
@@ -62,7 +61,7 @@ function PeoplePicker(props: { chosen: string[]; out?: string[]; onChange: (name
               enabled={!why(p)}
               selected={props.chosen.includes(p.name)}
               onPress={() => toggle(p.name)}
-              leading={<Avatar name={p.display_name} size={LEAD} />}
+              leading={<Face of={p} />}
               trailing={<Icon visible={props.chosen.includes(p.name)} name="check" size={18} />}
             />
           )}
@@ -269,53 +268,51 @@ export function Members(props: { conversation: string }) {
     return p.verified ? ['Number compared', 'success'] : [p.title, 'faint']
   }
   return (
-    <>
-      <Scroll weight={1}>
-        <Column padding={[8, 0]}>
-          <Show when={mayChange()}>
-            <Row padding={[4, 16, 8, 16]} align="center">
-              <Text
-                role="small"
-                tone="muted"
-                weight={1}
-                text={here().length === 1 ? '1 person' : `${here().length} people`}
-              />
-              <Button
-                testTag="add-to"
-                small
-                icon="user-plus"
-                onPress={() => void iii.nav.push('add-people', { conversation: props.conversation })}
-              >
-                Add
-              </Button>
-            </Row>
-          </Show>
-          <For each={here()}>
-            {(p) => (
-              <ListRow
-                testTag={`member-${p.name}`}
-                title={p.me ? `${p.display_name} (you)` : p.display_name}
-                subtitle={says(p)[0]}
-                subtitleTone={says(p)[1]}
-                chevron
-                onPress={() => void iii.nav.push('person', { person: p.name })}
-                leading={<Avatar name={p.display_name} status={dot(p)} size={LEAD} />}
-                trailing={
-                  <IconButton
-                    testTag={`remove-${p.name}`}
-                    icon="x"
-                    label={`Remove ${p.display_name} from this channel`}
-                    size={28}
-                    tone="faint"
-                    visible={mayChange() && !p.me && !conversation(props.conversation)?.main}
-                    onPress={() => void takeOut(p)}
-                  />
-                }
-              />
-            )}
-          </For>
-        </Column>
-      </Scroll>
-    </>
+    <Scroll weight={1}>
+      <Column padding={[8, 0]}>
+        <Show when={mayChange()}>
+          <Row padding={[4, 16, 8, 16]} align="center">
+            <Text
+              role="small"
+              tone="muted"
+              weight={1}
+              text={here().length === 1 ? '1 person' : `${here().length} people`}
+            />
+            <Button
+              testTag="add-to"
+              small
+              icon="user-plus"
+              onPress={() => void iii.nav.push('add-people', { conversation: props.conversation })}
+            >
+              Add
+            </Button>
+          </Row>
+        </Show>
+        <For each={here()}>
+          {(p) => (
+            <ListRow
+              testTag={`member-${p.name}`}
+              title={p.me ? `${p.display_name} (you)` : p.display_name}
+              subtitle={says(p)[0]}
+              subtitleTone={says(p)[1]}
+              chevron
+              onPress={() => void iii.nav.push('person', { person: p.name })}
+              leading={<Face of={p} status={dot(p)} />}
+              trailing={
+                <IconButton
+                  testTag={`remove-${p.name}`}
+                  icon="x"
+                  label={`Remove ${p.display_name} from this channel`}
+                  size={28}
+                  tone="faint"
+                  visible={mayChange() && !p.me && !conversation(props.conversation)?.main}
+                  onPress={() => void takeOut(p)}
+                />
+              }
+            />
+          )}
+        </For>
+      </Column>
+    </Scroll>
   )
 }

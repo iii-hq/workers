@@ -545,6 +545,7 @@ const EACH_TIME: &[&str] = &[
 /// refuses to every agent, so that a yes would do nothing.
 const DENIED: &[&str] = &[
     "home::chat::*",
+    "home::context::*",
     "home::state::*",
     "home::import",
     "home::here",

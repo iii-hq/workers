@@ -15,6 +15,12 @@
   A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
   its conversation's too: the person sees it, and `harness::stop` ends it.
 
+- **Workers' widgets beside a conversation.** `harness::context-widgets { session_id }`
+  (internal, agents are refused it) asks each worker whose native UI declares a widget
+  for the Context what it knows of the conversation, and
+  `harness::on-context-widgets-changed` says when to ask again. A worker that is slow,
+  fails or knows nothing holds nobody up, and none takes the place of the others: three
+  widgets of a worker at most, 32 in all.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.
@@ -64,6 +70,11 @@
 - **Agents link the chats they name.** The default prompt says to write
   `@session(id="…")` for a chat, never a bare id, also without the `judge`
   worker, whose `<mention_providers>` block was the only thing that named it.
+- **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
+  carries `auto_compact`: the size of the conversation, its project or the global
+  setting, as iii's own conversations follow it. Where none applies,
+  `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
+  own 400,000 tokens on models with a 1M window, or `"model_limit"`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -192,6 +203,8 @@
   that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
+- **A skipped question is dimmed once.** Its boxes were fainter than the words beside them, and so was
+  the field of a question that has nothing but a field.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

@@ -50,6 +50,11 @@ before you send.
 | `chat-client::saved::list` | What this person keeps for later, and their reminders |
 | `chat-client::reminder::add` | Remind this person of a `message`, or of a `text`, `at` a time in milliseconds since 1970 |
 | `chat-client::message::send` | Write: `conversation` is `#channel`, `@person` or an id; `thread` answers a message |
+| `chat-client::held::offer` | Put words before the person, who reads, changes and sends them. It sends nothing |
+| `chat-client::message::answer` | Answer the question of a message (its `ask`) with an `option`, counted from 0 |
+| `chat-client::thing::search` | Tickets, pull requests, files of Storage and rows of a database for a message; `thing::kinds` says what is here |
+| `chat-client::thing::get` | One of them as a card, for `things` of `message::send`. A file is added with `thing::file` |
+| `chat-client::ticket::make` | A ticket in Kanban with a message's words |
 | `chat-client::message::react` | A reaction, often enough of an answer |
 | `chat-client::message::forward` | Pass a message on, with its files, `to` up to 5 conversations, with a `note` |
 | `chat-client::message::link` | The link to a message or a conversation, to put in a task or an answer |
@@ -67,6 +72,13 @@ before you send.
   `message::send` an `id` (a UUID): the same `id` is sent once. Until it goes,
   `chat-client::message::discard` takes it back: its `id` is the message's
   `outbox_id`.
+- When the user wants to see an answer before it goes, or did not say to send it,
+  use `held::offer` in place of `message::send`: it waits where they write.
+- To let people decide, send an `ask` with 2 to 5 `options` instead of a list in
+  the text.
+- `ticket::make` refuses you a message of a private conversation (`PERSON_ONLY`),
+  for whoever sees the board reads its words. The user can make it in Team chat,
+  in the menu of the message.
 - `message::forward` refuses to take a private message to an open channel
   (`EVERYONE_READS`). Pass `anyway: true` only after the user agreed to it.
 - Reading here does not mark anything as read for the person.

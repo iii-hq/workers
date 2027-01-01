@@ -101,3 +101,11 @@ or not under `<ns>/`, an empty bundle or one above 1 MiB, catalog 0, and
 - Also public: `DESCRIPTOR_VERSION` (1), `UNKNOWN_ASSET`,
   `MAX_BUNDLE_BYTES` (1 MiB), `sha256_hex(&str)`, and the handler's
   `NativeUiInput {path}` and `NativeUiContent {content, hash, size}`.
+
+## Whose conversation
+
+A widget beside a conversation needs to know what that conversation did, so its
+worker has to know which one calls it: [crates/caller-session](../caller-session/README.md).
+Keep with the conversation whether the harness told it or the call only said it.
+Any agent can say any conversation, so what a widget shows goes by the known
+ones first.

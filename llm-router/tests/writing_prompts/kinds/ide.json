@@ -1,5 +1,18 @@
 [
   {
+    "function_id": "shell::scm::commit-message",
+    "worker_name": "ide",
+    "metadata": {
+      "internal": true,
+      "writing_kind": {
+        "id": "commit",
+        "instructions": "First line: an imperative summary of at most 72 characters.\nIf the change needs explaining, add a blank line and a short body wrapped at 72 characters that says what changed and why.\nMatch the style of the repository's recent subjects when they are given.",
+        "label": "Commit message",
+        "max_input_chars": 60000
+      }
+    }
+  },
+  {
     "function_id": "shell::scm::branch-name",
     "worker_name": "ide",
     "metadata": {

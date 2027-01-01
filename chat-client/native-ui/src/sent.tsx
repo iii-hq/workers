@@ -13,6 +13,7 @@ import {
 import type { SentItem } from './api'
 import { showAt } from './links'
 import { openFile } from './pages/files'
+import { dots } from './parts'
 import { fileIcon, hostFile, isPicture, size } from './rows'
 
 const SIDE = 36
@@ -22,7 +23,7 @@ export interface SentLine {
   title: string
   subtitle: string
   at: number
-  icon: IconName
+  icon: IconName | null
   picture: HostFile | null
   hasPicture: boolean
   hasTile: boolean
@@ -36,7 +37,7 @@ export function sentLine(it: SentItem): SentLine {
   return {
     key: sentKey(it),
     title: it.name,
-    subtitle: [file ? size(file.size) : it.host, it.person.display_name].filter(Boolean).join(' · '),
+    subtitle: dots(file ? size(file.size) : it.host, it.person.display_name),
     at: it.at,
     icon: file ? fileIcon(file) : 'link',
     picture: file && picture ? hostFile(it.message, file.id) : null,
@@ -91,7 +92,7 @@ export const SentRow = (props: { row: Bound<SentLine>; find: (key: string) => Se
       }
       onPress={on(openSent)}
       onLongPress={on(menu)}
-      trailing={<Timestamp at={props.row.at} style="short" role="small" tone="faint" />}
+      trailing={<Timestamp at={props.row.at} style="short" role="codeSmall" tone="faint" />}
     />
   )
 }
