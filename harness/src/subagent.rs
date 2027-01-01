@@ -236,7 +236,7 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    boxed(|| seed_child(deps, &cfg, req, parent, None, false)).await
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -1113,27 +1113,31 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-        },
-    )
+    // Boxed: what seeds a child is deep enough by itself.
+    let delivered = boxed(|| {
+        send::deliver(
+            deps,
+            cfg,
+            &child_session_id,
+            options,
+            send::Delivery {
+                channel: send::DeliveryChannel::InvokedAgent,
+                continuation_entry_id: None,
+                message: &task,
+                entry_id: entry_id.as_deref(),
+                origin: origin.as_ref(),
+                sender: None,
+                lineage: &lineage,
+                caller_holds_session_lock: false,
+                skills_explicit: requested_skills.is_some(),
+                written_at: None,
+                keyed: false,
+                inherits_prompt: false,
+                budget_ledger: None,
+                voice: None,
+            },
+        )
+    })
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
@@ -1673,6 +1677,7 @@ mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
             sends: Vec::new(),
