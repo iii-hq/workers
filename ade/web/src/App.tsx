@@ -61,7 +61,11 @@ import {
   useHashRoute,
 } from '@/hooks/use-hash-route'
 import { insideDialog, useKeybindings } from '@/hooks/use-keybindings'
-import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import {
+  REDUCED_MOTION_QUERY,
+  SINGLE_PANEL_QUERY,
+  useMediaQuery,
+} from '@/hooks/use-media-query'
 import { usePanelsFollowChat, useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -75,6 +79,7 @@ import {
 } from '@/hooks/use-workspace-tabs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
+import { chatBeside } from '@/lib/chat-panels-view'
 import { requestChatDialog } from '@/lib/chat-requests'
 import {
   askingChatIn,
@@ -116,10 +121,12 @@ import {
   subscribePanelOpen,
   subscribeScreenOpen,
 } from '@/lib/panel-context'
+import { sessionPartOf } from '@/lib/session-parents'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -187,6 +194,19 @@ function opensOffScreen(
     !isSharedScreen(screen) &&
     !chatsShownIn(tab).some((chat) => chat.chatId === chatId)
   )
+}
+
+/** `placement` with the chat that asks: the open may wait its turn, and
+    another chat be on screen by then. */
+function askedFrom(
+  tab: WorkspaceTab,
+  screen: TabScreen,
+  placement: ScreenPlacement | undefined,
+): ScreenPlacement | undefined {
+  if (placement?.forChat || isChatScreen(screen) || isSharedScreen(screen))
+    return placement
+  const forChat = askingChatIn(tab)
+  return forChat ? { ...placement, forChat } : placement
 }
 
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
@@ -695,6 +715,10 @@ export function App({
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
     },
+    // Read at the keystroke: without an offer the key stays the browser's.
+    get 'chat.undo'() {
+      return shortcutUndo(document.activeElement)
+    },
     'project.add': () => {
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('add-project')
@@ -900,7 +924,7 @@ export function WorkspacePanes({
     return () => window.cancelAnimationFrame(frame)
   }, [activeTab])
   // Match Tailwind's sm breakpoint even with a custom browser font size.
-  const singleColumn = useMediaQuery('(width < 40rem)')
+  const singleColumn = useMediaQuery(SINGLE_PANEL_QUERY)
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
@@ -1534,7 +1558,19 @@ export function WorkspacePanes({
           panelsFollowChat &&
           opensOffScreen(origin ?? activeTab, command.screen, command.placement)
         ) {
-          // Nothing on screen changes, so there is nothing to wait for.
+          // Nothing on screen changes, so there is nothing to wait for: but for
+          // a part of a chat on screen, whose page stands beside that one.
+          const { screen } = command
+          const forChat = command.placement?.forChat
+          if (
+            forChat &&
+            (!origin || origin.id === activeTab.id) &&
+            chatBeside(forChat, chatsShownIn(activeTab), sessionPartOf())
+          ) {
+            const column = columnForChat(activeTab, screen, forChat)
+            if (column >= 0) focusMobilePanel(column)
+            else pendingMobileScreenRef.current = { screen, forChat }
+          }
           current.openScreenInTab(
             (origin ?? activeTab).id,
             command.screen,
@@ -1705,7 +1741,7 @@ export function WorkspacePanes({
           type: 'open',
           screen,
           tabId: activeTab.id,
-          placement,
+          placement: askedFrom(activeTab, screen, placement),
         }),
       split: (side, beside) =>
         dispatchPanelCommand({
@@ -1719,7 +1755,7 @@ export function WorkspacePanes({
     return () => {
       if (commandsRef.current === commands) commandsRef.current = null
     }
-  }, [activeTab.id, commandsRef, dispatchPanelCommand])
+  }, [activeTab, commandsRef, dispatchPanelCommand])
 
   useEffect(() => {
     // A no-op command still increments this revision so the queue advances.

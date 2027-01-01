@@ -59,6 +59,7 @@ const NARROW_BELOW = 720
 export function BrowserPage({
   host,
   tabId = '',
+  paneId = '',
   onRequestClose,
   panelContext,
   conversationId,
@@ -156,12 +157,13 @@ export function BrowserPage({
 
   const closeTab = useCallback(
     async (sessionId: string): Promise<boolean> => {
-      leave(sessionId)
+      const stay = leave(sessionId)
       try {
         await stopBrowserSession(host.iii, sessionId)
         refresh()
         return true
       } catch (err) {
+        stay()
         setStartError(errorMessage(err))
         return false
       }
@@ -197,7 +199,14 @@ export function BrowserPage({
     }
     if (savedSet !== undefined) openSavedSets(savedSet)
     if (open) {
-      const tab = openRequested(host.iii, panelContext, open, conversation, tabId === '')
+      const tab = openRequested(
+        host.iii,
+        panelContext,
+        open,
+        conversation,
+        tabId === '',
+        paneId || tabId,
+      )
       if (tab) void showStarted(tab)
     }
   }, [
@@ -205,6 +214,7 @@ export function BrowserPage({
     panelContext,
     visible,
     tabId,
+    paneId,
     conversation,
     openSavedSets,
     showStarted,

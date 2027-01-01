@@ -56,10 +56,9 @@ async function render(follow = true) {
   )
   await settle()
 }
+/** What was asked of the layout store is answered. The clock is the test's own. */
 async function settle() {
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 20))
-  })
+  await act(() => vi.advanceTimersByTimeAsync(20))
 }
 async function show(chatId: string) {
   await act(async () => setPaneChatShown('tab-home:pane-chat', chatId))
@@ -71,6 +70,7 @@ async function open(screen: string) {
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
   vi.clearAllMocks()
   client.clear()
   resetChatsOnScreenForTest()
@@ -100,6 +100,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })

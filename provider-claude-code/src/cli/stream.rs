@@ -153,7 +153,7 @@ impl Worker {
             .and_then(crate::cli::catalog::model_id)
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
-        let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
+        let size = self.compact_window(id, &model);
         self.call_void(
             "harness::turn::report",
             json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } }),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatPath, ChatPaths } from '../lib/chat-paths'
 import {
+  backTo,
   type ChatPick,
   type ChatPicks,
   chatTabs,
@@ -226,5 +227,37 @@ describe('a page without a chat', () => {
     expect(opensFirstTab(null, 1)).toBe(false)
     expect(opensFirstTab('A', 0)).toBe(false)
     expect(opensFirstTab(UNKNOWN_CHAT, 0)).toBe(false)
+  })
+})
+
+describe('a side chat that is kept as a chat of its own', () => {
+  const pick: ChatPick = { tab: 'b2', own: 'b9', all: true }
+  const back = (side: object) =>
+    showAllTabs(pick, false, [...TABS, { ...tab('b9', 'S'), ...side }], 'A')
+
+  it('takes its tab along: the way back leads to one of the chat', () => {
+    expect(back({ part: 'side chat' }).own).toBe('b9')
+    expect(back({})).toEqual(NONE)
+  })
+
+  it('is not decided while nobody knows what it is part of', () => {
+    expect(back({ unknown: true }).own).toBe('b9')
+  })
+})
+
+describe('a tab that could not be closed', () => {
+  it('is on screen again, unless the person went elsewhere', () => {
+    const on: ChatPick = { tab: 'b1', own: null, all: false }
+    const left = choose(on, 'b4', TABS, 'A')
+    expect(chatTabs(TABS, 'A', backTo(left, 'b1', 'b4', TABS, 'A')).selectedId).toBe('b1')
+    const gone = choose(left, 'b2', TABS, 'A')
+    expect(backTo(gone, 'b1', 'b4', TABS, 'A')).toBe(gone)
+  })
+
+  it('the only one of its chat, too', () => {
+    const on: ChatPick = { tab: 'b2', own: null, all: false }
+    const left = choose(on, null, TABS, 'B')
+    expect(chatTabs(TABS, 'B', left, null, 'b2').selectedId).toBeNull()
+    expect(chatTabs(TABS, 'B', backTo(left, 'b2', null, TABS, 'B')).selectedId).toBe('b2')
   })
 })

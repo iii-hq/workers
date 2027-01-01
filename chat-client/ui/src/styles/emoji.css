@@ -1,0 +1,139 @@
+/* emoji */
+
+[data-iii-ui="chat-client"] .tc-emoji {
+  display: grid;
+  gap: 6px;
+  width: min(324px, calc(100vw - 24px));
+  padding: 8px;
+}
+[data-iii-ui="chat-client"] .tc-emoji__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  max-height: 232px;
+  overflow-y: auto;
+}
+[data-iii-ui="chat-client"] .tc-emoji__groups {
+  display: flex;
+}
+[data-iii-ui="chat-client"] .tc-emoji__groups > button {
+  flex: 1;
+  height: 28px;
+  color: var(--color-ink-faint);
+  font-size: 16px;
+}
+[data-iii-ui="chat-client"] .tc-emoji__groups > [aria-pressed="true"] {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-emoji__all {
+  height: 232px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+[data-iii-ui="chat-client"] .tc-emoji__all > div {
+  position: relative;
+}
+[data-iii-ui="chat-client"] .tc-emoji__row {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+}
+[data-iii-ui="chat-client"] .tc-emoji__row h3 {
+  align-self: end;
+  margin: 0;
+  padding: 0 8px 4px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-emoji__one {
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-size: 20px;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-emoji__one:hover,
+[data-iii-ui="chat-client"] .tc-emoji__one:focus-visible {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="chat-client"] .tc-emoji__own {
+  position: relative;
+  display: grid;
+}
+[data-iii-ui="chat-client"] .tc-emoji__off {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--color-card-edge);
+  border-radius: var(--radius-full);
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+  opacity: 0;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-emoji__own:hover .tc-emoji__off,
+[data-iii-ui="chat-client"] .tc-emoji__own:focus-within .tc-emoji__off {
+  opacity: 1;
+}
+[data-iii-ui="chat-client"] .tc-emoji__off:hover {
+  background: var(--color-alert-muted);
+  color: var(--color-alert-strong);
+}
+/* Where the menu of the one under it opens. */
+[data-iii-ui="chat-client"] .tc-emoji__menu {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-emoji__none {
+  margin: 0;
+  padding: 8px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-body);
+}
+[data-iii-ui="chat-client"] .tc-message__note .tc-link {
+  margin-left: 6px;
+}
+[data-iii-ui="chat-client"] .tc-address {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+[data-iii-ui="chat-client"] .tc-address code {
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+}
+
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"] .tc-choice {
+    min-height: 44px;
+  }
+  [data-iii-ui="chat-client"] .tc-emoji__grid {
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  }
+  [data-iii-ui="chat-client"] .tc-emoji__one {
+    height: 44px;
+  }
+  /* Nothing hovers here. */
+  [data-iii-ui="chat-client"] .tc-emoji__off {
+    width: 20px;
+    height: 20px;
+    opacity: 1;
+  }
+}
