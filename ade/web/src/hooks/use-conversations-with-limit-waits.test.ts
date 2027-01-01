@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { asleepChats } from '@/lib/chat-snooze'
 import type { Conversation } from '@/types/chat'
 import { withLimitWaits } from './use-conversations-with-limit-waits'
 
@@ -25,4 +26,18 @@ it('joins the waits on, drops those that ended, and keeps untouched rows', () =>
   expect(out[2].carriesOn).toEqual({ untilMs: 7, reason: 'limit' })
   // Another chat changed: these are the same objects still.
   expect(withLimitWaits([...all], waits)[2]).toBe(out[2])
+})
+
+it('keeps a snoozed failure asleep until its own record is settled', () => {
+  const chats = [chat('a', {
+    status: 'error',
+    statusSince: { status: 'error', since: 2, at: 2, reasonSince: 2 },
+    statusFailure: { code: 'llm.usage_limit' },
+    snoozed: { at: 1 },
+  })]
+  const pending = withLimitWaits(chats, new Map(), undefined, new Map([['a','pending']]))
+  expect(asleepChats(pending, 3).has('a')).toBe(true)
+  const stale = new Map([['a', { untilMs: 7, reason: 'limit' as const }]])
+  const failed = withLimitWaits(chats, stale, new Set(['a']), new Map([['a','failed']]))
+  expect(asleepChats(failed, 3).has('a')).toBe(false)
 })

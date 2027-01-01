@@ -106,7 +106,8 @@
 - **A chat at its usage limit says when it carries on.** Where it goes on by itself once the limit is
   back, its row says "Waits until 23:00" in grey instead of "Limited", and resting on the row says it in
   full. It counts as a chat at work for the Working section, and a snooze holds, since nobody is needed.
-  Until the time is known it says "Waiting". A sleeping chat that stops at its limit does not ring.
+  Until the time is known it says "Waiting". A snoozed chat stays quiet while the harness waits.
+  It rings if the harness gives up or no record arrives within ten seconds.
   Needs a harness with
   `harness::usage-limits::list`; with an older one the row says "Limited", or "Failed", as before.
 - **A chat that is tried again because its provider was away doesn't look failed in the list.** Its row

@@ -2696,7 +2696,7 @@ export function useConversations(
   /** Where the person put their chats: told of every read and event. */
   const places = useChatPlaces()
   /** Set by `useChatPlacement` below, for the events above it. */
-  const sleepsThroughRef = useRef<(event: StatusChangedEvent) => boolean>(
+  const sleepsThroughRef = useRef<ReturnType<typeof useChatPlacement>['sleepsThrough']>(
     () => false,
   )
   const [listReads, setListReads] = useState(0)
@@ -3219,11 +3219,9 @@ export function useConversations(
                 const merged = existing
                   ? mergeConversationMeta(existing, meta)
                   : conversationFromMeta(meta)
-                if (!sleepsThroughRef.current(pending.event))
-                  void ringForCompletionEvent(
-                    pending.event,
-                    conversationBeforeQueuedCompletion(merged, pending),
-                  )
+                const before = conversationBeforeQueuedCompletion(merged, pending)
+                const ring = () => void ringForCompletionEvent(pending.event, before)
+                if (!sleepsThroughRef.current(pending.event, ring)) ring()
               }
             }
             setConversations((current) => {
@@ -3755,8 +3753,8 @@ export function useConversations(
             pendingCompletionBellRef.current.set(event.session_id, pending)
           } else {
             pendingCompletionBellRef.current.delete(event.session_id)
-            if (!sleepsThroughRef.current(event))
-              void ringForCompletionEvent(event, conversation)
+            const ring = () => void ringForCompletionEvent(event, conversation)
+            if (!sleepsThroughRef.current(event, ring)) ring()
           }
           patchConversation(event.session_id, (current) =>
             applyConversationStatusEvent(current, event),

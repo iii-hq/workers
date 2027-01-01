@@ -8,6 +8,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { createLimitBells } from '@/lib/limit-bells'
 import type { LimitsSaid } from '@/lib/limit-gap'
 import {
   LIMITS_CHANGED_FUNCTION_ID,
@@ -24,6 +25,10 @@ const NOTHING_SAID: LimitsSaid = { chats: new Set(), listed: false }
 /** See {@link useLimitsSaid}. */
 let said = NOTHING_SAID
 let active = false
+let unreadable = false
+export const limitBells = createLimitBells()
+export const limitRecord = (id: string) => waits.get(id)
+export const canReadLimits = () => active && !unreadable
 let off: (() => void)[] = []
 /** The chats an event told of since the list that is on its way was asked for. */
 let told = new Set<string>()
@@ -80,6 +85,7 @@ function set(next: ReadonlyMap<string, LimitWait>, listed = said.listed): void {
   waits = next
   carryingOn = thoseThatCarryOn(next, carryingOn)
   said = saidBy(next, listed, said)
+  if (active && !unreadable) limitBells.update(next)
   for (const listener of listeners) listener()
 }
 
@@ -109,11 +115,14 @@ async function list(client: IiiClient, pause = AGAIN_MS): Promise<void> {
       else next.delete(id)
     }
     clearTimeout(away)
+    unreadable = false
     set(next, true)
   } catch {
     // Keep the last answer, and ask again: nothing else would before the next
     // connection.
     if (read !== lists || !active) return
+    unreadable = true
+    limitBells.unreadable()
     const next = Math.min(pause * 2, AGAIN_AT_MOST_MS)
     again = setTimeout(() => void list(client, next), pause)
   }
@@ -137,6 +146,7 @@ function changed(payload: unknown): void {
 function start(): void {
   if (active) return
   active = true
+  unreadable = false
   void (async () => {
     try {
       const client = await getIiiClient()
@@ -160,6 +170,7 @@ function start(): void {
       )
     } catch {
       active = false
+      limitBells.unreadable()
     }
   })()
 }
@@ -167,6 +178,7 @@ function start(): void {
 function stop(): void {
   if (!active) return
   active = false
+  limitBells.unreadable()
   clearTimeout(again)
   for (const dispose of off) dispose()
   off = []
@@ -204,7 +216,18 @@ export function useLimitWaits(enabled = true): ReadonlyMap<string, CarriesOn> {
 }
 
 /** Keep the store current without drawing anything, for {@link carriesOnByItself}. */
-export const useLimitWatch = useStore
+let watching = 0
+export function useLimitWatch(enabled: boolean) {
+  useStore(enabled)
+  useEffect(() => {
+    if (!enabled) return
+    watching += 1
+    return () => {
+      watching -= 1
+      if (!watching) limitBells.clear()
+    }
+  }, [enabled])
+}
 
 /** Whether the harness has said by now that the chat carries on by itself. */
 export const carriesOnByItself = (sessionId: string): boolean =>
@@ -234,6 +257,7 @@ export function seedLimitWaitsForTests(seed: readonly LimitWait[]): void {
 
 /** Tests: stop observing and forget everything. */
 export function resetLimitWaitsForTests(): void {
+  limitBells.clear()
   stop()
   clearTimeout(away)
   set(new Map(), false)
