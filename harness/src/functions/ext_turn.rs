@@ -2787,12 +2787,15 @@ pub async fn status(
     } else {
         None
     };
-    let turns = &deps.ext_turns;
-    if record.status.is_terminal() && !turns.is_followed(&req.session_id) {
-        // The next turn may have started since the record was read.
+    let next_starts = |record: &ExtTurnRecord| {
+        record.status.is_terminal() && deps.ext_turns.is_followed(&req.session_id)
+    };
+    let mut observing = next_starts(&record);
+    if record.status.is_terminal() && !observing {
+        // It may have started since the record was read.
         record = get_record(deps, &req.session_id).await?.unwrap_or(record);
+        observing = next_starts(&record);
     }
-    let observing = record.status.is_terminal() && turns.is_followed(&req.session_id);
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
