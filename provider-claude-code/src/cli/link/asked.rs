@@ -74,19 +74,24 @@ impl Worker {
                 None
             };
             if !abort.aborted() {
-                let delivered = output.is_some();
+                let card = card.filter(|_| output.is_some());
                 let answer = answer(output, &request);
-                if answer["interrupt"] == true {
+                let cuts = answer["interrupt"] == true;
+                if let Some(key) = card {
+                    me.with(&conversation, |s| super::after::answered(s, &key, cuts));
+                    // On disk before Claude Code has it: after a crash it would
+                    // look as if the call never ran.
+                    if let Err(error) = me.save_now().await {
+                        tracing::warn!(session = %conversation, %error, "that a card has its answer could not be saved");
+                    }
+                    if abort.aborted() {
+                        return;
+                    }
+                }
+                if cuts {
                     open.cut_short();
                 }
-                let goes_on = delivered && answer["interrupt"] != true;
-                if open.link.answer(&asked, Ok(answer)).is_ok()
-                    && goes_on
-                    && let Some(key) = card
-                {
-                    me.with(&conversation, |s| super::after::sent(s, &key));
-                    me.save_state();
-                }
+                let _ = open.link.answer(&asked, Ok(answer));
             }
         });
     }

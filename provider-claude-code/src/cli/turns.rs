@@ -531,11 +531,6 @@ impl Worker {
             };
             return self.ensure_link(id, start).await;
         }
-        if self.continuing(id, asking.as_deref()) {
-            return Err(EnsureError::Failed(
-                "The conversation no longer runs over the stream. Send the message again.".into(),
-            ));
-        }
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
         self.settle_skip_seen(id).await;
@@ -2058,11 +2053,7 @@ impl Worker {
         want: &Want,
         found: Option<Vec<Value>>,
     ) -> Option<String> {
-        self.with(id, |s| {
-            if s.way != Way::Stream {
-                s.owes_unsent = Some(want.clone());
-            }
-        });
+        self.with(id, |s| s.owes_unsent = Some(want.clone()));
         let turn = self.trust_and_start(id, turn_id, want, found).await;
         self.with(id, |s| s.owes_unsent = None);
         turn
@@ -2129,12 +2120,6 @@ impl Worker {
             fail("The folder was not trusted.".into()).await;
             return None;
         }
-        // A closed card alone does not say that the folder was trusted.
-        self.with(id, |s| {
-            if s.way == Way::Stream {
-                s.owes_unsent = Some(want.clone());
-            }
-        });
         // Trusted in the folder the conversation's account runs in, which
         // keeps its own answers (`.claude.json`).
         let config = self.claude_config(id);
@@ -2190,10 +2175,6 @@ impl Worker {
                             return None;
                         }
                         t.prompt_seen = false;
-                        if s.way == Way::Stream {
-                            t.want = Some(want.clone());
-                            t.untyped = s.unsent.is_some();
-                        }
                         Some(t.id.clone())
                     })
                     .flatten();
@@ -3659,9 +3640,7 @@ impl Worker {
                     !s.steers.is_empty() || !s.behind.is_empty()
                 })
                 .unwrap_or(false);
-            if status["open_asks"].as_u64().unwrap_or(0) == 0
-                && self.go_on_after_restart(&id, turn_id).await
-            {
+            if self.go_on_after_restart(&id, turn_id).await {
                 continue;
             }
             let running = match &bg_id {

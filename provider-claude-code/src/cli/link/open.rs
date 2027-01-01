@@ -433,17 +433,13 @@ impl Open {
                 if worker.links.closed() {
                     return Err(Failed::Gone);
                 }
-                let command = content
-                    .as_array()
-                    .is_some_and(|blocks| super::skill::needs_own_turn(blocks));
                 self.queue(&mut course, Some(turn), content)?;
                 let (message, said) = message;
                 super::again::note(s, turn, entry, message, false);
-                if let Some(began) = &mut s.began {
-                    began.command |= command;
-                    if !said.files.is_empty() {
-                        began.prepared = Some(said);
-                    }
+                if let Some(began) = &mut s.began
+                    && !said.files.is_empty()
+                {
+                    began.prepared = Some(said);
                 }
                 Ok(true)
             })

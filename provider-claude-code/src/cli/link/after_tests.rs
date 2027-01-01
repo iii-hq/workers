@@ -195,31 +195,3 @@ async fn the_same_command_after_restart_gets_a_new_card_and_can_be_refused() {
     assert_eq!(line["response"]["response"]["behavior"], "deny");
     again.stop();
 }
-
-#[tokio::test]
-async fn a_bypass_in_settings_stops_automatic_continuation() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let w = card(&root, true).await;
-    written(&w, "tool_result").await;
-    stopped(w).await;
-    std::fs::write(
-        root.join("slot/settings.json"),
-        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
-    )
-    .unwrap();
-    let again = worker_again(&root).await;
-    still_runs(&again, "t1");
-    again.resume_turns().await;
-    again.mark_resumed();
-    let end = end_of(&again, "t1").await;
-    assert_eq!(end["status"], "failed");
-    assert!(
-        end["reason"]
-            .as_str()
-            .unwrap()
-            .contains("permission prompts skipped")
-    );
-    assert_eq!(starts(&root).len(), 1);
-    again.stop();
-}

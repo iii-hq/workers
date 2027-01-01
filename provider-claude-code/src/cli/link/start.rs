@@ -329,27 +329,9 @@ impl Worker {
             .or(launch.as_ref().and_then(|l| l.auto_compact));
         self.write_settings_from(id, None, &defaults, auto_compact, Some(&checked))
             .map_err(|error| EnsureError::Failed(format!("the harness could not write the conversation's Claude Code settings ({error:#})")))?;
-        let mode = || delegated::mode_from(&target, &cwd, |path| files.get(path));
-        let permission = self.permission_flags_for(id, skipping, mode);
-        // An automatic continuation must never inherit a bypass from the
-        // worker's arguments or from the project's settings.
-        if self.continuing(id, start.asking)
-            && !asks
-            && (skip::in_flags(&permission)
-                || permission.iter().any(|a| {
-                    matches!(
-                        a.as_str(),
-                        "bypassPermissions"
-                            | "--permission-mode=bypassPermissions"
-                            | "--allow-dangerously-skip-permissions"
-                    )
-                })
-                || mode().as_deref() == Some("bypassPermissions"))
-        {
-            return Err(EnsureError::Failed(
-                "Claude Code cannot continue automatically with permission prompts skipped.".into(),
-            ));
-        }
+        let permission = self.permission_flags_for(id, skipping, || {
+            delegated::mode_from(&target, &cwd, |path| files.get(path))
+        });
         let flags = self.launch_flags(
             id,
             &target,
