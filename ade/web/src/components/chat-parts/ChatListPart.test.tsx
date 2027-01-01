@@ -80,7 +80,10 @@ const offers: (() => void)[] = []
 const onSelect = vi.fn()
 const onCreate = vi.fn()
 
-async function draw(conversations = chats) {
+async function draw(
+  conversations = chats,
+  more: Partial<React.ComponentProps<typeof ChatListPart>> = {},
+) {
   await act(async () => {
     root.render(
       <TooltipProvider>
@@ -91,6 +94,7 @@ async function draw(conversations = chats) {
           onCreate={onCreate}
           onRename={() => undefined}
           onRemove={() => undefined}
+          {...more}
         />
       </TooltipProvider>,
     )
@@ -789,6 +793,45 @@ describe('what stands outside the part', () => {
     )
     await act(async () => line?.click())
     expect(onSelect).toHaveBeenCalledWith('q')
+  })
+
+  it('keeps what was written and never sent, and the older chats, in reach', async () => {
+    offer(() => <p>I show nothing</p>)
+    chooseChatList('worker/mine')
+    const onDiscardDraft = vi.fn()
+    const onLoadMore = vi.fn(async () => undefined)
+    await draw(
+      [...chats, chat('new', { draft: true, draftText: 'Buy some tea' })],
+      { onDiscardDraft, onLoadMore, notice: <p>A notice</p> },
+    )
+    expect(host.textContent).toContain('Buy some tea')
+    expect(host.textContent).toContain('A notice')
+    const press = (find: (button: Element) => boolean | undefined) =>
+      act(async () =>
+        [...host.querySelectorAll<HTMLElement>('button, [role="button"]')]
+          .find(find)
+          ?.click(),
+      )
+    await press((b) => b.getAttribute('aria-label') === 'discard draft Buy some tea')
+    expect(onDiscardDraft).toHaveBeenCalledWith('new', expect.any(Boolean))
+    await press((b) => b.textContent === 'Load more')
+    expect(onLoadMore).toHaveBeenCalledOnce()
+  })
+
+  it('offers to take back what was done to a row', async () => {
+    offer(({ chats: all, Row }) => <Row chatId={all[0].id} />)
+    chooseChatList('worker/mine')
+    await draw()
+    const pinned = () => rowDraws.mock.lastCall?.[1].pinned
+    await act(async () => rowDraws.mock.lastCall?.[1].onTogglePin())
+    expect(pinned()).toBe(true)
+    expect(host.textContent).toContain('Chat pinned')
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[data-undo-notice] button')
+        ?.click(),
+    )
+    expect(pinned()).toBe(false)
   })
 
   it("counts a sub-agent's and a side chat's need as their main chat's", () => {

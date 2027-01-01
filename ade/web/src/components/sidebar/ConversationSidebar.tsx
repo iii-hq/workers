@@ -1337,7 +1337,11 @@ export function ConversationSidebar({
 }
 
 /** The end of the list while older chats are left: adds the next page. */
-function LoadMore({ onLoadMore }: { onLoadMore: () => Promise<void> }) {
+export function LoadMore({
+  onLoadMore,
+}: {
+  onLoadMore: () => Promise<void>
+}) {
   const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
   const load = async () => {
     setState('loading')

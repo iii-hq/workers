@@ -118,7 +118,8 @@
   chat's own id, so a fork doesn't say it).
 - **A worker can offer another chat list, and you choose it.** Settings, Workspace, Chat list, or
   "Chat list" in the command palette; the choice follows you to every device. Search and New chat
-  stay above any list, and so does a line for the chats that need you. When the chosen list isn't there, or
+  stay above any list, and so do a line for the chats that need you and the chats you wrote but never
+  sent. When the chosen list isn't there, or
   stops working, the ADE's own takes its place. Ctrl+Cmd+L on a Mac, Alt+Shift+L elsewhere, goes to
   the ADE's own list and back. Workers: `host.looks.offer('chat-list', …)`, any number of them; the
   console's rows and its headings, which fold, are theirs to place. Without such a worker nothing

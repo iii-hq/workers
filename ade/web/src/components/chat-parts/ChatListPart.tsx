@@ -10,6 +10,7 @@ import { UsageFooter } from '@/components/chat/UsageFooter'
 import { PartQuestion } from '@/components/parts/PartQuestion'
 import { Button } from '@/components/shadcn/button'
 import type { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
+import { UndoNotice } from '@/components/sidebar/UndoNotice'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { usePart } from '@/hooks/use-part-choices'
 import {
@@ -25,6 +26,7 @@ import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
 import { useLoadedList } from './use-loaded-list'
 import { useWaitingForPerson } from './use-waiting-for-person'
+import { UnsentChats } from './UnsentChats'
 import { WorkerList } from './WorkerList'
 
 export type ListProps = ComponentProps<typeof ConversationSidebar>
@@ -116,6 +118,7 @@ function ChosenList({
         <>
           <ListTop {...props} />
           <NeedsYouLine waiting={waiting.mains} {...props} />
+          <UnsentChats {...props} />
         </>
       )}
       {part && state.is === 'ready' && !isBroken ? (
@@ -148,7 +151,12 @@ function ChosenList({
       ) : why ? null : (
         <div className="min-h-0 flex-1" aria-busy="true" />
       )}
-      {why ? null : <UsageFooter />}
+      {why ? null : (
+        <>
+          <UndoNotice />
+          <UsageFooter notice={props.notice} />
+        </>
+      )}
     </>
   )
 }

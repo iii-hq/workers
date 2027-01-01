@@ -24,6 +24,8 @@ interface RowState {
   age: string
   active: boolean
   unseen: boolean
+  /** What waits unsent in its message box. */
+  unsentText: string | undefined
   pinned: boolean
   /** Filed under Archived, by itself or with its project. */
   archived: boolean
@@ -37,8 +39,9 @@ interface Filing {
   pinned: ReadonlySet<string>
   archived: ReadonlySet<string>
   archivedChats: ReadonlySet<string>
+  unsent: ReadonlyMap<string, string>
   togglePin: (id: string) => void
-  toggleArchiveChat: (id: string) => void
+  toggleArchive: (id: string) => void
 }
 
 interface Rows {
@@ -100,6 +103,7 @@ export const Row = memo(function Row({ chatId }: { chatId: string }) {
           }
           agentSwitch={state.agentSwitch}
           finishedUnseen={state.unseen}
+          unsentText={state.unsentText}
           pinned={state.pinned}
           onTogglePin={
             state.archived ? undefined : () => rows.togglePin(chatId)
@@ -127,13 +131,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
       list: () => now.current.props,
       drawn: () => taken,
       togglePin: (id) => now.current.filing.togglePin(id),
-      toggleArchive(id) {
-        const { pinned, archivedChats, togglePin, toggleArchiveChat } =
-          now.current.filing
-        // An archived chat leaves Pinned too: it is out of the way.
-        if (!archivedChats.has(id) && pinned.has(id)) togglePin(id)
-        toggleArchiveChat(id)
-      },
+      toggleArchive: (id) => now.current.filing.toggleArchive(id),
     }
     return {
       rows,
@@ -153,6 +151,7 @@ export function useRows(props: ListProps, filing: Filing): Rows {
             age: shortAge(conversation.updatedAt),
             active: id === props.activeId,
             unseen: props.finishedUnseen?.has(id) ?? false,
+            unsentText: filing.unsent.get(id),
             pinned: filing.pinned.has(id),
             archived: filing.archived.has(id),
             archivedItself: filing.archivedChats.has(id),
