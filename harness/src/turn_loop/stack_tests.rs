@@ -5152,7 +5152,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             {
                 let state = match kind.as_str() {
                     "observe" => json!({"type": "observeresult", "id": message["id"],
-                        "state": hooks["observes"].as_str().unwrap_or("active")}),
+                        "state": hooks["observes"].as_str().unwrap_or("active"),
+                        "error": hooks["refused"]}),
                     "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
                         "state": "disposed", "fires": 0}),
                     _ => Value::Null,

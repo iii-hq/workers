@@ -207,7 +207,7 @@ impl Held {
         }
     }
 
-    fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Unchecked => "private_value_check_failed",
             Self::Late => "private_value_check_late",

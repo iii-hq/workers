@@ -38,7 +38,7 @@ use crate::functions::observe::OBSERVE_ID;
 use crate::functions::observer_deliver::{
     DeliverInput, Origin, Readable, delivered, heard_by, readable,
 };
-use crate::private_form::{Reader, clean_text};
+use crate::private_form::{Held, Reader, clean_value};
 use crate::types::turn::TurnRecord;
 
 pub const FEED_ID: &str = "harness::outside::feed";
@@ -245,10 +245,17 @@ async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value>
 }
 
 /// What a source said when it refused, or stopped, in the words a widget reads. Each one
-/// passes here, as an event by [`heard_here`]: a worker quotes what it likes.
+/// passes here, as an event by [`heard_here`]: a worker quotes what it likes, in the code
+/// too. The two are one thing read, and held back they are the harness's own.
 async fn told_here(deps: &Deps, args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
     let widgets = Reader::widgets(&args.session_id);
-    ObserveRejection::new(reason.code, clean_text(deps, widgets, reason.message).await)
+    let said = clean_value(deps, widgets, json!([reason.code, reason.message])).await;
+    let said = said
+        .and_then(|said| serde_json::from_value::<[String; 2]>(said).map_err(|_| Held::Unchecked));
+    match said {
+        Ok([code, message]) => ObserveRejection::new(code, message),
+        Err(held) => ObserveRejection::new(held.code(), held.told()),
+    }
 }
 
 impl Feeds {
