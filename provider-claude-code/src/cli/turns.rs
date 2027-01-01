@@ -38,6 +38,11 @@ const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
 /// ([`Pane::reads_input`]) before the message is typed all the same: a
 /// Claude Code that never says so still gets it.
 const INPUT_WAIT_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
+/// How long the terminal may show no dialog and no prompt that reads its input
+/// before Claude Code is asked to draw it again, and how often then. Now and
+/// then a client that attaches as its session starts gets no screen until then
+/// (2.1.358).
+const REDRAW_MS: u64 = if cfg!(test) { 300 } else { 4_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
 /// `liveness` asks the daemon whether its session still runs.
 const HELD_PROMPT_MS: u64 = if cfg!(test) { 1 } else { 60_000 };
@@ -49,7 +54,7 @@ pub const RETRY_PROMPT: &str = "continue";
 /// The code of the Chat's row for a turn that failed for a reason of the
 /// worker's own, which has no code of its own.
 const TURN_FAILED_CODE: &str = "harness_turn_failed";
-const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
+pub(crate) const CANCEL_GRACE_MS: u64 = if cfg!(test) { 1_000 } else { 8_000 };
 /// How long a turn's end waits for its cards to be withdrawn. With
 /// `CANCEL_GRACE_MS` it stays under the harness's 15 s deadline for a Stop.
 const WITHDRAW_WAIT_MS: u64 = 3_000;
@@ -1683,13 +1688,24 @@ impl Worker {
                 // starts once this turn is over.
                 let asked = self.with(&session_id, |s| {
                     let mut asks = s.asks.iter();
+                    let by_sub_agent = s.asks.iter().any(|(_, card)| card.by_sub_agent);
                     asks.any(|(question, _)| !crate::cli::cards::is_terminal_card(question))
+                        .then_some(by_sub_agent)
                 });
-                if asked == Some(true) {
+                if let Some(Some(by_sub_agent)) = asked {
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
                     tokio::spawn(async move {
-                        me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
-                            .await;
+                        let told = async {
+                            if by_sub_agent {
+                                me.notice(&sid, crate::cli::cards::BEHIND_SUB_AGENT).await;
+                            }
+                        };
+                        // Not after it: a slow write would keep the turn, which
+                        // the message could be taken for and then lost with.
+                        tokio::join!(
+                            told,
+                            me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
+                        );
                     });
                 }
             }
@@ -2245,11 +2261,18 @@ impl Worker {
                     at: now_ms(),
                     wake: turn.wake,
                 });
-                let asks = if keep_cards {
-                    Vec::new()
-                } else {
-                    std::mem::take(&mut s.asks)
+                // A finished turn is not the end of a sub-agent that works on
+                // in the background: what it asks waits on. Not where an agent
+                // started this conversation: it takes this end for the end of
+                // all its work, and it gives no task to one that waits.
+                let finished = status == "completed" && s.failure.is_none() && !s.delegated;
+                let stays = |card: &crate::cli::sess::Pending| {
+                    keep_cards || (finished && card.by_sub_agent)
                 };
+                let (stay, asks) = std::mem::take(&mut s.asks)
+                    .into_iter()
+                    .partition(|(_, card)| stays(card));
+                s.asks = stay;
                 let model = s.launch.as_ref().and_then(|l| l.model.clone());
                 // A turn that ends for a card goes on after its answer.
                 let failure = if keep_cards { None } else { s.failure.take() };
@@ -2312,9 +2335,10 @@ impl Worker {
             _ => (status, extra),
         };
         if !keep_cards {
-            // A card the turn leaves open has nobody left to answer it, also one
-            // a previous worker opened (the harness keeps it open after the turn).
-            // Claude Code gone, its hook went with it; anything else stopped the turn.
+            // Any other card the turn leaves open has nobody left to answer it,
+            // also one a previous worker opened (the harness keeps it open after
+            // the turn). Claude Code gone, its hook went with it; anything else
+            // stopped the turn.
             let gone = extra["error_kind"] == "agent_exited";
             let reason = if gone {
                 crate::cli::cards::WITHDRAW_HOOK_GONE
@@ -2359,9 +2383,14 @@ impl Worker {
                     let Ok(list) = me.open_asks(&sid).await else {
                         return;
                     };
+                    let waits = me.with(&sid, |s| {
+                        s.asks.iter().map(|(q, _)| q.clone()).collect::<Vec<_>>()
+                    });
+                    let waits = waits.unwrap_or_default();
                     let left = (list["entries"].as_array().into_iter().flatten())
                         .filter(|e| e["state"] == "open" && e["turn_id"] == tid.as_str())
                         .filter_map(|e| e["question_id"].as_str())
+                        .filter(|q| !waits.iter().any(|w| w == q))
                         .filter(|q| gone || !q.starts_with(crate::cli::held::MSG_PREFIX));
                     futures::future::join_all(left.map(&withdraw)).await;
                 };
@@ -3032,10 +3061,12 @@ impl Worker {
         tokio::spawn(async move {
             // Put back in the prompt: Claude Code stopped, and says no more.
             let until = now_ms() + CANCEL_GRACE_MS;
+            let mut idle = None;
             while me.turn_is(&id, &turn_id) && now_ms() < until {
                 sleep_ms(100).await;
                 if let Some(pane) = me.pane(&id)
-                    && me.take_back(&id, &pane, true).await
+                    && (me.take_back(&id, &pane, true).await
+                        || pressed && me.stop_shows(&id, &pane, &mut idle))
                 {
                     break;
                 }
@@ -3749,10 +3780,11 @@ impl Worker {
 
     /// Waits until Claude Code shows its prompt in `pane`, with no dialog
     /// over it, and reads its input ([`Pane::reads_input`]; a prompt that
-    /// stays with the input off counts after [`INPUT_WAIT_MS`]). A prompt
-    /// pasted before could land in whatever the terminal shows (a dialog, a
-    /// screen still loading), and the turn would wait for a prompt that never
-    /// reached the transcript; a dialog's Enter would choose in it (the
+    /// stays with the input off counts after [`INPUT_WAIT_MS`]). While it
+    /// shows neither that nor a dialog, Claude Code is asked to draw its
+    /// screen again. A prompt pasted before could land in whatever the
+    /// terminal shows (a dialog, a screen still loading), and the turn would
+    /// wait for a prompt that never reached the transcript; a dialog's Enter would choose in it (the
     /// account question's first option is "Exit Claude Code"). The account
     /// question of a session moved to its account's folder is answered
     /// (`owner.rs`), and so is Claude Code's Bypass Permissions warning when
@@ -3772,6 +3804,9 @@ impl Worker {
         let mut accepted = 0;
         // Since when the prompt shows with the input still off.
         let mut deaf_since = None;
+        // What the screen showed last, a dialog or a prompt, and since when.
+        let mut shown = (None, now_ms());
+        let mut redrawn = 0;
         loop {
             // Its message waits behind a card now (`behind.rs`).
             if self.with(id, |s| {
@@ -3832,12 +3867,14 @@ impl Worker {
                     sleep_ms(100).await;
                 }
                 until = until.max(now_ms() + READY_TIMEOUT_MS);
+                shown = (None, now_ms());
                 continue;
             }
             if pane::account_question(&screen).is_some() {
                 match self.settle_account_question(id, pane, turn).await {
                     Ok(true) => {
                         until = until.max(now_ms() + READY_TIMEOUT_MS);
+                        shown = (None, now_ms());
                         continue;
                     }
                     Ok(false) => {}
@@ -3845,7 +3882,21 @@ impl Worker {
                 }
             }
             let dialog = pane::open_dialog(&screen);
-            if dialog.is_none() && pane::shows_prompt(&screen) {
+            let prompt = dialog.is_none() && pane::shows_prompt(&screen);
+            let shows = Some((dialog.is_some(), prompt));
+            if shown.0 != shows {
+                shown = (shows, now_ms());
+            } else if dialog.is_none()
+                && !(prompt && reads_input)
+                && now_ms().saturating_sub(shown.1) >= REDRAW_MS
+            {
+                tracing::info!(session = %id, "Claude Code's terminal shows no prompt to type at: it is asked to draw it again");
+                pane.redraw().await;
+                redrawn = now_ms();
+                shown.1 = redrawn;
+                continue;
+            }
+            if prompt {
                 let since = *deaf_since.get_or_insert_with(now_ms);
                 if reads_input {
                     return Ok(());
@@ -3857,7 +3908,10 @@ impl Worker {
                 sleep_ms(50).await;
                 continue;
             }
-            deaf_since = None;
+            // A screen that is just drawn again may be empty for a moment.
+            if now_ms().saturating_sub(redrawn) >= 1_000 {
+                deaf_since = None;
+            }
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
@@ -4588,6 +4642,67 @@ mod tests {
             !functions.iter().any(|f| f == "harness::send"),
             "{functions:?}"
         );
+    }
+
+    // Prevents: a new chat that fails after 45 s with "Claude Code did not show
+    // its prompt", though it waits at it: its terminal never got the screen
+    // (one of 180 starts, eight at a time; a change of its size brought it).
+    #[tokio::test]
+    async fn a_terminal_without_a_screen_is_drawn_again() {
+        use std::os::unix::fs::PermissionsExt;
+        // Nothing on the screen; an old prompt that does not read its input;
+        // and one that never draws.
+        for (first, draws) in [("", true), ("❯ ", true), ("", false)] {
+            let root = tempfile::tempdir().unwrap();
+            let sizes = root.path().join("sizes");
+            let prompt = r"\033[?2004h\342\235\257 \r\n? for shortcuts\r\n";
+            let script = format!(
+                r#"#!/bin/bash
+printf '{first}'
+trap 'stty size >> "{}"; {draws} && printf "{prompt}"' WINCH
+: > "$0.ready"
+while :; do sleep 0.02; done
+"#,
+                sizes.display(),
+            );
+            let bin = root.path().join("claude");
+            std::fs::write(&bin, script).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let w = crate::cli::worker::tests_support::worker(root.path());
+            let sess = crate::cli::sess::Sess::new("c1", "/w");
+            w.world().sessions.insert("c1".into(), sess);
+            // Another test's process may hold the script open for a moment.
+            let mut pane = w.attach("c1", "ab12cd34").await;
+            for _ in 0..50 {
+                if pane.is_ok() {
+                    break;
+                }
+                sleep_ms(20).await;
+                pane = w.attach("c1", "ab12cd34").await;
+            }
+            let pane = pane.unwrap();
+            let end = now_ms() + 5_000;
+            while !root.path().join("claude.ready").exists() && now_ms() < end {
+                sleep_ms(20).await;
+            }
+            let ready = w.wait_ready("c1", &pane, Default::default(), None).await;
+            match (draws, ready) {
+                (true, Ok(())) => assert!(pane.reads_input(), "{first}"),
+                (false, Err(EnsureError::Failed(why))) => {
+                    assert!(why.contains("did not show its prompt"), "{why}");
+                }
+                (_, other) => panic!("{draws}: {other:?}"),
+            }
+            // And it has its whole size back.
+            let end = now_ms() + 3_000;
+            let mut last = String::new();
+            while !last.ends_with("50 200\n") && now_ms() < end {
+                sleep_ms(20).await;
+                last = std::fs::read_to_string(&sizes).unwrap_or_default();
+            }
+            assert!(last.ends_with("50 200\n"), "{last}");
+            pane.close();
+        }
     }
 
     /// A `claude` nobody has opened yet, as 2.1.358 is after `claude auth

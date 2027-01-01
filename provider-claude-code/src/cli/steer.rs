@@ -769,6 +769,7 @@ mod tests {
             crate::cli::sess::Pending {
                 request: Value::Null,
                 tx: None,
+                by_sub_agent: false,
             },
         ));
         assert_eq!(

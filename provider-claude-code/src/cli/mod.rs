@@ -47,6 +47,7 @@ pub mod settings;
 pub mod shell;
 pub mod skip;
 pub mod steer;
+pub mod stopped;
 pub mod stream;
 pub mod subagents;
 pub mod surface;

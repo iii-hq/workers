@@ -74,7 +74,7 @@ impl Typed {
 
     /// A Stop in the Chat was a moment ago: it may not be back yet, and nobody
     /// had the time to change it.
-    fn just_stopped(&self) -> bool {
+    pub(crate) fn just_stopped(&self) -> bool {
         self.stopped
             .is_some_and(|at| now_ms().saturating_sub(at) < BACK_MS)
     }

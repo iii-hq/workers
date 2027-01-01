@@ -285,6 +285,17 @@ pub(crate) fn option_named(question: &Value, words: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether `text` has a line under the heading of one of the card's questions,
+/// as the apps send an answer.
+pub(crate) fn has_heading_of(request: &Value, text: &str) -> bool {
+    let questions = js::array(request.get("questions"));
+    let heading = |line| Some(js::trim(header_line(line)?.0));
+    js::lines(text)
+        .into_iter()
+        .filter_map(heading)
+        .any(|heading| (questions.iter()).any(|q| q["header"].as_str() == Some(heading)))
+}
+
 pub fn answers_from_message(request: &Value, text: &str) -> Vec<Value> {
     let questions = js::array(request.get("questions"));
     let header_of = |q: &Value| q.get("header").and_then(Value::as_str).map(str::to_string);

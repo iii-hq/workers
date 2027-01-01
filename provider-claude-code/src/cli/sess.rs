@@ -345,6 +345,8 @@ pub struct OpenCall {
 pub struct Pending {
     pub request: Value,
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
+    /// One of Claude Code's sub-agents asks, not the conversation itself.
+    pub by_sub_agent: bool,
 }
 
 /// A card's answer that waits for the card's hook to come back.

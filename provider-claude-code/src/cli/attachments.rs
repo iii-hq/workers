@@ -837,6 +837,7 @@ esac
             let card = crate::cli::sess::Pending {
                 request: json!({ "questions": [{ "header": "Color", "options": [] }] }),
                 tx: None,
+                by_sub_agent: false,
             };
             s.asks.push(("q1".into(), card));
         });

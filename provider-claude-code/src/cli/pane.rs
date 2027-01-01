@@ -31,7 +31,7 @@ pub struct Pane {
     alive: Arc<AtomicBool>,
     last_output: Arc<AtomicU64>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    _master: Mutex<Box<dyn MasterPty + Send>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
     /// What stands in the prompt, to erase before anything is typed
     /// ([`Self::leave`]).
     left: Mutex<Option<String>>,
@@ -42,16 +42,20 @@ pub struct Pane {
     pasted: Mutex<Option<u32>>,
 }
 
+fn size(rows: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols: COLS,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
 impl Pane {
     /// Attaches a client to the background session `id`.
     pub fn attach(config: &Config, id: &str) -> Result<Arc<Pane>> {
         let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: ROWS,
-                cols: COLS,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
+            .openpty(size(ROWS))
             .context("opening a pseudo-terminal")?;
         let mut command = CommandBuilder::new(&config.claude_bin);
         command.args(["attach", id]);
@@ -115,7 +119,7 @@ impl Pane {
             alive,
             last_output,
             killer: Mutex::new(killer),
-            _master: Mutex::new(pair.master),
+            master: Mutex::new(pair.master),
             left: Mutex::new(None),
             typing: tokio::sync::Mutex::new(()),
             pasted: Mutex::new(None),
@@ -140,6 +144,22 @@ impl Pane {
     /// `read` of the screen as it is drawn.
     pub(crate) fn with_screen<T>(&self, read: impl FnOnce(&vt100::Screen) -> T) -> Option<T> {
         Some(read(self.parser.lock().ok()?.screen()))
+    }
+
+    /// Has Claude Code draw its screen again: it does when the terminal's
+    /// size changes. For a moment there is a row less.
+    pub(crate) async fn redraw(&self) {
+        for rows in [ROWS - 1, ROWS] {
+            if let Ok(master) = self.master.lock()
+                && let Err(error) = master.resize(size(rows))
+            {
+                tracing::debug!(%error, "the terminal's size could not be changed");
+            }
+            // Two changes at once read as none.
+            if rows != ROWS {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
     }
 
     /// Whether Claude Code reads its input now: it turns bracketed paste on

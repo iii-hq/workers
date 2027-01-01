@@ -370,7 +370,8 @@ What the Chat gets:
   from a paste of theirs by its number. An Escape pressed in the terminal leaves
   the message for whoever pressed it, until the Chat sends another; one taller
   than the prompt, which shows only its end, stays then too. A message typed in
-  the terminal is never erased.
+  the terminal is never erased. About a Stop right after its last word Claude
+  Code says nothing: the turn ends once it has sat idle for a second.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
   that only opens a screen (such as `/status`) comes back as that screen's text.
 - **A message that starts with `!`** runs in the shell, with no question asked,

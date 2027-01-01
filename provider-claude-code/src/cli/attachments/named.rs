@@ -744,7 +744,14 @@ esac
         let w = worker(dir.path(), &[("a1", "plan.md", Some("plan"))]);
         let mut s = Sess::new("s1", "/work");
         let request = json!({ "questions": [{ "header": "Plan", "options": [] }] });
-        s.asks.push(("q1".into(), Pending { request, tx: None }));
+        s.asks.push((
+            "q1".into(),
+            Pending {
+                request,
+                tx: None,
+                by_sub_agent: false,
+            },
+        ));
         w.world().sessions.insert("s1".into(), s);
         let content = json!({ "content": [text(&format!("As in {}", token("a1")))] });
         w.answer_by_message("s1", &content).await;

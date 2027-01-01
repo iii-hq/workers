@@ -881,6 +881,16 @@
   on it, where a hanging daemon held it for minutes): the session gone, it
   says it ended, to send the message again; still listed, that it still
   waits; no answer, that the worker could not confirm the session ended.
+- **A sub-agent in the background keeps the permission it asks for when the turn
+  finishes.** The end of the conversation's own turn refused every open card, so a
+  sub-agent that asked just then was told no and stopped, without the person
+  having answered. Its card now stays open; a turn that is stopped or fails still
+  takes it along. A message sent meanwhile waits for the card's answer, instead of
+  being taken for a no, and the chat says so.
+- **A Stop right after the last word is over after a second.** A background
+  session asks the model once more then what became of the work, and stopped in
+  these seconds it writes no end: the Chat showed the turn as running for 8 more
+  seconds. The turn now ends once Claude Code has sat idle for a second.
 
 - **An iii agent's Claude Code sub-agent no longer ends its turn when a card
   opens.** The asking turn ends there so the apps can answer by the next
@@ -922,6 +932,10 @@
   Code's hook opens a card before the prompt's line reaches the transcript.
 - A card whose hook Claude Code drops because the person pressed Stop is
   withdrawn as `turn_stopped`, not `hook_gone`.
+- **A new chat no longer fails to start now and then.** With "Claude Code did not
+  show its prompt within 45 s": its terminal sometimes got no screen as the session
+  started, and the worker waited for a prompt nobody drew. Claude Code is now asked
+  to draw it again after 4 s.
 - A dialog that holds back a new session's prompt gets its terminal card
   within seconds, not when the launch gives up after 45 s; the card leaves the
   dialog's frame out, and a terminal card an earlier worker left open is
