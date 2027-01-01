@@ -17,11 +17,11 @@ import (
 
 // observeConfigApplied is a page that is open before the worker runs: it
 // observes the event from its own namespace while nothing answers yet. next
-// waits for one event and leaves out those that follow at once, for a start
-// may tell twice.
-func observeConfigApplied(t *testing.T, engineURL, namespace string, secrets map[string]string) (next func(what string)) {
+// waits for one event and leaves out those that follow at once: a start that
+// changes something tells everybody, and each page that comes back as well.
+func observeConfigApplied(t *testing.T, engineURL, namespace, name string, secrets map[string]string) (next func(what string)) {
 	t.Helper()
-	page := iii.New(engineURL, iii.WithName("config-applied-page"), iii.WithNamespace(namespace+"-page"))
+	page := iii.New(engineURL, iii.WithName(name), iii.WithNamespace(namespace+"-"+name))
 	t.Cleanup(func() { _ = page.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -163,7 +163,7 @@ func TestCloudEnvironmentEngine(t *testing.T) {
 			for name, value := range environment {
 				childEnvironment = append(childEnvironment, name+"="+value)
 			}
-			heard := observeConfigApplied(t, engineURL, namespace, environment)
+			heard := observeConfigApplied(t, engineURL, namespace, "page", environment)
 			stop := smokeProcess(t, dir, namespace, worker, args, childEnvironment...)
 			smokeWait(t, "Cloud environment configuration", func() bool {
 				status, err := smokeCall(engine, engineURL, namespace, "whatsapp::config-status", map[string]any{})
@@ -171,6 +171,7 @@ func TestCloudEnvironmentEngine(t *testing.T) {
 			})
 
 			heard("the worker has started")
+			observeConfigApplied(t, engineURL, namespace, "late-page", environment)("a page that came after the start")
 			restart := func() {
 				t.Helper()
 				stop()

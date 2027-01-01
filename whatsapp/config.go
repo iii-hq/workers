@@ -265,38 +265,50 @@ var configAppliedSchema = json.RawMessage(`{
   "additionalProperties": true
 }`)
 
-// tellAtStart calls tell once something observes the event, or not at all: a
-// page that was open before knows the worker that ran before, and the engine
-// makes its observer active again only a moment after the registration. It does
-// that one by one, so tell is called once more after again: for the pages whose
-// observer came back after the first.
-func tellAtStart(parent context.Context, observed func() bool, tell func(), every, limit, again time.Duration) {
-	ctx, cancel := context.WithTimeout(parent, limit)
-	defer cancel()
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
-	for !observed() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-	tell()
-	select {
-	case <-parent.Done():
-	case <-time.After(again):
-		tell()
-	}
+// forObserver is the metadata of a call that one observer alone gets.
+type forObserver struct {
+	ID string `json:"for_observer"`
 }
 
-// emitConfigApplied does not wait for the observers.
-func emitConfigApplied(ctx context.Context, event configApplied, call func(context.Context, iii.CallRequest) (json.RawMessage, error)) {
+// tellNewObservers calls tell for each observer of the event, once, as soon as
+// it is accepted and started is closed: a page that stayed open over a restart
+// still shows what the worker before had, and it may come back at any time
+// after the start. Calls without an observer in their metadata reach them all.
+func tellNewObservers(ctx context.Context, client *iii.Client, started <-chan struct{}, tell func(observer string)) {
+	client.OnObserverAddedFor(onConfigAppliedFn, func(_ context.Context, obs *iii.Observer) error {
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-started:
+			}
+			if obs.Accepted(ctx) == nil {
+				tell(obs.ID)
+			}
+		}()
+		return nil
+	})
+	client.OnObservationMatchFor(onConfigAppliedFn, iii.MatchFunc(func(obs *iii.Observer, call *iii.Call) bool {
+		var meta forObserver
+		_ = json.Unmarshal(call.Metadata, &meta)
+		return meta.ID == "" || meta.ID == obs.ID
+	}))
+}
+
+// emitConfigApplied does not wait for the observers. An empty observer means
+// all of them.
+func emitConfigApplied(ctx context.Context, event configApplied, observer string, call func(context.Context, iii.CallRequest) (json.RawMessage, error)) {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return
 	}
-	if _, err := call(ctx, iii.CallRequest{FunctionID: onConfigAppliedFn, Payload: data, Action: iii.VoidAction()}); err != nil && ctx.Err() == nil {
+	request := iii.CallRequest{FunctionID: onConfigAppliedFn, Payload: data, Action: iii.VoidAction()}
+	if observer != "" {
+		if request.Metadata, err = json.Marshal(forObserver{ID: observer}); err != nil {
+			return
+		}
+	}
+	if _, err := call(ctx, request); err != nil && ctx.Err() == nil {
 		log.Print("WhatsApp configuration event delivery failed")
 	}
 }
@@ -344,6 +356,15 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 	}, internal); err != nil {
 		return err
 	}
+	started := make(chan struct{})
+	if !m.interfaceOnly {
+		tellNewObservers(ctx, client, started, func(observer string) {
+			mu.Lock()
+			event := configApplied{ID: status.ID, Outcome: status.LastOutcome}
+			mu.Unlock()
+			emitConfigApplied(ctx, event, observer, client.Call)
+		})
+	}
 	if _, err := client.RegisterFunction(onConfigAppliedFn, iii.Identity, iii.FunctionOptions{
 		Description:    "This worker has applied or refused a configuration. Carries no settings.",
 		RequestFormat:  configAppliedSchema,
@@ -352,18 +373,8 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 	}); err != nil {
 		return err
 	}
-	atStart := func() {
-		go tellAtStart(ctx, func() bool { return client.IsObserved(onConfigAppliedFn) }, func() {
-			mu.Lock()
-			event := configApplied{ID: status.ID, Outcome: status.LastOutcome}
-			mu.Unlock()
-			emitConfigApplied(ctx, event, client.Call)
-		}, 100*time.Millisecond, 10*time.Second, 2*time.Second)
-	}
 	if local {
-		if !m.interfaceOnly {
-			atStart()
-		}
+		close(started)
 		return nil
 	}
 	// suspect: a secret:// or env:// reference secrets::on-changed named, whose
@@ -378,7 +389,7 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 			event := configApplied{ID: status.ID, Outcome: status.LastOutcome}
 			mu.Unlock()
 			if changed {
-				emitConfigApplied(ctx, event, client.Call)
+				emitConfigApplied(ctx, event, "", client.Call)
 			}
 		}()
 		before := m.Config()
@@ -471,7 +482,7 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 	if err := reload(ctx, ""); err != nil {
 		return err
 	}
-	atStart()
+	close(started)
 	return nil
 }
 
