@@ -33,8 +33,12 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// Every read of a row of the scope, and every write, answers an error.
+    pub(crate) fail_scope: Option<&'static str>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Nothing can be put on a queue.
+    pub(crate) fail_enqueue: bool,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -111,6 +115,9 @@ impl Data {
             cancels.fire(turn);
         }
         if action["type"] == "enqueue" {
+            if self.fail_enqueue {
+                return Err("queue unavailable".into());
+            }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
         let scope = p["scope"].as_str().unwrap_or_default();
@@ -154,6 +161,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "harness::state::get" if self.fail_scope == Some(scope) => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
@@ -187,7 +197,9 @@ impl Data {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
-            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+            "harness::state::compare-and-set"
+                if (self.fail_record_swap && scope == SCOPE) || self.fail_scope == Some(scope) =>
+            {
                 Err("state unavailable".into())
             }
             "harness::state::compare-and-set" => {
@@ -218,6 +230,9 @@ impl Data {
             "session::list" if self.working => Ok(
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
             ),
+            "session::list" if p["roots"] == true => {
+                Ok(json!({"sessions": self.sessions.values().collect::<Vec<_>>()}))
+            }
             "session::list" => Ok(json!({"sessions":[]})),
             "session::ensure" if self.sessions.contains_key(session) => {
                 Ok(json!({"created":false,"meta": self.sessions[session]}))
@@ -274,7 +289,12 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut path = self.messages.get(session).cloned().unwrap_or_default();
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let at = path.iter().position(|e| e["entry_id"] == after);
+                    path.drain(..=at.ok_or("session/invalid_cursor")?);
+                }
+                Ok(json!({ "messages": path }))
             }
             "session::messages-tail" => {
                 let last = self
@@ -4651,6 +4671,34 @@ async fn only_the_verbose_status_shows_skip_permissions() {
     );
 }
 
+// Prevents: iii's Auto-compact size stopping short of a Claude Code chat, or
+// Claude Code's own size over one that somebody chose for the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_turn_carries_where_it_compacts() {
+    let own = json!({ "tokens": 400_000, "default": true });
+    let limit = json!({ "tokens": null });
+    let cases = [
+        (json!({}), "off", own),
+        (json!({}), "tokens", json!({ "tokens": 300_000 })),
+        (
+            json!({ "autocompact": { "mode": "tokens", "tokens": 160_000 } }),
+            "tokens",
+            json!({ "tokens": 160_000 }),
+        ),
+        (json!({ "autocompact": { "mode": "off" } }), "tokens", limit),
+    ];
+    for (metadata, global, expected) in cases {
+        let (stack, _dir) = claude_code_harness(false).await;
+        let mut cfg = (*stack.deps.cfg().await).clone();
+        cfg.autocompact =
+            serde_json::from_value(json!({ "mode": global, "tokens": 300_000 })).unwrap();
+        crate::configuration::apply_config(&stack.deps.config, cfg).await;
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(turn["auto_compact"], expected, "{metadata} {global}");
+    }
+}
+
 // Prevents: another harness (even one that runs Claude Code accounts) told
 // to skip prompts it knows nothing about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4668,6 +4716,7 @@ async fn other_harnesses_get_no_skip_permissions() {
     let turns = stack.calls("cc-fake::harness::turn");
     assert_eq!(turns.len(), 1);
     assert!(turns[0].get("skip_permissions").is_none(), "{}", turns[0]);
+    assert!(turns[0].get("auto_compact").is_none(), "{}", turns[0]);
     assert!(stack.record("s1").await.skip_permissions.is_none());
     assert!(
         verbose_status(&stack)

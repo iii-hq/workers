@@ -45,6 +45,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::sessions::stop",
             "browser::sessions::take",
             "browser::sessions::give_back",
+            "browser::steps::read",
             "browser::sessions::attach",
             "browser::tabs::list",
             "browser::doctor",

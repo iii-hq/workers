@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::ask::{AskAbout, AskClass, AskExpiry, AskQuestion, AskRequest, CardObjects};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 pub const SCOPE: &str = "harness_ask";
@@ -724,6 +725,10 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         }
         // So is the one a conversation's limits ask about.
         Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
+        // Another chat's message, which waits here too.
+        Some(crate::tell::held::DELIVER_TO) => {
+            boxed(|| crate::tell::held::answered(deps, &entry)).await?
+        }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -1231,13 +1236,20 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     if !before.is_open() {
         return Err(before.already_answered());
     }
+    // Another chat's message: its sender has to hear the no, so it is carried
+    // out as an answer is.
+    let held = before.deliver_to.as_deref() == Some(crate::tell::held::DELIVER_TO);
     let next = Entry {
-        state: AskState::Dismissed,
+        state: if held {
+            AskState::Answering
+        } else {
+            AskState::Dismissed
+        },
         answers: None,
         answer_text: None,
         by: Some(req.by),
         outcome: Some(Outcome::Dismissed),
-        settled_at: Some(AgentMessage::now_ms()),
+        settled_at: (!held).then(AgentMessage::now_ms),
         ..before.clone()
     };
     if !cas(deps, Some(&before), &next).await? {
@@ -1247,6 +1259,10 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     }
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
+    if held {
+        crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+        return deliver(deps, next).await;
+    }
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
     crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
@@ -1947,17 +1963,21 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     Ok(ListResponse { entries, cursor })
 }
 
+/// The chat's own questions that wait for the person. Not another chat's
+/// message: nothing here waits for that answer.
 pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessError> {
     Ok(open_cards(deps, session_id).await?.len())
 }
 
-/// The session's cards that wait for the person.
+/// The session's cards that wait for the person, without another chat's message.
 pub(crate) async fn open_cards(deps: &Deps, session_id: &str) -> Result<Vec<Entry>, HarnessError> {
     let mut entries = all(deps).await?;
     // An answer being delivered still holds the session: board dispatch
     // must not park a card between the reservation and the delivery.
     entries.retain(|entry| {
-        entry.session_id == session_id && (entry.is_open() || entry.state == AskState::Answering)
+        entry.session_id == session_id
+            && entry.deliver_to.as_deref() != Some(crate::tell::held::DELIVER_TO)
+            && (entry.is_open() || entry.state == AskState::Answering)
     });
     Ok(entries)
 }

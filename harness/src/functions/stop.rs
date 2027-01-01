@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::calling_chat::Sender;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -44,7 +45,7 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     let asked_at = deps.cancels.tick(None);
     let by = crate::calling_chat::current(deps).await;
     // Boxed: a stop's future is deep.
-    Box::pin(handle_by(deps, req, asked_at, by.as_ref())).await
+    boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
 
 async fn handle_by(
@@ -331,7 +332,7 @@ pub(crate) async fn stop_one_at(
                         turn_id: Some(next.turn_id),
                         ..req
                     };
-                    return Box::pin(stop_one_at(deps, req, asked_at, by)).await;
+                    return boxed(|| stop_one_at(deps, req, asked_at, by)).await;
                 }
                 _ => {}
             }

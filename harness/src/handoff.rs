@@ -206,6 +206,7 @@ fn other_origin(entry: &LoadedEntry) -> Option<&Value> {
 /// Who a user message is from: the person only when nothing says otherwise.
 fn speaker(entry: &LoadedEntry) -> &'static str {
     match (other_origin(entry), &entry.sender) {
+        (Some(origin), _) if origin["peer_message"].is_object() => "teammate message",
         (Some(origin), _) if origin["notification"] == true => "notification",
         (Some(_), _) => "teammate message",
         (None, Some(sender)) if sender.session_id().is_some() => "message from another chat",
