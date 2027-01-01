@@ -87,6 +87,20 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # A private form: the agent asks (secrets::form::ask, answered inside the
+  # turn) and may look for the workers that read private values. The person
+  # fills it, and the harness closes it, cleans results and forgets it.
+  - '!secrets::form::fill'
+  - '!secrets::form::add'
+  - '!secrets::form::not-now'
+  - '!secrets::form::remove'
+  - '!secrets::form::get'
+  - '!secrets::form::list'
+  - '!secrets::form::scrub'
+  - '!secrets::form::forget'
+  - '!secrets::form::on-changed'
+  - secrets::form::ask
+  - secrets::form::readers
   # chat-client: who may read a person's private messages (machines, keys, the
   # recovery code, the team) is that person's to say; the worker refuses an
   # agent's call by itself, too. Reading and writing messages has no rule, so it
@@ -276,6 +290,11 @@ rules:
   - '!database::deleteConnection'
   - '!database::getConnection'
   - '!database::testConnection'
+  # The secrets worker tries what a person typed in a private form; an agent
+  # adds the connection by its reference (database::addPrivateConnection).
+  - '!database::findPrivateConnection'
+  - '!database::checkPrivateConnection'
+  - database::addPrivateConnection
   - '!database::mention::search'
   - '!database::mention::get'
   # The message of the Chat, for the iii app alone.

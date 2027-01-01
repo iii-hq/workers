@@ -102,7 +102,8 @@ pub struct ObserveRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub args: Value,
     /// Which calls reach this observer, a JSON object of explicit operators
-    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`.
+    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`. They
+    /// compare what you may read: a private value is `[private]` to them.
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub filters: Value,
@@ -423,6 +424,39 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
+    invoke_for(
+        deps,
+        crate::private_form::Reader::agent(session_id),
+        engine,
+        policy,
+        function_id,
+        namespace,
+        arguments,
+        session_id,
+        caller_holds_session_lock,
+        caller,
+    )
+    .await
+}
+
+/// [`invoke`], for a `reader` of the conversation other than its agent: private values
+/// are cut out of what it is answered, and counted, as for that one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn invoke_for(
+    deps: &Deps,
+    reader: crate::private_form::Reader<'_>,
+    engine: &EngineClient,
+    policy: &CompiledPolicy,
+    function_id: &str,
+    namespace: Option<&str>,
+    arguments: &Value,
+    session_id: &str,
+    caller_holds_session_lock: bool,
+    caller: Option<CallerModel<'_>>,
+) -> ResultData {
+    if function_id == crate::private_form::ASK_ID {
+        return crate::private_form::not_here();
+    }
     if agents_never_call(function_id) {
         return call::denied_result(function_id);
     }
@@ -538,6 +572,8 @@ pub async fn invoke(
     if let (Some(note), false) = (start_note, result.is_error) {
         result.content.push(ContentBlock::text(note));
     }
+    // Before the cap: a value cut in half would not be recognised.
+    let result = Box::pin(crate::private_form::clean(deps, reader, result)).await;
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 
@@ -631,6 +667,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Releases a held call: an agent would approve a call the person
         // has to (a sub-agent in another harness, H32), whatever the mode.
         || function_id == crate::functions::FUNCTION_RESOLVE_ID
+        // What a person types in a private form, and what is made of it, is
+        // theirs and the harness's. An agent only asks, in its own turn.
+        || (function_id.contains("secrets::form::")
+            && function_id != crate::private_form::ASK_ID
+            && function_id != crate::private_form::READERS_ID)
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
@@ -836,7 +877,8 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id).await;
+    let to = request.session_id.as_deref();
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id, to).await;
     match boxed(|| {
         crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender)
     })

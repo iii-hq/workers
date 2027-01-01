@@ -4,9 +4,9 @@
 //!
 //! - **Asks.** An open (or `answering`) question card is an item: a
 //!   `permission`, `trust`, `terminal` or held-message (`message`) card by
-//!   its v2 object, any other a `question`. An answered card whose answer
-//!   the worker's agent did not take (`relay.state: failed`) is a
-//!   `relay_failed` item.
+//!   its v2 object, a private form a `form`, any other a `question`. An
+//!   answered card whose answer the worker's agent did not take
+//!   (`relay.state: failed`) is a `relay_failed` item.
 //! - **Approvals.** A call approval-gate holds for a person is an `approval`
 //!   item from `approval::on-pending-created` until
 //!   `approval::on-pending-resolved` ([`approvals`]).
@@ -40,7 +40,7 @@ use crate::types::message::AgentMessage;
 pub const LIST_ID: &str = "harness::needs-you::list";
 pub const LIST_DESC: &str = "Internal: what waits on a person across every session of this \
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
-     (permission, question, trust, terminal, message), answers a worker's agent did not take \
+     (permission, question, trust, terminal, message, form), answers a worker's agent did not take \
      (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
      session_id; items are ordered by since_ms. A permission item's quick holds two \
      harness::ask::answer call templates: the caller adds by before it calls. \
@@ -83,6 +83,9 @@ pub enum ItemKind {
     Message,
     RelayFailed,
     Approval,
+    /// A private form: a key, a password or an address the person types where
+    /// no agent reads it. Never answered from a notification.
+    Form,
 }
 
 /// Whether a notification may carry actions (`normal`) or the person must
@@ -367,6 +370,15 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         return Some(base(
             ItemKind::Message,
             format!("Message from {sender}"),
+            Risk::High,
+            entry.asked_at,
+        ));
+    }
+    if let Some(form) = &card.form {
+        let title = text(form, &["title"]).unwrap_or("Private form");
+        return Some(base(
+            ItemKind::Form,
+            title.to_owned(),
             Risk::High,
             entry.asked_at,
         ));

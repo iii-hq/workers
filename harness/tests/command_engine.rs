@@ -50,6 +50,12 @@ async fn stand_ins(engine: &Engine, functions: &Arc<Mutex<Value>>, seen: &Seen) 
             }),
         );
     }
+    // Nobody filled a private form in: an answer that `secrets` did not check is
+    // held back while that cannot be told.
+    worker.register_function(
+        "harness::state::list",
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::Error>(json!([]))),
+    );
     // The harness notes there each call that it sends out.
     worker.register_function(
         "harness::state::compare-and-set",
