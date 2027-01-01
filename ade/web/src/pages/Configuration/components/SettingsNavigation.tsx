@@ -601,7 +601,10 @@ function Highlight({ text, query }: { text: string; query: string }) {
   for (const [start, end] of ranges) {
     if (start > at) parts.push(text.slice(at, start))
     parts.push(
-      <mark key={start} className="bg-transparent font-medium text-foreground">
+      <mark
+        key={start}
+        className="bg-transparent font-medium text-foreground group-data-active/row:ink-selected-foreground"
+      >
         {text.slice(start, end)}
       </mark>,
     )

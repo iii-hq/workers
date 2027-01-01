@@ -327,6 +327,7 @@ function QuestionFields({
         </p>
         {canSkip ? (
           <Button
+            data-iii-must-show="question"
             type="button"
             variant="ghost"
             size="sm"

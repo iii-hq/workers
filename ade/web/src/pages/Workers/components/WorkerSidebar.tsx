@@ -498,7 +498,7 @@ function Highlight({
           <mark
             // biome-ignore lint/suspicious/noArrayIndexKey: static split of one string
             key={index}
-            className="rounded-xs bg-transparent text-foreground underline decoration-ink-ghost decoration-1 underline-offset-2"
+            className="rounded-xs bg-transparent text-foreground underline decoration-ink-ghost decoration-1 underline-offset-2 group-data-active/row:ink-selected-foreground"
           >
             {piece.text}
           </mark>

@@ -15,7 +15,9 @@ vi.mock('@iii-dev/console-ui', () => ({
   Input: (props: { 'data-iii-must-show'?: string }) => <input data-iii-must-show={props['data-iii-must-show']} />,
 }))
 
-const message = {
+const QUESTION = { header: 'Colour', question: 'Which one?', options: [{ label: 'Blue' }, { label: 'Green' }] }
+
+const asking = (questions: (typeof QUESTION)[]) => ({
   id: 'm1',
   role: 'function-call',
   functionId: 'harness::ask',
@@ -28,13 +30,13 @@ const message = {
       question_id: 'q1',
       session_id: 's1',
       turn_id: 't1',
-      questions: [{ header: 'Colour', question: 'Which one?', options: [{ label: 'Blue' }, { label: 'Green' }] }],
+      questions,
     },
   },
-} as unknown as FunctionCallMessage
+}) as unknown as FunctionCallMessage
 
-const html = (host: Partial<Host>) =>
-  renderToStaticMarkup(createAskRenderer(host as Host).tryRender(message) as ReactNode)
+const html = (host: Partial<Host>, questions = [QUESTION]) =>
+  renderToStaticMarkup(createAskRenderer(host as Host).tryRender(asking(questions)) as ReactNode)
 const marks = (markup: string) => markup.match(/<(\w+)[^>]*data-iii-must-show="question"/g)?.map((tag) => tag.split(/[< ]/)[1])
 
 const iii = { browserId: 'b1', call: async () => null, on: () => () => {}, observe: () => () => {} }
@@ -44,4 +46,12 @@ it('marks a question to the person: the card, its options, every answer and both
   const open = html({ iii, chat: { compose: () => 'sent' } } as unknown as Partial<Host>)
   expect(open).toContain('Something else')
   expect(marks(open)).toEqual(['form', 'div', 'label', 'label', 'label', 'button', 'button'])
+})
+
+it('marks Skip on each of several questions', () => {
+  const two = [QUESTION, { ...QUESTION, header: 'Size' }]
+  const open = html({ iii, chat: { compose: () => 'sent' } } as unknown as Partial<Host>, two)
+  expect(open.match(/>Skip</g)).toHaveLength(2)
+  const question = ['button', 'div', 'label', 'label', 'label']
+  expect(marks(open)).toEqual(['form', ...question, ...question, 'button', 'button'])
 })

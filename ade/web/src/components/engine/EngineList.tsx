@@ -115,7 +115,7 @@ export function EngineList({
                 data-iii-part="nav.item"
                 className={cn(
                   navRowVariants({ size: 'auto' }),
-                  'gap-2.5 py-2 text-ink',
+                  'gap-2.5 py-2 ink-row-ink',
                   touch ? 'min-h-11' : 'min-h-10',
                   !choice.home && 'pr-10',
                 )}
