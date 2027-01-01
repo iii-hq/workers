@@ -16,6 +16,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::hooks::HookPoint;
 use crate::hooks::foreign::{CHAIN_TIMEOUT, ForeignCall};
+use crate::private_form::for_the_log;
 
 pub const ID: &str = "harness::hook::report";
 pub const DESC: &str = "Internal: the worker that runs another harness asks iii's hooks about a call its \
@@ -146,7 +147,7 @@ pub async fn handle(
                 json!({ "session_id": session_id }),
             ));
         };
-        (deps.hooks).tell_foreign_call_ended(&record, call, &result.content, result.is_error);
+        (deps.hooks).tell_foreign_call_ended(deps, &record, call, &result.content, result.is_error);
         return Ok(HookReportResponse {
             observed: true,
             ..Default::default()
@@ -157,10 +158,10 @@ pub async fn handle(
     let deadline = asked + wait.min(CHAIN_TIMEOUT);
     let reason = deps
         .hooks
-        .refuse_foreign_call(&record, call, deadline)
+        .refuse_foreign_call(deps, &record, call, deadline)
         .await;
     if let Some(reason) = &reason {
-        tracing::info!(session_id, function_id = %request.call.function_id, %reason, "a hook refused a call of another harness");
+        tracing::info!(session_id, function_id = %request.call.function_id, reason = for_the_log(reason), "a hook refused a call of another harness");
     }
     Ok(HookReportResponse {
         observed: true,

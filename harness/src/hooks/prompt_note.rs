@@ -15,6 +15,7 @@ use super::{HookPoint, PreviousTurn, PromptMessage, prompt_attachments};
 use crate::clients::session::SessionClient;
 use crate::deps::Deps;
 use crate::functions::ext_turn::ExtTurnRecord;
+use crate::private_form::Reader;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::window::{MODEL_NOTICE, notice_data, replayed};
@@ -97,7 +98,8 @@ pub(crate) async fn ask(
             observers,
             None,
             Some(deadline),
-            None,
+            deps,
+            Reader::agent(&record.session_id),
         )
         .await?;
     texts(&outcome.append_messages)

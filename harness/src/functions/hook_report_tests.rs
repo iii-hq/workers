@@ -327,3 +327,19 @@ async fn a_hook_for_another_harness_is_none_of_iiis_own() {
         );
     }
 }
+
+// Prevents: a private value a person gave reaching another harness's agent in
+// the words of a hook that quotes what it read, or that nobody could check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_has_no_private_value_in_it() {
+    use crate::private_form::tests::KEY;
+    let says = json!({ "decision": "deny", "reason": format!("{KEY} is no branch") });
+    let stack = stack(json!({ "harnesses": ["*"] }), says).await;
+    stack.data.lock().unwrap().private = Some(KEY);
+    let said = answer(&stack).await;
+    assert_eq!(said["reason"], "[private] is no branch");
+    stack.data.lock().unwrap().fail_scrub = true;
+    let said = answer(&stack).await;
+    assert_eq!(said["decision"], "deny");
+    assert!(!said.to_string().contains(KEY), "{said}");
+}

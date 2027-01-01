@@ -16,6 +16,7 @@ pub mod guide;
 pub mod lists;
 pub mod manifest;
 pub mod others;
+pub mod quota;
 pub mod sdk;
 pub mod shelf;
 pub mod worker;

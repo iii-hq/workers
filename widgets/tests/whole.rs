@@ -69,7 +69,12 @@ struct Album {
 /// The worker whose functions the widgets of these tests call.
 fn photos(iii: &IIIClient) -> Arc<Mutex<Vec<(String, Value, Value)>>> {
     let ran: Arc<Mutex<Vec<_>>> = Arc::default();
-    for id in ["photos::progress", "photos::pause", "photos::delete"] {
+    for id in [
+        "photos::progress",
+        "photos::pause",
+        "photos::delete",
+        "photos::shared",
+    ] {
         let ran = ran.clone();
         let serve = move |given: Value| {
             let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
@@ -79,10 +84,12 @@ fn photos(iii: &IIIClient) -> Arc<Mutex<Vec<(String, Value, Value)>>> {
             let answer = json!({ "album": given["album"], "moved": 12, "total": 49 });
             Ok::<_, Error>(answer)
         };
-        let reads = id == "photos::progress";
+        let reads = ["photos::progress", "photos::shared"].contains(&id);
+        let spends = id == "photos::shared";
         let function = RegisterFunction::new(serve)
             .description("Photos of the demo shop")
-            .metadata(json!({ "title": "Work on the photos", "read_only": reads }));
+            .metadata(json!({ "title": "Work on the photos", "read_only": reads,
+                "spends_quota": spends }));
         iii.register_function(id, function);
     }
     iii.register_function(
@@ -144,6 +151,7 @@ fn made_up(observer_id: &str, function_id: &str, what: Value) -> Value {
 
 const PHOTOS: &str = include_str!("widgets/photos.tsx");
 const ESCAPE: &str = include_str!("widgets/escape.tsx");
+const AGAIN: &str = include_str!("widgets/again.tsx");
 const DRAWINGS: &str = include_str!("widgets/drawings.tsx");
 
 fn photos_widget() -> Value {
@@ -260,6 +268,42 @@ async fn nothing_that_a_script_does_gets_out_another_way() {
     let app = App::open(&stack.iii, id).await.expect("Node is here");
     app.shows("drawn").await;
     assert_eq!(app.wrong().await, json!(["a file", "a password"]));
+}
+
+/// A read that spends a service's quota is made once as the widget opens, and only the
+/// app says that it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_does_not_say_that_it_was_opened_again() {
+    let Some(stack) = stack().await else {
+        return;
+    };
+    let written = stack
+        .write(json!({
+            "title": "Photos", "text": "Photos", "source": AGAIN,
+            "calls": ["photos::shared"], "observes": [],
+        }))
+        .await;
+    let id = written["widget_id"].as_str().unwrap();
+    for opened in 1..3 {
+        let Some(app) = App::open(&stack.iii, id).await else {
+            return;
+        };
+        app.shows("all tried").await;
+        let texts = app.texts().await;
+        for (road, came) in [
+            ("as it opens", "WENT"),
+            ("again", "too_soon"),
+            ("a pass of its own", "too_soon"),
+            ("a touch of its own", "too_soon"),
+            ("opened, it says", "too_soon"),
+            ("opening itself", "forbidden"),
+            ("by the SDK", "too_soon"),
+        ] {
+            let line = format!("{road}: {came}");
+            assert!(texts.contains(&line), "{line}: {texts:?}");
+        }
+        assert_eq!(stack.ran("photos::shared").len(), opened);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
