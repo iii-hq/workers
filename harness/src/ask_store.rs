@@ -483,12 +483,16 @@ impl RelayCaller {
     /// The current invocation's caller.
     pub fn current() -> Self {
         let ctx = iii_sdk::current_invocation();
-        let activation = ctx.as_ref().is_some_and(|ctx| ctx.activation.is_some());
-        let caller = ctx.and_then(|ctx| ctx.caller);
+        ctx.as_ref().map(Self::of).unwrap_or_default()
+    }
+
+    /// The caller of `ctx`.
+    pub fn of(ctx: &iii_sdk::InvocationCtx) -> Self {
+        let caller = ctx.caller.as_ref();
         Self {
-            activation,
-            worker_id: caller.as_ref().and_then(|caller| caller.worker_id.clone()),
-            worker_name: caller.and_then(|caller| caller.worker_name),
+            activation: ctx.activation.is_some(),
+            worker_id: caller.and_then(|caller| caller.worker_id.clone()),
+            worker_name: caller.and_then(|caller| caller.worker_name.clone()),
         }
     }
 }
@@ -1186,11 +1190,15 @@ async fn recorded(deps: &Deps, req: &AnswerRequest) -> Result<Recorded, HarnessE
         return Err(invalid("already answered"));
     }
     let row = crate::ids::function_result_entry_id(turn_id, &req.question_id);
-    let row = deps.session().await.message(&req.session_id, &row).await?;
+    let row = deps
+        .session()
+        .await
+        .sent_message(&req.session_id, &row)
+        .await?;
     // A copied chat shows the card of the chat it came from.
     let entry = row
         .as_ref()
-        .and_then(entry_in)
+        .and_then(|(message, _)| entry_in(message))
         .filter(|asked| asked.session_id == req.session_id && asked.question_id == req.question_id)
         .ok_or_else(missing)?;
     let later = rows_after(deps, &entry.session_id, &entry).await?;
@@ -1523,12 +1531,15 @@ async fn stop_overtaken(deps: &Deps, entry: &Entry, turn_id: String) -> Result<(
     let Some(stopped_at) = stopped_at else {
         return Ok(());
     };
+    let by = deps
+        .cancels
+        .stopper_since(&entry.session_id, entry.answered_at);
     let request = StopRequest {
         session_id: entry.session_id.clone(),
         turn_id: Some(turn_id),
         ..Default::default()
     };
-    boxed(|| stop_one_at(deps, request, stopped_at)).await?;
+    boxed(|| stop_one_at(deps, request, stopped_at, by.as_ref())).await?;
     Ok(())
 }
 
@@ -1705,15 +1716,15 @@ async fn connected_worker(
     }
 }
 
-/// Whether `caller` is the connection that registered `answer_fn` in this
+/// Whether `caller` is the connection that registered `function_id` in this
 /// harness's namespace: the worker the engine knows by the caller's name
 /// there must be the caller's own connection (same id), and must register
-/// `answer_fn`. A name alone is no proof: names are unique per namespace
+/// `function_id`. A name alone is no proof: names are unique per namespace
 /// only, and another namespace's worker may carry the same one.
 pub(crate) async fn is_registrant(
     deps: &Deps,
     caller: &RelayCaller,
-    answer_fn: &str,
+    function_id: &str,
 ) -> Result<bool, HarnessError> {
     let (Some(id), Some(name), false) = (
         caller.worker_id.as_deref(),
@@ -1725,7 +1736,7 @@ pub(crate) async fn is_registrant(
     Ok(connected_worker(deps, name)
         .await?
         .is_some_and(|(worker, functions)| {
-            worker == id && functions.iter().any(|f| f == answer_fn)
+            worker == id && functions.iter().any(|f| f == function_id)
         }))
 }
 
