@@ -141,7 +141,7 @@ pub struct Settings {
     pub auto_detect: bool,
     /// An agent that wants ACP v2 is offered it; off, every agent speaks v1.
     pub protocol_v2: bool,
-    /// The built-in Codex runs its turns through its own app server.
+    /// The built-in Codex runs through its own app server, not its adapter.
     pub codex_app_server: bool,
     pub issues: Vec<Issue>,
 }

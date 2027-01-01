@@ -82,6 +82,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- **Codex without its adapter needs no adapter.** With `codex_app_server` on,
+  the probe and signing in and out ask Codex itself too, so with Codex 0.156.0
+  or newer neither `codex-acp` nor `npx` has to be installed, and nothing is
+  downloaded.
+- **Old Codex sessions without the adapter.** With `codex_app_server` on, the
+  import dialog's list and a session's earlier messages come from Codex itself.
+  A session that is open elsewhere can be read too.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a

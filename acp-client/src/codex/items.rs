@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::ask::script_of;
 use super::spent::Spent;
+use crate::history::strip_iii;
 
 /// The items of one chat's turn, and what its thread used.
 #[derive(Debug, Default)]
@@ -196,6 +197,34 @@ impl Items {
         }
         self.open.insert(id, item["type"] == "commandExecution");
         vec![shown]
+    }
+
+    /// One item of a stored turn, whole. A message of nothing but pictures only
+    /// ends the reply before it; a call without an end stays open for `finish`.
+    pub fn stored(&mut self, item: &Value) -> Vec<Value> {
+        if item["type"] != "userMessage" {
+            return match item["status"].as_str() {
+                Some("inProgress") => self.started(item),
+                _ => self.completed(item),
+            };
+        }
+        let id = item["id"].as_str().unwrap_or_default();
+        let parts = item["content"].as_array().into_iter().flatten();
+        // Without what iii put beside the person's words.
+        let texts = parts.clone().filter_map(|part| part["text"].as_str());
+        let texts = texts.map(strip_iii).filter(|text| !text.trim().is_empty());
+        let said = texts.collect::<Vec<_>>().join("\n\n");
+        // A skill or a file picked without a word.
+        let named: Vec<&str> = parts.clone().filter_map(|p| p["name"].as_str()).collect();
+        match () {
+            () if !said.is_empty() => vec![chunk(TAKEN_IN, id, &said)],
+            () if !named.is_empty() => vec![chunk(TAKEN_IN, id, &named.join(", "))],
+            () if parts.clone().any(|part| part["type"] != "text") => {
+                vec![json!({"sessionUpdate": TAKEN_IN,
+                "messageId": id, "content": {"type": "image"}})]
+            }
+            () => vec![],
+        }
     }
 
     /// The call an item stands for as it begins; none for one that is no call.

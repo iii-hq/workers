@@ -21,13 +21,16 @@ use super::ask::{Ask, misleads};
 use super::children::{Children, Told};
 use super::commands::{self, Command};
 use super::items::Items;
+use super::login;
 use super::models::{self, Model};
 use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
 use super::question::{self, Question};
 use super::server::{self, OpenError};
+use super::stored;
 use crate::elicitation;
+use crate::history::{MAX_REPLAY_BYTES, REPLAY_CUT};
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
@@ -50,6 +53,11 @@ const STOP_AGAIN: Duration = Duration::from_millis(50);
 const TURN_OVER: [&str; 2] = ["no active turn", "expected active turn id"];
 /// More pages than any list has: a cursor that never ends.
 const MAX_PAGES: usize = 20;
+/// Threads in a page of the list.
+const LIST_ROWS: u32 = 100;
+/// Turns in a page of a thread's, few since one can hold many pictures.
+const REPLAY_TURNS: u32 = 5;
+const REPLAY_PAGE: Duration = Duration::from_secs(60);
 
 const INTERNAL: i64 = -32603;
 /// ACP's "Request cancelled": a prompt that never reached the agent.
@@ -150,6 +158,7 @@ async fn run(
         said: 0,
         joined: None,
         unread: HashMap::new(),
+        login: None,
     };
     let mut tick = interval(STILL_ASLEEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -191,6 +200,9 @@ struct Bridge {
     /// Those it has not recorded yet, by the same id: their turn, and the
     /// worker's request, which is answered once they were read.
     unread: HashMap<String, (String, Value)>,
+    /// A sign-in that waits for the person: Codex's id of it, and that of the
+    /// worker's request.
+    login: Option<(Value, Value)>,
 }
 
 struct Waits {
@@ -316,6 +328,11 @@ impl Bridge {
         };
         let params = frame.remove("params").unwrap_or(Value::Null);
         match (frame.remove("method"), frame.remove("id")) {
+            (Some(Value::String(method)), Some(id)) if method == "auth/login" => {
+                if let Some(answer) = self.sign_in(&id, &params).await.transpose() {
+                    self.respond(id, answer).await;
+                }
+            }
             (Some(Value::String(method)), Some(id)) => {
                 let answer = self.request(&method, &params).await;
                 if let Some((mark, turn)) = self.joined.take() {
@@ -372,6 +389,7 @@ impl Bridge {
         let _ = self.peer.answer(waits.id, told);
     }
 
+    /// The answer to the worker's request `id`.
     async fn respond(&mut self, id: Value, answer: Result<Value, Refusal>) {
         self.send(match answer {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -386,11 +404,63 @@ impl Bridge {
         .await;
     }
 
+    /// Signs in to ChatGPT for the worker's request `asked`: shows the link
+    /// Codex gives. `None` while the person is there: `signed_in` answers.
+    async fn sign_in(&mut self, asked: &Value, params: &Value) -> Result<Option<Value>, Refusal> {
+        let way = login::start(&params["methodId"])
+            .ok_or_else(|| refusal(INVALID, "Codex has no such way to sign in."))?;
+        // A login that still works stays: Codex would replace it.
+        let known = json!({"refreshToken": true});
+        let works = match self.peer.request("account/read", known, SHORT).await {
+            Ok(known) => known["account"]["type"] == "chatgpt",
+            Err(error) => match login::unread(&error) {
+                Some(unread) => unread == login::Unread::Unknown,
+                None => return Err(error.into()),
+            },
+        };
+        if works {
+            return Ok(Some(json!({})));
+        }
+        let begun = self.peer.request("account/login/start", way, SHORT).await?;
+        self.login = Some((begun["loginId"].clone(), asked.clone()));
+        let id = self.next_ask;
+        self.next_ask += 1;
+        let link = login::link(&begun);
+        self.send(
+            json!({"jsonrpc": "2.0", "id": id, "method": elicitation::METHOD, "params": link}),
+        )
+        .await;
+        Ok(None)
+    }
+
+    /// The person signed in, or it didn't work.
+    async fn signed_in(&mut self, told: &Value) {
+        let ours = |(login, _): &mut (Value, Value)| *login == told["loginId"];
+        let Some((_, asked)) = self.login.take_if(ours) else {
+            return;
+        };
+        let answer = match told["success"] == true {
+            true => Ok(json!({})),
+            false => {
+                let why = told["error"].as_str().unwrap_or("Codex didn't sign in.");
+                Err(refusal(INTERNAL, why))
+            }
+        };
+        self.respond(asked, answer).await;
+    }
+
     async fn request(&mut self, method: &str, params: &Value) -> Result<Value, Refusal> {
         match method {
-            "initialize" => self.initialize().await,
+            "initialize" => self.initialize(params).await,
+            "auth/logout" => {
+                let nothing = Value::Null;
+                self.peer.request("account/logout", nothing, SHORT).await?;
+                Ok(json!({}))
+            }
             "session/new" => self.start(params).await,
+            "session/resume" if !params["replayFrom"].is_null() => self.replay(params).await,
             "session/resume" => self.resume(params).await,
+            "session/list" => self.list(params).await,
             "session/set_config_option" => self.pick(params),
             "session/prompt" => self.prompt(params).await,
             "session/close" => {
@@ -406,7 +476,7 @@ impl Bridge {
         }
     }
 
-    async fn initialize(&mut self) -> Result<Value, Refusal> {
+    async fn initialize(&mut self, params: &Value) -> Result<Value, Refusal> {
         let server = server::open(&self.peer)
             .await
             .map_err(|error| match error {
@@ -419,7 +489,7 @@ impl Bridge {
             "protocolVersion": 2,
             "info": {"name": "codex", "title": "Codex", "version": version},
             "capabilities": {"session": {"prompt": {"image": {}}, "systemPrompt": {}}},
-            "authMethods": [],
+            "authMethods": login::ways(!params["capabilities"]["elicitation"]["url"].is_null()),
         }))
     }
 
@@ -430,8 +500,14 @@ impl Bridge {
             let peer = self.peer.clone();
             async move { peer.request(method, params, SHORT).await }
         };
-        let account = ask("account/read", json!({"refreshToken": false})).await?;
-        if account["account"].is_null() && account["requiresOpenaiAuth"] == true {
+        let signed_out = match ask("account/read", json!({"refreshToken": false})).await {
+            Ok(account) => account["account"].is_null() && account["requiresOpenaiAuth"] == true,
+            Err(error) => match login::unread(&error) {
+                Some(unread) => unread == login::Unread::Broken,
+                None => return Err(error.into()),
+            },
+        };
+        if signed_out {
             return Err(refusal(SIGN_IN, "Codex is not signed in."));
         }
         let config = ask("config/read", json!({"cwd": cwd, "includeLayers": false})).await?;
@@ -489,6 +565,66 @@ impl Bridge {
             .request("thread/start", self.thread(params), START)
             .await?;
         self.opened(params, &opened)
+    }
+
+    /// A page of the threads Codex has stored, the latest first. Not only of
+    /// `cwd`: Codex compares it letter by letter, the worker by the real folder.
+    async fn list(&self, params: &Value) -> Result<Value, Refusal> {
+        let asked = json!({
+            "cursor": params["cursor"],
+            "limit": LIST_ROWS,
+            "sortKey": "recency_at",
+            "sourceKinds": stored::SOURCES,
+            "modelProviders": [],
+            "useStateDbOnly": true,
+        });
+        let page = self.peer.request("thread/list", asked, SHORT).await?;
+        let rows = page["data"].as_array().into_iter().flatten();
+        let rows: Vec<Value> = rows.map(stored::row).collect();
+        Ok(json!({"sessions": rows, "nextCursor": page["nextCursor"]}))
+    }
+
+    /// Tells the earlier messages of a session. It is only read for that, not
+    /// opened: no message can follow on this connection.
+    ///
+    /// The latest are read first, and no more than are kept: a thread can
+    /// hold far more than that.
+    async fn replay(&mut self, params: &Value) -> Result<Value, Refusal> {
+        let thread = &params["sessionId"];
+        let id = thread.as_str().unwrap_or_default().to_string();
+        let mut asked = json!({"threadId": thread, "itemsView": "full",
+            "sortDirection": "desc", "limit": REPLAY_TURNS});
+        let (mut turns, mut size, mut cut) = (Vec::new(), 0, false);
+        loop {
+            let page = self
+                .peer
+                .request("thread/turns/list", asked.clone(), REPLAY_PAGE)
+                .await?;
+            for turn in page["data"].as_array().into_iter().flatten() {
+                let updates = stored::updates(turn);
+                size += json!(updates).to_string().len();
+                turns.push(updates);
+            }
+            let next = &page["nextCursor"];
+            if next.is_null() || *next == asked["cursor"] {
+                break;
+            }
+            // Twice as much: what is kept of an update can be shorter.
+            if size > 2 * MAX_REPLAY_BYTES {
+                cut = true;
+                break;
+            }
+            asked["cursor"] = next.clone();
+        }
+        if cut {
+            self.update(&id, json!({"sessionUpdate": REPLAY_CUT})).await;
+        }
+        for update in turns.into_iter().rev().flatten() {
+            self.update(&id, update).await;
+        }
+        self.update(&id, json!({"sessionUpdate": "replay_complete"}))
+            .await;
+        Ok(json!({"sessionId": thread}))
     }
 
     async fn resume(&mut self, params: &Value) -> Result<Value, Refusal> {
@@ -825,6 +961,7 @@ impl Bridge {
             }
             "turn/completed" => self.ended(&params["turn"]).await,
             "error" => self.failed(params).await,
+            "account/login/completed" => self.signed_in(params).await,
             _ => {
                 let Some(chat) = self.chat.as_mut() else {
                     return;

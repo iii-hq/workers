@@ -5,6 +5,7 @@
 //!
 //! - [`peer`] carries the messages: what Codex starts in the order it wrote
 //!   it, and each answer to its request.
+//! - [`route`] says whether the app server or the adapter is started.
 //! - [`server`] starts a connection and knows which Codex is on it.
 //! - [`models`] reads the models with their efforts and speeds.
 //! - [`modes`] has the permission modes, [`ask`] what Codex asks before it
@@ -15,21 +16,27 @@
 //!   [`commands`] its slash commands.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
+//! - [`login`] has the ways to sign in.
+//! - [`stored`] has the threads Codex keeps, for the list and for their earlier
+//!   messages.
 //! - [`spent`] counts what the model's calls used, each once.
 //!
-//! Runs the turns of the built-in Codex while the setting `codex_app_server`
-//! is on. Its probe, sign-in, history and list of sessions still go through
-//! the adapter.
+//! Serves the built-in Codex while the setting `codex_app_server` is on: its
+//! turns, the probe, signing in and out, the list of its sessions and their
+//! earlier messages.
 
 pub mod ask;
 pub mod bridge;
 pub mod children;
 pub mod commands;
 pub mod items;
+pub mod login;
 pub mod models;
 pub mod modes;
 pub mod peer;
 pub mod picks;
 pub mod question;
+pub mod route;
 pub mod server;
 pub mod spent;
+pub mod stored;
