@@ -193,6 +193,8 @@ impl World {
         std::fs::write(folder.join("engine.yaml"), engine_config).unwrap();
         let state_config = json!({ "adapter": { "name": "kv", "config": {
             "store_method": store, "file_path": folder.join("state"),
+            // No save by the clock in a test: what a kill leaves was saved before the answer.
+            "save_interval_ms": 3_600_000,
         } } });
         std::fs::write(folder.join("state.yaml"), state_config.to_string()).unwrap();
         let config = json!({ "api": { "base_url": server.uri(), "tailnet": "example.com" } });

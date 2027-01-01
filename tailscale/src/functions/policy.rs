@@ -541,7 +541,6 @@ async fn save(
             expected, current.etag
         ));
     }
-    require_saved_claim(api).await?;
     let id = rollback_id(&tailnet, &current.policy, &current.etag);
     let (before, previous) = read_kept(api).await?.unzip();
     let earlier = before.map_or_else(Vec::new, |mut before| {
@@ -768,8 +767,9 @@ async fn claim(api: &Api) -> Result<Option<bool>, String> {
 
 /// The kept version, and the record as stored: a compare-and-set compares against that, which a
 /// record of an older shape would not equal once read and written again.
+/// Nothing is read, so nothing is kept or saved either, without a saved claim on the scope.
 async fn read_kept(api: &Api) -> Result<Option<(Kept, Value)>, String> {
-    claim(api).await?;
+    require_saved_claim(api).await?;
     let value = (api.engine())(
         format!("{WORKER_NAME}::state::get"),
         json!({ "scope": SCOPE, "key": KEPT_KEY }),
