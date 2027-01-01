@@ -375,8 +375,8 @@ impl Feeds {
         });
     }
 
-    /// The events of one observer, in their order. Nothing is waited for between the
-    /// rules' yes and the event going out.
+    /// The events of one observer, in their order. The rules have the last word: once
+    /// their yes is given, or still good, nothing is waited for before the event goes out.
     async fn passes_on(
         self,
         observer: Observer,
@@ -392,15 +392,20 @@ impl Feeds {
             let Some(event) = heard_here(deps, &args, event, origin).await else {
                 continue;
             };
-            let mut old = judged.asked.elapsed() >= self.judged_for;
             loop {
-                while old || judged.seen != changes.now() {
+                let seen = changes.now();
+                // Before the rules: its answer may take longer than theirs is good for.
+                let hears = boxed(|| may_hear(deps, &source, &args.session_id, origin)).await;
+                // Also for a call that is kept back: the rules' no ends the observer.
+                if judged.asked.elapsed() >= self.judged_for || judged.seen != changes.now() {
                     let asks = Judged {
                         asked: Instant::now(),
                         seen: changes.now(),
                     };
                     match allowed(deps, &args).await {
-                        Ok(_) => (judged, old) = (asks, false),
+                        // Good for this event however long it took, and so is what was said
+                        // of the call before it, or a slow gate would be asked for ever.
+                        Ok(_) => judged = asks,
                         // Nobody says yes now. Whoever does may be back for the next one.
                         Err(No("gate_away", why)) => {
                             tracing::warn!(by = %args.by, function_id = %args.function_id, "an event was not passed on: {why}");
@@ -412,15 +417,12 @@ impl Feeds {
                         }
                     }
                 }
-                // After the rules, whose no ends the observer: this one keeps back the
-                // call alone.
-                let hears = boxed(|| may_hear(deps, &source, &args.session_id, origin));
-                if let Err(why) = hears.await {
+                if let Err(why) = hears {
                     tracing::warn!(by = %args.by, function_id = %args.function_id, "a call was not passed on: {why}");
                     continue 'events;
                 }
                 // A yes is good for no longer than the rules it went by.
-                if judged.seen == changes.now() {
+                if seen == changes.now() {
                     break;
                 }
             }

@@ -636,10 +636,59 @@ async fn a_gate_that_cannot_be_asked_about_a_call_drops_that_one_alone() {
     assert_eq!(answered(&calls), [Value::Null]);
 }
 
-/// The gate's yes to a call is good for no longer than the rules it went by.
+/// The gate's yes to a call is good for no longer than the rules it went by: they may
+/// change while it is asked about the call, or about the function after that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_is_asked_about_again_when_the_rules_change_meanwhile() {
-    static ASKED: AtomicBool = AtomicBool::new(false);
+    static CHANGE_AT: Mutex<Value> = Mutex::new(Value::Null);
+    static CHANGED: AtomicBool = AtomicBool::new(false);
+    let (function, call) = (json!({}), json!({ "n": 1 }));
+    for (change_at, judged_for) in [(&call, FOREVER), (&function, JUDGED_FOR)] {
+        *CHANGE_AT.lock().unwrap() = Value::Null;
+        CHANGED.store(false, Ordering::SeqCst);
+        let (event, at) = (read_by("ade", call.clone()), change_at.clone());
+        let (_, calls, _) = run_on_faulty_engine(
+            json!({}),
+            json!([]),
+            None,
+            gated(json!([])),
+            |function, data| {
+                if function != EVALUATE || data["function_id"] != READ {
+                    return false;
+                }
+                let about_the_call = data["arguments"] == json!({ "n": 1 });
+                let refused = about_the_call && CHANGED.load(Ordering::SeqCst);
+                // This answer is a yes, and the rules change before it is heard. From
+                // then on the call is refused.
+                if data["arguments"] == *CHANGE_AT.lock().unwrap() {
+                    crate::state::turn_changes("s").fetch_add(1, Ordering::SeqCst);
+                    CHANGED.store(true, Ordering::SeqCst);
+                }
+                refused
+            },
+            |deps| async move {
+                observes_reads(&deps, judged_for).await;
+                *CHANGE_AT.lock().unwrap() = at;
+                come(&deps, &[event]).await;
+                assert!(deps.iii.is_observed(FEED_ID));
+            },
+        )
+        .await;
+        assert_eq!(passed_on(&calls), [] as [Value; 0], "{change_at}");
+        let mut asked = asked_of_reads(&calls);
+        // A test beside this one may write the record of an `s` of its own: the same
+        // question is then asked twice in a row.
+        asked.dedup();
+        let expected = [&function, &call, &function, &call, &function];
+        assert_eq!(asked, expected, "{change_at}");
+    }
+}
+
+/// What the rules said runs out while the gate thinks about the call, and nobody told
+/// the harness that they changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_answer_about_a_call_does_not_outlive_the_rules() {
+    const GOOD_FOR: Duration = Duration::from_millis(600);
     let call = read_by("ade", json!({ "n": 1 }));
     let (_, calls, _) = run_on_faulty_engine(
         json!({}),
@@ -647,27 +696,44 @@ async fn a_call_is_asked_about_again_when_the_rules_change_meanwhile() {
         None,
         gated(json!([])),
         |function, data| {
-            let about_the_call = function == EVALUATE && data["arguments"] == json!({ "n": 1 });
-            if !about_the_call {
-                return false;
+            if function == EVALUATE && data["arguments"] == json!({ "n": 1 }) {
+                std::thread::sleep(GOOD_FOR);
             }
-            // Its first answer is a yes, and the rules change before it is heard.
-            crate::state::turn_changes("s").fetch_add(1, Ordering::SeqCst);
-            ASKED.swap(true, Ordering::SeqCst)
+            false
         },
         |deps| async move {
-            observes_reads(&deps, FOREVER).await;
+            // By a name of its own: what a test beside this one writes of its `s` would
+            // count as a change that the harness is told of.
+            let args = json!({ "function_id": READ, "session_id": "s_slow" });
+            observes_judging_every(&deps, args, GOOD_FOR).await;
+            // Without an `ask` list, which the answer about the call would go by too.
+            let denied = json!({ "allow": ["*"], "deny": ["photos::*"] });
+            record_becomes(&deps, |turn| turn["options"]["functions"] = denied).await;
             come(&deps, &[call]).await;
-            assert!(deps.iii.is_observed(FEED_ID));
+            tokio::time::sleep(GOOD_FOR).await;
+            assert!(!deps.iii.is_observed(FEED_ID));
         },
     )
     .await;
     assert_eq!(passed_on(&calls), [] as [Value; 0]);
-    let (function, call) = (json!({}), json!({ "n": 1 }));
-    let mut asked = asked_of_reads(&calls);
-    // A test beside this one may change the rules of an `s` of its own before the call.
-    asked.dedup();
-    assert_eq!(asked, [&function, &call, &function, &call]);
+    assert_eq!(answered(&calls), [Value::Null, json!("not_allowed")]);
+    // The gate allowed the call: it is the rules that kept it back.
+    assert_eq!(asked_of_reads(&calls), [&json!({}), &json!({ "n": 1 })]);
+}
+
+/// What the rules say is good for no time at all here, so that every answer takes
+/// longer. Asked again for that, the gate would be asked for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_is_always_too_slow_still_lets_a_call_through() {
+    let given = json!({ "n": 1 });
+    let call = read_by("ade", given.clone());
+    let (_, calls) = on(gated(json!([])), |deps| async move {
+        observes_reads(&deps, Duration::ZERO).await;
+        come(&deps, &[call]).await;
+        assert!(deps.iii.is_observed(FEED_ID));
+    })
+    .await;
+    assert_eq!(passed_on(&calls), [given]);
 }
 
 /// An event is there to be observed: nobody asks whether the agent may call it.
