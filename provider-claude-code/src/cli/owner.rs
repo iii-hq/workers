@@ -766,6 +766,7 @@ esac
                 own_settings: true,
                 limited: false,
                 auto_compact: None,
+                engine_url: None,
             });
         });
         let want = crate::cli::sess::Want {
@@ -832,6 +833,7 @@ esac
                 own_settings: true,
                 limited: false,
                 auto_compact: None,
+                engine_url: None,
             })
         });
         let want = crate::cli::sess::Want {

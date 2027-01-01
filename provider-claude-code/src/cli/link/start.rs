@@ -360,6 +360,7 @@ impl Worker {
             own_settings: true,
             limited: limits,
             auto_compact,
+            engine_url: self.config.engine_url.clone(),
         };
         // No daemon has these options: a background session gets every flag.
         launch.forget();
