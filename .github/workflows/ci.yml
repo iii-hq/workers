@@ -261,8 +261,9 @@ jobs:
               | sed 's|.*"\.\./||; s|"||' \
               | sort -u
           )
-          # Its end-to-end tests run State, whose build embeds its frontends.
+          # The workers these tests start embed their own pages too.
           if [[ "$WORKER" == home ]]; then roots+=(../state); fi
+          if [[ "$WORKER" == harness ]]; then roots+=(../mcp-client); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -445,6 +446,13 @@ jobs:
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
         run: cargo test --locked --all-features
+
+      - name: Build mcp-client and its stdio server for the harness
+        if: matrix.worker == 'harness'
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path ../mcp-client/Cargo.toml --target-dir "$PWD/target" --features test-fixtures --bins
+          echo "III_MCP_CLIENT_BIN=$PWD/target/debug/mcp-client" >> "$GITHUB_ENV"
 
       # `cargo test` runs one test binary at a time, and the harness's mostly
       # wait. Its unit and integration tests take as long as each other and

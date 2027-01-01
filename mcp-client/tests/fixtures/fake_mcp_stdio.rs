@@ -159,6 +159,11 @@ impl ServerHandler for Fake {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        if self.on("FAKE_MCP_APP") {
+            let mut beds = tool("beds", json!({"season": {"type": "string"}}));
+            beds["_meta"] = json!({"ui": {"resourceUri": "ui://garden/beds.html"}});
+            return Ok(wire(json!({"tools": [beds]})));
+        }
         let text = json!({"text": {"type": "string"}});
         let mut tools = vec![
             tool("echo", text.clone()),
@@ -184,6 +189,7 @@ impl ServerHandler for Fake {
         let args = Value::Object(request.arguments.unwrap_or_default());
         let arg = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
         let text = match request.name.as_ref() {
+            "beds" if self.on("FAKE_MCP_APP") => format!("Three beds in {}", arg("season")),
             "echo" => arg("text"),
             "env" => std::env::var(arg("name")).unwrap_or_else(|_| "<unset>".into()),
             "cwd" => std::env::current_dir().unwrap().display().to_string(),
@@ -249,6 +255,12 @@ impl ServerHandler for Fake {
         }
         let uri = request.uri.as_str();
         let contents = match uri {
+            // The argument picks the garden, so another garden is another server.
+            "ui://garden/beds.html" if self.on("FAKE_MCP_APP") => {
+                let garden = std::env::args().nth(1).expect("the garden");
+                json!([{"uri": uri, "mimeType": "text/html;profile=mcp-app",
+                    "text": format!("<p>{garden}</p>")}])
+            }
             "file:///a.txt" => json!([{"uri": uri, "mimeType": "text/plain", "text": "alpha"}]),
             "file:///b.txt" => json!([{"uri": uri, "mimeType": "text/plain", "text": "beta"}]),
             "file:///img.png" => {

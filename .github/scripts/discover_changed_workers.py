@@ -163,13 +163,23 @@ SHARED_TEST_SUPPORT = {
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),
     "chat-server/src/": ("chat-client",),
-    # harness's app picture test stands in for the browser worker with its schema, and for
-    # mcp-client with what that one registers.
-    "browser/tests/golden/schemas/browser.render-html.json": ("harness",),
-    "mcp-client/tests/fixtures/server_with_an_app.json": ("harness",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+}
+
+# The same for what only a worker's own tests read or start: no program of the
+# integration stack has it, so that stack doesn't run for it.
+# harness's app picture tests stand in for the browser worker with its schema,
+# and run mcp-client with its stdio server.
+TEST_ONLY_INPUTS = {
+    "browser/tests/golden/schemas/browser.render-html.json": ("harness",),
+    "mcp-client/Cargo.lock": ("harness",),
+    "mcp-client/Cargo.toml": ("harness",),
+    "mcp-client/build.rs": ("harness",),
+    "mcp-client/src/": ("harness",),
+    "mcp-client/tests/fixtures/fake_mcp_stdio.rs": ("harness",),
+    "mcp-client/tests/fixtures/server_with_an_app.json": ("harness",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
@@ -567,11 +577,15 @@ def main(argv: list[str] | None = None) -> int:
     for prefix, dependents in SHARED_TEST_SUPPORT.items():
         if any(f.startswith(prefix) for f in files):
             forced.update(set(dependents) & workers)
+    test_only: set[str] = set()
+    for prefix, dependents in TEST_ONLY_INPUTS.items():
+        if any(f.startswith(prefix) for f in files):
+            test_only.update(set(dependents) & workers)
     for package in BUNDLED_PACKAGES:
         prefix = f"{PACKAGES_DIR}/{package}/"
         if any(f.startswith(prefix) and not is_crate_metadata(f[len(prefix):]) for f in files):
             forced.update(package_dependents(repo_root, package, workers))
-    changed = sorted(set(touched) | forced | catalog_changed)
+    changed = sorted(set(touched) | forced | test_only | catalog_changed)
     source_changed = sorted(
         {
             w for w, rels in touched.items()

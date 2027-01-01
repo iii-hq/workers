@@ -134,6 +134,11 @@ def test_a_shared_case_table_runs_the_worker_that_reads_it(
     [
         "browser/tests/golden/schemas/browser.render-html.json",
         "mcp-client/tests/fixtures/server_with_an_app.json",
+        "mcp-client/tests/fixtures/fake_mcp_stdio.rs",
+        "mcp-client/Cargo.toml",
+        "mcp-client/Cargo.lock",
+        "mcp-client/build.rs",
+        "mcp-client/src/server.rs",
     ],
 )
 def test_what_the_app_picture_test_reads_of_others_runs_harness(
@@ -144,8 +149,9 @@ def test_what_the_app_picture_test_reads_of_others_runs_harness(
     monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert "harness" in payload["changed_workers"]
+    assert "harness" in payload["by_language"]["rust"]
     assert "harness" not in payload["source_changed"]
+    assert not payload["integration_changed"]
 
 
 @pytest.mark.parametrize(

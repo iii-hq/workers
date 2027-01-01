@@ -5,6 +5,8 @@
 
 #[path = "support/engine.rs"]
 mod engine;
+#[path = "app_picture_engine/real_client.rs"]
+mod real_client;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +16,7 @@ use harness::app_picture::draw::{AppPictureRequest, NoPicture, picture};
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
 use harness::events::TurnEvents;
-use iii_sdk::{RegisterFunction, register_worker};
+use iii_sdk::{IIIClient, RegisterFunction, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -43,6 +45,66 @@ fn schema(knows_apps: bool) -> Value {
     schema
 }
 
+fn answer(others: &IIIClient, id: &str, value: Value) {
+    others.register_function(
+        id,
+        RegisterFunction::new(move |_: Value| Ok::<_, iii_sdk::Error>(value.clone())),
+    );
+}
+
+fn session(others: &IIIClient, arguments: Value, result: Value) {
+    answer(
+        others,
+        "session::messages",
+        json!({ "messages": [
+            { "entry_id": "a", "message": { "role": "assistant", "content": [{
+                "type": "function_call", "id": "c", "function_id": "mcp::garden::beds",
+                "arguments": arguments }],
+                "stop_reason": "function_call", "model": "m", "provider": "p", "timestamp": 1 } },
+            { "entry_id": "r", "message": { "role": "function_result", "function_call_id": "c",
+                "function_id": "mcp::garden::beds", "is_error": false, "timestamp": 2,
+                "content": result["content"], "details": result },
+                "origin": { "changed_by_hook": { "input": false, "result": false } } },
+        ] }),
+    );
+    answer(
+        others,
+        "session::put-attachment",
+        json!({ "attachment": { "attachment_id": "p1" } }),
+    );
+}
+
+fn browser(others: &IIIClient, knows_apps: bool) -> Arc<Mutex<Vec<Value>>> {
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let seen = asked.clone();
+    others.register_function(
+        "browser::render-html",
+        RegisterFunction::new(move |request: Value| {
+            seen.lock().unwrap().push(request);
+            Ok::<Value, iii_sdk::Error>(json!({ "data": "AA==", "mime": "image/webp",
+                "width": 1520, "height": 600, "page": { "width": 760, "height": 300 },
+                "measured": true, "errors": [] }))
+        })
+        .request_format(schema(knows_apps)),
+    );
+    asked
+}
+
+fn dependencies(iii: &Arc<IIIClient>) -> Deps {
+    let cfg = WorkerConfig {
+        session_timeout_ms: 5_000,
+        ..WorkerConfig::default()
+    };
+    Deps::new(
+        iii.clone(),
+        Arc::new(RwLock::new(Arc::new(cfg))),
+        harness::discovery::new_cell(),
+        harness::skills::new_cell(),
+        TurnEvents::register(iii),
+        harness::hooks::HookRegistry::register(iii),
+    )
+}
+
 /// The picture of a stored call of `mcp::garden::beds`, and what the browser
 /// worker was asked for. `known`: what is noted of the servers so far.
 /// `another`: which server a second tool of the same name says it is of.
@@ -52,14 +114,7 @@ async fn drawn_by(
     another: &str,
 ) -> Option<(Value, Vec<Value>)> {
     let engine = isolated_engine().await?;
-    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let others = register_worker(&engine.url, worker_options("others"));
-    let answers = |id: &str, answer: Value| {
-        others.register_function(
-            id,
-            RegisterFunction::new(move |_: Value| Ok::<Value, iii_sdk::Error>(answer.clone())),
-        );
-    };
     others.register_function(
         "harness::state::get",
         RegisterFunction::new(move |key: Value| {
@@ -68,27 +123,16 @@ async fn drawn_by(
             Ok::<Value, iii_sdk::Error>(known.unwrap_or_default())
         }),
     );
-    answers(
+    answer(
+        &others,
         "harness::state::compare-and-set",
         json!({ "swapped": true }),
     );
-    answers("state::claim-namespace", json!({}));
-    answers(
-        "session::messages",
-        json!({ "messages": [
-            { "entry_id": "a", "message": { "role": "assistant", "content": [{
-                "type": "function_call", "id": "c", "function_id": "mcp::garden::beds",
-                "arguments": { "season": "spring" } }],
-                "stop_reason": "function_call", "model": "m", "provider": "p", "timestamp": 1 } },
-            { "entry_id": "r", "message": { "role": "function_result", "function_call_id": "c",
-                "function_id": "mcp::garden::beds", "is_error": false, "timestamp": 2,
-                "content": [{ "type": "text", "text": "Three beds" }], "details": {} },
-                "origin": { "changed_by_hook": { "input": false, "result": false } } },
-        ] }),
-    );
-    answers(
-        "session::put-attachment",
-        json!({ "attachment": { "attachment_id": "p1" } }),
+    answer(&others, "state::claim-namespace", json!({}));
+    session(
+        &others,
+        json!({ "season": "spring" }),
+        json!({ "content": [{ "type": "text", "text": "Three beds" }] }),
     );
     // The server's functions as mcp-client registers them, by its own test.
     let registered: Vec<Value> = serde_json::from_str(AS_REGISTERED).unwrap();
@@ -125,35 +169,14 @@ async fn drawn_by(
                 .metadata(metadata),
         );
     }
-    let seen = asked.clone();
-    others.register_function(
-        "browser::render-html",
-        RegisterFunction::new(move |request: Value| {
-            seen.lock().unwrap().push(request);
-            Ok::<Value, iii_sdk::Error>(json!({ "data": "AA==", "mime": "image/webp",
-                "width": 1520, "height": 600, "page": { "width": 760, "height": 300 },
-                "measured": true, "errors": [] }))
-        })
-        .request_format(schema(knows_apps)),
-    );
+    let asked = browser(&others, knows_apps);
     others
         .wait_until_registered(Duration::from_secs(5))
         .await
         .expect("the other workers");
 
     let iii = Arc::new(register_worker(&engine.url, worker_options("harness")));
-    let cfg = WorkerConfig {
-        session_timeout_ms: 5_000,
-        ..WorkerConfig::default()
-    };
-    let deps = Deps::new(
-        iii.clone(),
-        Arc::new(RwLock::new(Arc::new(cfg))),
-        harness::discovery::new_cell(),
-        harness::skills::new_cell(),
-        TurnEvents::register(&iii),
-        harness::hooks::HookRegistry::register(&iii),
-    );
+    let deps = dependencies(&iii);
     let request = AppPictureRequest {
         session_id: "s".into(),
         entry_id: "r".into(),
