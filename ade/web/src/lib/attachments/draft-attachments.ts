@@ -152,6 +152,21 @@ export function reconcileDraftAttachments(
   })
 }
 
+/**
+ * A composer that was replaced while it read a picked file reports its own old
+ * list with that file. Only the file counts: the chat's list as it is now with
+ * it, or `undefined` when there is none.
+ */
+export function withLateFiles(
+  now: readonly Attachment[],
+  reported: readonly Attachment[],
+): Attachment[] | undefined {
+  const late = reported.filter(
+    (a) => a.file && !a.attachmentId && !now.some((b) => b.id === a.id),
+  )
+  return late.length > 0 ? [...now, ...late] : undefined
+}
+
 /** Server ids of the chips already stored, in chip order. */
 export function draftAttachmentIds(attachments: Attachment[]): string[] {
   return attachments.flatMap((a) => (a.attachmentId ? [a.attachmentId] : []))
@@ -183,6 +198,18 @@ export function removedStoredAttachmentIds(
   return previous.flatMap((a) =>
     a.attachmentId && !kept.has(a.id) ? [a.attachmentId] : [],
   )
+}
+
+/**
+ * A chip that an undo brings back to the draft. Its stored copy was released
+ * when it was removed, so it goes in as a new file and is stored again. One
+ * whose bytes never came back keeps its id: there is nothing to store.
+ */
+export function restoredDraftAttachment(chip: Attachment): Attachment {
+  if (!chip.file || !chip.attachmentId) return chip
+  const { attachmentId, ...unstored } = chip
+  void attachmentId
+  return unstored
 }
 
 /**

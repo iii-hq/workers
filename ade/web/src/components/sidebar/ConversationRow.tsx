@@ -4,6 +4,7 @@ import {
   Ellipsis,
   FolderInput,
   Pencil,
+  PenLine,
   Pin,
   PinOff,
   Trash2,
@@ -34,8 +35,10 @@ import {
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { startChatDrag } from '@/lib/chat-drag'
 import {
   isAttentionActivity,
   rowActivity,
@@ -66,8 +69,8 @@ interface ConversationRowProps {
   pinned?: boolean
   onTogglePin?: () => void
   /**
-   * Drag to rearrange (pinned chats): the row is draggable, and `dropEdge`
-   * draws where a dragged row would land.
+   * Drag to rearrange (pinned chats), beside the drag into a chat every row
+   * has. `dropEdge` draws where a dragged row would land.
    */
   reorder?: {
     dragging: boolean
@@ -111,6 +114,8 @@ interface ConversationRowProps {
   conversations?: readonly Conversation[]
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
+  /** What waits unsent in its composer: its first words, or its files. */
+  unsentText?: string
   /** Filed under Archived. */
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
@@ -169,6 +174,7 @@ export function ConversationRow({
   agentSwitch = false,
   conversations,
   finishedUnseen = false,
+  unsentText,
   archived = false,
   onToggleArchive,
   folder,
@@ -205,6 +211,16 @@ export function ConversationRow({
       : draft.title.trim() && draft.title.trim() !== conversation.title
         ? onRename(draft.title.trim())
         : undefined
+  // A long press on a phone opens or scrolls, and has no chat beside the list.
+  const touch = useMediaQuery('(pointer: coarse)')
+  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
+    // React also brings up drags begun in the row's own dialog and menu.
+    if (event.target !== event.currentTarget) return
+    reorder?.onDragStart(event)
+    // After `reorder`, which allows only its move: a chat takes a copy.
+    event.dataTransfer.effectAllowed = reorder ? 'copyMove' : 'copy'
+    startChatDrag(event.dataTransfer, conversation.id)
+  }
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: row hosts nested menu/caret/pin <button>s; using a real <button> here would nest interactive elements.
@@ -216,7 +232,15 @@ export function ConversationRow({
       // The name stays `open <title>` (how people and tests find a chat);
       // a state that needs them is its description, read after the name.
       aria-label={`open ${conversation.title}`}
-      aria-description={attention ? activityLabel.toLowerCase() : undefined}
+      aria-description={
+        [
+          attention ? activityLabel.toLowerCase() : null,
+          unsentText ? `not sent: ${unsentText}` : null,
+        ]
+          .filter(Boolean)
+          .join(', ') || undefined
+      }
+      data-unsent-text={unsentText ? '' : undefined}
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
@@ -231,8 +255,8 @@ export function ConversationRow({
       data-attention={attention || undefined}
       data-dragging={reorder?.dragging || undefined}
       data-drop={reorder?.dropEdge}
-      draggable={reorder ? !renaming : undefined}
-      onDragStart={reorder?.onDragStart}
+      draggable={!renaming && (reorder !== undefined || !touch)}
+      onDragStart={handleDragStart}
       onDragOver={reorder?.onDragOver}
       onDrop={reorder?.onDrop}
       onDragEnd={reorder?.onDragEnd}
@@ -297,6 +321,11 @@ export function ConversationRow({
  and the ⋯ share one cell at the far right, the ⋯ taking the time's
  place on hover. Nothing slides under the pointer. */}
       <span className="conversation-row__trailing">
+        {unsentText ? (
+          <span title={`Not sent: ${unsentText}`}>
+            <PenLine aria-hidden className="unsent-chat-row__pen" />
+          </span>
+        ) : null}
         {kindTag ? (
           <span
             className={cn(

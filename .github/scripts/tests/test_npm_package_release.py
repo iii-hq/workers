@@ -6,7 +6,6 @@ import json
 import re
 import subprocess
 import tarfile
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -77,7 +76,7 @@ class TestDecide:
             "current": "0.4.0",
             "latest": "0.4.0",
             "published": {"0.3.0", "0.4.0"},
-            "pending": [],
+            "pending": set(),
             "same_as_latest": False,
             "messages": ["feat: x"],
             "bump": "auto",
@@ -85,42 +84,49 @@ class TestDecide:
         args.update(overrides)
         return release.decide(**args)
 
-    def test_first_publication_stages_package_json_as_is(self):
+    def test_first_publication_takes_package_json_as_is(self):
         plan = self.plan(current="0.1.0", latest=None, published=set(), same_as_latest=None)
-        assert (plan.action, plan.version, plan.sync) == ("stage", "0.1.0", "")
+        assert (plan.action, plan.version, plan.sync) == ("publish", "0.1.0", "")
 
     def test_changed_files_bump_from_the_commits(self):
-        assert (self.plan().action, self.plan().version) == ("stage", "0.5.0")
+        assert (self.plan().action, self.plan().version) == ("publish", "0.5.0")
         assert self.plan(messages=["fix: x"]).version == "0.4.1"
 
-    def test_unchanged_files_stage_nothing(self):
+    def test_unchanged_files_publish_nothing(self):
         plan = self.plan(same_as_latest=True)
         assert (plan.action, plan.sync) == ("none", "")
 
-    def test_an_approved_stage_is_synced_into_package_json(self):
+    def test_a_version_main_lacks_is_synced_into_package_json(self):
         plan = self.plan(current="0.4.0", latest="0.5.0", published={"0.4.0", "0.5.0"}, same_as_latest=True)
         assert (plan.action, plan.sync) == ("none", "0.5.0")
 
     def test_registry_ahead_with_new_changes_syncs_and_bumps_from_the_registry(self):
         plan = self.plan(current="0.4.0", latest="0.5.0", published={"0.4.0", "0.5.0"}, messages=["fix: x"])
-        assert (plan.action, plan.version, plan.sync) == ("stage", "0.5.1", "0.5.0")
+        assert (plan.action, plan.version, plan.sync) == ("publish", "0.5.1", "0.5.0")
 
-    def test_a_pending_stage_blocks_the_next_one(self):
-        plan = self.plan(pending=["0.5.0"])
-        assert (plan.action, plan.version) == ("awaiting", "0.5.0")
-        assert self.plan(pending=["0.5.0"], bump="major").action == "awaiting"
+    def test_a_bump_goes_past_the_versions_that_wait_in_staging(self):
+        plan = self.plan(messages=["fix: x"], pending={"0.4.1", "0.4.2"})
+        assert (plan.action, plan.version) == ("publish", "0.4.3")
+        assert self.plan(pending={"0.4.1"}).version == "0.5.0"
+        assert self.plan(pending={"0.5.0"}, bump="major", same_as_latest=None).version == "0.5.1"
+
+    def test_a_hand_picked_version_that_waits_in_staging_fails(self):
+        with pytest.raises(ValueError, match="staging area"):
+            self.plan(current="0.4.1", pending={"0.4.1"}, same_as_latest=None)
+        with pytest.raises(ValueError, match="staging area"):
+            self.plan(current="0.1.0", latest=None, published=set(), pending={"0.1.0"}, same_as_latest=None)
 
     def test_hand_bump_ahead_of_the_registry_is_kept(self):
         plan = self.plan(current="1.0.0", same_as_latest=None)
-        assert (plan.action, plan.version) == ("stage", "1.0.0")
+        assert (plan.action, plan.version) == ("publish", "1.0.0")
 
     def test_hand_bump_already_published_but_not_latest_fails(self):
         with pytest.raises(ValueError, match="dist-tag"):
             self.plan(current="0.5.0", published={"0.4.0", "0.5.0"}, same_as_latest=None)
 
-    def test_forced_bump_stages_even_unchanged_files(self):
+    def test_forced_bump_publishes_even_unchanged_files(self):
         plan = self.plan(bump="patch", same_as_latest=None)
-        assert (plan.action, plan.version) == ("stage", "0.4.1")
+        assert (plan.action, plan.version) == ("publish", "0.4.1")
         assert self.plan(bump="major", current="1.0.0", latest="0.4.0", same_as_latest=None).version == "2.0.0"
 
     def test_forced_bump_never_reuses_a_published_version(self):
@@ -137,30 +143,10 @@ class TestPendingStages:
             {"id": "d", "packageName": "@x/other", "version": "9.0.0", "status": "pending"},
             {"id": "e", "packageName": "@x/p", "version": "0.10.0", "status": "awaiting_approval"},
         ]
-        assert release.pending_stages(items, "@x/p", {"0.4.0"}) == ["0.5.0", "0.10.0"]
+        assert release.pending_stages(items, "@x/p", {"0.4.0"}) == {"0.5.0", "0.10.0"}
 
     def test_nothing_staged(self):
-        assert release.pending_stages([], "@x/p", set()) == []
-
-
-class TestOverdueStage:
-    NOW = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
-
-    def stage(self, version, created, status="pending"):
-        return {"id": f"id-{version}", "packageName": "@x/p", "version": version, "status": status, "createdAt": created}
-
-    def test_the_oldest_that_waited_for_more_than_a_day(self):
-        items = [self.stage("0.6.0", "2026-12-28T11:59:00Z"), self.stage("0.5.0", "2026-12-01T00:00:00.123Z")]
-        assert release.overdue_stage(items, "@x/p", set(), self.NOW)["version"] == "0.5.0"
-        assert release.overdue_stage(items, "@x/p", {"0.5.0"}, self.NOW)["version"] == "0.6.0"
-
-    def test_a_new_one_a_closed_one_and_one_with_no_date_are_not_late(self):
-        items = [
-            self.stage("0.5.0", "2026-12-28T12:01:00Z"),
-            self.stage("0.4.0", "2026-12-01T00:00:00Z", "rejected"),
-            self.stage("0.3.0", None),
-        ]
-        assert release.overdue_stage(items, "@x/p", set(), self.NOW) is None
+        assert release.pending_stages([], "@x/p", set()) == set()
 
 
 class TestTarballContents:
@@ -271,7 +257,7 @@ class TestWorkflow:
         assert "gh workflow run deploy-descriptor-index.yml --ref main" in text
 
     def test_the_sync_commit_takes_every_file_the_version_is_in(self):
-        assert '--message "$NAME@$SYNC" -- "$PACKAGE_DIR"\n' in WORKFLOW.read_text()
+        assert '--message "$NAME@$1" -- "$PACKAGE_DIR"\n' in WORKFLOW.read_text()
 
     def test_native_ui_says_its_version_where_the_release_writes_it(self):
         package = ROOT / "packages" / "native-ui"
@@ -279,12 +265,14 @@ class TestWorkflow:
         said = release.SOURCE_VERSION_RE.findall((package / release.SOURCE_VERSION).read_text())
         assert [v for _, v, _ in said] == [version]
 
-    def test_the_token_only_stages_and_an_hourly_run_syncs_approvals(self):
+    def test_it_publishes_without_waiting_for_a_person(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        assert workflow[True]["schedule"]
-        commands = [step.get("run", "") for step in workflow["jobs"]["publish"]["steps"]]
-        assert any("npm stage publish" in command for command in commands)
-        assert not any(re.search(r"\bnpm publish\b", command) for command in commands)
+        job = workflow["jobs"]["publish"]
+        # Trusted publishing, which outlives the tokens that bypass 2FA.
+        assert job["permissions"]["id-token"] == "write"
+        commands = [step.get("run", "") for step in job["steps"]]
+        assert any(re.search(r"\bnpm publish\b.*--provenance", command) for command in commands)
+        assert not any(re.search(r"\bnpm stage (publish|approve)\b", command) for command in commands)
 
     def test_dispatch_values_are_never_rendered_into_shell_source(self):
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))

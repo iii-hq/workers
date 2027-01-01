@@ -4,11 +4,12 @@ import { Download, FileArchive, FileCode, File as FileIcon, FileText, Film, Imag
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
 import { Tile } from './bits'
+import { CodeBlock } from './code'
 import { say } from './say'
 import { useScreen } from './screen'
 import { content, isPicture, save } from './transfer'
 
-const MAX_PICTURE = 20 * 1024 * 1024
+export const MAX_PICTURE = 20 * 1024 * 1024
 
 export function FileGlyph({ file }: { file: Pick<FileInfo, 'mime' | 'name'> }) {
   const { mime, name } = file
@@ -28,12 +29,13 @@ function room(file: FileInfo): { width: number; height: number } {
   return { width: Math.max(48, Math.round(w * scale)), height: Math.max(32, Math.round(h * scale)) }
 }
 
-function Picture({ message, file }: { message: Message; file: FileInfo }) {
+/** A file of a message, read once it comes near the eye. `place` is where it is shown. */
+export function useFile<T extends HTMLElement = HTMLElement>(message: Message, file: FileInfo) {
   const { model } = useScreen()
+  const [blob, setBlob] = useState<Blob | null>(null)
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [open, setOpen] = useState(false)
-  const place = useRef<HTMLButtonElement>(null)
+  const place = useRef<T>(null)
   const [near, setNear] = useState(false)
 
   useEffect(() => {
@@ -55,6 +57,7 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
       (blob) => {
         if (gone) return
         link = URL.createObjectURL(blob)
+        setBlob(blob)
         setUrl(link)
         setError(null)
       },
@@ -66,6 +69,14 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
     }
   }, [near, model, id, file.id])
 
+  return { place, blob, url, error }
+}
+
+function Picture({ message, file }: { message: Message; file: FileInfo }) {
+  const { model } = useScreen()
+  const { id } = message
+  const { place, url, error } = useFile<HTMLButtonElement>(message, file)
+  const [open, setOpen] = useState(false)
   const size = room(file)
   return (
     <>
@@ -139,6 +150,35 @@ function Attachment({ message, file }: { message: Message; file: FileInfo }) {
   )
 }
 
+/** This much is read by itself, to show how it begins. */
+const MAX_TEXT = 64 * 1024
+const LINES = 8
+const TEXT =
+  /\.(txt|md|csv|log|ts|tsx|js|jsx|mjs|rs|py|go|java|kt|rb|php|c|h|cpp|cs|sh|json|ya?ml|toml|ini|css|html|xml|sql|diff|patch)$/i
+export const isText = (file: Pick<FileInfo, 'mime' | 'name' | 'size'>) =>
+  file.size > 0 && file.size <= MAX_TEXT && (file.mime.startsWith('text/') || TEXT.test(file.name))
+
+/** How a text file begins, under its name. */
+function Beginning({ message, file }: { message: Message; file: FileInfo }) {
+  const { place, blob } = useFile<HTMLDivElement>(message, file)
+  const [text, setText] = useState<string | null>(null)
+  useEffect(() => {
+    let here = true
+    // What only says that it is text is not shown.
+    void blob?.text().then((read) => here && setText(read.includes('\0') ? null : read.trimEnd()))
+    return () => {
+      here = false
+    }
+  }, [blob])
+  return (
+    <div className="tc-file-text" ref={place}>
+      {text ? (
+        <CodeBlock code={text} fold={LINES} folded={LINES} language={/\.(\w+)$/.exec(file.name)?.[1] ?? ''} />
+      ) : null}
+    </div>
+  )
+}
+
 export function Files({ message }: { message: Message }) {
   if (message.files.length === 0) return null
   return (
@@ -146,6 +186,11 @@ export function Files({ message }: { message: Message }) {
       {message.files.map((file) =>
         isPicture(file) && file.size <= MAX_PICTURE ? (
           <Picture file={file} key={file.id} message={message} />
+        ) : isText(file) ? (
+          <div className="tc-file-group" key={file.id}>
+            <Attachment file={file} message={message} />
+            <Beginning file={file} message={message} />
+          </div>
         ) : (
           <Attachment file={file} key={file.id} message={message} />
         ),

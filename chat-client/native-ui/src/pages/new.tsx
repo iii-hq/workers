@@ -1,23 +1,20 @@
 import {
   Avatar,
   Button,
-  Card,
-  Checkbox,
   Column,
   createMemo,
   createSignal,
   EmptyState,
   For,
   Icon,
+  IconButton,
   iii,
   type JsonObject,
   ListRow,
   Page,
   Row,
   Scroll,
-  Sheet,
   Show,
-  StatusPanel,
   Switch,
   Text,
   TextField,
@@ -26,14 +23,15 @@ import {
 } from '@iii-dev/native-ui'
 import type { Conversation, Person } from '../api'
 import { act, call } from '../api'
+import { dot } from '../own'
 import { LEAD, Section } from '../parts'
-import { conversation, invitePeople, openWith, outside, people, readLists, setOpen } from '../state'
+import { conversation, invitePeople, online, openWith, outside, people, readLists, setOpen } from '../state'
 
 const why = (p: Person) => (!p.in_chat ? 'Has not opened the chat yet' : p.key_changed ? 'Security key changed' : null)
 
-/** Everybody one can write to, as rows: a tap chooses, another takes it back. */
-function PeoplePicker(props: { chosen: string[]; onChange: (names: string[]) => void }) {
-  const others = createMemo(() => people().filter((p) => p.active && !p.me))
+/** Everybody one can write to, but for those who are `out`, as rows: a tap chooses, another takes it back. */
+function PeoplePicker(props: { chosen: string[]; out?: string[]; onChange: (names: string[]) => void }) {
+  const others = createMemo(() => people().filter((p) => p.active && !p.me && !props.out?.includes(p.name)))
   const toggle = (name: string) =>
     props.onChange(
       props.chosen.includes(name) ? props.chosen.filter((other) => other !== name) : [...props.chosen, name],
@@ -44,7 +42,7 @@ function PeoplePicker(props: { chosen: string[]; onChange: (names: string[]) => 
       fallback={
         <EmptyState
           icon="users"
-          title="Nobody else is here yet"
+          title={props.out ? 'Everybody is in it already' : 'Nobody else is here yet'}
           description="Whoever your team's computer lets in finds the team in Team chat, and taps Join."
           actions={
             <Button testTag="invite" icon="user-plus" onPress={() => void invitePeople()}>
@@ -79,9 +77,11 @@ export function DirectPage() {
   const [chosen, setChosen] = createSignal<string[]>([])
   const [busy, setBusy] = createSignal(false)
   const begin = async () => {
+    if (busy()) return
     setBusy(true)
-    if (await openWith(chosen())) void page.pop()
-    setBusy(false)
+    // Once it worked the page goes: nothing is pressed in it any more.
+    if (await openWith(chosen())) page.pop()
+    else setBusy(false)
   }
   return (
     <Page
@@ -121,6 +121,7 @@ export function ChannelPage() {
   const [chosen, setChosen] = createSignal<string[]>([])
   const [busy, setBusy] = createSignal(false)
   const create = async () => {
+    if (busy()) return
     setBusy(true)
     const made = await act(async () => {
       const c = await call<Conversation>('conversation::create', {
@@ -133,8 +134,8 @@ export function ChannelPage() {
       await readLists()
       setOpen(c.id)
     })
-    setBusy(false)
-    if (made) void page.pop()
+    if (made) page.pop()
+    else setBusy(false)
   }
   return (
     <Page
@@ -184,54 +185,111 @@ export function ChannelPage() {
   )
 }
 
-/** Who is in a conversation, and the number that tells that nobody is in between. */
-export function MembersPage(props: { params: JsonObject }) {
-  const id = String(props.params.conversation)
-  const [safety, setSafety] = createSignal<{
-    name: string
-    number: string
-    verified: boolean
-    key_changed: boolean
-  } | null>(null)
-  const here = createMemo(() => people().filter((p) => conversation(id)?.people.some((q) => q.name === p.name)))
-  const look = (p: Person) =>
-    act(async () => {
-      const got = await call<{ number: string; verified: boolean; key_changed: boolean }>('person::safety', {
-        person: p.name,
-      })
-      setSafety({ name: p.name, ...got })
+export function AddPeoplePage(props: { params: JsonObject }) {
+  const page = usePage()
+  const c = () => conversation(String(props.params.conversation))
+  const [chosen, setChosen] = createSignal<string[]>([])
+  const [busy, setBusy] = createSignal(false)
+  const add = async () => {
+    const to = c()
+    if (busy() || !to) return
+    setBusy(true)
+    const added = await act(async () => {
+      await call('conversation::add', { conversation: to.id, people: chosen() })
+      await readLists()
     })
-  const verify = (person: string, verified: boolean) =>
-    act(async () => {
-      await call('person::verify', { person, verified })
-      setSafety((s) => (s ? { ...s, verified } : s))
-    })
-  const accept = async (person: Person) => {
-    const yes = await iii.ui.confirm({
-      title: `Accept ${person.display_name}'s new key?`,
-      message: `Do it only after ${person.display_name} told you, in person or on a call, that they started over. Otherwise somebody else may be reading.`,
-      confirm: 'Accept new key',
-    })
-    if (yes)
-      await act(async () => {
-        await call('person::trust', { person: person.name })
-        await readLists()
-        await look(person)
-      })
+    if (added) page.pop()
+    else setBusy(false)
   }
-  /** The person whose number is on screen. */
-  const asked = () => people().find((p) => p.name === safety()?.name)
+  return (
+    <Page
+      testTag="add-people"
+      title={`Add people to #${c()?.title ?? ''}`}
+      bottom={
+        <Row padding={[8, 12]}>
+          <Button
+            testTag="add"
+            kind="primary"
+            loading={busy()}
+            enabled={!busy() && !!c() && chosen().length > 0}
+            onPress={() => void add()}
+          >
+            Add
+          </Button>
+        </Row>
+      }
+    >
+      <Scroll weight={1}>
+        <Column>
+          <Text role="small" tone="muted" padding={[12, 16, 8, 16]}>
+            {c()?.kind === 'private'
+              ? 'They will read what was said here before, too.'
+              : 'They are told of new messages from now on.'}
+          </Text>
+          <PeoplePicker chosen={chosen()} out={c()?.people.map((p) => p.name) ?? []} onChange={setChosen} />
+        </Column>
+      </Scroll>
+    </Page>
+  )
+}
+
+/** Who is in a conversation. */
+export function Members(props: { conversation: string }) {
+  const here = createMemo(() =>
+    people().filter((p) => conversation(props.conversation)?.people.some((q) => q.name === p.name)),
+  )
+  /** As for the other changes of a channel: who is in it, with the server at hand. */
+  const mayChange = () => {
+    const c = conversation(props.conversation)
+    return !!c && c.kind !== 'direct' && c.member && !c.archived && online() && !outside()
+  }
+  const takeOut = async (p: Person) => {
+    const c = conversation(props.conversation)
+    if (!c) return
+    const yes = await iii.ui.confirm({
+      title: `Remove ${p.display_name} from #${c.title}?`,
+      message:
+        c.kind === 'private'
+          ? 'They cannot read it any more. What they read here goes from their machines, too.'
+          : 'They can still read it, and join again.',
+      confirm: 'Remove',
+      destructive: true,
+    })
+    if (!yes) return
+    await act(async () => {
+      await call('conversation::remove', { conversation: c.id, person: p.name })
+      await readLists()
+    }, `remove ${c.id} ${p.name}`)
+  }
   const says = (p: Person): [string | null, Tone] => {
     if (p.key_changed) return ['Security key changed', 'warning']
     if (!p.active) return ['Left the team', 'faint']
-    if (p.me) return [null, 'faint']
+    if (p.me) return [p.title, 'faint']
     if (!p.in_chat) return ['Has not opened the chat yet', 'faint']
-    return p.verified ? ['Number compared', 'success'] : [null, 'faint']
+    return p.verified ? ['Number compared', 'success'] : [p.title, 'faint']
   }
   return (
-    <Page testTag="members" title="People">
+    <>
       <Scroll weight={1}>
         <Column padding={[8, 0]}>
+          <Show when={mayChange()}>
+            <Row padding={[4, 16, 8, 16]} align="center">
+              <Text
+                role="small"
+                tone="muted"
+                weight={1}
+                text={here().length === 1 ? '1 person' : `${here().length} people`}
+              />
+              <Button
+                testTag="add-to"
+                small
+                icon="user-plus"
+                onPress={() => void iii.nav.push('add-people', { conversation: props.conversation })}
+              >
+                Add
+              </Button>
+            </Row>
+          </Show>
           <For each={here()}>
             {(p) => (
               <ListRow
@@ -239,62 +297,25 @@ export function MembersPage(props: { params: JsonObject }) {
                 title={p.me ? `${p.display_name} (you)` : p.display_name}
                 subtitle={says(p)[0]}
                 subtitleTone={says(p)[1]}
-                chevron={!p.me && p.in_chat && !outside()}
-                onPress={() => {
-                  if (!p.me && p.in_chat && !outside()) void look(p)
-                }}
-                leading={<Avatar name={p.display_name} size={LEAD} />}
+                chevron
+                onPress={() => void iii.nav.push('person', { person: p.name })}
+                leading={<Avatar name={p.display_name} status={dot(p)} size={LEAD} />}
+                trailing={
+                  <IconButton
+                    testTag={`remove-${p.name}`}
+                    icon="x"
+                    label={`Remove ${p.display_name} from this channel`}
+                    size={28}
+                    tone="faint"
+                    visible={mayChange() && !p.me && !conversation(props.conversation)?.main}
+                    onPress={() => void takeOut(p)}
+                  />
+                }
               />
             )}
           </For>
         </Column>
       </Scroll>
-      <Sheet
-        testTag="safety-sheet"
-        open={safety() !== null}
-        title={asked()?.display_name ?? ''}
-        onDismiss={() => setSafety(null)}
-      >
-        <Show when={asked()} keyed={false}>
-          {(p) => (
-            <Column gap={14} padding={[0, 0, 16, 0]}>
-              <Show when={p().key_changed}>
-                <StatusPanel
-                  variant="warn"
-                  icon="triangle-alert"
-                  headline="Security key changed"
-                  detail={`${p().display_name} started over, or somebody else is writing under this name.`}
-                />
-              </Show>
-              <Text role="small" tone="secondary">
-                Compare this number with {p().display_name} in person or on a call. When both of you see the same,
-                nobody is in between.
-              </Text>
-              <Card>
-                <Text testTag="safety" role="code" selectable>
-                  {safety()?.number}
-                </Text>
-              </Card>
-              <Show
-                when={!p().key_changed}
-                fallback={
-                  <Button testTag="accept-key" kind="primary" onPress={() => void accept(p())}>
-                    Accept new key
-                  </Button>
-                }
-              >
-                <Checkbox
-                  testTag="verified"
-                  checked={!!safety()?.verified}
-                  onChange={(on) => void verify(p().name, on)}
-                >
-                  We compared it, and it is the same
-                </Checkbox>
-              </Show>
-            </Column>
-          )}
-        </Show>
-      </Sheet>
-    </Page>
+    </>
   )
 }

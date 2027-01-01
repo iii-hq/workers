@@ -6,10 +6,13 @@ import {
   draftAttachmentIds,
   draftAttachmentsFromMeta,
   draftFromMeta,
+  hasUnstoredDraftAttachments,
   mergeSyncedAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  restoredDraftAttachment,
+  withLateFiles,
 } from './draft-attachments'
 
 function chip(id: string, extra: Partial<Attachment> = {}): Attachment {
@@ -159,6 +162,17 @@ describe('draftFromMeta', () => {
   })
 })
 
+describe('restoredDraftAttachment', () => {
+  it('forgets the released copy, and only when it can be stored again', () => {
+    const shot = picked('shot', { attachmentId: 'a_shot' })
+    const back = restoredDraftAttachment(shot)
+    expect(back).toEqual(picked('shot', { file: shot.file }))
+    expect(hasUnstoredDraftAttachments([back])).toBe(true)
+    const bare = chip('old', { attachmentId: 'a_old' })
+    expect(restoredDraftAttachment(bare)).toBe(bare)
+  })
+})
+
 describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
   const stored = chip('shot', { attachmentId: 'a_shot' })
   const pending = picked('doc')
@@ -265,4 +279,13 @@ describe('mergeSyncedAttachments', () => {
     expect(mergeSyncedAttachments(current, [])).toBe(current)
     expect(mergeSyncedAttachments([], [chip('a')])).toEqual([])
   })
+})
+
+it('takes only the new file from a composer that was replaced', () => {
+  const theirs = chip('theirs', { attachmentId: 'att_1' })
+  const old = chip('old', { attachmentId: 'att_0' })
+  const late = picked('late')
+  expect(withLateFiles([theirs], [old, late])).toEqual([theirs, late])
+  expect(withLateFiles([theirs, late], [old, late])).toBeUndefined()
+  expect(withLateFiles([theirs], [old])).toBeUndefined()
 })

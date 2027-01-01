@@ -11,8 +11,8 @@ import {
   Row,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { plain } from '../../../ui/src/plain'
 import type { Message, ThreadItem } from '../api'
+import { lineOf } from '../names'
 import { firstName, LEAD } from '../parts'
 import { refresh, threads } from '../state'
 
@@ -28,7 +28,7 @@ interface Line {
   hasCount: boolean
 }
 
-const words = (m: Message) => (m.deleted ? 'Deleted message' : plain(m.text) || (m.files[0]?.name ?? ''))
+const words = (m: Message) => (m.deleted ? 'Deleted message' : lineOf(m))
 const who = (m: Message) => (m.mine ? 'You' : firstName(m.person.display_name))
 const unread = (t: ThreadItem) => t.message.replies?.unread ?? 0
 
