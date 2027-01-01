@@ -1,6 +1,6 @@
 ---
 name: iii-native-ui
-description: Gives a worker of the iii engine its own native screen in the iii app (iPhone, iPad, Mac, Android). Use it whenever the user wants a worker (one they have, or one you write for them) to show an app, a screen, a page or a UI in the iii app, wants to see or drive a worker's data from their phone, mentions a "native UI", a "worker app" or @iii-dev/native-ui, or asks why a worker's app does not show up in the iii app's Home. Covers the app (TSX with the iii native UI SDK), its tests, the function that serves it from the worker, hot reload, and a check of what the iii app will see. Finds the engine by itself; nothing to configure.
+description: Gives a worker of the iii engine its own native screen in the iii app (iPhone, iPad, Mac, Android). Use it whenever the user wants a worker (one they have, or one you write for them) to show an app, a screen, a page or a UI in the iii app, wants to see or drive a worker's data from their phone, mentions a "native UI", a "worker app" or @iii-dev/native-ui, asks for a screen for a worker without saying where it opens, or asks why a worker's app does not show up in the iii app's Home. Covers the app (TSX with the iii native UI SDK), its tests, the function that serves it from the worker, hot reload, and a check of what the iii app will see. Finds the engine by itself; nothing to configure.
 ---
 
 # iii native UI: a worker's own screen in the iii app
@@ -24,6 +24,20 @@ The app is TSX written with the SDK `@iii-dev/native-ui` (Solid signals, `create
 
 Every command works in bash (3.2 or later) and zsh, on Linux and macOS. Copy each block whole and change only the
 lines at its top that say so; values go in single quotes (a `'` inside is written `'\''`).
+
+## Where the user opens it
+
+Only the iii app draws this screen. The ADE, iii's web console, does not, and the iii app does not show a page made for
+the ADE. Settle it before you write anything:
+
+- **The user said it:** "in the iii app", "on my phone", "native UI" is this skill: go on. "A page in the ADE" or "in the
+  console" is another thing: leave this skill and follow the ADE's, which the engine serves (`directory::skills::get`):
+  `ade/iii-node` for a Node worker in a project of its own, `ade/injectable-ui` for the others.
+- **They did not:** ask once. Say that the native screen opens in the iii app (a phone, a tablet, a computer) and not in
+  the ADE, and give the two: a native screen in the iii app, or a page in the ADE. If you can't ask, because another
+  agent gave you the work and its task does not say, report the question instead of choosing.
+
+A worker can have both: a native screen never takes away the page a worker already has in the ADE.
 
 ## What you need
 
@@ -380,7 +394,10 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - Every call can fail or hang: pass `timeoutMs`, catch, and leave the screen usable (a toast, the button back).
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
-- The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.
+- The app gives the page a box and never scales it: the layout follows its **width**, not the platform (a Mac window can
+  be as narrow as a phone). Let `ListDetail`, `Tiles`, `Lanes`, `DataGrid` and `Row wrap` arrange themselves first; then
+  read `iii.env.width` (dp, 0 on an older app) or `iii.env.windowClass` (`wide` from 720) inside the JSX, never into a
+  constant: it changes while the page is open. What goes away on a phone is one press away there.
 - Icons (the app's own in step 4, and every `icon=` in the app) are names from the `ICONS` list of the check block
   in step 5: both iii apps draw those. Any other name shows a placeholder (a puzzle piece or a square).
 
@@ -515,6 +532,24 @@ echo "built: $WORKER/native-ui/dist/native.js"
 
 `build` type-checks the app, bundles it (it fails above 256 KiB) and runs it once in the SDK's test host, so a
 bundle that would not start in the iii app is never written. Fix every error before going on.
+
+**See it before the user does.** The kit brings a worker, `ui-simulator`, that runs the bundle with the iii app's own code
+on any device, with the answers a **scenario** file makes up, and leaves pictures. Its skill (`iii call
+directory::skills::get --json '{"id": "ui-simulator"}'`) has the format. Write one for each state a person can meet in
+`scenarios/`, then:
+
+```bash
+# See the screen on a phone, a tablet and a computer.
+ENGINE='<the engine address>'
+SCENARIO='<the absolute path of a scenario>'
+case "$ENGINE$SCENARIO" in (*'<'*) echo "stopped: fill in ENGINE and SCENARIO first"; exit 1 ;; esac
+iii --no-update-check trigger ui-simulator::look --engine "$ENGINE" --timeout-ms 280000 \
+  --json "$(jq -nc --arg p "$SCENARIO" '{path: $p, pictures: "files"}')" </dev/null | jq -r '.content[].text // empty'
+```
+
+**Open every `picture:` it names and look at it**: most of what is wrong with a first version is only seen there. Then
+read what it says of the widths between the devices, fix, and look again. `function_not_found` means this engine has no
+`ui-simulator` (it has builds for macOS and Linux): say so, and that nobody has seen the screen.
 
 **Starting, stopping or restarting a worker is the user's decision**, every time. First see what already runs under
 the namespace on that engine:
@@ -665,7 +700,7 @@ without `NATIVE_UI_WATCH`).
 
 ## 7. Tell the user
 
-Say what the app shows and does, and where to find it: in the iii app, the environment of this engine, **Home**
+Say what the app shows and does, and where to find it: in the iii app (not the ADE), the environment of this engine, **Home**
 (and its Apps view), by its title and icon with the `<ns>` badge; a long press adds it to the toolbar. It is there
 while the worker runs: when it stops, the app stays listed as "Start" or "Install". If you started the worker, say so
 and that it stops with this session or when asked. How it keeps running (the engine's compose file, a service, a

@@ -1,0 +1,69 @@
+[workspace]
+
+[package]
+name = "widgets"
+version = "0.1.0"
+edition = "2024"
+description = "Widgets that agents write in a conversation: checked, compiled, kept, and held to what the conversation may do"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[lib]
+name = "iii_widgets"
+path = "src/lib.rs"
+
+[[bin]]
+name = "widgets"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+# What only reads runs without a touch (src/lists.rs).
+iii-read-functions = { path = "../crates/read-functions" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_path_to_error = "0.1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+# The same major as iii-sdk's, so that the derived schemas line up.
+schemars = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+# The compiler (src/compiler): OXC reads TSX, takes the types off and prints.
+# One release of all of them, pinned: its tree changes between minors.
+oxc_allocator = "=0.158.0"
+oxc_ast = "=0.158.0"
+oxc_ast_visit = "=0.158.0"
+oxc_codegen = "=0.158.0"
+oxc_diagnostics = "=0.158.0"
+oxc_parser = "=0.158.0"
+oxc_semantic = "=0.158.0"
+oxc_span = "=0.158.0"
+oxc_syntax = "=0.158.0"
+oxc_transformer = { version = "=0.158.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# How much a compilation may take of the machine.
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+iii-function-titles = { path = "../crates/function-titles" }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.28"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

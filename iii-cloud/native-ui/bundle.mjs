@@ -13,4 +13,6 @@ export const SHIPS = {
   shortChildren: true,
   dropUnusedTypes: true,
   shareStrings: true,
+  // `files` are those of a deploy here, and `pick` is a choice in a list: nobody is asked for a file.
+  dropFiles: true,
 }

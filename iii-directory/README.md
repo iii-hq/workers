@@ -142,7 +142,7 @@ skills_folder: skills                  # under III_COMPOSE_DIR, or the process c
 local_skills_folder: skills/iii        # project-scoped overrides (whole-namespace local-wins)
 agents_folder: agents                  # direct <id>.md agent profiles
 agents_skills_folder: .agents/skills   # READ-ONLY agent skills, with the same relative-path base
-auto_download: true                   # boot reconcile, rerun whenever a worker connects (observed), and the base kit (iii/base) by itself
+auto_download: true                   # boot reconcile of the workers installed from the registry, rerun whenever a worker connects (observed), and the base kit (iii/base) by itself
 # function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-<revision> # pinned Hybrid bundle, also router::embed's local fallback (loads on first use in every mode); null disables both
 function_search_model_download: true   # download the pinned bundle at boot in Hybrid mode
 
@@ -257,6 +257,12 @@ The automatic download writes a worker's bundle again when Compose runs another
 version than the marker records, or the marker records none. The engine's own
 `iii` skill is compared with the registry's `latest` at each boot. A bundle
 whose version is already on disk is not written again.
+
+The automatic download asks nothing for a worker that runs from a folder
+(`worker: path://…`): a registry package of the same name may be another
+worker. Put that worker's own guide in `<local_skills_folder>/<name>/`. If it is
+your own build of a published worker, `directory::skills::download` fetches the
+published bundle by name.
 
 After every successful download the worker calls
 `directory::skills::on-change`, `directory::system-prompts::on-change`,
@@ -430,7 +436,7 @@ A few rules:
   or an empty or whitespace entry makes the profile invalid (a scan skips it,
   a write is refused). `get` serves it as `functions_policy` (omitted when
   no profile in the chain sets it). See the harness README for how it is
-  enforced, and why an allow-list with `shell::*` or `fp::*` is not read-only.
+  enforced, and why an allow-list with `shell::*` is not read-only.
 - **Agent profiles inherit.** `extends: <id>` names one parent profile
   (chains allowed, at most 8 hops). The resolved system prompt served by
   `get` is the parent's resolved prompt followed by a blank line and this
@@ -505,7 +511,7 @@ blocking it and no file that needs a decision.
 | `agents/<id>.md` | `<agents_folder>/<id>.md` (flat ids, like every profile) |
 | `skills/<path>.md` | `<skills_folder>/<handle>/<kit>/<path>.md` — skill id `<handle>/<kit>/<path>` (`SKILL.md` / `index.md` → `index`) |
 | `skills/claude-code/<name>/**.md` | the iii skill above, **and** `<claude_skills_folder>/<name>/…` for Claude Code **and** `<kit_agents_skills_folder>/<name>/…` for the other coding agents on the machine (see [Skills for coding agents](#skills-for-coding-agents)) |
-| `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range |
+| `workers: { kanban: ^1.4 }` | `compose::add { workers: [{ worker: "kanban", version: "^1.4" }] }` — the compose file declares the kit's range. A worker whose version has no build for this computer is left out, with the warning `worker_no_build`: the kit's files install all the same |
 
 Kit skill namespaces have two segments. They pass `filter_unregistered`
 (they are not workers), and a kit's local override is
@@ -1056,16 +1062,16 @@ catalog with `engine::functions::list`.
 |---|---|---|
 | `directory::search_functions` | public | `{ capabilities, namespace? }` → `{ guidance, workers[], installable[]?, skills[]?, observers[]?, search_mode, latency_ms }`: rank with the configured mode over the live engine catalog in batches of six capabilities (12 candidates per batch across at most max(6, 2 × capabilities) workers, up to 3 batches) plus matching NOT-installed registry workers under `installable`. `capabilities` is a required list of non-empty unmet external capability searches (one to six is the norm); entries past the 18th are not searched and are named in `guidance`. `namespace` (keep only functions present in that engine namespace), each candidate's `namespaces`, `observers[].namespace` / `target_namespace` and the namespace sentence in `guidance` apply only when the call carries the `iii.own_namespace` OpenTelemetry baggage, which the harness sets around a turn step; any other caller (`iii trigger`, the console, a workflow, a call released from a hold) gets none of them and `namespace` is ignored without an error. When copies of an id differ between namespaces, a search ranks and describes one copy: that of the `namespace` it filters by, else the directory's own namespace's, then `default`'s; a search with `namespace` does not skip candidates already delivered, and the next search without it sends the ids it showed again. Requests to summarize provided text/content are ignored. |
 | `directory::pre-generate` | internal hook | Injects the conditional search hint into a harness generation (at most once per turn). |
-| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. |
+| `directory::on-functions-change` | internal | Refreshes the search catalog; observes `engine::on-functions-changed`. Changes that arrive during a refresh share the one after it. A listed function whose contract gets no answer keeps its previous one and is asked for again with growing pauses, up to seven times in a row without an answer. While a listed function has no contract at all, every search says in `guidance` how many are not loaded yet. |
 | `directory::hint-preview` | internal | The exact hint text per exposure mode, for the configuration UI. |
 
 Lexical/Hybrid ranking pipeline:
 
 1. **Corpus**: the live engine catalog (boot snapshot + push refresh; until the
    snapshot is loaded a search returns no candidates and says in `guidance` that
-   it is still loading, or that loading failed; if the engine stops answering
-   during the first load, what was read is searched and `guidance` says that it
-   is only a part),
+   it is still loading, or that loading failed; if only a part of it could be
+   read, that part is searched and `guidance` says how many functions are not
+   loaded yet),
    slimmed to name + first description sentence + argument names. `engine::`
    ids, functions published with `metadata.internal`, and the search itself
    never participate — the worker's own public `directory::*` functions are

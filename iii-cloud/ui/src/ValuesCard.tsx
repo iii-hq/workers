@@ -100,6 +100,7 @@ export function ValuesCard({
   onAll,
   failedAt,
   linesShown,
+  skipping,
   count,
 }: {
   /** The number the header says iii cloud lacks (`needsYou`): the card says the same. */
@@ -111,6 +112,8 @@ export function ValuesCard({
   failedAt: { stage: string; label: string } | null
   /** The run's last lines are on this screen (its stop shows them): otherwise they are behind the local run's row. */
   linesShown: boolean
+  /** A skip pressed elsewhere on the page is on its way: this card's own wait for it. */
+  skipping: boolean
   /** "Set values": the review editor over these names (required first, then asked, then optional). */
   onSet: (names: string[]) => void
   /** A required name typed in its own field: `values::save`, then a new check; null when it went through, else why not. */
@@ -122,7 +125,8 @@ export function ValuesCard({
   /** "All names": the Secrets & variables screen. */
   onAll: () => void
 }) {
-  const [busy, setBusy] = useState(false)
+  const [mine, setBusy] = useState(false)
+  const busy = mine || skipping
   const v = read.data
   const plan = valuesPlan(v)
   const file = v?.manifest ?? 'the compose file'
@@ -142,6 +146,7 @@ export function ValuesCard({
   const noAnswer = !read.loading && !read.error && !v
   return (
     <cl.Panel
+      id="iii-cloud-values"
       title="Secrets & variables"
       end={v && !unreadable ? <cl.Count>{count ?? plan.required.length + plan.asked.length}</cl.Count> : undefined}
       flush

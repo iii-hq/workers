@@ -1,0 +1,222 @@
+{
+  "function_id": "iii::background::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "all": {
+        "default": false,
+        "type": "boolean"
+      },
+      "session_id": {
+        "description": "The conversation's session, or a sub-agent's for its own only.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Item": {
+        "description": "A background command, as `list` answers it.",
+        "properties": {
+          "bytes": {
+            "description": "The output so far.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "Cut to 2 KiB.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Cut to 2 KiB.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "description": "Only when `exited`; null when unknown.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "last_line": {
+            "description": "The last line of output, without terminal escapes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n": {
+            "description": "Numbers the conversation's shells: shell 1, shell 2.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "output_gen": {
+            "description": "Up each time the output starts over, which a job's never does.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rev": {
+            "description": "Up on every change of the item: apply a notice only when its `rev` is above the last applied.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "started_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/definitions/State"
+          },
+          "stop_requested_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/StoppedBy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when `stopped`; null when nothing says why."
+          },
+          "subagent_session_id": {
+            "description": "The sub-agent's session, when a sub-agent started it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_call_id": {
+            "description": "The call that started it; its own id when the shell did not say.",
+            "type": "string"
+          },
+          "transcript_session_id": {
+            "description": "The session whose transcript holds that call: the conversation's, or a sub-agent's.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "id",
+          "kind",
+          "n",
+          "output_gen",
+          "rev",
+          "started_at_ms",
+          "state",
+          "tool_call_id",
+          "transcript_session_id"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "enum": [
+          "shell"
+        ],
+        "type": "string"
+      },
+      "State": {
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "exited",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked to stop; it still runs.",
+            "enum": [
+              "stopping"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its shell worker restarted or is gone.",
+            "enum": [
+              "lost"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "StoppedBy": {
+        "description": "Who stopped it: the person, the agent's `shell::kill`, or the host's cap.",
+        "enum": [
+          "user",
+          "agent",
+          "timeout"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "items": {
+        "description": "Oldest first.",
+        "items": {
+          "$ref": "#/definitions/Item"
+        },
+        "type": "array"
+      },
+      "now_ms": {
+        "description": "The worker's clock.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "items",
+      "now_ms"
+    ],
+    "title": "ListAnswer",
+    "type": "object"
+  }
+}

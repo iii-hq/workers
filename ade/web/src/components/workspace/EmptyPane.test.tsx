@@ -1,6 +1,7 @@
 import { Blocks } from '@iii-workers/icons'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setWorkerPagesOff } from '@/lib/ui-slots'
 import { EmptyPane } from './EmptyPane'
 import { filterScreenOptions } from './empty-pane-search'
 import type { ScreenOption } from './use-screen-options'
@@ -36,6 +37,19 @@ describe('filterScreenOptions', () => {
 })
 
 describe('EmptyPane', () => {
+  afterEach(() => setWorkerPagesOff(false))
+
+  it('says why worker pages are missing, only when they are off', () => {
+    const render = () =>
+      renderToStaticMarkup(<EmptyPane screenOptions={[]} onAttach={vi.fn()} />)
+    expect(render()).not.toContain('Worker pages are off')
+
+    setWorkerPagesOff(true)
+    const markup = render()
+    expect(markup).toContain('Worker pages are off on this engine')
+    expect(markup).toContain('Open Engines')
+  })
+
   it('renders an option for every available page in a scrolling pane', () => {
     const markup = renderToStaticMarkup(
       <EmptyPane screenOptions={pages} onAttach={vi.fn()} onRemove={vi.fn()} />,

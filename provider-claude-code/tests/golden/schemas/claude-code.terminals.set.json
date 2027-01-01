@@ -1,0 +1,80 @@
+{
+  "description": "Internal: keeps what the person answered: `dismiss`, the sessions not to ask about again, and `ask`, whether to ask about new ones at all. Answers what claude-code::terminals::list does.",
+  "function_id": "claude-code::terminals::set",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What the person answered about the sessions in their terminals.",
+    "properties": {
+      "ask": {
+        "default": null,
+        "description": "Whether to ask about new sessions; as it is when absent.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "dismiss": {
+        "default": [],
+        "description": "Claude Code's own ids of the sessions not to ask about again.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "title": "TerminalsSetRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TerminalSession": {
+        "description": "A Claude Code session open in a terminal.",
+        "properties": {
+          "agent_session_id": {
+            "description": "Claude Code's own session id.",
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "title": {
+            "description": "Claude Code's name for it, else the start of the person's first prompt.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_session_id",
+          "cwd",
+          "started_at_ms",
+          "title"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The sessions in terminals to ask the person about.",
+    "properties": {
+      "ask": {
+        "description": "Whether the person is asked about new sessions; off, none is listed.",
+        "type": "boolean"
+      },
+      "sessions": {
+        "items": {
+          "$ref": "#/definitions/TerminalSession"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "ask",
+      "sessions"
+    ],
+    "title": "TerminalSessions",
+    "type": "object"
+  }
+}

@@ -58,6 +58,7 @@ interface UseApprovalSettingsResult {
  * logged. No mode counts as known (`loaded`) until the gate has answered: a read
  * that fails is repeated, and what holds is read again when a mode was not set
  * and whenever the gate says that the settings changed, by whomever.
+ * `approveAlways` also rejects so the card can say why the call still waits.
  */
 export function useApprovalSettings(
   sessionId: string,
@@ -355,6 +356,7 @@ export function useApprovalSettings(
         if (activeRef.current === sessionId && list) {
           setSettings((s) => ({ ...s, approved_always: list }))
         }
+        throw err
       }
     },
     [sessionId, takeLists],
