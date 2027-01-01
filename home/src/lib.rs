@@ -8,6 +8,7 @@ pub mod caller;
 pub mod catalog;
 pub mod change;
 pub mod chat;
+pub mod context;
 pub mod deeds;
 pub mod functions;
 pub mod ideas;

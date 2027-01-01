@@ -17,8 +17,19 @@ vi.mock('@/lib/backend/claude-accounts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/backend/claude-accounts')>()),
   ...calls,
 }))
+const installClaude = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/onboarding/claude-install', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/onboarding/claude-install')>()),
+  installClaude,
+}))
 
 import { ClaudeSignInDialog } from './ClaudeSignInDialog'
+
+/** A worker's error as the browser gets it: the engine's object around it. */
+const refused = (code: string, message: string) => ({
+  code: 'invocation_failed',
+  message: `handler error: ${JSON.stringify({ code, message })}`,
+})
 
 const NOW = Date.now()
 const target = {
@@ -49,6 +60,7 @@ afterEach(() => {
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   for (const fn of Object.values(calls)) fn.mockReset()
+  installClaude.mockReset()
 })
 
 async function render(onMakeGlobal = vi.fn()) {
@@ -122,7 +134,7 @@ describe('signing a Claude Code account in', () => {
 
   it('keeps the link on a code Anthropic rejected', async () => {
     calls.submitLoginCode.mockRejectedValue(
-      new Error('{"code":"rejected","message":"invalid_grant"}'),
+      refused('rejected', 'invalid_grant'),
     )
     await render()
     await submitCode('wrong')
@@ -133,9 +145,7 @@ describe('signing a Claude Code account in', () => {
   })
 
   it('stops on an expired link and cancels a sign-in left open', async () => {
-    calls.submitLoginCode.mockRejectedValue(
-      new Error('{"code":"expired","message":"expired"}'),
-    )
+    calls.submitLoginCode.mockRejectedValue(refused('expired', 'expired'))
     await render()
     await submitCode('late')
     expect(dialog().textContent).toContain('The sign-in link expired')
@@ -150,5 +160,96 @@ describe('signing a Claude Code account in', () => {
     act(() => root?.unmount())
     root = null
     expect(calls.cancelLogin).toHaveBeenCalledWith('login_1')
+  })
+})
+
+describe('signing in on a machine without Claude Code', () => {
+  const COMMAND = 'curl -fsSL https://claude.ai/install.sh | bash'
+  const missing = () => refused('not_installed', 'no claude program')
+
+  it('installs it, then starts the sign-in again', async () => {
+    calls.startLogin.mockRejectedValueOnce(missing())
+    let installed!: (outcome: unknown) => void
+    installClaude.mockImplementation(({ onProgress }) => {
+      onProgress({ line: 'Installing Claude Code', since: Date.now() })
+      return new Promise((resolve) => {
+        installed = resolve
+      })
+    })
+    await render()
+    expect(dialog().querySelector('[role="status"]')?.textContent).toBe(
+      'Installing Claude Code',
+    )
+    expect(calls.startLogin).toHaveBeenCalledTimes(1)
+    await act(async () =>
+      installed({ kind: 'succeeded', path: null, version: null }),
+    )
+    expect(calls.startLogin).toHaveBeenCalledTimes(2)
+    expect(installClaude).toHaveBeenCalledTimes(1)
+    expect(dialog().textContent).toContain('Open the sign-in page')
+  })
+
+  it('shows why the install failed, with the command, and tries again', async () => {
+    calls.startLogin.mockRejectedValueOnce(missing())
+    installClaude.mockResolvedValue({
+      kind: 'failed',
+      error: 'The Claude Code installer failed (exit status: 6).',
+      log: ['', 'curl: (6) Could not resolve host: claude.ai', ''],
+    })
+    await render()
+    expect(dialog().textContent).toContain("Couldn't install Claude Code")
+    expect(dialog().textContent).not.toContain("Claude Code isn't installed")
+    expect(dialog().textContent).toContain('installer failed (exit status: 6).')
+    expect(dialog().querySelector('pre')?.textContent).toBe(
+      'curl: (6) Could not resolve host: claude.ai',
+    )
+    expect(dialog().textContent).toContain(COMMAND)
+    await act(async () => button('Try again')?.click())
+    expect(dialog().textContent).toContain('Open the sign-in page')
+  })
+
+  it('shows the command when the worker cannot install it', async () => {
+    calls.startLogin.mockRejectedValue(missing())
+    installClaude.mockResolvedValue({ kind: 'unavailable' })
+    await render()
+    expect(dialog().textContent).toContain("Claude Code isn't installed")
+    expect(dialog().textContent).toContain('cannot install it from here')
+    expect(dialog().textContent).toContain(COMMAND)
+    expect(calls.startLogin).toHaveBeenCalledTimes(1)
+  })
+
+  it('installs once, even when the sign-in still finds no Claude Code', async () => {
+    calls.startLogin.mockRejectedValue(missing())
+    installClaude.mockResolvedValue({ kind: 'succeeded' })
+    await render()
+    expect(installClaude).toHaveBeenCalledTimes(1)
+    expect(calls.startLogin).toHaveBeenCalledTimes(2)
+    expect(dialog().textContent).toContain('no claude program')
+    expect(dialog().textContent).toContain(COMMAND)
+  })
+
+  it('stops following the install when it is closed', async () => {
+    calls.startLogin.mockRejectedValue(missing())
+    installClaude.mockReturnValue(new Promise(() => undefined))
+    await render()
+    const { signal } = installClaude.mock.calls[0][0] as {
+      signal: AbortSignal
+    }
+    expect(signal.aborted).toBe(false)
+    act(() => root?.unmount())
+    root = null
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('shows any other error as it is, and installs nothing', async () => {
+    calls.startLogin.mockRejectedValue(
+      refused('failed', 'Claude Code is not installed'),
+    )
+    await render()
+    expect(dialog().textContent).toContain("Couldn't get a sign-in link")
+    expect(dialog().textContent).toContain('Claude Code is not installed')
+    expect(dialog().textContent).not.toContain(COMMAND)
+    expect(button('Get a new link')).toBeDefined()
+    expect(installClaude).not.toHaveBeenCalled()
   })
 })
