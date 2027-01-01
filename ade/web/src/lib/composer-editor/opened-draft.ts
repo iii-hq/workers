@@ -33,9 +33,12 @@ function blockShape(doc: ProseMirrorNode): string {
  */
 export function draftText(doc: ProseMirrorNode, opened: OpenedDraft): string {
   const map = serializeEditorDoc(doc)
-  const { value } = map
+  const openedMap = serializeEditorDoc(opened.doc)
+  const { text } = withSkillSpaces(map)
+  // `value` alone can't tell the skill `reviewplease` from `review` and a word.
   const unchanged =
-    value === serializeEditorDoc(opened.doc).value &&
+    map.value === openedMap.value &&
+    text === withSkillSpaces(openedMap).text &&
     blockShape(doc) === blockShape(opened.doc)
-  return unchanged ? opened.text : withSkillSpaces(map).text
+  return unchanged ? opened.text : text
 }

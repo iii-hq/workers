@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { buildDocJson } from '@/lib/composer-editor/from-markdown'
 import { flatToPm, markdownToFlat } from '@/lib/composer-editor/offsets'
+import { openDraft } from '@/lib/composer-editor/opened-draft'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import type { Attachment } from '@/types/chat'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
@@ -591,9 +592,30 @@ describe("words right beside a skill's chip", () => {
     ['/skill:review', 1, '.x', '/skill:review .x'],
     ['/skill:review', 1, '-x', '/skill:review -x'],
     ['/skill:a /skill:b', 0, 'x', '/skill:a x /skill:b'],
+    ['/skill:review', 0, '(a)', '(a) /skill:review'],
+    ['/skill:review', 0, '"', '" /skill:review'],
+    ['/skill:review', 0, '😀', '😀 /skill:review'],
+    ['/skill:review', 0, '(', '(/skill:review'],
+    ['/skill:review', 0, '~', '~ /skill:review'],
+    ['/skill:review', 0, '**', '** /skill:review'],
+    ['/skill:review it**', 0, '**', '**/skill:review it**'],
+    ['/skill:review', 0, 'x**', 'x** /skill:review'],
   ])('in %j, on side %d: %j', async (draft, side, text, sent) => {
     expect((await write(draft, side, text)).text).toBe(sent)
     expect(saved()).toBe(sent)
+  })
+
+  // Prevents: the draft is taken for the one it was opened from.
+  it('tells them from a skill whose name they spell', async () => {
+    const { view } = (await open('/skill:reviewplease')).editor()!
+    const { schema } = view.state
+    const [review] = openDraft(schema, '/skill:review').doc.firstChild!.children
+    await act(async () =>
+      view.dispatch(
+        view.state.tr.replaceWith(1, 2, [review, schema.text('please')]),
+      ),
+    )
+    expect(saved()).toBe('/skill:review please')
   })
 
   it('writes one space between two skills', async () => {

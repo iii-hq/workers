@@ -22,7 +22,10 @@ export function withSkillSpaces({ value, runs }: RichDocMap): {
     const end = mdStart + mdLen
     if (
       openLen === 0 &&
-      joinsSkillBefore(value.slice(Math.max(0, mdStart - 2), mdStart))
+      joinsSkillBefore(
+        value.slice(Math.max(0, mdStart - 8), mdStart),
+        value.slice(end),
+      )
     )
       spaces.add(mdStart)
     if (closeLen === 0 && joinsSkillBehind(value.slice(end, end + 2)))
