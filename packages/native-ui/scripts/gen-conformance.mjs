@@ -711,6 +711,50 @@ export const FLOWS = [
       await h.press('ask')
     },
   },
+  {
+    name: 'catalog11-files',
+    app: 'catalog11-files',
+    description:
+      'Catalogue 11, in an app that declares catalogue 1 and asks iii.env.catalog: a host that draws 11 does all of it for any app. filesPick (44, {accept, max, maxBytes, preview}) answers {files, refused}: a photo with its size in pixels and its small picture, a film and a document, then why three more were not taken; the names are the last part of a path. filesSend (45, {id, to: {fn, args}, offset}): the placeholders are still in args, the host fills them, and the script never gets a byte. The photo goes in one request, {sent, answer}. The film, of five pieces, 400 ms each, takes two: {sent} after a second, and the script asks again from there. The document is dropped (46, {id}) while it goes: its filesSend answers cancelled, then filesDrop null. The second time nothing is chosen, and both lists are empty. The third, the person is still choosing when Choose is pressed again: busy; then a file that changed since is unreadable, and its filesSend fails.',
+    host: { ns: 'demo', ...HOST },
+    calls: {
+      'demo::add': ({ to, file, piece }) =>
+        piece.more ? null : { path: `${to.room}/${to.upload}-${file.name}`, width: file.width ?? null },
+    },
+    async run(h) {
+      const preview = `data:image/jpeg;base64,${Buffer.from('a small picture').toString('base64')}`
+      await h.mount('root')
+      h.files.next([
+        { name: '/DCIM/Camera/IMG_0042.jpg', size: 700_000, width: 4032, height: 3024, preview },
+        { name: 'first take.mp4', size: 4 * 786_432 + 100 },
+        { name: 'notes.txt', size: 40 },
+        { name: 'plan.pdf', size: 2_000_000 },
+        { name: 'talk.mp4', size: 60_000_000 },
+        { name: 'tickets.pdf', size: 1 },
+      ])
+      await h.press('choose')
+      await h.press('send-1')
+      h.files.pace = 400
+      await h.press('send-2')
+      await h.tick(2000)
+      await h.press('send-3')
+      await h.tick(400)
+      await h.press('drop-3')
+      await h.press('choose')
+      let choose
+      h.files.next(
+        new Promise((done) => {
+          choose = done
+        }),
+      )
+      await h.press('choose')
+      await h.press('choose')
+      choose([{ name: 'cat.png', size: 10, width: 64, height: 64 }])
+      await h.settle()
+      h.files.change(4)
+      await h.press('send-4')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */

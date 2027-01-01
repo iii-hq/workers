@@ -90,6 +90,8 @@ const FORBIDDEN: &[&str] = &[
     "acp-client::sessions::preview",
     "claude-code::sessions::list",
     "claude-code::on-session-deleted",
+    "provider::claude-code::install",
+    "provider::claude-code::install::status",
     "acp-x::harness::turn",
     "acp-x::harness::cancel",
     "acp-x::harness::answer",

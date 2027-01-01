@@ -9,6 +9,7 @@
 //!   its name) and the key of a private one, sealed to each member.
 //! - [`entry`]: what a conversation is made of, one signed line after another.
 //! - [`api`]: the server's door, its requests and its answers.
+//! - [`people`]: what a person says of themselves, and who is active.
 //! - [`codes`]: the codes people read to each other.
 //!
 //! What a machine signs travels as the exact string it signed, next to the
@@ -20,6 +21,7 @@ pub mod codes;
 pub mod conversation;
 pub mod entry;
 pub mod keys;
+pub mod people;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,6 +32,14 @@ use sha2::{Digest, Sha256};
 
 /// The version of the format. A server and a client with another number do not talk.
 pub const PROTOCOL: u32 = 1;
+
+/// The last moment that programs and calendars agree on: the end of the year 9999, in milliseconds.
+pub const MAX_TIME: i64 = 253_402_300_799_999;
+
+/// Whether a time that somebody else says can be shown as one.
+pub fn is_moment(at: i64) -> bool {
+    (0..=MAX_TIME).contains(&at)
+}
 
 /// Why something was refused: a code for programs and a sentence for people.
 #[derive(Debug, Clone, PartialEq, Eq)]
