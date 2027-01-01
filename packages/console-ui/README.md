@@ -421,10 +421,11 @@ disable, allow })` — scans `styles.css`, `page.tsx` and `src/**` (never
 `dist/` or tests) and returns `{ errors, warnings, noted }` of `{ rule, file,
 line, excerpt, hint }`. The driver prints the findings grouped by rule after every
 non-watch build and fails on errors; `strict: true` promotes every warning,
+`strict: 'all'` the `new` rules too (for a page that starts now),
 `disable: ['rule']` drops a rule, `allow: { rule: ['substring', /re/] }`
 ignores matching excerpts, and a `lint-allow <rule>` comment on the line
 above a finding does the same in place. CLI: `node
-packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict] [--json]`, or
+packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--json]`, or
 `--all` from the repo root for one row per worker. `node
 packages/console-ui/dead-classes.mjs <worker>/ui [prefix]` lists prefixed
 class tokens the code uses without a selector and selectors nothing uses —
@@ -451,12 +452,15 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 | `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
 | `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
 | `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
-| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy" or "Pay" and has no `risky` |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy", "Pay" or "Send" and has no `risky` |
 | `drawn-color` | new | a colour written out: `white`, `oklch(…)`, or any in a script or a `style`. A theme only changes tokens. A value for when a token is missing is fine, and so are logos |
 
 A `new` rule came when pages had many findings already. The build prints their
 number, and `packages/console-ui/lint-new.mjs` shows what your branch adds; CI
-warns about that.
+warns about that, and fails for a page that is new. It doesn't read the page's
+`build.mjs`: what may stay needs a comment, not `allow` or `disable`. For a file
+that draws a picture, say, one is enough: `lint-allow-file <rule>: <reason>` covers
+the whole file for that rule, and counts only with a reason.
 
 ## Transcript annotation renderers
 

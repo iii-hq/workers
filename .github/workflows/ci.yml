@@ -71,8 +71,8 @@ jobs:
       - run: scripts/check-terminology.sh
 
   # Rules of the page check that came when worker pages had many findings
-  # already: only what a change adds is shown. It warns; without `--warn` it
-  # fails.
+  # already: only what a change adds is shown. It warns, and fails for a page
+  # that is new; without `--warn` it fails for all.
   page-lint:
     name: Worker pages, what is new
     if: github.event_name == 'pull_request'

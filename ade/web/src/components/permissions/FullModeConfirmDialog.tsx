@@ -47,7 +47,12 @@ export function FullModeConfirmContent({
         <Button size="lg" type="button" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="lg" type="button" onClick={onConfirm}>
+        <Button
+          size="lg"
+          type="button"
+          data-agent-confirm={`Every function runs in ${target} without asking`}
+          onClick={onConfirm}
+        >
           Enable full
         </Button>
       </div>

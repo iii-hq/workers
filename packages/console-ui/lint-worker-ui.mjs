@@ -8,7 +8,7 @@
  * pattern and a hint, and a false positive is one `allow` entry away.
  * `buildWorkerUi` runs it after every non-watch build.
  *
- *   node lint-worker-ui.mjs <worker>/ui [--strict] [--json]
+ *   node lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--json]
  *   node lint-worker-ui.mjs --all            (from the repo root)
  */
 
@@ -22,7 +22,8 @@ import { rootWrites } from './root-rule.mjs'
 /**
  * rule id → [default level, hint]. `strict` promotes every warning. A `new`
  * rule came when pages had many findings already: the build prints how many
- * there are, and `lint-new.mjs` minds what a change adds.
+ * there are, and `lint-new.mjs` minds what a change adds. A page that starts
+ * now has none to excuse: under `strict: 'all'` these are errors too.
  */
 export const rules = Object.freeze({
   'no-window-dialogs': ['error', 'use useConfirm()/ConfirmDialog from @iii-dev/console-ui'],
@@ -132,7 +133,7 @@ export function inferScope(root) {
  * Lint one worker UI dir. Returns `{ errors, warnings, noted }` of
  * `{ rule, file, line, excerpt, hint }`. `disable` drops rules; `allow[rule]`
  * lists substrings/regexes of excerpts to ignore; `strict` makes everything
- * an error but the `new` rules, which are `noted`.
+ * an error but the `new` rules, which are `noted`; `strict: 'all'` those too.
  */
 export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), strict = false, disable = [], allow = {} } = {}) {
   root = resolve(root)
@@ -145,15 +146,18 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
     const css = path.endsWith('.css')
     const tsx = path.endsWith('.tsx')
     const lines = text.split('\n')
+    // `lint-allow-file <rule>: <reason>`: the whole file, for that rule. Without a reason it counts for nothing.
+    const allowed = new Set(Array.from(text.matchAll(/\blint-allow-file ([\w-]+):[ \t]*\p{L}/gu), (m) => m[1]))
     const report = (rule, index, excerpt) => {
-      if (disable.includes(rule)) return
+      if (disable.includes(rule) || allowed.has(rule)) return
       const line = text.slice(0, index).split('\n').length
       // `lint-allow <rule>` in a comment on the finding's line or the one above.
       if (lines.slice(Math.max(0, line - 2), line).some((l) => l.includes(`lint-allow ${rule}`))) return
       excerpt = (excerpt ?? lines[line - 1]).trim().replace(/\s+/g, ' ').slice(0, 120)
       if ((allow[rule] ?? []).some((a) => (typeof a === 'string' ? excerpt.includes(a) : a.test(excerpt)))) return
       const [level] = rules[rule]
-      ;(level === 'new' ? noted : strict || level === 'error' ? errors : warnings).push({ rule, file, line, excerpt, hint: rules[rule][1] })
+      const list = level === 'new' ? (strict === 'all' ? errors : noted) : strict || level === 'error' ? errors : warnings
+      list.push({ rule, file, line, excerpt, hint: rules[rule][1] })
     }
     const each = (re, src, fn) => {
       for (const m of src.matchAll(re)) fn(m)
@@ -226,7 +230,7 @@ export function formatLint({ errors, warnings, noted = [] }, { strict = false, m
     if (list.length > max) lines.push(`  +${list.length - max} more`)
   }
   if (noted.length) lines.push(`[worker-ui] may only get fewer: ${tally(noted)} (what is new: lint-new.mjs)`)
-  lines.push(`[worker-ui] lint: ${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'} (strict: ${strict ? 'on' : 'off'})`)
+  lines.push(`[worker-ui] lint: ${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'} (strict: ${strict === 'all' ? 'all' : strict ? 'on' : 'off'})`)
   return lines.join('\n')
 }
 
@@ -242,7 +246,7 @@ function tally(findings, n) {
 }
 
 function main(argv) {
-  const strict = argv.includes('--strict')
+  const strict = argv.includes('--strict=all') ? 'all' : argv.includes('--strict')
   const flags = argv.filter((a) => a.startsWith('--'))
   const args = argv.filter((a) => !a.startsWith('--'))
   if (flags.includes('--all')) {

@@ -1,4 +1,4 @@
-/** `new`: only what a change adds counts (`lint-new.mjs`). */
+/** `new`: only what a change adds counts (`lint-new.mjs`), and all of it under `strict: 'all'`. */
 export type LintLevel = 'error' | 'warning' | 'new'
 
 export interface Finding {
@@ -13,7 +13,7 @@ export interface Finding {
 export interface LintResult {
   errors: Finding[]
   warnings: Finding[]
-  /** Findings of the `new` rules: printed as a number, never a failure of the build. */
+  /** Findings of the `new` rules, but under `strict: 'all'`: printed as a number, never a failure of the build. */
   noted: Finding[]
 }
 
@@ -22,8 +22,8 @@ export interface LintWorkerUiOptions {
   root?: string
   /** The `data-iii-ui` value; default: first one in `styles.css`, else the worker dir name. */
   scope?: string
-  /** Promote every warning to an error, but no `new` rule. Default false. */
-  strict?: boolean
+  /** Promote every warning to an error; `'all'`, for a page that starts now, the `new` rules too. Default false. */
+  strict?: boolean | 'all'
   /** Rule ids to skip. */
   disable?: readonly string[]
   /** Per rule, excerpt substrings or regexes to ignore. */
@@ -39,4 +39,4 @@ export function inferScope(root: string): string
 export function lintWorkerUi(options?: LintWorkerUiOptions): LintResult
 
 /** Findings grouped by rule (`max` examples each, default 5) plus a summary line, `[worker-ui]`-prefixed. */
-export function formatLint(result: Omit<LintResult, 'noted'> & Partial<LintResult>, options?: { strict?: boolean; max?: number }): string
+export function formatLint(result: Omit<LintResult, 'noted'> & Partial<LintResult>, options?: { strict?: boolean | 'all'; max?: number }): string
