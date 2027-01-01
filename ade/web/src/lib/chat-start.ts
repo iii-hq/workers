@@ -138,11 +138,14 @@ interface Made {
   begun: (() => void) | undefined
   /** Made ahead of its message. */
   early?: boolean
-  /** So, and no send has it: nobody took it yet, or the one who did was
-      stopped. */
-  ahead?: boolean
+  /** A send went on with it. */
+  had?: boolean
 }
 const unused = new Map<string, Made>()
+
+/** Made ahead, and no send has it: none took it yet, or that one was stopped. */
+const isFree = (chatId: string, { early, had, begun }: Made): boolean =>
+  Boolean(early && !had && (!begun || begun !== starting.get(chatId)))
 
 /** The chat's session exists, so its worktree is taken. */
 export function chatStarted(chatId: string): void {
@@ -176,14 +179,12 @@ export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
     const sends = begun === starting.get(chat.id)
     if (sends) known.begun = begun
     if (!sends || !known.early) return known.start
-    known.ahead = false
     try {
       const start = await known.start
+      // Stopped meanwhile, it waits for the next message.
       if (begun === starting.get(chat.id)) {
+        known.had = true
         if (start.worktree) taken(start.worktree.path)
-      } else if (known.begun === begun) {
-        // Stopped, and not sent again meanwhile: it waits for the next message.
-        known.ahead = true
       }
       return start
     } catch {
@@ -223,12 +224,12 @@ export async function startAhead(
   const how = await wanted(chat)
   if (!('from' in how)) return null
   const from = keyOf(how)
-  // Made ahead of a message that was stopped: it waits for this one now. While
-  // it is still being made, nobody has said so yet.
+  // Made ahead of a message that was stopped: it waits for this one now.
   const there = unused.get(chat.id)
   if (there?.from === from && wantedStill()) {
     const path = (await there.start).worktree?.path
-    if (!path || !there.ahead || unused.get(chat.id) !== there) return null
+    if (!path || unused.get(chat.id) !== there || !isFree(chat.id, there))
+      return null
     noteAhead(path)
     return path
   }
@@ -239,13 +240,7 @@ export async function startAhead(
   if (starting.has(chat.id) || unused.has(chat.id) || !wantedStill())
     return null
   const start = makeAhead(how)
-  const made: Made = {
-    from,
-    begun: undefined,
-    early: true,
-    ahead: true,
-    start,
-  }
+  const made: Made = { from, begun: undefined, early: true, start }
   unused.set(chat.id, made)
   try {
     return (await start).worktree?.path ?? null
@@ -264,7 +259,7 @@ export function hasUnused(chatId: string): boolean {
     message took it. */
 export function dropAhead(chatId: string): void {
   const made = unused.get(chatId)
-  if (!made?.ahead) return
+  if (!made || !isFree(chatId, made)) return
   unused.delete(chatId)
   void made.start
     .then(({ worktree }) => worktree && takeBack(worktree.path))
