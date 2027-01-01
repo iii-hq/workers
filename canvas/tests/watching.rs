@@ -426,8 +426,11 @@ async fn another_agent_gets_all_there_is_to_know() {
         "> - Prices with R$",
         "Round 2, \"Round 2\", which wasn't finished",
         "> the person on cart: Larger",
+        "directory::skills::get {\"id\":\"canvas\"}, then {\"id\":\"canvas/craft\"}",
         "the notes that wait (1)",
         "canvas::look",
+        "in `session_id` in every canvas:: call",
+        "Without it the call counts as the person's",
     ] {
         assert!(words.contains(part), "{part:?} isn't in\n{words}");
     }

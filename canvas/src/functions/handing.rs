@@ -145,7 +145,9 @@ fn first_words(canvas: &mut Canvas, words: Option<(&By, &str)>) -> Res<String> {
         text.push_str(&format!("\n{which}.\n{past}"));
     }
     text.push_str(&format!(
-        "\nBefore you change a screen, look at every one: canvas::look {{\"canvas_id\":\"{id}\"}} shows six at a time \
+        "\nBefore you draw, read how to work with a canvas: directory::skills::get {{\"id\":\"canvas\"}}, then \
+         {{\"id\":\"canvas/craft\"}}.\n\
+         Before you change a screen, look at every one: canvas::look {{\"canvas_id\":\"{id}\"}} shows six at a time \
          and says which are left.\n"
     ));
     let waiting = canvas.unread().map_or(0, |round| round.notes.len());
@@ -159,7 +161,8 @@ fn first_words(canvas: &mut Canvas, words: Option<(&By, &str)>) -> Res<String> {
     });
     text.push_str(
         "\nThe person's next notes come to this conversation. If you call functions with the iii command, give your \
-         conversation in `session_id`: what `printenv III_SESSION_ID` prints, written out.",
+         conversation in `session_id` in every canvas:: call: what `printenv III_SESSION_ID` prints, written out. \
+         Without it the call counts as the person's.",
     );
     Ok(text)
 }

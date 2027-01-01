@@ -84,6 +84,9 @@ host_can_chat: false          # let who works at this machine chat from this sam
   one.
 - Update the server before the people if you can: what a newer chat-client can
   write in an open channel is not offered while the server would refuse it.
+- A machine with chat-client 0.1.3 or before makes no private channel here and
+  renames none, for it would tell the server the name. It is asked to update. The
+  rest goes on, and it shows the name of digits for the new ones.
 - Leave `host_can_chat` off on a computer several people reach directly: any
   of them could be the host. It takes effect at once; the other two are read when
   the worker starts.
@@ -93,11 +96,20 @@ host_can_chat: false          # let who works at this machine chat from this sam
 | | Open channels | Private channels and direct messages |
 |---|---|---|
 | Text, file names and contents | Yes | No |
+| What the channel is called and what it is for | Yes | No |
 | Who talks to whom, when, how much, and what each has read | Yes | Yes |
 | What a person keeps for themselves, such as a star | – | Only that it changed, and when |
 | Changing a message without being noticed | No, each is signed | No |
 | Holding a message back, or not delivering it | Yes | Yes |
 
+- "The server" here is also whoever reads its disk, its database or a copy of
+  them, such as the company that runs the computer: what it can not see is
+  encrypted on people's machines and has no key there.
+- **A private channel has a name of digits here**, such as
+  `private-3f9a0c…`. What its people call it is encrypted like a message. One
+  that was made with chat-client 0.1.3 or before keeps, in its signed history,
+  the names and topics it had until then, and the server could read those. To
+  be rid of them, make a new channel.
 - **What people say of themselves is not encrypted**: their status, their title,
   the time zone of the machine they are at, and until when they paused their
   notices, which is how the others see the small moon. The server keeps it until
