@@ -150,6 +150,13 @@ export const SKILL_ID_SOURCE = String.raw`[\w-]+(?:[./][\w-]+)*`
    scan a string. */
 export const SKILL_TOKEN_SOURCE = String.raw`(?<=^|[\s(])\/skill:(${SKILL_ID_SOURCE})`
 
+/* With a word right in front of it a `/skill:<id>` isn't read as one, and a word
+   right behind it is read as part of it. A composer that shows it as a chip
+   writes a space between them. */
+export const joinsSkillBefore = (text: string) =>
+  /[\p{L}\p{M}\p{N}_.,;:!?。、！？-]$/u.test(text)
+export const joinsSkillBehind = (text: string) => /^[./]?[\w-]/.test(text)
+
 export function skillTokenRe(): RegExp {
   return new RegExp(SKILL_TOKEN_SOURCE, 'g')
 }

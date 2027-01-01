@@ -25,6 +25,7 @@ import {
   serializedMarkdownOffset,
 } from '@/lib/composer-editor/offsets'
 import { type OpenedDraft, openDraft } from '@/lib/composer-editor/opened-draft'
+import { withSkillSpaces } from '@/lib/composer-editor/skill-space'
 import {
   copiedLength,
   selectionAsDoc,
@@ -53,16 +54,21 @@ export function attachmentIds(doc: ProseMirrorNode): string[] {
  * The draft as a message: the document's own Markdown, which the chips' places
  * are measured in. What is saved meanwhile is `draftText`.
  */
-export function sentDraft(doc: ProseMirrorNode): SentDraft {
+export function sentDraft(
+  doc: ProseMirrorNode,
+  /** Only so much of the document's own Markdown. */
+  length = Number.POSITIVE_INFINITY,
+): SentDraft {
   const map = serializeEditorDoc(doc)
+  const { text, at } = withSkillSpaces(map)
   return {
-    text: map.value,
+    text: text.slice(0, at(length)),
     chips: map.runs.flatMap((run) =>
       run.nodeName === COMPOSER_ATTACHMENT_NODE
         ? [
             {
               id: String(doc.nodeAt(run.pmPos)?.attrs.id ?? ''),
-              offset: run.mdStart + run.openLen,
+              offset: at(run.mdStart + run.openLen),
             },
           ]
         : [],
@@ -77,8 +83,7 @@ export function copiedDraft(
   to: number,
 ): SentDraft {
   const part = selectionAsDoc(doc, from, to)
-  const { text, chips } = sentDraft(part)
-  return { text: text.slice(0, copiedLength(doc, to, part)), chips }
+  return sentDraft(part, copiedLength(doc, to, part))
 }
 
 /** Where an offset in the document's own Markdown is in the document. */
@@ -295,12 +300,13 @@ export function removeChips(editor: Editor, ids: ReadonlySet<string>): void {
   if (tr.docChanged) editor.view.dispatch(tr)
 }
 
-/** The caret and selection as offsets in the document's own Markdown. */
+/** The caret and selection as offsets in the Markdown that `sentDraft` gives. */
 export function markdownSelection(state: EditorState) {
   const map = serializeEditorDoc(state.doc)
-  const at = (pos: number) => flatToMarkdown(map, pmToFlat(map, pos))
+  const spaced = withSkillSpaces(map)
+  const at = (pos: number) => spaced.at(flatToMarkdown(map, pmToFlat(map, pos)))
   return {
-    value: map.value,
+    value: spaced.text,
     start: at(state.selection.from),
     end: at(state.selection.to),
   }
