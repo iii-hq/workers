@@ -1063,6 +1063,8 @@ const PRIVATE_SCOPES: [&str; 17] = [
     crate::said::SCOPE,
     // Command lines, which `shell::list` keeps from agents.
     crate::background::SCOPE,
+    // Messages no agent may read before the person allows them.
+    crate::tell::held::SCOPE,
 ];
 
 pub(crate) fn is_binding_scope(scope: &str) -> bool {
@@ -1084,6 +1086,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
                 | crate::background::SCOPE
+                | crate::tell::held::SCOPE
         )
 }
 
@@ -1976,6 +1979,7 @@ mod tests {
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,
+            crate::tell::held::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

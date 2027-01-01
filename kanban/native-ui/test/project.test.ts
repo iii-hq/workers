@@ -3,7 +3,7 @@
  * (tests/fixtures/session-project.json, which the worker's own tests write).
  */
 import { readFileSync } from 'node:fs'
-import type { TestHost } from '@iii-dev/native-ui/testing'
+import type { NodeView, TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AGAIN_BY } from '../src/rest'
 import { across, endsSaid, inView, nowSaid, type SessionProject } from '../src/session'
@@ -63,6 +63,19 @@ describe('what it shows', () => {
     })
     // It asks the worker for nothing: all of it came with the answer.
     expect(host.transcript.slice(1).filter((m) => m.dir === 'fromVm' && m.message.includes('"kanban::'))).toEqual([])
+  })
+
+  it('leaves room in each of its rows on a phone, where a Column that stretches takes all of it', async () => {
+    const { inst } = await pane()
+    const greedy = (under: NodeView): NodeView[] =>
+      Object.values(under.slots ?? {})
+        .flat()
+        .flatMap((child) => {
+          const { align = 'stretch', weight, width } = child.props ?? {}
+          const takes = under.type === 'Row' && child.type === 'Column' && align === 'stretch' && !weight && !width
+          return [...(takes ? [child] : []), ...greedy(child)]
+        })
+    expect(greedy(host.tree(inst) as NodeView)).toEqual([])
   })
 
   it('moves a ticket from one state to the next, and goes on to another', async () => {

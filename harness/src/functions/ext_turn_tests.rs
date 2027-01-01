@@ -36,7 +36,8 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
-    /// Reading this state scope fails.
+    /// Every read of a row of the scope, and every write, answers an error; so does
+    /// a list of the chats that wait for their usage limit.
     pub(crate) fail_scope: Option<&'static str>,
     /// Writing a chat's wait for its usage limit fails.
     pub(crate) fail_limit_swap: bool,
@@ -44,6 +45,8 @@ pub(crate) struct Data {
     pub(crate) limit_swap_errors: Vec<bool>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Nothing can be put on a queue.
+    pub(crate) fail_enqueue: bool,
     /// The provider llm-router picks for any model; unset, it doesn't answer.
     pub(crate) picked_provider: Option<&'static str>,
     /// How the last look of the provider `openai` for its models went.
@@ -115,6 +118,9 @@ impl Data {
             cancels.fire(turn);
         }
         if action["type"] == "enqueue" {
+            if self.fail_enqueue {
+                return Err("queue unavailable".into());
+            }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
         let scope = p["scope"].as_str().unwrap_or_default();
@@ -158,8 +164,11 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
-            "state::get" | "harness::state::get" | "state::list" | "harness::state::list"
-                if self.fail_scope == Some(scope) =>
+            "state::get" | "harness::state::get" if self.fail_scope == Some(scope) => {
+                Err("state unavailable".into())
+            }
+            "state::list" | "harness::state::list"
+                if self.fail_scope == Some(scope) && scope == crate::limit_wait::SCOPE =>
             {
                 Err("state unavailable".into())
             }
@@ -210,7 +219,9 @@ impl Data {
                 }
                 Err("no answer in time".into())
             }
-            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+            "harness::state::compare-and-set"
+                if (self.fail_record_swap && scope == SCOPE) || self.fail_scope == Some(scope) =>
+            {
                 Err("state unavailable".into())
             }
             "harness::state::compare-and-set" => {
@@ -241,6 +252,9 @@ impl Data {
             "session::list" if self.working => Ok(
                 json!({"sessions":[{"session_id":"s1","status":"working","harness":self.harness}]}),
             ),
+            "session::list" if p["roots"] == true => {
+                Ok(json!({"sessions": self.sessions.values().collect::<Vec<_>>()}))
+            }
             "session::list" => Ok(json!({"sessions":[]})),
             "session::ensure" if self.sessions.contains_key(session) => {
                 Ok(json!({"created":false,"meta": self.sessions[session]}))
@@ -297,7 +311,12 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut path = self.messages.get(session).cloned().unwrap_or_default();
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let at = path.iter().position(|e| e["entry_id"] == after);
+                    path.drain(..=at.ok_or("session/invalid_cursor")?);
+                }
+                Ok(json!({ "messages": path }))
             }
             "session::get-message" if self.fail_messages => Err("store unavailable".into()),
             "session::get-message" => Ok(self

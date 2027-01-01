@@ -651,6 +651,21 @@ pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
 }
 
+// Prevents: a side chat forked at a card that shows another chat's message, an
+// entry its own reads leave out: it took the whole conversation for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_does_not_fork_at_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
+        "origin": { "person_only": true } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
+    fake.open().await;
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_forks_at_the_last_reply_and_locks_the_conversations_turn() {
     let fake = Fake::with_conversation().await;

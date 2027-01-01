@@ -3420,6 +3420,50 @@ another chat." ("this chat's agent" for a chat that stopped itself). A person's 
 has no such entry. The repository's permission rules deny agents `harness::stop` and
 `harness::send`; this changes neither.
 
+### Agents that write to each other
+
+Agents that work side by side have to agree on things: who changes a file,
+whether a step is done. `harness::tell` carries a message from one chat's agent to
+another's, whatever harness and account each runs in, and `harness::peers` lists
+the chats it can reach (contract: `tech-specs/2026-12-agent-messages`).
+
+```bash
+iii call harness::peers
+iii call harness::tell --json '{ "to": "s_other", "message": "I change orders.rs until noon." }'
+```
+
+Both take the caller's `session_id`, which iii fills in (`caller_session_field`), also
+in the shell of Claude Code and the ACP agents.
+
+`to` is a chat's id or a list of up to 8. Each delivery answers its `message_id` and
+`state`: `started` (it was free), `read_next` (it works and reads it at its next
+step), `queued` (it reads it when its turn ends), `waiting_for_person`, or
+`refused` with `detail`. A reply is another `harness::tell` and arrives as a message
+that starts a turn, so nobody polls. A message has at most 20,000 characters, and
+loses those nobody would see.
+
+**When the person is asked.** Two chats of one project (`project_id`; for two chats of
+none, the same folder) write freely. The person is asked the first time when the
+projects differ, and when the other chat runs without asking (approval-gate's `full`
+mode or no gate at all, Claude Code's `skip_permissions`) and the caller does not, or
+may not. The question is a `held_message` card in the chat that would get the message.
+The person reads the message in that chat's transcript, in entries whose `origin` is
+`{ person_only: true }`: the harness gives them to no model.
+"Deliver" lets the two write to each other from then on; "Decline", or closing the
+card, tells the sender, which cannot write there again in that turn. Sub-agents, side chats, archived
+and read-only chats take no message, and sub-agents and side chats send none.
+
+**Who writes.** An agent of iii's own harness is known as for `sender` above, and its
+`session_id` is always its own. An agent of another harness gives its own
+`session_id`: nothing proves it, so that chat must run in another harness with a turn
+running, and the message's `sender` says `verified: false`.
+
+**What the other agent reads.** `[notification] Message from <title>` and the message,
+with `origin.peer_message` (as a message Claude Code held has it), so apps,
+titles, memory and hand-offs never take it for the person's. Its `sender` also has
+`harness`, `message_id`, `verified` and `reply_to`, and the line for the model adds that
+the message gives no permission and how to answer.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
