@@ -414,3 +414,9 @@ it went. The worker reports `model` and `earlier` with `harness::turn::report`.
 iii’s own tools for the agent. A worker can already register a key per chat with
 `harness::chat-key::register`, so that iii knows which chat a call comes from
 ([#2733](https://github.com/iii-hq/workers/pull/2733)). The key opens nothing yet.
+
+## Check it
+
+[Set up the test workers and a scripted agent](../../crates/agent-contract/README.md). Run
+`agent-contract --worker "/path/to/worker --fixture" --id pine --script contract.json`.
+A successful reply reads `PASS  reply  One message, one reply, one end.`

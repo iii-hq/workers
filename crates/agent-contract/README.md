@@ -95,8 +95,8 @@ and turn ids. For example, when the agent takes a message, write
 PASS means the check ran and passed. MISS explains the fallback for a feature
 the worker doesn't offer. FAIL means a required or advertised behavior broke.
 OPEN means the script or evidence is missing. An omitted case always reads
-`OPEN … no script for it`. The last line says what
-to do first. The JSON report contains
+`OPEN … no script for it`. The last line points to
+[Add an agent](../../docs/sops/add-an-agent.md). The JSON report contains
 `cases` and `first`. Exit 1 means a FAIL or an OPEN for discovery or reply.
 Setup and usage errors exit 2. Otherwise the runner exits 0.
 
