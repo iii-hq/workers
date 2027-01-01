@@ -28,6 +28,7 @@ import {
   insertChips,
   isBlank,
   keepingSelection,
+  leaveChip,
   loadDraft,
   openWithChips,
   removeChips,
@@ -128,6 +129,23 @@ function showEnd(editor: Editor): void {
 }
 
 /**
+ * What a dictation tool of the system inserts goes in as pasted text does.
+ * Chromium leaves the caret a letter early for each line break in it, and in
+ * the place of a selected chip. No key comes with it that would say so before.
+ */
+function insertAtOnce(
+  editor: Editor,
+  { inputType, data }: InputEvent,
+): boolean {
+  if (inputType !== 'insertText' || !data) return false
+  // ProseMirror reads a line break alone as Enter.
+  const isLines = /[\r\n]/.test(data) && /\S/.test(data)
+  if (!leaveChip(editor.view) && !isLines) return false
+  insertDraftText(editor, data)
+  return true
+}
+
+/**
  * The composer's editor. It owns the text: React hears of a change but never
  * sends the text back, so typing re-renders nothing but what listens.
  */
@@ -205,9 +223,11 @@ export function DraftEditor(props: DraftEditorProps) {
           return handleComposerKey(instance, view, event, latest.current.keys)
         },
         handleTextInput: wrapSelection,
-        handlePaste: (_view, event) => {
+        handlePaste: (view, event) => {
           const instance = editorRef.current
           if (!instance || !event.clipboardData) return false
+          // Before anything looks at what stands beside the caret.
+          leaveChip(view)
           if (latest.current.onPaste(event)) return true
           const text = pastedText(event.clipboardData)
           if (!text) return false
@@ -222,9 +242,14 @@ export function DraftEditor(props: DraftEditorProps) {
           // Chromium has one undo for the whole page: past the edits of
           // another field it would go on in here.
           beforeinput: (view, event) => {
-            if (!event.inputType.startsWith('history') || view.hasFocus()) {
-              return false
+            if (event.inputType.startsWith('history')) {
+              if (view.hasFocus()) return false
+              event.preventDefault()
+              return true
             }
+            const instance = editorRef.current
+            if (!instance || view.composing || !insertAtOnce(instance, event))
+              return false
             event.preventDefault()
             return true
           },
