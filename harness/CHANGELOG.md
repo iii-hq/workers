@@ -296,6 +296,9 @@
   the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
   keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
   settled by that card. A pending call that no hook holds takes its result from any worker.
+- **A permission card settles only the call it holds.** The answer to a card of a side chat, or
+  of a conversation with limits, leaves a call that approval-gate or another hook holds by then
+  waiting for that hook's worker.
 - **An answer about a folder settles only a call that waits for a folder.** `execute` with
   `fs_scope` on a call that `approval::gate` holds answers `resolved: false`, and the call keeps
   waiting for the answer to its own card. Other holders send `fs_scope` as before.
