@@ -139,7 +139,9 @@ async fn family() -> Fake {
 
 async fn stops(fake: &Fake, caller: &str, chat: &str) -> bool {
     let args = json!({ "session_id": chat });
-    refusal(&fake.deps, STOP_ID, None, &args, caller).await.is_none()
+    refusal(&fake.deps, STOP_ID, None, &args, caller)
+        .await
+        .is_none()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -210,7 +212,9 @@ async fn on_an_agent_reaches_any_chat() {
     // It holds from the next call on.
     let_agents(&fake, false).await;
     assert!(!stops(&fake, MAIN, "s_other").await);
-    let refused = refusal(&fake.deps, SEND_ID, None, &new, MAIN).await.unwrap();
+    let refused = refusal(&fake.deps, SEND_ID, None, &new, MAIN)
+        .await
+        .unwrap();
     assert!(refused.contains("harness::spawn"), "{refused}");
 }
 
@@ -219,7 +223,11 @@ async fn reading_is_not_covered() {
     let fake = Fake::with_conversation().await;
     let args = json!({ "session_id": "s_other" });
     for id in ["session::messages-tail", "harness::status"] {
-        assert_eq!(refusal(&fake.deps, id, None, &args, MAIN).await, None, "{id}");
+        assert_eq!(
+            refusal(&fake.deps, id, None, &args, MAIN).await,
+            None,
+            "{id}"
+        );
     }
 }
 

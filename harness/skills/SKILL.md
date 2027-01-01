@@ -168,7 +168,9 @@ Console and app control-plane (internal, list them with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
-chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
+chats of a conversation, newest first), `harness::context-widgets` (what the
+workers know of a conversation, each in a widget of its own beside it; nothing
+is asked of an agent for it), `harness::chat-settings::get` / `set`,
 and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
@@ -186,10 +188,11 @@ functions, and no approval changes that. The same for
 is the person's as well, your own chat's included: `session::*` but its reads,
 `harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
 Tell the person what to add, rename, delete or compact. Denied as well:
-`engine::queue::enqueue` of a function you may not call yourself, or of
-`harness::*`, `workflow::start`, `workflow-result::submit` (call them directly),
-a schedule that starts an agent, or a function that another step's result names
-(write the name in the message),
+`engine::queue::enqueue`, `fp::pipe` or `fp::batch` of a function you may not call
+yourself, or of `harness::*`, `workflow::start` or `workflow-result::submit` (call them
+directly), a queued schedule that starts an agent, or a queued function that another
+step's result names (write the name in the message), an `iii call` in a shell command of
+a function your policy denies,
 `queue::replace` (queue a corrected message with `engine::queue::enqueue` and
 discard the old one with `queue::discard`, or ask the person), a worker's
 private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
