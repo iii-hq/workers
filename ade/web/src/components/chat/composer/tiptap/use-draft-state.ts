@@ -386,6 +386,14 @@ export function useDraftState(
   // Files whose chip was deleted, for an undo to bring back with their bytes.
   const deleted = useRef(new Map<string, Attachment>())
 
+  // The places were for this mount only: the text can change from here on.
+  useEffect(() => {
+    const { initialAttachments, onAttachmentsChange } = hostRef.current.draft
+    if (initialAttachments?.some((file) => file.offset !== undefined)) {
+      onAttachmentsChange(filesRef.current, { reason: 'hydrate' })
+    }
+  }, [])
+
   // Ids, bytes and thumbnails the host learned since.
   const { syncedAttachments } = draft
   useEffect(() => {

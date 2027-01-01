@@ -112,8 +112,9 @@ export interface ComposerChatHost {
 export interface ComposerDraftHost {
   initialText?: string
   /**
-   * One with an `offset` goes back to that place in the text. The place is
-   * for the mount only: from then on `onTextChange` says where each stands.
+   * One with an `offset` goes back to that place in the text. The place is for
+   * the mount only, so the composer then reports its files without it (reason
+   * `hydrate`): from then on `onTextChange` says where each stands.
    */
   initialAttachments?: Attachment[]
   /** What the host learned about chips since: server ids, bytes, thumbnails. */

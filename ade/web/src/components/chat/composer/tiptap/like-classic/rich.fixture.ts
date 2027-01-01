@@ -19,10 +19,16 @@ export async function onRichComposer(): Promise<void> {
     ...(await original<object>()),
     loadEditorText,
   }))
-  // What a test does to Lexical itself: the caret to the end, then typing.
+  // What a test does to Lexical itself: the caret to an end, then typing.
+  const insertText = (text: string) =>
+    richEditor().view.dispatch(richEditor().state.tr.insertText(text))
   vi.doMock('lexical', async (original) => ({
     ...(await original<object>()),
     $getRoot: () => ({
+      selectStart: () => {
+        richEditor().commands.setTextSelection(1)
+        return { insertText }
+      },
       getLastChild: () => ({
         selectEnd: () =>
           richEditor().commands.setTextSelection(
@@ -30,10 +36,7 @@ export async function onRichComposer(): Promise<void> {
           ),
       }),
     }),
-    $getSelection: () => ({
-      insertText: (text: string) =>
-        richEditor().view.dispatch(richEditor().state.tr.insertText(text)),
-    }),
+    $getSelection: () => ({ insertText }),
   }))
   Object.defineProperty(HTMLElement.prototype, '__lexicalEditor', {
     configurable: true,

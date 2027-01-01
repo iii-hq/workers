@@ -326,7 +326,7 @@ it('takes the place of a pasted file out when the file is gone', async () => {
     if (node.type.name === 'composer-attachment') chips += 1
   })
   expect(chips).toBe(0)
-  expect(onTextChange).toHaveBeenLastCalledWith('see it here', undefined)
+  expect(onTextChange.mock.lastCall?.[0]).toBe('see it here')
 })
 
 it('puts a file in once the word of an input method is done', async () => {
