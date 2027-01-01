@@ -63,7 +63,8 @@ pub enum Address {
         bucket: String,
         key: String,
     },
-    /// `rest` is the worker's to read, as it was written.
+    /// `rest` is the worker's to read: as it was written, but for what a URI
+    /// can't have.
     Page {
         worker: String,
         rest: String,
@@ -288,10 +289,13 @@ fn of_a_worker(host: &str, rest: &str) -> Read<Address> {
     if decoded(rest)?.chars().any(char::is_control) {
         return Err("it has a control character".to_string());
     }
-    Ok(Address::Page {
-        worker,
-        rest: rest[1..].to_string(),
-    })
+    let rest = escaped(&rest[1..], may_be_in_a_uri);
+    if SCHEME.len() + worker.len() + 1 + rest.len() > MAX {
+        return Err(format!(
+            "it has more than {MAX} bytes once it is percent-encoded"
+        ));
+    }
+    Ok(Address::Page { worker, rest })
 }
 
 /// A file or a folder of any system, from its root.
@@ -385,13 +389,28 @@ fn decoded(text: &str) -> Read<String> {
 
 /// `slashes`: whether a `/` stays one.
 fn encoded(text: &str, slashes: bool) -> String {
+    escaped(text, |byte| {
+        let slash = slashes && byte == b'/';
+        slash || byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+    })
+}
+
+/// No control character gets here. What is written with a `%` stays so.
+fn may_be_in_a_uri(byte: u8) -> bool {
+    byte.is_ascii_graphic()
+        && !matches!(
+            byte,
+            b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}'
+        )
+}
+
+/// `text`, with each byte that is not to stay as `%` and its two digits.
+fn escaped(text: &str, stays: impl Fn(u8) -> bool) -> String {
     let mut written = String::with_capacity(text.len());
     for byte in text.bytes() {
-        match byte {
-            b'-' | b'.' | b'_' | b'~' => written.push(byte as char),
-            b'/' if slashes => written.push('/'),
-            byte if byte.is_ascii_alphanumeric() => written.push(byte as char),
-            byte => written.push_str(&format!("%{byte:02X}")),
+        match stays(byte) {
+            true => written.push(byte as char),
+            false => written.push_str(&format!("%{byte:02X}")),
         }
     }
     written
@@ -492,6 +511,10 @@ mod tests {
         assert!(fits(view(MAX_NAME)) && !fits(view(MAX_NAME + 1)));
         let page = |bytes| format!("iii://kanban/{}", "a".repeat(bytes - 13));
         assert!(fits(page(MAX)) && !fits(page(MAX + 1)));
+        // What it grows to is what the apps get, and is read again.
+        let page = |letters| format!("iii://kanban/{}", "é".repeat(letters));
+        let most = (MAX - 13) / 6;
+        assert!(fits(page(most)) && !fits(page(most + 1)));
     }
 
     /// The vectors have one of each.

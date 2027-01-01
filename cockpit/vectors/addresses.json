@@ -26,7 +26,9 @@
     {"address": "iii://storage/acme-reports/q4/summary+1.pdf?x=1#page=2", "is": "iii://storage/acme-reports/q4/summary%2B1.pdf", "kind": "storage", "bucket": "acme-reports", "key": "q4/summary+1.pdf"},
     {"address": "iii://kanban/", "kind": "page", "worker": "kanban", "rest": ""},
     {"address": "iii://kanban/ticket/ORD-7?tab=notes#last", "kind": "page", "worker": "kanban", "rest": "ticket/ORD-7?tab=notes#last"},
-    {"address": "iii://github/open?url=https://example.com/acme/shop", "kind": "page", "worker": "github", "rest": "open?url=https://example.com/acme/shop"}
+    {"address": "iii://github/open?url=https://example.com/acme/shop", "kind": "page", "worker": "github", "rest": "open?url=https://example.com/acme/shop"},
+    {"address": "iii://kanban/ticket/ORD 7?q=é", "is": "iii://kanban/ticket/ORD%207?q=%C3%A9", "kind": "page", "worker": "kanban", "rest": "ticket/ORD%207?q=%C3%A9"},
+    {"address": "iii://kanban/ticket/ORD%207%2f8?by=ana:leo&q=\"a|b\"#{<\\^`>}", "is": "iii://kanban/ticket/ORD%207%2f8?by=ana:leo&q=%22a%7Cb%22#%7B%3C%5C%5E%60%3E%7D", "kind": "page", "worker": "kanban", "rest": "ticket/ORD%207%2f8?by=ana:leo&q=%22a%7Cb%22#%7B%3C%5C%5E%60%3E%7D"}
   ],
   "refused": [
     {"address": "", "why": "it does not begin with iii://"},

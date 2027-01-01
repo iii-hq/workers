@@ -281,7 +281,7 @@ under its own name.
 |---|---|---|---|
 | `cockpit::dashboard::on-changed` | none | After every change | `{ rev, prev_rev, change_id, by, note?, did?, undo?, undo_of?, ops, views, removed, order, at }`: the views that changed, whole, and the ids of all there are, in order; `did` is a sentence for the person, `undo_of` the change an undo took back. Observe it with `max_in_flight: 1` to hear the changes in their order. The last one may be told again after this worker restarts |
 | `cockpit::dashboard::chat::on-changed` | none | The Dashboard's chat is another conversation, or a choice for it changed | `{ rev, session_id, reason }`: `reason` is `who`, `may`, `talk`, `always` or `fresh`. Ask `cockpit::dashboard::chat::get` then |
-| `cockpit::on-open` | none | Something is to be opened | `{ device, address, by, note? }`, for the one device it names. `address` is written in one way, and has a view by its id. `by` has the `worker` that asks too, for itself or for the conversation in `session_id` |
+| `cockpit::on-open` | none | Something is to be opened | `{ device, address, by, note? }`, for the one device it names. `address` is written in one way, and has a view by its id. The place in a worker's own page is as it was given, and only what can't be in a URI is percent-encoded. `by` has the `worker` that asks too, for itself or for the conversation in `session_id` |
 | `cockpit::dashboard::on-show` | none | Something is pointed at | `{ device, view?, widgets?, for_ms, clear, by }`, for the one device it names |
 
 `by.kind` is `person`, `agent` (with its `session_id`, when it is known) or `worker`. The harness marks the calls it

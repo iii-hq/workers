@@ -44,7 +44,8 @@ const HERE_DESCRIPTION: &str = "For the iii app: says which device has it in fro
      comes to the front, when the person does something after a while, every minute, and with `visible: false` when it \
      leaves.";
 const ON_OPEN_DESCRIPTION: &str = "For the iii app: something is to be opened, on the device with the id `device` alone. `address` is written \
-     in one way: what cockpit::open read, with a view's id for its name.";
+     in one way: what cockpit::open read, with a view's id for its name. A place in a worker's own page is as it was \
+     given, with what can't be in a URI percent-encoded.";
 
 /// Bytes of a note.
 const MAX_NOTE: usize = 300;
