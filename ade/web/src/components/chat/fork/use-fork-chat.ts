@@ -82,7 +82,8 @@ export function useForkChat({
       const { messages, unfinished } = heard.current
       let last = ''
       for (const message of messages) {
-        if (isForkReply(message, unfinished)) last = entryIdOfMessage(message.id)
+        if (isForkReply(message, unfinished))
+          last = entryIdOfMessage(message.id)
       }
       const reply = entryId ?? askedAt ?? last
       const fork = startFork(id, { entryId, words, reply })

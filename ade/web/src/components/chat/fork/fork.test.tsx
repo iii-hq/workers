@@ -81,7 +81,11 @@ async function render(node: ReactNode) {
 
 const said = (id: string, role: 'user' | 'assistant', createdAt: number) =>
   ({ id, role, content: id, createdAt }) as Message
-const reply = (id: string, timestamp: number, origin: Record<string, unknown>) =>
+const reply = (
+  id: string,
+  timestamp: number,
+  origin: Record<string, unknown>,
+) =>
   entrySegments({
     entry_id: id,
     origin,

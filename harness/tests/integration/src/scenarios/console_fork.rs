@@ -6,16 +6,16 @@
 //! `SIDE_MESSAGE` in the copy. The run waits until the router served that second
 //! generation (`await_generations`).
 //!
-//! `verify` is INT-046's: the copy's router request carries the original's
-//! system prompt, system sections and tools, its history starts with the
-//! original's up to the reply, nothing reaches the original, and exactly two
-//! generations ran.
+//! `verify` is INT-046's, without the notice that only a side chat gets: the
+//! copy's router request carries the original's system prompt, system sections
+//! and tools, its history starts with the original's up to the reply, nothing
+//! reaches the original, and exactly two generations ran.
 
 use serde_json::json;
 
 use super::ScenarioDriver;
 use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send, Tool};
-use super::side_chat_same_prefix::{MESSAGE, REPLY, SET_DESCRIPTION, SIDE_REPLY, verify_side_chat};
+use super::side_chat_same_prefix::{MESSAGE, REPLY, SET_DESCRIPTION, SIDE_REPLY, verify_copy};
 use crate::fixtures::ScenarioFixture;
 
 pub(super) fn scenario() -> ScenarioFixture {
@@ -62,6 +62,6 @@ pub(super) fn scenario() -> ScenarioFixture {
     .await_generations()
     // The browser makes two copies in one run and stops it when it is done.
     .scenario_timeout_ms(60_000)
-    .verify(verify_side_chat)
+    .verify(|run| verify_copy(run, 0))
     .build()
 }
