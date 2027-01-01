@@ -569,7 +569,12 @@ it('puts lines from a dictation tool where the browser says', async () => {
   })
   Object.assign(event, {
     getTargetRanges: () => [
-      { startContainer: text, startOffset: 2, endContainer: text, endOffset: 5 },
+      {
+        startContainer: text,
+        startOffset: 2,
+        endContainer: text,
+        endOffset: 5,
+      },
     ],
   })
   await act(async () => {
