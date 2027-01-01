@@ -4994,7 +4994,7 @@ mod after_a_stop {
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
         let send =
-            handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at), None);
+            handle_with_delivery_lock(&stack.deps, req, false, direct, None, false, Some(at), None);
         Box::pin(send).await.unwrap()
     }
 

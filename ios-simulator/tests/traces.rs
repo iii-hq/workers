@@ -130,7 +130,7 @@ impl Drop for Worker {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_payload_goes_to_the_traces() {
+async fn no_payload_goes_to_the_traces_or_the_log() {
     const TYPED: &str = "made-up-Passw0rd";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -146,6 +146,8 @@ async fn no_payload_goes_to_the_traces() {
 
     let home = std::env::temp_dir().join(format!("ios-simulator-traces-{}", std::process::id()));
     std::fs::create_dir(&home).unwrap();
+    let log = home.join("log");
+    let out = std::fs::File::create(&log).unwrap();
     for (tool, script) in [
         ("xcode-select", "#!/bin/sh\necho /no-xcode\n"),
         ("xcrun", XCRUN),
@@ -159,13 +161,14 @@ async fn no_payload_goes_to_the_traces() {
         .env("HOME", &home)
         .env("III_COMPOSE_DIR", &home)
         .env("PATH", &home)
-        // Asked to keep payloads.
+        // Asked to keep payloads and to log everything.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
+        .env("RUST_LOG", "trace")
         .env_remove("OTEL_ENABLED")
         .env_remove("III_NAMESPACE")
         .env_remove("III_WORKER_NAME")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(out))
         .spawn()
         .unwrap();
     let worker = Worker(worker, home.clone());
@@ -221,6 +224,7 @@ async fn no_payload_goes_to_the_traces() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let logged = std::fs::read(&log).unwrap();
     drop(worker);
 
     assert!(all_ended(), "a span never came: nothing was checked");
@@ -232,6 +236,8 @@ async fn no_payload_goes_to_the_traces() {
     );
     let wire = wire.lock().unwrap();
     assert!(!wire.iter().any(|(_, bytes)| holds(bytes, TYPED)));
+    assert!(holds(&logged, "DEBUG"), "the log has no debug lines");
+    assert!(!holds(&logged, TYPED), "what was typed is in the log");
     // Nor is any other error of these in the traces.
     for told in ["invalid udid", "unknown key"] {
         let mut traces = wire.iter().filter(|(path, _)| path != "/");

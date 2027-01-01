@@ -783,7 +783,7 @@ esac
         });
         let message = json!({ "content": [sent("a1"), sent("a2")] });
         let me = w.clone();
-        let steer = async move { me.type_steer("c1", "e2", &message, |_| true).await };
+        let steer = async move { me.type_steer("c1", "e2", &message, |_| true, false).await };
         stopped_halfway(&w, false, steer).await;
         // The Chat shows the message, and Claude Code never gets it.
         assert_eq!(tests_support::notices(&w), [crate::cli::behind::STOPPED]);
@@ -824,7 +824,7 @@ esac
             });
             w.world().sessions.insert("s1".into(), s);
             let message = json!({ "content": [block] });
-            w.type_steer("s1", "e2", &message, |_| true).await;
+            w.type_steer("s1", "e2", &message, |_| true, false).await;
             assert_eq!(tests_support::notices(&w), [said]);
         }
     }
