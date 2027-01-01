@@ -441,13 +441,9 @@ export function CronSchedulesPage({
         once: false,
       }
       if (spec.maxFires) observation.lifecycle = { max_fires: spec.maxFires }
-      if (spec.delivery === 'call') {
-        observation.target = {
-          function_id: spec.functionId,
-          payload: spec.payload,
-          event_into: spec.eventInto || '/cron_event',
-        }
-      }
+      const given =
+        spec.delivery === 'call' ? { payload: spec.payload, event_into: spec.eventInto || '/cron_event' } : undefined
+      if (given) observation.target = { function_id: spec.functionId, ...given }
       const model = requireModel()
       if (!model) return
       awaitedSession.current = { title: spec.label, since: Date.now() }
@@ -463,7 +459,12 @@ export function CronSchedulesPage({
       if (request !== sendRequest.current) return
       closeInspector()
       setSending(false)
-      await followSchedule(sent, request, { target, expression: spec.expression, maxFires: spec.maxFires || undefined })
+      await followSchedule(sent, request, {
+        target,
+        expression: spec.expression,
+        maxFires: spec.maxFires || undefined,
+        given,
+      })
     } catch (error) {
       if (request !== sendRequest.current) return
       setFeedback({ tone: 'alert', message: errorMessage(error) })

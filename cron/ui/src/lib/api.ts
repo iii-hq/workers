@@ -416,6 +416,8 @@ export interface AskedSchedule {
   expression?: string
   /** The form's limit of runs. With the form's expression and no limit, the schedule has none. */
   maxFires?: number
+  /** What the form gives its target: the payload and where the tick goes in it. */
+  given?: { payload?: unknown; event_into?: string }
   /** The observer the new schedule takes the place of. */
   replaces?: string
   /** The chat's schedules before the button's message went (`schedulesBefore`).
@@ -441,6 +443,23 @@ function endsAsTheForm(args: Record<string, unknown>, maxFires?: number): boolea
   )
 }
 
+/** The same JSON value, whatever the order of an object's keys. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
+  if (!isRecord(a) || !isRecord(b)) return a === b || (a == null && b == null)
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) => key in b && sameJson(a[key], b[key]))
+}
+
+/** The form's target gets what the form gave it and nothing else. The gate shows the
+    page a call with long texts clipped and keys that read like a credential's cut
+    out, so a payload with either never matches and waits on its card. */
+function givenAsTheForm(target: unknown, given: AskedSchedule['given'] = {}): boolean {
+  if (!isRecord(target)) return true
+  const { function_id: _, payload, event_into, ...more } = target
+  return Object.keys(more).length === 0 && sameJson(payload, given.payload) && sameJson(event_into, given.event_into)
+}
+
 /** Every tick calls the target and each condition, so a call with one the person
     did not ask for, or that the page cannot read, is left to them. So is a call for
     the form's schedule that does not end as the form said. */
@@ -453,7 +472,10 @@ function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolea
       (asked.target ? isRecord(target) && target.function_id === asked.target : target == null) &&
       (conditions == null || (Array.isArray(conditions) && conditions.length === 0)) &&
       (!asked.expression ||
-        (isRecord(schedule) && schedule.expression === asked.expression && endsAsTheForm(args, asked.maxFires)))
+        (isRecord(schedule) &&
+          schedule.expression === asked.expression &&
+          endsAsTheForm(args, asked.maxFires) &&
+          givenAsTheForm(target, asked.given)))
     )
   }
   return held.function_id === UNOBSERVE_FN && asked.replaces !== undefined && args.id === asked.replaces
@@ -467,8 +489,8 @@ const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
     waits in the chat, or comes later, is for the person. No lasting grant either:
     the session stays a real chat the operator can type into.
 
-    Not compared: the time and the end of a schedule asked for in words, the label,
-    and what a target is given. Nor are they counted: every call of that turn that matches is
+    Not compared: the label, and of a schedule asked for in words the time, the end
+    and what its target is given. Nor are they counted: every call of that turn that matches is
     released, so an agent can try again after a refused expression.
 
     The removal of the replaced schedule is released only once the chat has an active

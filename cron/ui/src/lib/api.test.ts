@@ -486,6 +486,27 @@ describe('releaseScheduleCalls', () => {
     expect(released()).toEqual(['as-given'])
   })
 
+  it("releases the form's schedule when its target is given what the form gave, and nothing else", async () => {
+    const args = { expression: '0 0 9 * * *' }
+    const given = { payload: { key: 'daily', value: { on: true, tags: ['a', 'b'] } }, event_into: '/cron_event' }
+    const target = { function_id: 'state::set', ...given }
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, { target: 'state::set', expression: '0 0 9 * * *', given })
+    await listening(observed)
+    const withPayload = (payload: unknown) => ({ args, target: { ...target, payload } })
+    hold(observing('other-payload', withPayload({ ...given.payload, key: 'other' })))
+    hold(observing('more-in-the-payload', withPayload({ ...given.payload, scope: 'x' })))
+    hold(observing('less-in-the-payload', withPayload({ key: 'daily' })))
+    hold(observing('list-in-other-order', withPayload({ key: 'daily', value: { on: true, tags: ['b', 'a'] } })))
+    hold(observing('no-payload', { args, target: { function_id: 'state::set', event_into: '/cron_event' } }))
+    hold(observing('event-elsewhere', { args, target: { ...target, event_into: '/value' } }))
+    hold(observing('one-more-field', { args, target: { ...target, action: { type: 'enqueue', queue: 'q' } } }))
+    hold(observing('as-given', withPayload({ value: { tags: ['a', 'b'], on: true }, key: 'daily' })))
+    end('t1')
+    await done
+    expect(released()).toEqual(['as-given'])
+  })
+
   it('leaves the end of a schedule asked for in words to the agent', async () => {
     const { host, observed, hold, end, released } = stack()
     const done = releaseScheduleCalls(host, sent, {})
@@ -495,6 +516,16 @@ describe('releaseScheduleCalls', () => {
     end('t1')
     await done
     expect(released()).toEqual(['three-runs', 'once'])
+  })
+
+  it('leaves what the target of a schedule asked for in words is given to the agent', async () => {
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, { target: 'state::set' })
+    await listening(observed)
+    hold(observing('with-a-payload', { target: { function_id: 'state::set', payload: { key: 'k' } } }))
+    end('t1')
+    await done
+    expect(released()).toEqual(['with-a-payload'])
   })
 
   it('listens through the end of another turn, and to nothing after its own', async () => {
