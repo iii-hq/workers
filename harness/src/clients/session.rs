@@ -1,6 +1,7 @@
 //! `session-manager` client: ensure/create a session, append and update
 //! messages, set status, and load the active path. Required dependency.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -354,11 +355,26 @@ pub struct TurnHints {
 pub struct SessionClient {
     iii: Arc<IIIClient>,
     timeout_ms: u64,
+    /// With it, what is written has no private value in it
+    /// ([`crate::private_form`]).
+    deps: Option<Box<crate::deps::Deps>>,
 }
 
 impl SessionClient {
     pub fn new(iii: Arc<IIIClient>, timeout_ms: u64) -> Self {
-        Self { iii, timeout_ms }
+        Self {
+            iii,
+            timeout_ms,
+            deps: None,
+        }
+    }
+
+    /// The client of a running harness: [`crate::deps::Deps::session`].
+    pub(crate) fn of(deps: &crate::deps::Deps, timeout_ms: u64) -> Self {
+        Self {
+            deps: Some(Box::new(deps.clone())),
+            ..Self::new(deps.iii.clone(), timeout_ms)
+        }
     }
 
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, HarnessError> {
@@ -591,6 +607,12 @@ impl SessionClient {
             .meta(session_id)
             .await?
             .map(|meta| (meta.forked_from, meta.metadata.unwrap_or_default())))
+    }
+
+    /// When this session was made, in milliseconds; `Ok(None)` when it does
+    /// not exist.
+    pub async fn created_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
+        Ok(self.meta(session_id).await?.map(|meta| meta.created_at))
     }
 
     /// When `session::fork` created this session — `Ok(None)` for a session
@@ -837,6 +859,53 @@ impl SessionClient {
         origin: Option<&Value>,
         sender: Option<&crate::calling_chat::Sender>,
     ) -> Result<String, HarnessError> {
+        // `harness::send` lets a message in without an origin: a person's own
+        // words, or a worker's that it cut (`send::handle_with_delivery_lock`).
+        let said = origin.is_none() && matches!(message, AgentMessage::User(_));
+        let (message, origin) = match &self.deps {
+            Some(deps) if !said => {
+                let clean = crate::private_form::clean_message(deps, session_id, message).await;
+                let origin = self.clean_origin(session_id, origin).await;
+                (clean.map_or(Cow::Borrowed(message), Cow::Owned), origin)
+            }
+            _ => (Cow::Borrowed(message), origin.cloned()),
+        };
+        self.append_as_it_is(session_id, &message, entry_id, parent_id, origin, sender)
+            .await
+    }
+
+    /// [`Self::append`] of what a person said or typed, with an origin that
+    /// says how. Nothing is cut out of it: they wrote it here.
+    pub async fn append_a_persons(
+        &self,
+        session_id: &str,
+        message: &AgentMessage,
+        entry_id: Option<&str>,
+        origin: Option<&Value>,
+    ) -> Result<String, HarnessError> {
+        self.append_as_it_is(session_id, message, entry_id, None, origin.cloned(), None)
+            .await
+    }
+
+    async fn clean_origin(&self, session_id: &str, origin: Option<&Value>) -> Option<Value> {
+        let origin = origin?.clone();
+        Some(match &self.deps {
+            Some(deps) => {
+                crate::private_form::clean_entry(deps, session_id, "origin", origin).await
+            }
+            None => origin,
+        })
+    }
+
+    async fn append_as_it_is(
+        &self,
+        session_id: &str,
+        message: &AgentMessage,
+        entry_id: Option<&str>,
+        parent_id: Option<&str>,
+        origin: Option<Value>,
+        sender: Option<&crate::calling_chat::Sender>,
+    ) -> Result<String, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
             "message": message,
@@ -848,7 +917,7 @@ impl SessionClient {
             payload["parent_id"] = json!(p);
         }
         if let Some(o) = origin {
-            payload["origin"] = o.clone();
+            payload["origin"] = o;
         }
         if let Some(sender) = sender {
             payload["sender"] = json!(sender);
@@ -870,7 +939,27 @@ impl SessionClient {
         entry_id: &str,
         origin: Option<&Value>,
     ) -> Result<(), HarnessError> {
-        let payload = custom_append_payload(session_id, custom_type, data, entry_id, origin);
+        let data = match &self.deps {
+            Some(deps) => {
+                crate::private_form::clean_entry(deps, session_id, custom_type, data).await
+            }
+            None => data,
+        };
+        let origin = self.clean_origin(session_id, origin).await;
+        let payload =
+            custom_append_payload(session_id, custom_type, data, entry_id, origin.as_ref());
+        self.call("session::append", payload).await.map(|_| ())
+    }
+
+    /// A `notice` row in this harness's own words, which nothing is cut out of
+    /// ([`crate::private_form`]).
+    pub(crate) async fn append_own_notice(
+        &self,
+        session_id: &str,
+        data: Value,
+        entry_id: &str,
+    ) -> Result<(), HarnessError> {
+        let payload = custom_append_payload(session_id, "notice", data, entry_id, None);
         self.call("session::append", payload).await.map(|_| ())
     }
 
@@ -889,6 +978,9 @@ impl SessionClient {
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
     /// handler span behind them) stack into the trace UI's internal section,
     /// hidden by default.
+    ///
+    /// Only for what the model writes, and this harness: unlike
+    /// [`Self::append`] it cuts no private value.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_message(
         &self,
