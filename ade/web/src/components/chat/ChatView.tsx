@@ -183,6 +183,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { canAskForSecrets } from '@/lib/pasted-keys/available'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -668,6 +669,13 @@ export function ChatView({
       (conversation.draft ? harnessCatalog.default : DEFAULT_HARNESS_ID))
     : DEFAULT_HARNESS_ID
   const harness = harnessEntry(harnessCatalog, harnessId)
+  const keepsKeysOut = canAskForSecrets({
+    ownHarness: (conversation.harness ?? harnessId) === DEFAULT_HARNESS_ID,
+    side: Boolean(side),
+    onlyReads:
+      readOnly || conversation.sessionMetadata?.held_to_reads === conversation.id,
+    functions: functionEntries,
+  })
   const harnessControls = harnessUi
     ? harness.capabilities
     : ALL_HARNESS_CAPABILITIES
@@ -5512,6 +5520,7 @@ export function ChatView({
               ) : null}
               <Composer
                 attachmentSessionId={conversation.id}
+                keepsKeysOut={keepsKeysOut}
                 projectColor={composerProjectColor}
                 key={composerGeneration}
                 model={effectiveModel ?? side?.locked?.model ?? null}

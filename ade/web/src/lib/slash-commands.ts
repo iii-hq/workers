@@ -15,6 +15,8 @@ export interface SlashCommand {
   description: string
   /** Picked as plain text, not a pill: the harness's agent reads it. */
   text?: boolean
+  /** Picked, it opens something here, and leaves nothing in the message. */
+  opens?: boolean
 }
 
 /** A harness's own slash commands, `{ harness, commands: [{ name, description, input_hint? }] }`. */
@@ -46,6 +48,13 @@ export async function fetchHarnessCommands(
 }
 
 export const COMPACT_COMMAND = '/compact'
+
+/** Not among `SLASH_COMMANDS`: typed out it is a word like any other. */
+export const SECRET_COMMAND: SlashCommand = {
+  command: '/secret',
+  description: 'add a secret: the agent reads only its name',
+  opens: true,
+}
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {

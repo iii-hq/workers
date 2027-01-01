@@ -104,6 +104,8 @@ interface LexicalShellProps {
   slashCompact?: boolean
   /** The chat's harness: one other than iii fills the `/` menu with its own commands. */
   slashHarness?: string
+  /** Opens "Add a secret" from the `/` menu; absent, it isn't offered. */
+  onAddSecret?: () => void
   /**
    * Take inserts and focus requests from other surfaces (on by default). A
    * second composer on screen, such as a side chat's, turns it off so a pick
@@ -841,6 +843,7 @@ export function LexicalShell({
   mentionContext,
   slashCompact = true,
   slashHarness,
+  onAddSecret,
 }: LexicalShellExtendedProps) {
   /* LexicalComposer reads initialConfig once on mount; lock it behind useMemo
  so the initializer callback identity doesn't trigger a remount on re-render. */
@@ -937,6 +940,7 @@ export function LexicalShell({
           frameRef={menuFrameRef}
           compact={slashCompact}
           harness={slashHarness}
+          onAddSecret={onAddSecret}
         />
         <FunctionMentionTransformPlugin />
         <FileMentionTransformPlugin />

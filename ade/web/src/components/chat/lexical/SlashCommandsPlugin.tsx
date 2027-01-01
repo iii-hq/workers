@@ -29,6 +29,7 @@ import {
   fetchHarnessCommands,
   fuzzyFilterSlash,
   mergeSlashEntries,
+  SECRET_COMMAND,
   SLASH_COMMANDS,
   type SlashCommand,
   setDynamicSlashEntries,
@@ -56,6 +57,8 @@ interface SlashCommandsPluginProps {
   compact?: boolean
   /** The chat's harness: one other than iii lists its own commands instead of the skills. */
   harness?: string
+  /** Opens "Add a secret"; absent, `/secret` isn't offered. */
+  onAddSecret?: () => void
 }
 
 /* `/` after a start-of-line, whitespace or `(` — the same boundary as `@`
@@ -88,8 +91,12 @@ export function SlashCommandsPlugin({
   frameRef,
   compact = true,
   harness,
+  onAddSecret,
 }: SlashCommandsPluginProps = {}) {
   const [query, setQuery] = useState<string | null>(null)
+  const offersSecret = onAddSecret !== undefined
+  const onAddSecretRef = useRef(onAddSecret)
+  onAddSecretRef.current = onAddSecret
 
   /* Directory-backed skills, or another harness's own commands, refetched
  on EVERY open. Only the skills go to the module registry that gates
@@ -132,14 +139,14 @@ export function SlashCommandsPlugin({
       fuzzyFilterSlash(
         query ?? '',
         // Built-ins go first, so a harness's own `/compact` shows when iii's is not offered.
-        mergeSlashEntries(
-          dynamic ?? [],
-          SLASH_COMMANDS.filter(
+        mergeSlashEntries(dynamic ?? [], [
+          ...SLASH_COMMANDS.filter(
             (entry) => compact || entry.command !== COMPACT_COMMAND,
           ),
-        ),
+          ...(offersSecret ? [SECRET_COMMAND] : []),
+        ]),
       ).map((entry) => new SlashCommandOption(entry)),
-    [query, dynamic, compact],
+    [query, dynamic, compact, offersSecret],
   )
 
   /* What the menu lists, as its 14px title: the skills on iii, another
@@ -178,7 +185,10 @@ export function SlashCommandsPlugin({
       textNodeContainingQuery: TextNode | null,
       closeMenu: () => void,
     ) => {
-      if (textNodeContainingQuery && option.entry.text) {
+      if (option.entry.opens) {
+        textNodeContainingQuery?.remove()
+        onAddSecretRef.current?.()
+      } else if (textNodeContainingQuery && option.entry.text) {
         const text = $createTextNode(`${option.entry.command} `)
         textNodeContainingQuery.replace(text)
         text.selectEnd()
