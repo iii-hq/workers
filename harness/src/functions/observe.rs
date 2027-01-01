@@ -871,7 +871,8 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id).await;
+    let to = request.session_id.as_deref();
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id, to).await;
     match boxed(|| {
         crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender)
     })

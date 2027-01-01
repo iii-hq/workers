@@ -28,11 +28,13 @@ use serde::{Deserialize, Serialize};
 use crate::clients::EngineClient;
 use crate::clients::engine::{AGENT_STAMP, SESSION_STAMP};
 use crate::deps::Deps;
+use crate::private_form::{Reader, clean_value};
 
 /// How long a send or a stop waits to learn whether its caller is this
 /// harness. Asked once per connection.
 const OWN_CONNECTION_TIMEOUT: Duration = Duration::from_millis(1_000);
-/// How long it waits for the calling chat's title.
+/// How long it waits for the calling chat's title, and then for `secrets` to
+/// cut private values out of it.
 const TITLE_TIMEOUT: Duration = Duration::from_millis(500);
 /// The longest title kept with a message or a stop, in characters.
 const TITLE_MAX: usize = 200;
@@ -92,33 +94,63 @@ impl OwnConnection {
     }
 }
 
-/// The chat whose agent made the current call, with its title. `None` for a
-/// person, a worker, the CLI, an observer's activation, and whenever the
-/// caller cannot be proven.
-pub async fn current(deps: &Deps) -> Option<Sender> {
+/// The chat whose agent made the current call, with its title, for the chat
+/// `to` or the one its message opens. `None` for a person, a worker, the CLI,
+/// an observer's activation, and whenever the caller cannot be proven.
+pub async fn current(deps: &Deps, to: Option<&str>) -> Option<Sender> {
     let ctx = iii_sdk::current_invocation()?;
     let session_id = proven(deps, &ctx).await?;
-    Some(named(deps, &session_id).await)
+    Some(named(deps, &session_id, to).await)
 }
 
 /// The chat behind a call the harness answers itself instead of sending it
-/// through the engine: `session_id`, when its agent made the call.
-pub async fn of_call(deps: &Deps, engine: &EngineClient, session_id: &str) -> Option<Sender> {
+/// through the engine: `session_id`, when its agent made the call. `to`: as
+/// for [`current`].
+pub async fn of_call(
+    deps: &Deps,
+    engine: &EngineClient,
+    session_id: &str,
+    to: Option<&str>,
+) -> Option<Sender> {
     if !engine.is_agent_call() {
         return None;
     }
-    Some(named(deps, session_id).await)
+    Some(named(deps, session_id, to).await)
 }
 
-/// `session_id`, already known to be the caller, with its title.
-pub(crate) async fn named(deps: &Deps, session_id: &str) -> Sender {
+/// `session_id`, already known to be the caller, with its title. The only
+/// place a sender is made, so what is cut here is nowhere one goes: the
+/// transcript, the queue, the line the model reads, a stop's record and events.
+pub(crate) async fn named(deps: &Deps, session_id: &str, to: Option<&str>) -> Sender {
     let session = deps.session().await;
-    let title = tokio::time::timeout(TITLE_TIMEOUT, session.turn_hints(session_id))
-        .await
-        .ok()
-        .and_then(|hints| hints.title)
-        .map(|title| crate::description::one_line(&title, TITLE_MAX));
+    let hints = tokio::time::timeout(TITLE_TIMEOUT, session.turn_hints(session_id)).await;
+    let title = match hints.ok().and_then(|hints| hints.title) {
+        Some(title) => without_private_values(deps, session_id, to, title).await,
+        None => None,
+    };
+    // Shortened after the cut: a part of a value is not known for one.
+    let title = title.map(|title| crate::description::one_line(&title, TITLE_MAX));
     Sender::session(session_id, title)
+}
+
+/// `title` as another chat may keep it: a person may have begun this one with
+/// the key they stored later. `None` when it is held back, or could not be
+/// checked in time: the chat is then named without it.
+async fn without_private_values(
+    deps: &Deps,
+    session_id: &str,
+    to: Option<&str>,
+    title: String,
+) -> Option<String> {
+    let (deps, by, to) = (deps.clone(), session_id.to_string(), to.map(str::to_string));
+    // A task of its own: what it learns from the answer is not dropped halfway
+    // when the time is over.
+    let check = tokio::spawn(async move {
+        let reader = Reader::sent(to.as_deref(), &by);
+        clean_value(&deps, reader, title.into()).await.ok()
+    });
+    let title = tokio::time::timeout(TITLE_TIMEOUT, check).await;
+    title.ok()?.ok()??.as_str().map(str::to_string)
 }
 
 /// The session a call is proven to be made for. Every way to prove one is

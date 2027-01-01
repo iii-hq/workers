@@ -1349,7 +1349,9 @@ the hooks' answers. Only two things pass it as they are: what the model itself
 wrote, and what a person sent from an app or said aloud. A person is known by
 what they write with, which the engine names: the iii apps, the ADE,
 `harness-tui`, `slack`, `telegram-bot`, `voice` and Claude Code. A message of
-any other worker is cut, whatever it says of itself. An answer that `secrets`
+any other worker is cut, whatever it says of itself. So is the title of a chat whose
+agent writes to another one or stops it: a person may have begun that chat with the
+key they stored later, and the other chat's model reads it. An answer that `secrets`
 could not check is held back, with `private_value_check_failed`, or
 `private_value_check_late` when it was too long to be checked in ten seconds.
 While `secrets` is not there at all, as when it is updated, only the
@@ -3318,8 +3320,10 @@ its chat: `sender { kind: "session", session_id, title }` on the transcript
 entry (`session::messages` and its siblings), on the queued row
 (`harness::status` verbose, `queued[].sender`), and for a chat that sends to
 itself. `title` is the title at that moment, for a chat that is gone; show the
-live one. The field is not part of `origin`, so memory, search, titles, hand-off
-and question cards treat the message as before.
+live one. Private values are cut out of it, and it is left out when nobody could
+check it in half a second ([Private forms](#private-forms-secretsformask)). The
+field is not part of `origin`, so memory, search, titles, hand-off and question
+cards treat the message as before.
 
 The harness fills it in from the call. `harness::send` has no input for it, and
 what the request or its message says is dropped. An agent's call is stamped with

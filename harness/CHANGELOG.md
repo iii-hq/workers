@@ -114,8 +114,8 @@
   the agent made itself, from the harness's own connection as the engine names
   it, so another client cannot pass for a chat, not through
   `harness::function::call` either. A person who edits a queued message makes it
-  theirs. `title` is the title at that moment, for a chat that
-  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  theirs. `title` is the title at that moment, without private values, for a
+  chat that is gone. It is not part of `origin`: memory, search, titles, hand-off and
   question cards treat the message as before. A message without a `sender` is
   not proof that a person wrote it. Needs a session-manager that keeps the
   field; an older one drops it.

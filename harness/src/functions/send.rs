@@ -391,7 +391,7 @@ pub(crate) async fn send_and_settle(
     // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
-    let sender = crate::calling_chat::current(deps).await;
+    let sender = crate::calling_chat::current(deps, req.session_id.as_deref()).await;
     // Boxed: a send's future is deep, and this one wraps it.
     let response = boxed(|| {
         handle_with_delivery_lock(

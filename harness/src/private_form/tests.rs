@@ -1060,6 +1060,61 @@ async fn a_message_sent_by_a_worker_is_cut_and_a_persons_is_not() {
     }
 }
 
+/// A chat whose agent writes to another, or stops it, is named there with its
+/// title: kept with the message and read by that chat's model. A person may
+/// have begun the first with the key they stored later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_is_named_to_another_without_the_value_in_its_title() {
+    use crate::calling_chat::{Sender, of_call};
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    ready(&fake, MAIN).await;
+    scrub::filled(&fake.deps, "s_caller");
+    let agent = fake.deps.engine().await.for_agent_call();
+    let named = async |title: &str, fails: Option<&'static str>| {
+        {
+            let mut data = fake.data.lock().unwrap();
+            (data.private, data.scrub_fails) = (Some(KEY), fails);
+            let caller = json!({ "session_id": "s_caller", "title": title, "metadata": {} });
+            data.sessions.insert("s_caller".into(), caller);
+        }
+        let sender = of_call(&fake.deps, &agent, "s_caller", Some(MAIN)).await;
+        sender.unwrap()
+    };
+    let first = named(&format!("Pay with {KEY}"), None).await;
+    assert_eq!(first.title.as_deref(), Some("Pay with [private]"));
+    // Half of it, where the title is shortened, would be left.
+    let long = named(&format!("{} {KEY}", "x".repeat(190)), None).await;
+    assert!(!long.title.unwrap().contains("qy_"));
+
+    let request = json!({ "session_id": MAIN, "message": "Look at it", "model": "m",
+        "provider": "p" });
+    let request = serde_json::from_value(request).unwrap();
+    let (deps, by) = (&fake.deps, Some(first.clone()));
+    let sent = crate::functions::send::handle_from_invoke(deps, request, "s_caller", false, by);
+    Box::pin(sent).await.unwrap();
+    let rows = fake.calls_to("session::append");
+    let row = rows.iter().find(|row| !row["sender"].is_null()).unwrap();
+    assert_eq!(row["sender"]["title"], "Pay with [private]");
+    let data = fake.data.lock().unwrap();
+    let mut others = (data.calls.iter()).filter(|(function, _)| function != "secrets::form::scrub");
+    let told = others.find(|(_, sent)| sent.to_string().contains(KEY));
+    assert!(told.is_none(), "{told:?}");
+    drop(data);
+
+    // Nobody can check it: the chat is named all the same, and at once.
+    let unchecked = named("Pay with a card", Some("VAULT_ERROR")).await;
+    assert_eq!(unchecked, Sender::session("s_caller", None));
+    fake.deps
+        .private_forms
+        .with(|inner| inner.silent_until = None);
+    let silent = ["secrets::form::scrub".to_string()];
+    fake.data.lock().unwrap().silent.extend(silent);
+    let from = std::time::Instant::now();
+    assert_eq!(named("Pay with a card", None).await.title, None);
+    assert!(from.elapsed() < std::time::Duration::from_secs(2));
+}
+
 /// The two places all of a worker's words pass are only that while nobody
 /// writes around them. Somebody who adds a way in has to look here.
 #[test]
@@ -1103,6 +1158,8 @@ fn nobody_writes_in_a_conversation_around_the_cut() {
     // Nor these, whose words are written here.
     assert_eq!(using(".append_own_notice("), ["private_form/scrub.rs"]);
     assert_eq!(using(".update_message("), ["turn_loop.rs"]);
+    // The chat a message or a stop comes from is named where its title is cut.
+    assert_eq!(using("Sender::session("), ["calling_chat.rs"]);
     // And the hooks have one way back.
     assert_eq!(using("deliver_outcome("), ["hooks/runner.rs"]);
 }

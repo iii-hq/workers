@@ -164,7 +164,7 @@ fn calls_of(stack: &Stack, function: &str) -> usize {
 async fn only_a_call_of_the_harnesss_own_connection_names_a_chat() {
     let stack = stack().await;
     let who = |ctx: iii_sdk::InvocationCtx| {
-        iii_sdk::scope(ctx, crate::calling_chat::current(&stack.deps))
+        iii_sdk::scope(ctx, crate::calling_chat::current(&stack.deps, None))
     };
     let own = || call_of("other", OWN);
 
@@ -193,7 +193,7 @@ async fn only_a_call_of_the_harnesss_own_connection_names_a_chat() {
         ..own()
     };
     assert_eq!(who(on_behalf).await, None);
-    assert_eq!(crate::calling_chat::current(&stack.deps).await, None);
+    assert_eq!(crate::calling_chat::current(&stack.deps, None).await, None);
 
     let named = who(own()).await.expect("the chat");
     assert_eq!(serde_json::to_value(&named).unwrap(), other());
@@ -353,7 +353,7 @@ async fn a_new_connection_is_proven_again() {
     let who = |id| {
         iii_sdk::scope(
             call_of("other", id),
-            crate::calling_chat::current(&stack.deps),
+            crate::calling_chat::current(&stack.deps, None),
         )
     };
     assert!(who(OWN).await.is_some());
@@ -407,7 +407,7 @@ async fn a_chat_that_sends_to_itself_is_named_too() {
 async fn a_chat_without_a_readable_title_is_named_by_its_id() {
     let stack = stack().await;
     stack.data.lock().unwrap().down = Some("session::get");
-    let named = crate::calling_chat::named(&stack.deps, "other").await;
+    let named = crate::calling_chat::named(&stack.deps, "other", None).await;
     assert_eq!(
         named,
         crate::calling_chat::Sender::session("other", None),
@@ -419,7 +419,9 @@ async fn a_chat_without_a_readable_title_is_named_by_its_id() {
         let long = format!("two\nlines {}", "x".repeat(500));
         data.titles.insert("other".into(), long);
     }
-    let title = crate::calling_chat::named(&stack.deps, "other").await.title;
+    let title = crate::calling_chat::named(&stack.deps, "other", None)
+        .await
+        .title;
     let title = title.unwrap();
     assert!(title.starts_with("two lines x"));
     assert_eq!(title.chars().count(), 200);
