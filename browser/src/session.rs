@@ -6632,15 +6632,17 @@ async fn spawn_event_pumps(
                 s.tab.unreachable.store(failed.is_some(), Ordering::Relaxed);
                 // Chromium reports the `#fragment` apart from the url.
                 let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
-                let url =
-                    failed.map_or_else(|| format!("{}{fragment}", event.frame.url), str::to_string);
+                let own = format!("{}{fragment}", event.frame.url);
+                let url = failed.map_or_else(|| own.clone(), str::to_string);
                 s.tab.arrive(&url);
                 let refusal = failed.and_then(|_| request.refusal(event.frame.loader_id.inner()));
                 if let Some(turn) = sx.awaited.arrived(&s.id, &url, refusal) {
                     tokio::spawn(local_server::wait_for(sx.clone(), s.clone(), turn));
                 }
                 let _ = recast.try_send(());
-                sx.check_window(&s, &url);
+                // By what the page is: an address refused before it loaded brought
+                // no page, and leaves the window open.
+                sx.check_window(&s, &own);
                 let _ = noted.try_send(url);
             }
         }));
