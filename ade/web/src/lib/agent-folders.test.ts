@@ -87,6 +87,22 @@ describe('foldersOfCall', () => {
       ['/a', '/b', '/a/src'],
     ],
     [{ command: 'files=(); cd /b && cd src' }, ['/b', '/b/src']],
+    // What may not run, and nothing after it that depends on it.
+    [{ command: 'false && cd /b; ls', cwd: '/a' }, ['/a', '/b']],
+    [
+      { command: 'x && cd /b; cd /c && cd src', cwd: '/a' },
+      ['/a', '/b', '/c', '/c/src'],
+    ],
+    [
+      { command: 'if x; then cd /b && cd src; fi', cwd: '/a' },
+      ['/a', '/b', '/b/src'],
+    ],
+    // A `cd` is taken to work, and what stands behind an `||` not to run.
+    [{ command: 'cd /b || exit 1; cd src' }, ['/b', '/b/src']],
+    [
+      { command: 'cd /b || { echo no; exit 1; }\ncd src' },
+      ['/b', '/b/src'],
+    ],
     // Below the chat's own folder, or one that counts already.
     [{ command: 'cd api && ls; cd -' }, []],
     [
@@ -170,6 +186,23 @@ describe('foldersOfCall', () => {
     [{ command: 'cd ../other', cwd: '/repo/link' }, ['/repo/link']],
     [{ command: 'ls', cwd: '/repo/link/../other' }, []],
     [{ command: 'f() { cd /b; }; cd src', cwd: '/a' }, ['/a', '/b', '/b/src']],
+    // Back at one of the places before.
+    [{ command: 'cd /b; cd -; cd src', cwd: '/a' }, ['/a', '/b']],
+    [{ command: 'pushd /b; popd; git -C src log' }, ['/b']],
+    // After what may not have run.
+    [{ command: 'false && cd /b; cd src; pwd', cwd: '/a' }, ['/a', '/b']],
+    [{ command: 'false && cd /b || cd src', cwd: '/a' }, ['/a', '/b']],
+    [{ command: 'cd /b || cd /c && cd src' }, ['/b', '/c']],
+    [{ command: 'if x; then cd /b; fi; cd src', cwd: '/a' }, ['/a', '/b']],
+    [
+      { command: 'if x; then cd /b; else cd src; fi; cd lib', cwd: '/a' },
+      ['/a', '/b', '/a/src'],
+    ],
+    [
+      { command: 'case $x in a) cd /b;; b) ls;; esac; cd src', cwd: '/a' },
+      ['/a', '/b'],
+    ],
+    [{ command: 'for x in 1; do cd /b; done; cd src' }, ['/b']],
     // Where a shell is after these, not every shell agrees on.
     [{ command: 'ls | cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/a/src']],
     [
