@@ -454,6 +454,11 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
+    if let Some(refusal) =
+        crate::own_chats::refusal(deps, function_id, namespace, arguments, session_id).await
+    {
+        return call::invocation_error_result(Some("other_chat".into()), refusal);
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }
@@ -1679,6 +1684,12 @@ async fn resolve_target(
             )
             .await
             .map_err(HarnessError::InvalidRequest)?;
+            if let Some(refusal) =
+                crate::own_chats::refusal(deps, &target.function_id, None, &arguments, session_id)
+                    .await
+            {
+                return Err(HarnessError::InvalidRequest(refusal));
+            }
             // Said now, not by an observer that is there and never calls.
             crate::limits::runs_unattended(policy, &target.function_id, &arguments)
                 .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
@@ -1717,6 +1728,12 @@ async fn authorize_conditions(
             "binding": { "id": null, "fires": 0 },
             "context": { "owner_session_id": session_id },
         });
+        if let Some(refusal) =
+            crate::own_chats::refusal(deps, &condition.function_id, None, &arguments, session_id)
+                .await
+        {
+            return Err(HarnessError::InvalidRequest(refusal));
+        }
         let id = &condition.function_id;
         approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
@@ -1917,6 +1934,11 @@ async fn observe_post_turn(
     crate::limits::inner_calls(deps, session_id, Some(policy), &validator, None, &template)
         .await
         .map_err(HarnessError::InvalidRequest)?;
+    if let Some(refusal) =
+        crate::own_chats::refusal(deps, &validator, None, &template, session_id).await
+    {
+        return Err(HarnessError::InvalidRequest(refusal));
+    }
     crate::limits::still_runs(functions, &validator, &template)
         .map_err(|reason| told(&reason, VALIDATOR_ADVICE))?;
     let limited = policy.asks();
@@ -3974,6 +3996,24 @@ pub(crate) mod tests {
         ] {
             assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
         }
+    }
+
+    /// A validator is asked the same as an observer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_validator_of_another_chat_is_refused_when_it_is_made() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        let policy = policy_allowing(&["*"]);
+        let validator = req(json!({
+            "function_id": crate::hooks::ON_POST_TURN_FN,
+            "args": { "payload": { "session_id": "s_other" } },
+            "target": { "function_id": "session::archive" }
+        }));
+        let made = observe_post_turn(&fake.deps, validator, MAIN, &policy, None).await;
+        let Err(HarnessError::InvalidRequest(reason)) = made else {
+            panic!("not refused");
+        };
+        assert!(reason.contains("s_other is another chat"), "{reason}");
     }
 
     /// The agent reads why at once, not from each fire that fails.

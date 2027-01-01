@@ -159,6 +159,13 @@ impl Drop for Stack {
     }
 }
 impl Stack {
+    /// The person lets agents send to chats that aren't their own.
+    async fn let_agents_manage_chats(&self) {
+        let mut cfg = (*self.deps.cfg().await).clone();
+        cfg.agents_manage_chats = true;
+        *self.deps.config.write().await = Arc::new(cfg);
+    }
+
     async fn new() -> Self {
         Self::with_target("offline::capture").await
     }
@@ -311,6 +318,7 @@ async fn recall_invoke_only_a_locked_self_send_is_local_and_keeps_agent_channel(
     for target in ["self", "cross", "new"] {
         for locked in [false, true] {
             let stack = Stack::new().await;
+            stack.let_agents_manage_chats().await;
             let caller = "calling-agent";
             stack
                 .reset_turn(caller, crate::types::turn::TurnStatus::Completed)
@@ -446,6 +454,7 @@ async fn recall_invoke_only_a_locked_self_send_is_local_and_keeps_agent_channel(
 async fn recall_invoked_send_respects_caller_and_target_deletion_tombstones() {
     for blocked in ["caller", "target"] {
         let stack = Stack::new().await;
+        stack.let_agents_manage_chats().await;
         for session in ["caller", "target"] {
             stack
                 .reset_turn(session, crate::types::turn::TurnStatus::Completed)

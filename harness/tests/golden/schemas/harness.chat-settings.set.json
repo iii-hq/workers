@@ -70,6 +70,11 @@
       },
       "ChatSettings": {
         "properties": {
+          "agents_manage_chats": {
+            "default": false,
+            "description": "Whether agents may send to, start, stop, retry and archive chats that are neither their own nor their sub-agents', false by default. Always in the answer: clients hide its switch on a harness whose answer has none.",
+            "type": "boolean"
+          },
           "autocompact": {
             "allOf": [
               {

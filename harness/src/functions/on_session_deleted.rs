@@ -107,6 +107,7 @@ pub async fn handle(
     crate::side_chat::consult::delete(deps, &event.session_id).await?;
     crate::limits::forget(deps, &event.session_id).await?;
     crate::said::forget(deps, &event.session_id).await?;
+    crate::own_chats::forget(deps, &event.session_id).await?;
     Ok(SessionDeletedAck {
         ok: true,
         removed: swept,

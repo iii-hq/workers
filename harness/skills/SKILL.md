@@ -68,9 +68,10 @@ is optional; without it no call is held and every allowed call runs un-gated.
   send-completed-send loop; carry your own stop condition.
 - Do not call the internal functions (below) — they forge call ids and turn
   progress, so calling them out of band corrupts the turn record.
-- An in-run agent cannot start turns: `send` / `run` / `turn` / `stop` are denied
-  to the model by policy. `harness::spawn` is the only turn-starter an agent calls,
-  and it self-enforces depth, fan-out, and policy subsetting. An observer never
+- An in-run agent starts turns with `harness::spawn`, which self-enforces depth,
+  fan-out, and policy subsetting. `send` and `stop` reach its own session and the
+  sub-agents it spawned, as far as its policy allows them, and other sessions only
+  when the person lets agents manage chats. An observer never
   starts an agent: an agent observes with `harness::observe` to be notified (or
   to have a plain function called), and spawns from the turn the notification
   starts.
@@ -392,6 +393,12 @@ function ...: turn events are not agent-observable`. The two exceptions are
 `harness::on-timer` and `harness::hook::on-post-turn` with a validator as the
 target, scoped to the calling session or the children it names under the
 `<session_id>-` prefix (see [Hooks](#hooks-policy-siblings-only)).
+
+An in-run agent sends to, stops, retries and archives only its own session and the
+sub-agents it spawned. Another iii session, and starting one with `harness::send`,
+is refused unless the person lets agents manage chats (Settings, General). Spawn a
+sub-agent instead, or write to the other chat's agent with `harness::tell`, which
+has rules of its own.
 
 To be notified when another iii session's turn ends (one you started with
 `harness::send`, not a child you spawn: its report notifies you), observe its

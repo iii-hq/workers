@@ -112,6 +112,27 @@ async fn a_call_runs_by_the_rules_of_the_conversation_and_says_whose_it_is() {
     assert_eq!(stamp.unwrap().1[crate::clients::engine::SESSION_STAMP], "s");
 }
 
+/// The person is not asked about another chat either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_outside_a_turn_reaches_no_other_chat() {
+    const ARCHIVE: &str = "session::archive";
+    let engine = json!({ "turn_functions": { "allow": [], "ask": ["*"] } });
+    let (_, calls) = on(engine, |deps| async move {
+        let archives = |chat: &str| CallRequest {
+            arguments: json!({ "session_id": chat }),
+            ..of(ARCHIVE)
+        };
+        let other = from_widgets(&deps, archives("s_other")).await;
+        assert_eq!(other.outcome, Outcome::Refused, "{other:?}");
+        let why = other.message.unwrap();
+        assert!(why.contains("Let agents manage chats"), "{why}");
+        let own = from_widgets(&deps, archives("s")).await;
+        assert_eq!(own.outcome, Outcome::Asks, "{own:?}");
+    })
+    .await;
+    assert_eq!(runs(&calls, ARCHIVE), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_the_conversation_asks_about_waits_for_the_persons_own_yes_and_runs_once() {
     let engine = json!({ "turn_functions": limits(), "photos::move": { "moved": 3 } });

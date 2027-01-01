@@ -24,9 +24,12 @@ pub(super) fn call_of(chat: &str, worker_id: &str) -> iii_sdk::InvocationCtx {
 }
 
 /// A stack whose engine says which connection registered `harness::send`, and
-/// where the chat `other` has a title.
+/// where the chat `other` has a title. The person lets agents manage chats.
 pub(super) async fn stack() -> Stack {
     let stack = Stack::new().await;
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.agents_manage_chats = true;
+    *stack.deps.config.write().await = std::sync::Arc::new(cfg);
     let mut data = stack.data.lock().unwrap();
     data.connection = Some(OWN);
     data.titles.insert("other".into(), "Fix login bug".into());

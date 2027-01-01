@@ -161,6 +161,11 @@ async function setClaudeCode(
   }
 }
 
+function parseAgentsManageChats(settings: ChatSettings | null): boolean | null {
+  const value = settings?.agents_manage_chats
+  return typeof value === 'boolean' ? value : null
+}
+
 const setSkipPermissions = (on: boolean): Promise<void> =>
   setClaudeCode('skip_permissions', on, skipPermissionsPatch(on))
 
@@ -211,6 +216,13 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /**
+   * Agents may change chats that are neither their own nor their sub-agents':
+   * null until the settings are read, and on a harness without the setting.
+   */
+  agentsManageChats: boolean | null
+  /** Resolves once the harness stored it; the shown value changes then. */
+  setAgentsManageChats: (on: boolean) => Promise<void>
   /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
@@ -260,6 +272,9 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      agentsManageChats: parseAgentsManageChats(current.settings),
+      setAgentsManageChats: async (on: boolean) =>
+        set(await setChatSettings({ agents_manage_chats: on })),
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
     }),

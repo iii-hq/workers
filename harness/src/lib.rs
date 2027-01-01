@@ -63,6 +63,7 @@ pub mod manifest;
 pub mod needs_you;
 pub mod observed;
 pub mod observers;
+pub mod own_chats;
 pub mod policy;
 pub mod projects;
 pub mod prompt;

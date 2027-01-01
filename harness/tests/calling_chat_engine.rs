@@ -17,7 +17,7 @@
 //! Real: the engine, the SDK, the harness's registered functions and its turn
 //! loop. Stubs: session-manager, state, the queue, context-manager and the
 //! model router. No approval gate runs; each chat's own policy allows the one
-//! function its agent calls.
+//! function its agent calls, and the person lets agents manage chats.
 
 #[path = "support/engine.rs"]
 mod engine;
@@ -323,6 +323,7 @@ async fn harness_at(url: &str, dir: &tempfile::TempDir) -> Arc<Deps> {
         dispatch_timeout_ms: 10_000,
         projects_file_path: file("projects.json"),
         folders_file_path: file("folders.json"),
+        agents_manage_chats: true,
         ..WorkerConfig::default()
     };
     let deps = Arc::new(Deps::new(

@@ -75,6 +75,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { ManageChatsRow } from './ManageChatsRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
 
@@ -526,6 +527,7 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          <ManageChatsRow />
           <SettingsRow
             id={GENERAL_ANCHOR.sendKey}
             label="Send messages with"

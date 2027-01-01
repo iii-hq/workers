@@ -222,6 +222,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::agents_manage_chats`], filled from the chat entry. Never in
+    /// this entry, as `default_model`.
+    #[serde(skip)]
+    pub agents_manage_chats: bool,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +272,13 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// Whether an agent may send to, start, stop, retry and archive chats that
+    /// are neither its own nor its sub-agents' ([`crate::own_chats`]). Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is off, the
+    /// default; what cannot be read is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents_manage_chats: bool,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +292,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            agents_manage_chats: false,
         }
     }
 }
@@ -330,6 +343,13 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("agents_manage_chats") {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(on)) => entry.agents_manage_chats = *on,
+            Some(_) => {
+                tracing::warn!("unreadable agents_manage_chats in the harness chat entry; off");
+            }
+        }
         entry
     }
 
@@ -339,6 +359,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            agents_manage_chats: cfg.agents_manage_chats,
         }
     }
 
@@ -348,6 +369,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.agents_manage_chats = self.agents_manage_chats;
     }
 
     pub fn to_json(&self) -> Value {
@@ -764,6 +786,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            agents_manage_chats: false,
         }
     }
 }

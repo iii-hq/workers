@@ -419,6 +419,9 @@ pub(crate) async fn spawn(
         }
     };
     drop(topology);
+    if !reused {
+        crate::own_chats::started(deps, &link.session_id, &child).await?;
+    }
 
     // Added before the turn starts, so no end can miss it.
     let added = {

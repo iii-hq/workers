@@ -986,6 +986,9 @@ async fn seed_child(
     };
 
     drop(topology);
+    if let Some(parent) = parent.filter(|_| !reused) {
+        crate::own_chats::started(deps, &parent.session_id, &child_session_id).await?;
+    }
     let previous_child = if reused {
         crate::state::get_turn(&deps.iii, &child_session_id, cfg.session_timeout_ms).await?
     } else {

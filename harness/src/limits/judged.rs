@@ -241,6 +241,50 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
     })
 }
 
+/// A call in what another one is given.
+pub(crate) struct Within {
+    pub function_id: String,
+    pub namespace: String,
+    pub payload: Value,
+    /// What it is given, or where it runs, can't be told for certain before it
+    /// runs, or it runs on another engine.
+    pub open: bool,
+}
+
+/// The calls in what `call` is given, also in one another, that can be read.
+/// [`persons_only`] refuses what is deeper.
+pub(super) fn calls_inside(call: Called, depth: usize) -> Vec<Within> {
+    if depth == DEEPEST {
+        return Vec::new();
+    }
+    // A command that is not plainly one call can name another engine, and an id
+    // with its machine before it runs its calls there.
+    let id = call.function_id;
+    let unsure = !is_plain(call) || bare(id) != id.strip_prefix("engine::").unwrap_or(id);
+    let mut calls = Vec::new();
+    for inner in makes(call) {
+        let deeper = Called {
+            function_id: &inner.function_id,
+            namespace: &inner.namespace,
+            payload: &inner.payload,
+        };
+        // What lands in a call can land in the ones it makes.
+        let open = unsure || inner.landing.is_some() || inner.elsewhere;
+        let deeper = calls_inside(deeper, depth + 1).into_iter();
+        calls.extend(deeper.map(|made| Within {
+            open: open || made.open,
+            ..made
+        }));
+        calls.push(Within {
+            function_id: inner.function_id,
+            namespace: inner.namespace,
+            payload: inner.payload,
+            open,
+        });
+    }
+    calls
+}
+
 /// A call that another one makes on this engine.
 pub(super) struct Made {
     pub inner: Inner,

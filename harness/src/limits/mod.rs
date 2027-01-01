@@ -33,7 +33,7 @@ use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
-use judged::{Asks, By, Called, Judged, Made, judged};
+use judged::{Asks, By, Called, Judged, Made, Within, judged};
 
 pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack, starts_elsewhere};
 
@@ -337,6 +337,16 @@ fn refused(function_id: &str, payload: &Value, in_folder: bool) -> Option<String
     judged::persons_only(call, in_folder, 0)
 }
 
+/// The calls that the payload of `function_id`, called in `namespace`, names.
+pub(crate) fn calls_inside(function_id: &str, namespace: &str, payload: &Value) -> Vec<Within> {
+    let call = Called {
+        function_id,
+        namespace,
+        payload,
+    };
+    judged::calls_inside(call, 0)
+}
+
 /// Refuse a pipe, a batch or a call to a queue that would make a call that the
 /// conversation could not make itself, with limits or without: what its policy
 /// refuses, and what only its own turn calls ([`own_turn_only`]). A queue calls
@@ -558,6 +568,12 @@ pub async fn pre_call(
     .await
     {
         return PreCallOutcome::Deny(reason);
+    }
+    let there = Some(namespace);
+    if let Some(refusal) =
+        crate::own_chats::refusal(deps, function_id, there, arguments, session_id).await
+    {
+        return PreCallOutcome::Deny(refusal);
     }
     let hooked = consulted::pre_call(
         deps,

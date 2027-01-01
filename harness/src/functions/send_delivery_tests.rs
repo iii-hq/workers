@@ -3476,6 +3476,31 @@ async fn a_parentless_spawn_that_retasks_a_session_keeps_its_run_ledger() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spawn_keeps_who_started_the_sub_agent() {
+    let link = crate::types::turn::ParentLink {
+        session_id: "main".into(),
+        turn_id: "t".into(),
+        function_call_id: "fc".into(),
+    };
+    // A direct spawn has no turn that stands for its parent, whatever it names.
+    for link in [Some(&link), None] {
+        let stack = Stack::new().await;
+        let request = serde_json::from_value(
+            json!({"task": "look", "model": "m", "parent_session_id": "main"}),
+        )
+        .unwrap();
+        let child = crate::subagent::spawn_child(&stack.deps, &request, link)
+            .await
+            .unwrap();
+        assert!(!child.reused);
+        let by_main = json!({ "session_id": "main", "child": child.session_id });
+        let key = (crate::own_chats::SCOPE.to_string(), child.session_id);
+        let kept = stack.data.lock().unwrap().state.get(&key).cloned();
+        assert_eq!(kept, link.map(|_| by_main));
+    }
+}
+
 mod child_reports {
     use super::*;
     use crate::child_report::tests::report_binding;

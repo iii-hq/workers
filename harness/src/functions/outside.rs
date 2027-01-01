@@ -346,6 +346,13 @@ async fn judged(
             format!("{function_id} is for the agent to call, in a turn."),
         ));
     }
+    // Refused, and not asked about, as in a turn.
+    let (there, chat) = (Some(namespace), &record.session_id);
+    if let Some(refusal) =
+        crate::own_chats::refusal(deps, function_id, there, arguments, chat).await
+    {
+        return Err(No::new("not_allowed", refusal));
+    }
     ruled(deps, record, function_id, namespace, arguments, true).await
 }
 

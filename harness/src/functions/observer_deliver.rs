@@ -775,6 +775,12 @@ pub(crate) async fn as_agents_call(
              with its fields by name."
         ));
     }
+    // The event or the turn's result can name the chat, and the person's setting
+    // may have changed since the agent set this up.
+    if let Some(refusal) = crate::own_chats::refusal(deps, target, None, payload, session_id).await
+    {
+        return Err(refusal);
+    }
     crate::limits::still_runs(now, target, payload)?;
     // A starting scaffold runs compose::add inside the ide, which nobody asks
     // about there.
@@ -1369,6 +1375,52 @@ mod tests {
             let ran = fake.calls_to(scaffold).len() > before;
             assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
         }
+    }
+
+    // Prevents: an agent's observer archiving a chat that is not the agent's own,
+    // named by the event or left from when the person let agents do that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delivery_changes_only_the_owners_chats() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        const ARCHIVE: &str = "session::archive";
+        let fake = Fake::with_conversation().await;
+        // Known, and with it that there is no gate to ask.
+        let archive = crate::clients::engine::FunctionDescriptor {
+            function_id: ARCHIVE.into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        crate::discovery::apply(&fake.deps.functions, vec![archive]).await;
+        let policy = json!({ "allow": [ARCHIVE] });
+        let mut record = main_record();
+        record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+        fake.put_turn(&record).await;
+        let binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN }, "capability": policy,
+            "target": { "function_id": ARCHIVE, "event_into": "" },
+        }))
+        .unwrap();
+        let event = |id: &str| json!({ "session_id": id });
+        let (_, outcome) = dispatch(&fake.deps, &binding, &event("s_other")).await;
+        assert!(outcome.unwrap_err().contains("s_other is another chat"));
+        assert_eq!(fake.calls_to(ARCHIVE), Vec::<Value>::new());
+        let (_, outcome) = dispatch(&fake.deps, &binding, &event(MAIN)).await;
+        let refused = outcome.err().unwrap_or_default();
+        assert!(!refused.contains("another chat"), "{refused}");
+        // A post-turn validator goes out by the same way.
+        let mut given = json!({ "session_id": "s_other" });
+        let options = Some(&record.options);
+        let functions = record.options.functions.as_ref();
+        let checked = as_agents_call(
+            &fake.deps, MAIN, options, functions, ARCHIVE, &mut given, "",
+        );
+        assert!(
+            checked
+                .await
+                .unwrap_err()
+                .contains("s_other is another chat")
+        );
     }
 
     // Prevents: a function the conversation may not call, called for it by a

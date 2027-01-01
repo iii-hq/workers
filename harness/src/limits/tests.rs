@@ -1031,6 +1031,8 @@ fn writes_without_the_folder() -> Vec<(&'static str, Value)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_person_changes_projects_and_permission_settings() {
     let (fake, mut turn) = limited().await;
+    // Which other chats it may reach is a setting of its own.
+    crate::own_chats::tests::let_agents(&fake, true).await;
     let all = json!({ "allow": ["*"], "ask": [] });
     let ask = json!({ "allow": [], "ask": ["*"] });
     for functions in [Value::Null, from_chats(), all, ask] {
@@ -1177,6 +1179,7 @@ async fn a_command_naming_what_only_a_person_changes_is_not_asked_about() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_is_refused_only_for_the_calls_it_makes() {
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     turn.options.functions = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
     for command in [
         "cd /tmp && iii call session::get session_id=s_other | head",
@@ -1258,6 +1261,7 @@ fn pipe(steps: &[Value]) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_makes_others_is_judged_as_the_strictest_of_them() {
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     turn.options.functions = Some(with_pipes());
     let look = || step(LOOK, json!({}));
     let post = || step(POST, json!({ "text": "hi" }));
@@ -1417,6 +1421,7 @@ async fn no_command_among_others_queues_what_the_policy_refuses() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_queue_calls_what_only_the_agents_own_turn_calls() {
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     for functions in [
         json!({ "allow": ["*"] }),
         json!({ "allow": ["*"], "ask": [POST] }),
@@ -1460,6 +1465,7 @@ async fn no_queue_calls_a_function_that_cant_be_read() {
     const CREATE: &str = "cron::schedules::create";
     const UPDATE: &str = "cron::schedules::update";
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     // `function`, with the result of the step before it at `into`.
     let after = |function: &str, payload: &Value, into: &str| {
         let mut last = step(function, payload.clone());
@@ -2017,6 +2023,7 @@ async fn always_for_a_pipe_never_covers_a_step() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_iiis_own_shell_calls_is_judged_too() {
     let (fake, mut turn) = limited().await;
+    crate::own_chats::tests::let_agents(&fake, true).await;
     let mut limits = policy();
     limits.ask_each.clear();
     limits.allow.push("shell::*".into());
