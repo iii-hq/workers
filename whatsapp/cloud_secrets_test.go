@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -385,21 +386,29 @@ func TestEachObserverIsToldOnceWhenItIsAccepted(t *testing.T) {
 		}
 	}
 	early := sync.OnceFunc(func() { observe("early", 1) })
-	heard := map[string][]string{}
+	calls, heard := 0, map[string][]string{}
 	connected := newCallbackPeer(t, func(msg map[string]json.RawMessage) map[string]any {
 		mu.Lock()
 		defer mu.Unlock()
-		if string(msg["type"]) != `"invokefunction"` {
-			return nil
-		}
 		var function string
 		_ = json.Unmarshal(msg["function_id"], &function)
-		if page, ok := strings.CutPrefix(function, "page::"); ok {
+		// The worker's answer names the observers the call is for, and the engine
+		// tells those.
+		if string(msg["type"]) == `"invocationresult"` && function == onConfigAppliedFn {
 			var event configApplied
-			if err := json.Unmarshal(observedOutput(msg["data"]), &event); err != nil || event.ID != ConfigID() {
-				t.Errorf("event %s: %v", msg["data"], err)
+			if err := json.Unmarshal(msg["result"], &event); err != nil || event.ID != ConfigID() {
+				t.Errorf("event %s: %v", msg["result"], err)
 			}
-			heard[page] = append(heard[page], event.Outcome)
+			var matched []string
+			if err := json.Unmarshal(msg["matched"], &matched); err != nil {
+				t.Errorf("matched %s: %v", msg["matched"], err)
+			}
+			for _, page := range matched {
+				heard[page] = append(heard[page], event.Outcome)
+			}
+			return nil
+		}
+		if string(msg["type"]) != `"invokefunction"` {
 			return nil
 		}
 		switch function {
@@ -413,12 +422,13 @@ func TestEachObserverIsToldOnceWhenItIsAccepted(t *testing.T) {
 			reply["result"] = map[string]any{"value": current}
 			return reply
 		case onConfigAppliedFn:
-			// The engine routes the call back to the worker that owns the function.
-			call := map[string]any{"type": "invokefunction", "function_id": function, "data": msg["data"]}
-			for _, field := range []string{"invocation_id", "metadata", "action"} {
-				if len(msg[field]) > 0 {
-					call[field] = msg[field]
-				}
+			// The engine gives the call an id and routes it back to the worker that
+			// owns the function.
+			calls++
+			call := map[string]any{"type": "invokefunction", "function_id": function, "data": msg["data"],
+				"invocation_id": fmt.Sprintf("00000000-0000-4000-9000-%012d", calls)}
+			if len(msg["metadata"]) > 0 {
+				call["metadata"] = msg["metadata"]
 			}
 			return call
 		}
