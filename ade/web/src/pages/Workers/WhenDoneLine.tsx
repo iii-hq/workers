@@ -68,26 +68,28 @@ export function useWhenDone(iii: ExtensionIii) {
           <span className="min-w-0 flex-1 basis-64 wrap-anywhere" role="status">
             {message.text}
           </span>
-          {current.phase === 'waiting' ? (
-            <Button
-              size="lg"
-              variant="secondary"
-              disabled={sending}
-              onClick={() => void send('now', { id: current.id })}
-            >
-              {message.now}
-            </Button>
-          ) : null}
-          {current.phase !== 'running' ? (
-            <Button
-              size="lg"
-              variant="ghost"
-              disabled={sending}
-              onClick={() => void send('cancel', { id: current.id })}
-            >
-              {current.phase === 'failed' ? 'Dismiss' : 'Cancel'}
-            </Button>
-          ) : null}
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {current.phase === 'waiting' ? (
+              <Button
+                size="lg"
+                variant="secondary"
+                disabled={sending}
+                onClick={() => void send('now', { id: current.id })}
+              >
+                {message.now}
+              </Button>
+            ) : null}
+            {current.phase !== 'running' ? (
+              <Button
+                size="lg"
+                variant="ghost"
+                disabled={sending}
+                onClick={() => void send('cancel', { id: current.id })}
+              >
+                {current.phase === 'failed' ? 'Dismiss' : 'Cancel'}
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </>

@@ -47,6 +47,11 @@ for (const theme of ['light', 'dark']) {
       await expect(line).toBeVisible()
       await expect(button('Restart now')).toBeInViewport()
       await expect(button('Cancel')).toBeInViewport()
+      // Side by side: Cancel alone under the text read like another line's button.
+      const [now, cancel] = await Promise.all(
+        ['Restart now', 'Cancel'].map((name) => button(name).boundingBox()),
+      )
+      expect(cancel?.y).toBe(now?.y)
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(360)
