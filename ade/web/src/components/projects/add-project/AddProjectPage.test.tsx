@@ -750,7 +750,7 @@ describe('a service', () => {
 
 describe('a new project', () => {
   it('needs only a name, and says where it goes', async () => {
-    await open({ projectsFolder: '~/code' })
+    await open({ projectsFolder: '/home/ada/code' })
     await click(row('New project'))
     expect(shown()).toContain('Goes in ~/code')
     await type('Größe & Büro')
