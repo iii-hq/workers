@@ -14,7 +14,13 @@ import { getExtPage, type RegisteredPage } from '@/lib/ui-slots'
 
 export type LinkBrowser = 'own' | 'iii'
 
-export const DEFAULT_LINK_BROWSER: LinkBrowser = 'own'
+/** What the person chose in Settings. `own` leaves `localhost` to iii's
+ * browser; `own-all` doesn't, for whoever reads the chat where iii runs. */
+export type LinkChoice = LinkBrowser | 'own-all'
+
+export const LINK_CHOICES: readonly LinkChoice[] = ['own', 'own-all', 'iii']
+
+export const DEFAULT_LINK_CHOICE: LinkChoice = 'own'
 
 /** The page the `browser` worker registers. */
 export const BROWSER_PAGE_ID = 'browser'
@@ -22,19 +28,22 @@ export const BROWSER_PAGE_ID = 'browser'
 const KEY = 'iii-link-browser'
 const CHANGE_EVENT = 'iii:link-browser'
 
-/** Which browser the person chose; per browser, like the theme. Read from
- * storage at the click, so the first one after a reload is right too. */
-export function loadLinkBrowser(): LinkBrowser {
+/** What the person chose; per browser, like the theme. Read from storage at
+ * the click, so the first one after a reload is right too. */
+export function loadLinkChoice(): LinkChoice {
   try {
-    return localStorage.getItem(KEY) === 'iii' ? 'iii' : DEFAULT_LINK_BROWSER
+    const saved = localStorage.getItem(KEY)
+    return (
+      LINK_CHOICES.find((choice) => choice === saved) ?? DEFAULT_LINK_CHOICE
+    )
   } catch {
-    return DEFAULT_LINK_BROWSER
+    return DEFAULT_LINK_CHOICE
   }
 }
 
-export function saveLinkBrowser(browser: LinkBrowser): void {
+export function saveLinkChoice(choice: LinkChoice): void {
   try {
-    localStorage.setItem(KEY, browser)
+    localStorage.setItem(KEY, choice)
   } catch {
     // best-effort persistence
   }
@@ -54,11 +63,11 @@ function subscribe(onChange: () => void): () => void {
   }
 }
 
-export function useLinkBrowser(): LinkBrowser {
+export function useLinkChoice(): LinkChoice {
   return useSyncExternalStore(
     subscribe,
-    loadLinkBrowser,
-    () => DEFAULT_LINK_BROWSER,
+    loadLinkChoice,
+    () => DEFAULT_LINK_CHOICE,
   )
 }
 
@@ -127,7 +136,9 @@ export function linkOpensIn(url: string, click?: LinkClick): LinkBrowser {
   )
     return 'own'
   if (!canOpenInIii(url)) return 'own'
-  return isEngineLocalhost(url) ? 'iii' : loadLinkBrowser()
+  const choice = loadLinkChoice()
+  if (choice === 'own') return isEngineLocalhost(url) ? 'iii' : 'own'
+  return choice === 'iii' ? 'iii' : 'own'
 }
 
 /** In iii's browser, for the chat the person is using. `reuse` lets the page

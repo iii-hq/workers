@@ -189,8 +189,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   Meanwhile `sessions::list` has `awaited: { url, trying, form_sent }` on it;
   `trying` is `false` once it gave up. The worker looks twice a second whether
   that one port is open, sends it no request, and stops when the tab goes
-  elsewhere, sleeps or closes. Only a refused connection is waited on: any
-  other end of a load ends the wait too. A page that was sent a form
+  elsewhere, sleeps or closes. A wait an agent began also ends when a person
+  takes the page or is asked for something there. Only a refused connection is
+  waited on: any other end of a load ends the wait too. A page that was sent a form
   (`form_sent`) is not opened by itself. A tab with `other_localhost` never
   waits.
 - **Live view.** Every tab renders in its own headless window (a window

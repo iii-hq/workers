@@ -10,7 +10,7 @@ import {
   canOpenInIii,
   isEngineLocalhost,
   linkOpensIn,
-  saveLinkBrowser,
+  saveLinkChoice,
 } from './open-link'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
@@ -72,7 +72,7 @@ describe('an older browser worker', () => {
       path: 'browser/page.js',
       render: () => null,
     })
-    saveLinkBrowser('iii')
+    saveLinkChoice('iii')
     expect(canOpenInIii(DEV)).toBe(false)
     expect(linkOpensIn(DEV)).toBe('own')
     expect(linkOpensIn(PEARS)).toBe('own')
@@ -138,7 +138,7 @@ describe('a click on a link in a chat', () => {
     expect(send('click')).toBe(true)
     expect(asked).not.toHaveBeenCalled()
 
-    saveLinkBrowser('iii')
+    saveLinkChoice('iii')
     expect(send('click')).toBe(false)
     expect(asked.mock.calls).toEqual([inIii(PEARS)])
     expect(popup).not.toHaveBeenCalled()
@@ -150,6 +150,22 @@ describe('a click on a link in a chat', () => {
     expect(asked.mock.calls).toEqual([inIii(DEV)])
   })
 
+  it('goes to the person’s own browser for localhost too, if they chose that', () => {
+    saveLinkChoice('own-all')
+    show(`[dev](${DEV})`)
+    expect(send('click')).toBe(true)
+    expect(asked).not.toHaveBeenCalled()
+    // The menu still offers both.
+    expect(send('contextmenu', { clientX: 5, clientY: 5 })).toBe(false)
+    expect(menuRows()).toHaveLength(3)
+  })
+
+  it('takes a choice it does not know for none', () => {
+    localStorage.setItem('iii-link-browser', 'another')
+    expect(linkOpensIn(DEV)).toBe('iii')
+    expect(linkOpensIn(PEARS)).toBe('own')
+  })
+
   it('does the same for an address in inline code', () => {
     show(`Open \`${DEV}\`.`)
     send('click')
@@ -157,7 +173,7 @@ describe('a click on a link in a chat', () => {
   })
 
   it('goes to the person’s browser with a modifier or another button', () => {
-    saveLinkBrowser('iii')
+    saveLinkChoice('iii')
     show(`[dev](${DEV})`)
     for (const key of ['metaKey', 'ctrlKey', 'shiftKey'])
       expect(send('click', { [key]: true }), key).toBe(true)
@@ -170,7 +186,7 @@ describe('a click on a link in a chat', () => {
   })
 
   it('stays a plain link when iii’s browser is missing', () => {
-    saveLinkBrowser('iii')
+    saveLinkChoice('iii')
     removePage()
     show(`[dev](${DEV})`)
     expect(send('click')).toBe(true)
@@ -187,7 +203,7 @@ describe('a click on a link in a chat', () => {
   })
 
   it('leaves addresses that are not on the web alone', () => {
-    saveLinkBrowser('iii')
+    saveLinkChoice('iii')
     show('[mail](mailto:pears@pears.example)')
     expect(send('click')).toBe(true)
     expect(send('click', { altKey: true })).toBe(true)

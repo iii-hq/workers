@@ -115,9 +115,9 @@
   next key saved that over the newer text.
 - **Links to `localhost` open in iii's browser.** In a chat they mean the machine iii runs on, not
   the one you read the chat on. Every other link opens in your own browser as before;
-  **Settings → Chat → Open links in** turns that round. With Cmd, Ctrl, Shift, Alt or the middle
-  button a link always opens in your own, and the right mouse button offers both. It needs the
-  `browser` worker with a page that belongs to its chat.
+  **Settings → Chat → Open links in** has all of them open in iii's, or none. With Cmd, Ctrl, Shift,
+  Alt or the middle button a link always opens in your own, and the right mouse button offers both.
+  It needs the `browser` worker with a page that belongs to its chat.
 - **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch
   chats and it leaves with it, switch back and the same panel is there, at its width. Two chats side
   by side each have their own. "Show in every chat" in the pane menu keeps a panel whichever chat is
