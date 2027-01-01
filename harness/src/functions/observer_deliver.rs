@@ -338,11 +338,14 @@ const SOURCE_GATE: &str = "source";
 
 /// Whether the owner may hear this call of the function it observes ([`may_hear`]).
 /// The binding stays: the next call may be allowed, and a state worker that is away
-/// for a moment takes nothing from the agent.
+/// for a moment takes nothing from the agent. An owner with filters of its own
+/// (`filtered`) is not told of a call that is held back: the source sent it because
+/// they matched, so that would say what the call had in it.
 async fn hears_source(
     deps: &Deps,
     binding: &Binding,
     agent: Reader<'_>,
+    filtered: bool,
     origin: Option<&Origin>,
 ) -> Result<(), DeliverResult> {
     let Some(source) = &binding.source else {
@@ -352,6 +355,9 @@ async fn hears_source(
     let Err(reason) = hears.await else {
         return Ok(());
     };
+    if filtered {
+        return Err(DeliverResult::stopped(SOURCE_GATE, "not a call it hears"));
+    }
     let skip = Skip {
         gate: SOURCE_GATE,
         // The gate's error quotes what it likes of the call it was asked about.
@@ -618,8 +624,8 @@ async fn fire(
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
     }
 
-    // From here on nothing reads a private value: not a filter, not a
-    // condition, not the target, not the record.
+    // From here on nothing reads a private value: not the gate, not a filter,
+    // not a condition, not the target, not the record.
     let owner = &binding.owner.session_id;
     let agent = Reader::agent(owner);
     let filters = binding
@@ -631,19 +637,10 @@ async fn fire(
     // Nobody is told, or the agent would read a value from which of its
     // filters matched.
     let unmatched = || DeliverResult::stopped("filter", "not a call it observes");
-    // The filters before the gate: a call that is held back is told of, and that would say
-    // that they matched. It counts as read only once the agent may hear it.
-    let judged = (binding.source.as_ref())
-        .is_some_and(|source| filters.is_some() && hears_others_calls(&source.function_id));
-    if judged {
-        let compares = agent.counting(false);
-        let compared = readable(deps, compares, filters, origin, event.clone()).await;
-        if compared == Readable::Unmatched {
-            return Ok(unmatched());
-        }
-    }
-    // Boxed: its future is deep.
-    if let Err(stopped) = Box::pin(hears_source(deps, &binding, agent, origin)).await {
+    // The gate before the event is read: what the agent does not hear uses up
+    // nothing of what it may still read. Boxed: its future is deep.
+    let hears = hears_source(deps, &binding, agent, filters.is_some(), origin);
+    if let Err(stopped) = Box::pin(hears).await {
         return Ok(stopped);
     }
     let event = match readable(deps, agent, filters, origin, event).await {
@@ -870,7 +867,7 @@ pub(crate) async fn readable(
         Read::Matches => true,
         Read::Differs => false,
         // The agent's own words, which count whoever reads the event.
-        Read::Unseen(asked) => clean_value(deps, reader.counting(true), asked.clone())
+        Read::Unseen(asked) => clean_value(deps, reader, asked.clone())
             .await
             .is_ok_and(|clean| clean == asked),
     };
@@ -2703,24 +2700,28 @@ mod tests {
         assert!(kept.contains("700") && !kept.contains(KEY), "{kept}");
     }
 
-    /// The gate judges the call as it was made, the value with it. That a call is held
-    /// back is told, so it may not say that a filter matched what is cut, and neither
-    /// may the gate's own words. What the agent does not hear uses up nothing of what it
-    /// may still read.
+    /// The gate is a worker too: it is asked with the value cut out, and of no call
+    /// where nobody could cut it. An observer with filters is not told of a call that
+    /// is held back, which would say what the call had in it, and no other reads a
+    /// value in the gate's own words. What the agent does not hear uses up nothing of
+    /// what it may still read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_call_the_gate_holds_back_tells_no_value() {
         use crate::side_chat::tests::{Fake, MAIN};
-        let input = json!({ "key": KEY, "total": 700 });
-        for (filters, fails, stopped_by) in [
-            (json!({ "input.key": { "$eq": KEY } }), false, "filter"),
-            (
-                json!({ "input.total": { "$gte": 500 } }),
-                false,
-                SOURCE_GATE,
-            ),
-            (Value::Null, true, SOURCE_GATE),
+        let (guess, total) = (
+            json!({ "input.key": { "$eq": KEY } }),
+            json!({ "input.total": { "$gte": 500 } }),
+        );
+        // The filters, a gate that fails, a `secrets` that fails, and whether it is told.
+        for (filters, fails, uncut, told) in [
+            (guess, false, false, false),
+            (total.clone(), false, false, false),
+            (total, true, false, false),
+            (Value::Null, false, false, true),
+            (Value::Null, true, false, true),
+            (Value::Null, false, true, true),
         ] {
-            let case = format!("{filters}, fails: {fails}");
+            let case = format!("{filters}, fails: {fails}, uncut: {uncut}");
             let fake = Fake::with_conversation().await;
             {
                 let mut data = fake.data.lock().unwrap();
@@ -2733,38 +2734,48 @@ mod tests {
             }))
             .unwrap();
             fake.deps.bindings().await.reserve(&binding).await.unwrap();
-            // The guess is the agent's own, and is kept with its observer.
-            fake.data.lock().unwrap().calls.clear();
+            // From here on the harness knows that a value is stored.
+            let own = || clean_value(&fake.deps, Reader::agent(MAIN), json!({ "own": KEY }));
+            assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
+            {
+                let mut data = fake.data.lock().unwrap();
+                // The guess is the agent's own, and is kept with its observer.
+                data.calls.clear();
+                data.scrub_fails = uncut.then_some("VAULT_ERROR");
+            }
             let mut observed = envelope_of(&binding.id, json!({ "sold": true }));
             observed["function_id"] = json!("shop::sell");
-            observed["input"] = input.clone();
             let sidecar = Some(json!({ "__binding": binding.id }));
-            let result = deliver(&fake.deps, DeliverInput(observed.clone()), sidecar.clone())
-                .await
-                .unwrap();
-
-            assert_eq!(result.gate.as_deref(), Some(stopped_by), "{case}");
-            let (told, kept) = (stopped_by == SOURCE_GATE, kept(&fake));
-            assert_eq!(kept.contains("observer_fired"), told, "{case}: {kept}");
-            let said = format!("{result:?} {kept}");
-            assert!(!said.contains(KEY), "{case}: {said}");
-            assert_eq!(said.contains("cannot judge"), fails, "{case}: {said}");
-            let asked = fake.calls_to("approval::evaluate");
-            assert_eq!(asked.len(), usize::from(told), "{case}");
-            // The gate is a worker too: it is asked with the value cut out.
-            let cut = json!({ "key": "[private]", "total": 700 });
-            assert!(
-                asked.iter().all(|asked| asked["arguments"] == cut),
-                "{case}"
-            );
-
-            for n in 0..9 {
+            // Each call another: the same words read twice count once.
+            for n in 0..10_usize {
+                observed["input"] = json!({ "key": KEY, "total": 700 + n });
                 observed["output"] = json!({ "sold": n, "key": KEY });
-                let more = deliver(&fake.deps, DeliverInput(observed.clone()), sidecar.clone());
-                assert!(!more.await.unwrap().delivered, "{case}");
+                let result = deliver(&fake.deps, DeliverInput(observed.clone()), sidecar.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(result.gate.as_deref(), Some(SOURCE_GATE), "{case}");
+                let kept = kept(&fake);
+                assert_eq!(kept.contains("observer_fired"), told, "{case}: {kept}");
+                let said = format!("{result:?} {kept}");
+                assert!(!said.contains(KEY), "{case}: {said}");
+                assert_eq!(
+                    said.contains("cannot judge"),
+                    fails && told,
+                    "{case}: {said}"
+                );
+                let asked = fake.calls_to("approval::evaluate");
+                assert_eq!(asked.len(), n + 1, "{case}");
+                // Asked of no call where nobody cut it: that says only that a gate is there.
+                let cut = match uncut {
+                    true => json!({}),
+                    false => json!({ "key": "[private]", "total": 700 + n }),
+                };
+                assert_eq!(asked[n]["arguments"], cut, "{case}");
             }
-            let own = clean_value(&fake.deps, Reader::agent(MAIN), json!({ "own": KEY })).await;
-            assert_eq!(own, Ok(json!({ "own": "[private]" })), "{case}");
+            // A `secrets` that failed is left alone for a while, and counted nothing.
+            if !uncut {
+                assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
+            }
         }
     }
 
@@ -2861,27 +2872,6 @@ mod tests {
         }
         let said = read(Value::Null, 20, false).await;
         assert_eq!(said, Readable::Held(Held::Unchecked));
-    }
-
-    /// A list of guesses in the filters is held back also while an event is only compared,
-    /// or that it was kept back would say that none of them is right.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn filters_that_are_guesses_are_not_answered_by_a_comparison() {
-        use crate::side_chat::tests::{Fake, MAIN};
-        let fake = Fake::with_conversation().await;
-        fake.data.lock().unwrap().private = Some("4831");
-        let agent = Reader::agent(MAIN);
-        let compares = async |from: u32| {
-            let guesses: Vec<_> = (from..from + 10).map(|n| n.to_string()).collect();
-            let filters = json!({ "input.pin": { "$in": guesses } });
-            let event = json!({ "sold": true });
-            let compares = agent.counting(false);
-            readable(&fake.deps, compares, Some(&filters), None, event).await
-        };
-        assert!(matches!(compares(1000).await, Readable::Event(_)));
-        // The right one is among them: from now on no list is answered.
-        assert_eq!(compares(4830).await, Readable::Unmatched);
-        assert_eq!(compares(1000).await, Readable::Unmatched);
     }
 
     /// iii's delivery: the envelope's output is the event, and the sidecar

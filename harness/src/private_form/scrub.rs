@@ -155,8 +155,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Whether what is cut for it counts as read. Not while it is only compared, and
-    /// nobody may be told of it in the end.
+    /// Whether what is cut for it counts as read. Not what is cut for the gate to
+    /// judge by: the reader itself may never be told of it.
     pub fn counting(self, counts: bool) -> Self {
         Self { counts, ..self }
     }

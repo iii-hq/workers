@@ -228,13 +228,17 @@ the still-active observer only when it reads the result itself.
 4. **Source** — a call of a function that is not an event is delivered only while
    the owner may hear it: the limits the conversation has by now run that function
    by themselves, and the approval gate allows it with the arguments of this call
-   (the envelope's `input`, which every binding captures and iii never cuts). Limits
+   (the envelope's `input`, which every binding captures and iii never cuts; the gate
+   gets it with every private value of a form cut out, and not at all where nobody
+   could cut it). Limits
    or a gate that cannot be read hold the delivery back too, and so do arguments that
    are not known where there is a gate: an envelope without `input`, one that is
    neither an object nor `null` (none given), a deliver hook's payload. The binding
    stays, and one `observer_fired` entry (`e_obsskip_<id>_source`, without the call
    or the gate's reason, which may quote it) says why, however many calls are held
-   back. The gate's own calls (`caller.worker_name` is `approval-gate`) are dropped
+   back. A binding with `filters` gets no entry: the source sent the call because
+   they matched it, so the entry would say what the call had in it. The event is
+   read, and counted as read, only after this step. The gate's own calls (`caller.worker_name` is `approval-gate`) are dropped
    without a record: it makes them to answer this question.
 5. **Declared conditions**, in order, short-circuiting on the first `skip`.
 6. **Claim** — compare-and-set the fire count *before* dispatching: a

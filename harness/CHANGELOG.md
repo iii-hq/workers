@@ -336,13 +336,15 @@
   The gate, and the limits the conversation has by then, are asked again before each delivery, for
   the observers made before this update too. The gate judges that call by its own arguments, since a
   rule can allow only some. A call the agent may not hear, or whose arguments are not known, is held
-  back, with one entry in the timeline that says why, and the observer stays. The gate's own calls
-  are not delivered. Events (`<worker>::on-<event>`, `publish`) are observed as before. A worker
-  whose source delivers itself under another name is no longer heard where the project has a gate:
-  give the source an `on-<event>` name, and keep the old name beside it until its observers have
-  moved to the new one. What a widget observes (`harness::outside::feed`) is held to the same rule,
-  as it starts and before each call is passed on; a call held back there leaves a line in the
-  harness's log, and the observer stays.
+  back, with one entry in the timeline that says why, and the observer stays. An observer with
+  `filters` gets no entry, which would say that they matched the call. The gate is asked with the
+  private values of a form cut out. The gate's own calls are not delivered. Events
+  (`<worker>::on-<event>`, `publish`) are observed as before. A worker whose source delivers itself
+  under another name is no longer heard where the project has a gate: give the source an
+  `on-<event>` name, and keep the old name beside it until its observers have moved to the new one.
+  What a widget observes (`harness::outside::feed`) is held to the same rule, as it starts and
+  before each call is passed on; a call held back there leaves a line in the harness's log, and the
+  observer stays.
 - **Permission settings and chat projects are changed by a person, in the console.** An agent's
   call is refused in every chat and every mode, with no card, and the refusal says what to ask
   the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,
