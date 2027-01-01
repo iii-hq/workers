@@ -27,6 +27,18 @@ describe('machine trouble', () => {
     expect(troublesOf({})).toEqual([])
   })
 
+  it('reads only what is short now when the event also says what ended', () => {
+    expect(
+      troublesOf({
+        at: 2,
+        phase: 'over',
+        event_id: 'event-2',
+        over: [{ kind: 'memory', since: 1 }],
+        troubles: [disk(1)],
+      }),
+    ).toEqual([disk(1)])
+  })
+
   it('says how much is left and where', () => {
     expect(troubleExplanation(disk(1))).toBe(
       '2.1 GB left on /. Chats and workers fail once it is full.',

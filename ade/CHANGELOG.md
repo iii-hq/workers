@@ -68,7 +68,8 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **A notice while the machine runs out.** An icon in the header says when the engine's machine is
   short of memory, disk or processor, how much is left and what uses the most. It is gone when that
-  is over, can be hidden, and stops nothing. It needs a `system` worker with `system::trouble`.
+  is over, can be hidden for now or for good on this device (Settings › General › Machine warnings
+  brings it back), and stops nothing. It needs a `system` worker with `system::trouble`.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after

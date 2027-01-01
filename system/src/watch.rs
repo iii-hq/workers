@@ -12,21 +12,25 @@
 //!   back. A connection can be dead for a while before that shows, so the end
 //!   of a trouble is told a second time.
 
-use std::collections::{HashMap, HashSet};
+mod delivery;
+
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use iii_sdk::IIIClient;
 use iii_sdk::runtime::IIIConnectionState;
+use iii_sdk::{CallRequest, Dispatch, IIIClient};
+use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::model::{Trouble, TroubleEvent, TroubleKind, User};
+use self::delivery::Delivery;
+use crate::model::{Trouble, TroubleEvent, TroubleKind, TroublePhase, User};
 use crate::platform::ProcScanner;
 use crate::procs::Table;
 use crate::roster::Roster;
 use crate::sampler::now_ms;
-use crate::streams::{FIRST_DELTA, publish};
+use crate::streams::FIRST_DELTA;
 use crate::trouble::{Figures, Judge};
 use crate::users::{heaviest, users};
 
@@ -38,6 +42,9 @@ pub const ON_TROUBLE_FN: &str = "system::on-trouble";
 const EVERY: Duration = Duration::from_secs(30);
 /// How long the engine may take to name its workers.
 const ROSTER_WAIT: Duration = Duration::from_secs(5);
+/// How long the engine may take to accept an event. One that came through
+/// after all is told again, with the same id.
+const TELL_WAIT: Duration = Duration::from_secs(5);
 /// How long to wait for the engine to be back.
 const RETRY: Duration = Duration::from_secs(1);
 /// When the end of a trouble is told again: later than a dead connection
@@ -55,9 +62,10 @@ struct Scan {
 
 #[derive(Default)]
 struct Observers {
-    ids: HashSet<String>,
-    /// Accepted observers still waiting for their first event.
-    pending: Vec<String>,
+    /// How many were added so far.
+    added: u64,
+    waiting: HashMap<String, Delivery>,
+    active: HashMap<String, Delivery>,
 }
 
 /// The troubles, their observers and the scanner that names the heaviest.
@@ -65,8 +73,6 @@ pub struct Watch {
     judge: Mutex<Judge>,
     observers: Mutex<Observers>,
     wake: Notify,
-    /// A trouble began or ended and the observers do not know yet.
-    changed: AtomicBool,
     /// The users as last found.
     users: Mutex<Option<(Instant, Vec<User>)>>,
     scan: tokio::sync::Mutex<Scan>,
@@ -105,7 +111,6 @@ impl Watch {
             judge: Mutex::default(),
             observers: Mutex::default(),
             wake: Notify::new(),
-            changed: AtomicBool::new(false),
             users: Mutex::default(),
             scan: tokio::sync::Mutex::new(Scan {
                 procs: Some(procs),
@@ -118,19 +123,22 @@ impl Watch {
     /// Judges a sample; the sampler calls it with each one.
     pub fn judge(&self, figures: &Figures) {
         if lock(&self.judge).judge(figures) {
-            self.changed.store(true, Ordering::SeqCst);
             self.wake.notify_one();
         }
     }
 
     pub fn observer_added(&self, id: &str) {
-        lock(&self.observers).ids.insert(id.to_string());
+        let troubles = lock(&self.judge).troubles().to_vec();
+        let mut observers = lock(&self.observers);
+        observers.added += 1;
+        let delivery = Delivery::new(observers.added, &troubles);
+        observers.waiting.insert(id.to_string(), delivery);
     }
 
     pub fn observer_accepted(&self, id: &str) {
         let mut observers = lock(&self.observers);
-        if observers.ids.contains(id) {
-            observers.pending.push(id.to_string());
+        if let Some(delivery) = observers.waiting.remove(id) {
+            observers.active.entry(id.to_string()).or_insert(delivery);
             drop(observers);
             self.wake.notify_one();
         }
@@ -138,8 +146,8 @@ impl Watch {
 
     pub fn observer_removed(&self, id: &str) {
         let mut observers = lock(&self.observers);
-        observers.ids.remove(id);
-        observers.pending.retain(|p| p != id);
+        observers.waiting.remove(id);
+        observers.active.remove(id);
     }
 
     fn explains(&self) -> bool {
@@ -159,10 +167,7 @@ impl Watch {
         for trouble in &mut troubles {
             trouble.users = heaviest(users, trouble.kind);
         }
-        TroubleEvent {
-            at: now_ms(),
-            troubles,
-        }
+        TroubleEvent::current(now_ms(), troubles)
     }
 
     /// The troubles now, with who uses the most.
@@ -249,77 +254,231 @@ impl Watch {
         found
     }
 
-    /// Tells every observer, or (`only`) some. What does not get through is
-    /// told again.
-    async fn tell(&self, iii: &IIIClient, event: &TroubleEvent, only: Option<&[String]>) {
-        let Ok(event) = serde_json::to_value(event) else {
-            return;
-        };
-        let told = match only {
-            None => publish(iii, ON_TROUBLE_FN, event, None).await,
-            Some(ids) => {
-                let mut told = true;
-                for id in ids {
-                    told &= publish(iii, ON_TROUBLE_FN, event.clone(), Some(id)).await;
+    /// Waits for the engine's answer: a call that stays in this process would
+    /// succeed while the engine is away. The answer is this worker's own, never
+    /// an observer's, so a failure means the engine, and the rest can wait too.
+    async fn tell(&self, iii: &IIIClient, current: &TroubleEvent, scan: bool) -> bool {
+        let now = Instant::now();
+        let due: Vec<_> = lock(&self.observers)
+            .active
+            .iter()
+            .filter_map(|(id, delivery)| {
+                let event = delivery.event(current, now)?;
+                // Regular figures can wait for the scan. News and a first
+                // verdict go out at once.
+                if scan && !delivery.first && event.phase == TroublePhase::Ongoing {
+                    return None;
                 }
-                told
+                Some((id.clone(), delivery.number, event))
+            })
+            .collect();
+        for (id, number, event) in due {
+            match lock(&self.observers).active.get_mut(&id) {
+                Some(delivery) if delivery.number == number => delivery.sending(&event),
+                _ => continue,
             }
-        };
-        if !told {
-            self.again().await;
+            let request = CallRequest::new(ON_TROUBLE_FN, json!(event))
+                .metadata(json!({ "for_observer": id }))
+                .dispatch(Dispatch::Remote)
+                .timeout(TELL_WAIT);
+            if let Err(error) = iii.call(request).await {
+                tracing::debug!(%error, "could not tell about trouble");
+                return false;
+            }
+            if let Some(delivery) = lock(&self.observers).active.get_mut(&id)
+                && delivery.number == number
+            {
+                delivery.told(&event, Instant::now());
+                if scan {
+                    // The beginning got through. The scan adds users to the
+                    // same shortage, now ongoing, with the same id.
+                    delivery.figures = Some(now);
+                }
+            }
         }
+        true
     }
 
     async fn again(&self) {
-        self.changed.store(true, Ordering::SeqCst);
         tokio::time::sleep(RETRY).await;
         self.wake.notify_one();
     }
 
     /// The loop. Runs until the task is aborted.
     pub async fn run(self: Arc<Self>, iii: IIIClient) {
-        // When to tell again without a change.
-        let mut next: Option<Instant> = None;
         loop {
-            let due = tokio::select! {
-                () = until(next) => true,
-                () = self.wake.notified() => false,
-            };
-            if lock(&self.observers).ids.is_empty() {
-                // Whoever comes gets the verdict of that moment.
-                self.changed.store(false, Ordering::SeqCst);
-                next = None;
+            let next = lock(&self.observers)
+                .active
+                .values()
+                .filter_map(Delivery::next)
+                .min();
+            tokio::select! {
+                () = until(next) => {}
+                () = self.wake.notified() => {}
+            }
+            if lock(&self.observers).active.is_empty() {
                 continue;
             }
             if iii.get_connection_state() != IIIConnectionState::Connected {
                 self.again().await;
                 continue;
             }
-            let changed = self.changed.swap(false, Ordering::SeqCst);
-            let all = changed || due;
-            let pending = std::mem::take(&mut lock(&self.observers).pending);
-            if !all && pending.is_empty() {
+            let recent = self.recent();
+            let current = self.verdict(recent.as_deref().unwrap_or_default());
+            let scan = recent.is_none() && current.troubles.iter().any(has_users);
+            if !self.tell(&iii, &current, scan).await {
+                self.again().await;
                 continue;
             }
-            let recent = self.recent();
-            let explain = recent.is_none() && self.explains();
-            // Figures that are merely due can wait for the scan.
-            if changed || !explain || !pending.is_empty() {
-                let event = self.verdict(&recent.unwrap_or_default());
-                let only = (!all).then_some(pending.as_slice());
-                self.tell(&iii, &event, only).await;
-            }
-            if explain {
+            if scan && !lock(&self.observers).active.is_empty() {
                 let event = self.now(&iii).await;
-                self.tell(&iii, &event, None).await;
-            }
-            if !lock(&self.judge).troubles().is_empty() {
-                next = Some(Instant::now() + EVERY);
-            } else if changed {
-                next = Some(Instant::now() + OVER_AGAIN);
-            } else if due {
-                next = None;
+                if !self.tell(&iii, &event, false).await {
+                    self.again().await;
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TroublePhase::*;
+    use crate::trouble::VolumeLeft;
+
+    fn disks(at: i64, mounts: &[&str]) -> TroubleEvent {
+        let mut judge = Judge::default();
+        judge.judge(&Figures {
+            at,
+            volumes: mounts
+                .iter()
+                .map(|mount| VolumeLeft {
+                    mount: mount.to_string(),
+                    available: 1,
+                    total: 1_000,
+                })
+                .collect(),
+            ..Figures::default()
+        });
+        TroubleEvent::current(at, judge.troubles().to_vec())
+    }
+
+    #[test]
+    fn a_new_observer_gets_the_shortage_as_it_is_now() {
+        let now = Instant::now();
+        let full = disks(10, &["/"]);
+        let mut observer = Delivery::new(1, &full.troubles);
+        let first = observer.event(&full, now).unwrap();
+        assert_eq!(first.phase, Ongoing);
+        assert_eq!(first.troubles[0].phase, Ongoing);
+        assert_eq!(first, full);
+        observer.told(&first, now);
+        assert!(observer.event(&full, now).is_none());
+    }
+
+    #[test]
+    fn only_what_got_through_counts_as_told() {
+        let now = Instant::now();
+        let calm = disks(1, &[]);
+        let mut observer = Delivery::new(1, &[]);
+        assert_eq!(observer.event(&calm, now).unwrap().phase, Calm);
+        observer.told(&calm, now);
+        let full = disks(10, &["/"]);
+        let began = observer.event(&full, now).unwrap();
+        assert_eq!(began.phase, Began);
+        assert_eq!(observer.event(&full, now).unwrap(), began);
+        // It ended before the engine came back.
+        assert!(observer.event(&calm, now).is_none());
+
+        let later = disks(20, &["/"]);
+        let second = observer.event(&later, now).unwrap();
+        assert_ne!(second.event_id, began.event_id);
+        observer.told(&second, now);
+        let ongoing = observer.event(&later, now + EVERY).unwrap();
+        assert_eq!(ongoing.phase, Ongoing);
+        assert_eq!(ongoing.event_id, second.event_id);
+        let end = observer.event(&calm, now).unwrap();
+        assert_eq!(end.phase, Over);
+        assert_eq!(end.over[0].phase, Over);
+        assert_ne!(end.over[0].event_id, second.troubles[0].event_id);
+        assert_eq!(observer.event(&calm, now).unwrap(), end);
+        observer.told(&end, now);
+        assert!(observer.event(&calm, now + EVERY).is_none());
+        let repeat = observer.event(&calm, now + OVER_AGAIN).unwrap();
+        assert_eq!(repeat, end);
+        observer.told(&repeat, now + OVER_AGAIN);
+        assert!(observer.next().is_none());
+    }
+
+    #[test]
+    fn a_beginning_that_may_have_got_through_is_ended_too() {
+        let now = Instant::now();
+        let (calm, full) = (disks(1, &[]), disks(10, &["/"]));
+        let mut observer = Delivery::new(1, &[]);
+        observer.told(&calm, now);
+        let began = observer.event(&full, now).unwrap();
+        // It was heard, its answer was lost, and the shortage is over before
+        // the next try.
+        observer.sending(&began);
+        let end = observer.event(&calm, now).unwrap();
+        assert_eq!(end.phase, Over);
+        assert_eq!(end.over.len(), 1);
+        assert_eq!(end.over[0].since, 10);
+        observer.sending(&end);
+        assert_eq!(observer.event(&calm, now).unwrap(), end);
+        observer.told(&end, now);
+        assert!(observer.event(&calm, now).is_none());
+
+        // Tried again while it lasts: still the beginning, with its id.
+        let mut observer = Delivery::new(2, &[]);
+        observer.told(&calm, now);
+        observer.sending(&began);
+        assert_eq!(observer.event(&full, now).unwrap(), began);
+
+        // The same for the first event of all.
+        let mut observer = Delivery::new(3, &full.troubles);
+        let first = observer.event(&full, now).unwrap();
+        observer.sending(&first);
+        assert_eq!(observer.event(&calm, now).unwrap().phase, Over);
+    }
+
+    #[test]
+    fn the_items_keep_their_ids_when_the_news_grows_or_changes_order() {
+        let now = Instant::now();
+        let mut observer = Delivery::new(1, &[]);
+        let one = disks(10, &["/"]);
+        let both = disks(10, &["/", "/home"]);
+        let began = observer.event(&one, now).unwrap();
+        let two = observer.event(&both, now).unwrap();
+        assert_ne!(two.troubles[0].event_id, two.troubles[1].event_id);
+        assert_eq!(two.troubles[0].event_id, began.troubles[0].event_id);
+        assert_ne!(two.event_id, began.event_id);
+        assert_eq!(two.event_id, disks(10, &["/home", "/"]).event_id);
+
+        observer.told(&began, now);
+        let mixed = observer.event(&both, now).unwrap();
+        assert_eq!(mixed.phase, Began);
+        assert_eq!(mixed.troubles[0].phase, Ongoing);
+        assert_eq!(mixed.troubles[1].phase, Began);
+        assert_eq!(mixed.event_id, two.event_id);
+        observer.told(&mixed, now);
+        let ended = observer.event(&one, now).unwrap();
+        assert_eq!(ended.phase, Over);
+        assert_eq!(ended.troubles, one.troubles);
+        assert_eq!(ended.over[0].mount.as_deref(), Some("/home"));
+        let end = serde_json::to_value(&ended.over[0]).unwrap();
+        assert!(end.get("users").is_none());
+
+        // Before the end got through, a different shortage began.
+        let other = disks(20, &["/tmp"]);
+        let changed = observer.event(&other, now).unwrap();
+        assert_eq!(changed.phase, Began);
+        assert_eq!(changed.over.len(), 2);
+        assert_eq!(changed.over[1], ended.over[0]);
+        observer.told(&changed, now);
+        let repeat = observer.event(&other, now + OVER_AGAIN).unwrap();
+        assert_eq!(repeat.phase, Over);
+        assert_eq!(repeat.troubles[0].phase, Ongoing);
+        assert_eq!(repeat.event_id, changed.event_id);
     }
 }

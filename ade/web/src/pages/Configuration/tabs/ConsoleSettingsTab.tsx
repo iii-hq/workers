@@ -53,6 +53,10 @@ import {
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
+  setTroubleWarnings,
+  useDisabledTroubleKinds,
+} from '@/lib/machine-trouble'
+import {
   type NewChatMode,
   saveNewChatMode,
   useNewChatMode,
@@ -72,7 +76,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from '../components/primitives'
-import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { GENERAL_ANCHOR, MACHINE_WARNINGS } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -170,6 +174,7 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const disabledWarnings = useDisabledTroubleKinds()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -389,6 +394,32 @@ export function ConsoleSettingsTab({
               </Button>
             }
           />
+        </SettingsList>
+      </SettingsSection>
+
+      <SettingsSection
+        id={GENERAL_ANCHOR.machineWarnings}
+        title="Machine warnings"
+        description="Show warnings about the engine’s machine on this device."
+      >
+        <SettingsList>
+          {MACHINE_WARNINGS.map(({ kind, label, anchor }) => (
+            <SettingsRow
+              key={kind}
+              id={anchor}
+              label={label}
+              layout="inline"
+              control={
+                <Switch
+                  aria-label={label}
+                  checked={!disabledWarnings.includes(kind)}
+                  onCheckedChange={(checked) =>
+                    setTroubleWarnings([kind], checked)
+                  }
+                />
+              }
+            />
+          ))}
         </SettingsList>
       </SettingsSection>
 

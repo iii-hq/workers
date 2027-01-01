@@ -81,6 +81,21 @@ const press = async (name: string | RegExp) => {
   await act(async () => target.click())
 }
 const LOW = 'The machine is low on memory'
+const DISABLED = 'iii-console-disabled-machine-troubles'
+const disk = (mount: string): Trouble => ({
+  kind: 'disk',
+  since: 1,
+  mount,
+  users: [],
+})
+const cpu: Trouble = { kind: 'cpu', since: 1, users: [] }
+
+function otherTabWrites(value: string) {
+  act(() => {
+    localStorage.setItem(DISABLED, value)
+    window.dispatchEvent(new StorageEvent('storage', { key: DISABLED }))
+  })
+}
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -149,6 +164,43 @@ describe('MachineTroubleNotice', () => {
     await act(async () => vi.advanceTimersByTime(2_000))
     expect(button(LOW)).toBeDefined()
     expect(button(/Hide until/)).toBeUndefined()
+  })
+
+  it('turns off only the kinds shown, including every disk', async () => {
+    otherTabWrites('[null,"heat"]')
+    await say(cpu)
+    await press('The machine is overloaded')
+    await press('Hide until it’s over')
+    await say(memory(1), disk('/'), disk('/home'), cpu)
+    await press(`${LOW}, and 2 more`)
+    await press('Don’t show again on this device')
+    expect(container.querySelector('button')).toBeNull()
+    expect(button(/Hide until/)).toBeUndefined()
+    expect(JSON.parse(localStorage.getItem(DISABLED) ?? '[]')).toEqual([
+      'memory',
+      'disk',
+    ])
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await render()
+    await say(memory(2), disk('/new'), cpu)
+    expect(container.querySelector('button')).toBeNull()
+    await say(memory(2), disk('/new'), { ...cpu, since: 2 })
+    expect(button('The machine is overloaded')).toBeDefined()
+  })
+
+  it('follows changes in another tab and ignores bad storage', async () => {
+    await say(memory(1))
+    otherTabWrites('[null,"heat","memory"]')
+    expect(button(LOW)).toBeUndefined()
+    otherTabWrites('[]')
+    expect(button(LOW)).toBeDefined()
+    otherTabWrites('["memory"]')
+    expect(button(LOW)).toBeUndefined()
+    otherTabWrites('{')
+    expect(button(LOW)).toBeDefined()
+    otherTabWrites('{"memory":true}')
+    expect(button(LOW)).toBeDefined()
   })
 
   it('stays closed for the next trouble when one ends while it is open', async () => {

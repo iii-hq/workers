@@ -10,7 +10,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction, Source};
+use iii_sdk::{CallRequest, Error, IIIClient, ObserverOptions, RegisterFunction, Source};
 use iii_system::boot;
 use iii_system::config::Config;
 use iii_system::trouble::{Figures, VolumeLeft};
@@ -414,6 +414,8 @@ async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
     watch.judge(&full(1_000, 2_000_000_000));
 
     let now = call(&client, "system::trouble", json!({})).await;
+    assert_eq!(now["phase"], "ongoing");
+    assert_eq!(now["troubles"][0]["phase"], "ongoing");
     assert_eq!(now["troubles"][0]["kind"], "disk", "{now}");
     assert_eq!(now["troubles"][0]["mount"], "/made-up");
     assert_eq!(now["troubles"][0]["users"], json!([]));
@@ -425,6 +427,9 @@ async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
     );
     handle.ready().await.expect("observer");
     let first = first_event(&received, 3).await.expect("no first event");
+    assert_eq!(first["phase"], "ongoing");
+    assert_eq!(first["event_id"], now["event_id"]);
+    assert_eq!(first["troubles"], now["troubles"]);
     assert_eq!(first["troubles"][0]["since"], 1_000, "{first}");
 
     // More samples of the same trouble say nothing; its end does.
@@ -438,7 +443,13 @@ async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
     {
         let got = received.lock().unwrap();
         assert_eq!(got.len(), 2);
-        assert_eq!(sample_or_input(&got[1].1)["troubles"], json!([]));
+        let end = sample_or_input(&got[1].1);
+        assert_eq!(end["phase"], "over");
+        assert_eq!(end["troubles"], json!([]));
+        assert_eq!(end["over"][0]["phase"], "over");
+        assert_eq!(end["over"][0]["since"], 1_000);
+        assert!(end["over"][0].get("users").is_none());
+        assert_ne!(end["event_id"], first["event_id"]);
     }
 
     handle.dispose().await.ok();
@@ -458,6 +469,13 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
     };
     let worker = boot::start(owner.clone(), config(), &engine::ws_url());
     worker.pause_sampling();
+    let beginnings = recorder(&client, "system-e2e::began");
+    let once = client.observe_with(
+        Source::function("system::on-trouble").filters(json!({"input.phase": {"$eq": "began"}})),
+        "system-e2e::began",
+        ObserverOptions::default().max_fires(1),
+    );
+    once.ready().await.expect("one beginning");
     let received = recorder(&client, "system-e2e::overload");
     let handle = client.observe(
         Source::function("system::on-trouble"),
@@ -465,6 +483,11 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
     );
     handle.ready().await.expect("observer");
     let calm = first_event(&received, 3).await.expect("no first event");
+    assert_eq!(calm["phase"], "calm");
+    assert!(beginnings.lock().unwrap().is_empty());
+    let now = call(&client, "system::trouble", json!({})).await;
+    assert_eq!(now["phase"], "calm");
+    assert_eq!(now["event_id"], calm["event_id"]);
     assert_eq!(calm["troubles"], json!([]), "{calm}");
 
     let watch = worker.watch.clone();
@@ -483,6 +506,9 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
         let got = received.lock().unwrap();
         assert_eq!(got.len(), 2);
         let told = sample_or_input(&got[1].1);
+        assert_eq!(told["phase"], "began");
+        assert_eq!(told["troubles"][0]["phase"], "began");
+        assert!(told["event_id"].is_string());
         assert_eq!(told["troubles"][0]["kind"], "cpu", "{told}");
         assert_eq!(told["troubles"][0]["users"], json!([]));
     }
@@ -491,6 +517,16 @@ async fn an_overload_is_told_at_once_and_again_after_the_scan() {
         let got = received.lock().unwrap();
         assert_eq!(got.len(), 3, "once more after the scan, then quiet");
         let told = sample_or_input(&got[2].1);
+        let began = sample_or_input(&got[1].1);
+        assert_eq!(told["phase"], "ongoing");
+        assert_eq!(told["event_id"], began["event_id"]);
+        let item = &began["troubles"][0];
+        assert_eq!(told["troubles"][0]["event_id"], item["event_id"]);
+        let filtered = beginnings.lock().unwrap();
+        assert_eq!(filtered.len(), 1);
+        let only = sample_or_input(&filtered[0].1);
+        assert_eq!(only["phase"], "began");
+        assert_eq!(only["event_id"], began["event_id"]);
         assert_eq!(told["troubles"][0]["since"], 50_000, "{told}");
     }
 

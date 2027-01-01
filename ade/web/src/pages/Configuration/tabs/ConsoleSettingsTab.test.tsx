@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { MachineTroubleNotice } from '@/components/workspace/MachineTroubleNotice'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -19,12 +20,18 @@ import { ConsoleSettingsTab } from './ConsoleSettingsTab'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 // No engine here: every call fails, so the seeded stores stand.
+let sayTrouble: (event: unknown) => void
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call: async () => {
       throw new Error('no engine in tests')
     },
-    on: () => () => {},
+    on: (id: string, handler: (event: unknown) => void) => {
+      if (id.startsWith('iii::console::machine-trouble::')) {
+        sayTrouble = handler
+      }
+      return () => {}
+    },
     observe: () => () => {},
     addConnectionStateListener: () => () => {},
   }),
@@ -47,28 +54,70 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
+  act(() => renderSettings())
+})
+
+function renderSettings(withHeader = false) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  act(() => {
-    root?.render(
-      <QueryClientProvider client={queries}>
-        <TooltipProvider delay={0}>
-          <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    )
-  })
-})
+  root?.render(
+    <QueryClientProvider client={queries}>
+      <TooltipProvider delay={0}>
+        {withHeader && <MachineTroubleNotice enabled />}
+        <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+}
 
 afterEach(() => {
   act(() => root?.unmount())
   host?.remove()
   root = null
+  localStorage.removeItem('iii-console-hidden-machine-troubles')
+  localStorage.removeItem('iii-console-disabled-machine-troubles')
   setChatCapabilitiesForTests(null)
   setHarnessCatalogForTests(null)
   seedChatSettingsForTests(null)
   seedChatProjectsForTests(null)
+})
+
+it('restores a hidden warning in the header immediately', async () => {
+  localStorage.setItem(
+    'iii-console-hidden-machine-troubles',
+    JSON.stringify([{ key: 'memory:', since: 1, until: null }]),
+  )
+  await act(async () => renderSettings(true))
+  const toggle = (label: string) =>
+    document.querySelector<HTMLElement>(
+      `[role="switch"][aria-label="${label}"]`,
+    )
+  const memory = toggle('Memory is low')
+  const disk = toggle('A disk is almost full')
+  const cpu = toggle('The machine is overloaded')
+  const warning = () =>
+    document.querySelector('[aria-label="The machine is low on memory"]')
+  expect(memory?.getAttribute('aria-checked')).toBe('true')
+  expect(disk?.getAttribute('aria-checked')).toBe('true')
+  expect(cpu?.getAttribute('aria-checked')).toBe('true')
+  act(() => disk?.click())
+  act(() => memory?.click())
+  act(() =>
+    sayTrouble({
+      troubles: [
+        { kind: 'memory', since: 1 },
+        { kind: 'disk', since: 1, mount: '/' },
+      ],
+    }),
+  )
+  expect(warning()).toBeNull()
+  act(() => memory?.click())
+  expect(warning()).not.toBeNull()
+  expect(disk?.getAttribute('aria-checked')).toBe('false')
+  expect(localStorage.getItem('iii-console-hidden-machine-troubles')).toBe('[]')
+  act(() => memory?.click())
+  expect(warning()).toBeNull()
 })
 
 describe('Settings › Chat on a phone (390 px)', () => {

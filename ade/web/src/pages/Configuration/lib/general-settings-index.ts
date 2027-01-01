@@ -15,6 +15,10 @@ export const GENERAL_ANCHOR = {
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
   soundCheck: 'settings-general-sound-check',
+  machineWarnings: 'settings-general-machine-warnings',
+  memoryWarning: 'settings-general-memory-warning',
+  diskWarning: 'settings-general-disk-warning',
+  cpuWarning: 'settings-general-cpu-warning',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
   projects: 'settings-general-projects',
@@ -38,6 +42,27 @@ export const GENERAL_ANCHOR = {
 } as const
 
 const A = GENERAL_ANCHOR
+
+export const MACHINE_WARNINGS = [
+  {
+    kind: 'memory',
+    label: 'Memory is low',
+    anchor: A.memoryWarning,
+    keywords: ['ram'],
+  },
+  {
+    kind: 'disk',
+    label: 'A disk is almost full',
+    anchor: A.diskWarning,
+    keywords: ['storage', 'space'],
+  },
+  {
+    kind: 'cpu',
+    label: 'The machine is overloaded',
+    anchor: A.cpuWarning,
+    keywords: ['cpu', 'processor'],
+  },
+] as const
 
 const BASE_FIELDS: SettingsSearchField[] = [
   {
@@ -98,6 +123,20 @@ const BASE_FIELDS: SettingsSearchField[] = [
     keywords: ['test bell', 'audio'],
     anchor: A.soundCheck,
   },
+  {
+    key: 'machine-warnings',
+    label: 'Machine warnings',
+    trail: [],
+    description: 'Show warnings about the engine’s machine on this device.',
+    anchor: A.machineWarnings,
+  },
+  ...MACHINE_WARNINGS.map(({ kind, label, anchor, keywords }) => ({
+    key: `${kind}-warning`,
+    label,
+    trail: ['Machine warnings'],
+    keywords: [...keywords],
+    anchor,
+  })),
   {
     key: 'chat',
     label: 'Chat',

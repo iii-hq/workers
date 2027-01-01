@@ -34,7 +34,8 @@ export function MachineTroubleNotice({
   enabled?: boolean
   size?: 'sm' | 'touch'
 }) {
-  const { troubles, hideUntilOver, hideForAnHour } = useMachineTrouble(enabled)
+  const { troubles, hideUntilOver, hideForAnHour, disableShown } =
+    useMachineTrouble(enabled)
   const [open, setOpen] = useState(false)
   const [first] = troubles
   const label = !first
@@ -76,6 +77,9 @@ export function MachineTroubleNotice({
               </Button>
               <Button variant="quiet" size="sm" onClick={hideForAnHour}>
                 Hide for 1 hour
+              </Button>
+              <Button variant="quiet" size="sm" onClick={disableShown}>
+                Don’t show again on this device
               </Button>
             </div>
           </PopoverContent>

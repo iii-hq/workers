@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
 import {
-  type HiddenTrouble,
   hideTroubles,
   loadHiddenTroubles,
   saveHiddenTroubles,
+  setTroubleWarnings,
   shownTroubles,
   type Trouble,
   troublesOf,
+  useDisabledTroubleKinds,
+  useHiddenTroubles,
 } from '@/lib/machine-trouble'
 import { subscribeObserved } from '@/lib/observe-events'
 import { isWorkerPresent, useWorkerPresence } from './use-worker-presence'
@@ -18,6 +20,7 @@ export interface MachineTrouble {
   troubles: Trouble[]
   hideUntilOver: () => void
   hideForAnHour: () => void
+  disableShown: () => void
 }
 
 /**
@@ -29,7 +32,8 @@ export interface MachineTrouble {
  */
 export function useMachineTrouble(enabled: boolean): MachineTrouble {
   const [troubles, setTroubles] = useState<Trouble[]>([])
-  const [hidden, setHidden] = useState<HiddenTrouble[]>(loadHiddenTroubles)
+  const hidden = useHiddenTroubles()
+  const disabled = useDisabledTroubleKinds()
   const [now, setNow] = useState(() => Date.now())
   // A worker that stopped cannot say that a trouble is over.
   const present = isWorkerPresent(
@@ -95,32 +99,28 @@ export function useMachineTrouble(enabled: boolean): MachineTrouble {
     if (due.length === 0) return
     const timer = window.setTimeout(
       () => setNow(Date.now()),
-      Math.min(...(due as number[])) - now + 50,
+      Math.min(...(due as number[])) - Date.now() + 50,
     )
     return () => window.clearTimeout(timer)
   }, [hidden, now])
 
-  const shown = shownTroubles(troubles, hidden, now)
-  const hide = useCallback(
-    (until: number | null) => {
-      const at = Date.now()
-      // Another tab may have hidden something since this page read the list.
-      const next = hideTroubles(
-        loadHiddenTroubles(),
-        shownTroubles(troubles, hidden, now),
-        until,
-        at,
-      )
-      saveHiddenTroubles(next)
-      setNow(at)
-      setHidden(next)
-    },
-    [troubles, hidden, now],
+  const shown = shownTroubles(troubles, hidden, now).filter(
+    (trouble) => !disabled.includes(trouble.kind),
   )
+  const hide = (until: number | null) => {
+    const at = Date.now()
+    saveHiddenTroubles(hideTroubles(loadHiddenTroubles(), shown, until, at))
+    setNow(at)
+  }
 
   return {
     troubles: shown,
-    hideUntilOver: useCallback(() => hide(null), [hide]),
-    hideForAnHour: useCallback(() => hide(Date.now() + HOUR_MS), [hide]),
+    hideUntilOver: () => hide(null),
+    hideForAnHour: () => hide(Date.now() + HOUR_MS),
+    disableShown: () =>
+      setTroubleWarnings(
+        shown.map((t) => t.kind),
+        false,
+      ),
   }
 }

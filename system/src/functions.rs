@@ -10,8 +10,8 @@
 //! | `system::on-processes` | observable, private | every 3 s while observed: `{at, processes}` |
 //! | `system::on-workers` | observable, private | every 3 s while observed: `{at, workers}` |
 //! | `system::on-containers` | observable, private | every 3 s while observed: `{at, containers}` |
-//! | `system::trouble` | `{}` | what the machine runs out of: `{at, troubles}` |
-//! | `system::on-trouble` | observable, private | when a trouble begins, lasts or ends: `{at, troubles}` |
+//! | `system::trouble` | `{}` | what the machine runs out of: `{at, phase, event_id, troubles}` |
+//! | `system::on-trouble` | observable, private | when a trouble begins, lasts or ends: `{at, phase, event_id, troubles, over?}` |
 //!
 //! `system::native-ui` (the System page) is registered by
 //! [`crate::native_ui`].
@@ -95,18 +95,23 @@ pub const ON_CONTAINERS_DESCRIPTION: &str = "Every 3 seconds while observed (and
      true without cgroup v2 or without a container runtime (and on macOS). Only the system \
      worker calls it.";
 
-pub const TROUBLE_DESCRIPTION: &str = "What the machine runs out of now: { at, troubles: [{ kind: \
+pub const TROUBLE_DESCRIPTION: &str = "What the machine runs out of now: { at, phase: 'ongoing' | \
+     'calm', event_id, troubles: [{ event_id, phase: 'ongoing', kind: \
      'memory' | 'disk' | 'cpu', since, mount?, available?, total?, users }] }, empty while all is \
      well. Busy is not trouble: memory and cpu count once work waits for them, disk once little is \
      left where iii works. users: at most three that use the most of it now, { kind: 'chat' | \
      'worker' | 'engine' | 'process', name, session_id?, processes, cpu (% of one core), mem \
      (bytes) }; the largest, not proven to be the cause: say so, and stop nothing without the \
-     person's word. Empty for a disk.";
+     person's word. Empty for a disk. Observe system::on-trouble first, filter on input.phase \
+     for 'began', then read system::trouble once. A shortage already there is ongoing.";
 
 pub const ON_TROUBLE_DESCRIPTION: &str = "A call when the machine runs out of memory, disk or \
-     CPU, when that is over, and every 30 seconds in between, with the answer of system::trouble. \
-     The first one may come without users, and another with them a few seconds later. A new observer gets it at once. Observing it samples no faster. \
-     Takes no args. Only the system worker calls it.";
+     CPU, when that is over, and every 30 seconds in between. Filter on input.phase: 'began' \
+     before 'over' before 'ongoing' before 'calm'. troubles lists current shortages, over the \
+     ones that ended. Each item keeps its event_id on repeats. A scan adds users in an ongoing \
+     update. A new observer gets ongoing or calm at once. Observe first, then read system::trouble \
+     once: a shortage already there is ongoing, so a 'began' filter misses it. Takes no args. \
+     Only the system worker calls it.";
 
 /// The observer a call of `system::on-sample` is for: its metadata's
 /// `for_observer`. `None` for a sample every observer receives.

@@ -3,6 +3,8 @@
  * (`system::on-trouble`), in words, and what the person hid on this device.
  */
 
+import { useMemo, useSyncExternalStore } from 'react'
+
 export type TroubleKind = 'memory' | 'disk' | 'cpu'
 
 export interface TroubleUser {
@@ -144,26 +146,111 @@ export function hideTroubles(
   ]
 }
 
-const STORAGE_KEY = 'iii-console-hidden-machine-troubles'
+const HIDDEN_KEY = 'iii-console-hidden-machine-troubles'
+const DISABLED_KEY = 'iii-console-disabled-machine-troubles'
+const CHANGE_EVENT = 'iii:machine-troubles'
+const unsaved = new Map<string, string>()
 
-export function loadHiddenTroubles(): HiddenTrouble[] {
+function read(key: string): string {
   try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')
-    return Array.isArray(stored)
-      ? stored.filter(
-          (item) =>
-            typeof item?.key === 'string' && typeof item.since === 'number',
-        )
-      : []
+    return unsaved.get(key) ?? localStorage.getItem(key) ?? '[]'
+  } catch {
+    return '[]'
+  }
+}
+
+function save(key: string, list: readonly unknown[]): void {
+  const value = JSON.stringify(list)
+  try {
+    localStorage.setItem(key, value)
+    unsaved.delete(key)
+  } catch {
+    // Hidden for this page only.
+    unsaved.set(key, value)
+  }
+  window.dispatchEvent(new Event(CHANGE_EVENT))
+}
+
+function subscribe(onChange: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null) {
+      unsaved.clear()
+    } else if (event.key === HIDDEN_KEY || event.key === DISABLED_KEY) {
+      unsaved.delete(event.key)
+    } else return
+    onChange()
+  }
+  window.addEventListener(CHANGE_EVENT, onChange)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, onChange)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+function parseList(value: string): unknown[] {
+  try {
+    const stored = JSON.parse(value)
+    return Array.isArray(stored) ? stored : []
   } catch {
     return []
   }
 }
 
+export function loadHiddenTroubles(value = read(HIDDEN_KEY)): HiddenTrouble[] {
+  return parseList(value).filter((item): item is HiddenTrouble => {
+    const hide = item as Partial<HiddenTrouble> | null
+    return (
+      typeof hide?.key === 'string' &&
+      typeof hide.since === 'number' &&
+      (hide.until === null || typeof hide.until === 'number')
+    )
+  })
+}
+
 export function saveHiddenTroubles(hidden: readonly HiddenTrouble[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(hidden))
-  } catch {
-    // Hidden for this page only.
+  save(HIDDEN_KEY, hidden)
+}
+
+// The raw string is a stable snapshot until that list changes.
+function useStoredList(key: string): string {
+  return useSyncExternalStore(
+    subscribe,
+    () => read(key),
+    () => '[]',
+  )
+}
+
+export function useHiddenTroubles(): HiddenTrouble[] {
+  const raw = useStoredList(HIDDEN_KEY)
+  return useMemo(() => loadHiddenTroubles(raw), [raw])
+}
+
+function disabledKinds(value: string): TroubleKind[] {
+  return parseList(value).filter((kind): kind is TroubleKind => KINDS.has(kind))
+}
+
+export function useDisabledTroubleKinds(): TroubleKind[] {
+  const raw = useStoredList(DISABLED_KEY)
+  return useMemo(() => disabledKinds(raw), [raw])
+}
+
+export function setTroubleWarnings(
+  kinds: readonly TroubleKind[],
+  enabled: boolean,
+): void {
+  const disabled = new Set(disabledKinds(read(DISABLED_KEY)))
+  for (const kind of kinds) {
+    if (enabled) disabled.delete(kind)
+    else if (KINDS.has(kind)) disabled.add(kind)
   }
+  // Enabling a warning should show it now, even for a disk hidden earlier.
+  if (enabled) {
+    const hidden = loadHiddenTroubles()
+    const keep = hidden.filter(
+      (hide) => !kinds.some((kind) => hide.key.startsWith(`${kind}:`)),
+    )
+    if (keep.length !== hidden.length) saveHiddenTroubles(keep)
+  }
+  save(DISABLED_KEY, [...disabled])
 }

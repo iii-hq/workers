@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::model::{Trouble, TroubleKind};
+use crate::model::{Trouble, TroubleKind, TroublePhase};
 
 const MINUTE_MS: i64 = 60_000;
 const STALL_MS: i64 = 30_000;
@@ -190,6 +190,8 @@ impl Judge {
             now.push(self.trouble(TroubleKind::Memory, f.at, None, available, total));
         }
         for v in &f.volumes {
+            // Health shows levels at 90 % and 98 % used. Warn only when
+            // work is about to fail: even 98 % can leave plenty of room.
             let limit = (5 * GB).min(v.total / 20);
             let held = self.held(TroubleKind::Disk, Some(&v.mount)).is_some();
             let enough = if held { limit + limit / 4 } else { limit };
@@ -236,9 +238,23 @@ impl Judge {
         available: Option<u64>,
         total: Option<u64>,
     ) -> Trouble {
+        let since = self.held(kind, mount).unwrap_or(at);
+        let name = match kind {
+            TroubleKind::Memory => "memory",
+            TroubleKind::Disk => "disk",
+            TroubleKind::Cpu => "cpu",
+        };
+        let mut event_id = format!("began:{name}:{since}");
+        if let Some(mount) = mount {
+            // A '+' separates item ids in the event.
+            event_id.push(':');
+            event_id.push_str(&mount.replace('%', "%25").replace('+', "%2B"));
+        }
         Trouble {
+            event_id,
+            phase: TroublePhase::Ongoing,
             kind,
-            since: self.held(kind, mount).unwrap_or(at),
+            since,
             mount: mount.map(str::to_string),
             available,
             total,
