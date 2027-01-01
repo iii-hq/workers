@@ -126,6 +126,8 @@ struct Touched {
 struct Plan {
     /// The folder of the worker, in the project.
     folder: String,
+    /// Whether its process is held to what it says it touches, by the system it runs on. Without it: as the mesh asks, which is no on an open mesh and yes on a strict one.
+    contained: Option<bool>,
 }
 #[derive(Serialize, JsonSchema)]
 struct Planned {
@@ -397,6 +399,21 @@ async fn build(l: L, a: Build) -> Result<Ran, Error> {
     )
     .await
 }
+/// Whether it has what two of it can not have at once: a folder to write in, or a place where others
+/// connect to it. A connection to somewhere else is no such thing.
+fn of_its_own(interface: &Value, own: &str) -> bool {
+    let all = interface["functions"].as_array().into_iter().flatten();
+    all.flat_map(|f| f["effects"].as_array().into_iter().flatten())
+        .filter(|e| e["name"].as_str().is_some_and(|n| n.starts_with(own)))
+        .any(|e| {
+            let has = |key: &str| e["place"].get(key).is_some();
+            let writes = e["kind"] != "read" && e["kind"] != "get";
+            has("listen")
+                || writes
+                    && !has("protocol")
+                    && ["folder", "file", "env", "config"].into_iter().any(has)
+        })
+}
 /// What stands between a folder of source and a worker that runs, in one answer.
 async fn plan(l: L, a: Plan) -> Result<Planned, Error> {
     let dir = l.folder(&a.folder)?;
@@ -461,26 +478,32 @@ async fn plan(l: L, a: Plan) -> Result<Planned, Error> {
                 .any(|c| c["container"] == **u || c["name"] == **u)
         })
         .collect();
+    // An older engine says nothing of it, and asks for nothing.
+    let contained = a.contained.unwrap_or(n["sealed"] == true);
     // One that runs already and needs nothing new goes on without a gap. Nobody has to be asked again.
-    let same = !n["now"].is_null() && n["now"]["allowed_effects"] == n["allowed_effects"];
-    // A worker with a file of its own stops before the new one starts, as no two can have the file. Any other changes over without a gap.
-    let own = format!("{}::", i["worker"].as_str().unwrap_or_default()).replace("::", ":");
-    let alone = i["functions"]
+    let held_now = held["containers"]
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|f| f["effects"].as_array().into_iter().flatten())
-        .any(|e| {
-            e["name"].as_str().is_some_and(|n| n.starts_with(&own))
-                && (!e["place"]["folder"].is_null()
-                    || !e["place"]["file"].is_null()
-                    || !e["place"]["env"].is_null())
+        .any(|c| {
+            (c["container"] == i["worker"] || c["name"] == i["worker"])
+                && !c["sealed_run"].is_null()
         });
+    let same = !n["now"].is_null()
+        && n["now"]["allowed_effects"] == n["allowed_effects"]
+        && (held_now || !contained);
+    // A worker with a file of its own stops before the new one starts, as no two can have the file. Any other changes over without a gap.
+    let own = format!("{}::", i["worker"].as_str().unwrap_or_default()).replace("::", ":");
+    let alone = of_its_own(&i, &own);
+    let mut fx = json!({"allowed_effects": n["allowed_effects"]});
+    if contained {
+        fx["sealed"] = true.into();
+    }
     let order = if alone { "stop-first" } else { "start-first" };
     out.call = Some(if same {
         json!({"function_id": "compose::restart", "payload": {"worker": real.file_name().map(|f| f.to_string_lossy())}})
     } else {
-        json!({"function_id": "compose::add", "payload": {"workers": [{"worker": format!("./{}", rel.display()), "start_after": after, "fx": {"allowed_effects": n["allowed_effects"]}, "restart": {"condition": "on-failure", "order": order}}]}})
+        json!({"function_id": "compose::add", "payload": {"workers": [{"worker": format!("./{}", rel.display()), "start_after": after, "fx": fx, "restart": {"condition": "on-failure", "order": order}}]}})
     });
     out.ready = true;
     out.next = if same { "Make this call. It may touch what it could touch before, and it changes over in an instant." } else { "Make this call as it stands. A person may have to approve it: what it allows is all that the worker can ever touch through others. Then `compose::operation` with the `operation_id` of the answer says when it runs; call its functions to see that it works." }.into();
@@ -864,5 +887,30 @@ fn main() {
         Some("serve") => serve(),
         None if own => serve(),
         _ => iiic::cli(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_two_can_not_have_at_once_stops_the_old_one_first() {
+        let one = |kind: &str, place: Value| {
+            let effect = json!({"kind": kind, "name": "a:Thing", "place": place});
+            of_its_own(&json!({"functions": [{"effects": [effect]}]}), "a:")
+        };
+        assert!(one("write", json!({"folder": "notes"})));
+        assert!(one("write", json!({"folder": null, "config": "at"})));
+        assert!(one(
+            "connect",
+            json!({"protocol": "tcp", "listen": "127.0.0.1:7000"})
+        ));
+        assert!(!one("read", json!({"folder": "notes"})));
+        assert!(!one(
+            "connect",
+            json!({"protocol": "tls", "host": "a.example.com", "port": 443})
+        ));
+        assert!(!one("connect", json!({"protocol": "tcp", "config": "url"})));
     }
 }

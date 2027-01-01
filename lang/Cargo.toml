@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The compiler itself, in `lang/` of the iii repository.
-iiic = { git = "https://github.com/iii-hq/iii", rev = "b4d63c331fa1c2591b349cd01c4b328c7626bdd4" }
+iiic = { git = "https://github.com/iii-hq/iii", rev = "28faebd9adabafd3a82839faf9c63dbe396f1bd7" }
 iii-sdk = "=0.28.1-alpha.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
