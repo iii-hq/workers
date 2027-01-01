@@ -1581,12 +1581,13 @@ async fn a_turn_whose_queued_message_starts_next_is_not_the_outcome() {
             report(&deps, report_req(end)).await
         }
     });
+    let deps = &stack.deps;
     let ask = |verbose| {
         let request = StatusRequest {
             session_id: "s1".into(),
             verbose,
         };
-        async { status(&stack.deps, &request).await.unwrap().unwrap() }
+        async move { status(deps, &request).await.unwrap().unwrap() }
     };
     let in_line = || async {
         let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
