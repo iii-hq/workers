@@ -10,7 +10,7 @@ use acp_client::probe::initialize_params;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::turn::{iii_cli_note, iii_cli_note_before_context, iii_cli_system_prompt};
 use serde_json::{Value, json};
-use support::{Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
+use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder, raw_question};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -745,6 +745,71 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
     assert!(!row.to_string().contains("Note from iii"), "{row}");
 }
 
+/// What `iii call` sends of itself in the agent's `n`-th process.
+fn call_defaults(s: &Started, n: usize) -> Value {
+    let envs = s.agent.envs();
+    let said = envs[n]["III_CALL_DEFAULTS"].as_str().unwrap();
+    serde_json::from_str(said).unwrap()
+}
+
+fn functions() -> Value {
+    let takes = |id: &str| json!({"function_id": id, "namespace": "default", "metadata": {"caller_session_field": "session_id"}});
+    json!({"functions": [
+        takes("board::ticket::move"), takes("harness::stop"), takes("session::delete"),
+        {"function_id": "board::ticket::get", "namespace": "default", "metadata": {}},
+    ]})
+}
+
+// Prevents: an agent whose tickets no conversation wrote, for it forgot to
+// say its own; and a function that speaks of any conversation given this one.
+#[tokio::test]
+async fn the_functions_that_take_the_callers_conversation_are_given_it() {
+    let path = path_folder(true);
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let own = json!({"default": {"board::ticket::move": {"session_id": "s1"}}});
+    assert_eq!(call_defaults(&s, 1), own);
+    // The probe's process serves none.
+    assert_eq!(s.agent.envs()[0].get("III_CALL_DEFAULTS"), None);
+}
+
+#[tokio::test]
+async fn the_entrys_own_defaults_stay_and_a_late_engine_holds_no_turn_up() {
+    let mine = |whose: &str| json!({"default": {"board::ticket::move": {"session_id": whose, "board": "shop"}, "x::y": {"z": 1}}});
+    let path = path_folder(true);
+    let entry =
+        json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": mine("another").to_string()}});
+    let s = boot_with(says("ok"), entry, json!({}), fast_run(), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    // An entry serves every conversation: it can't say which one this is.
+    assert_eq!(call_defaults(&s, 1), mine("s1"));
+
+    // One that wants none says so.
+    let entry = json!({"env": {"PATH": path.path(), "III_CALL_DEFAULTS": ""}});
+    let s = boot_with(says("ok"), entry, json!({}), fast_run(), Some(ENGINE)).await;
+    s.host.answer("engine::functions::list", functions());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert_eq!(s.agent.envs()[1]["III_CALL_DEFAULTS"], "");
+
+    let s = boot_iii(&path, json!({}), Some(ENGINE)).await;
+    s.host
+        .answer_with("engine::functions::list", |_| Err(HANG.into()));
+    let before = std::time::Instant::now();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(
+        before.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        before.elapsed()
+    );
+    assert_eq!(s.agent.envs()[1].get("III_CALL_DEFAULTS"), None);
+}
+
 /// Whether the fake agent says it takes a client's instructions.
 async fn takes_instructions(s: &Started) -> Value {
     let described = s.host.invoke("acp-fake::harness::describe", json!({}));
@@ -809,6 +874,25 @@ fn iii_and_file_rules() -> String {
         "Use these only when the person's request is about iii or needs one of its functions.";
     let files = "In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20.";
     format!("{iii}\n{files}")
+}
+
+#[test]
+fn the_note_says_how_to_link_a_chat() {
+    let idle = fast_run().turn_idle.unwrap();
+    let rule = r#"@session(id="<its iii session id>"), never by a bare or guessed id"#;
+    assert!(iii_cli_note(idle, None).contains(rule));
+    let system = iii_cli_system_prompt(idle, None);
+    let text = system["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(rule), "{text}");
+}
+
+#[test]
+fn the_note_says_how_to_write_to_another_agent() {
+    let note = iii_cli_note(fast_run().turn_idle.unwrap(), None);
+    assert!(
+        note.contains(r#"iii call harness::tell --json '{"to": "#),
+        "{note}"
+    );
 }
 
 #[test]

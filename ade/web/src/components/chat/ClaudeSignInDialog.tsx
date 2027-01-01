@@ -1,4 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import {
+  ClaudeInstallLine,
+  ClaudeInstallLog,
+} from '@/components/onboarding/ClaudeInstallLine'
+import { CommandLine, Terminal } from '@/components/onboarding/parts'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Input } from '@/components/shadcn/input'
@@ -16,6 +21,11 @@ import {
 } from '@/lib/backend/claude-accounts'
 import * as W from '@/lib/claude-sign-in-words'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { CLAUDE_INSTALL_COMMAND } from '@/lib/onboarding/catalog'
+import {
+  type ClaudeInstallProgress,
+  installClaude,
+} from '@/lib/onboarding/claude-install'
 import { AccountDot } from './AccountCard'
 
 export interface SignInTarget {
@@ -31,6 +41,7 @@ export interface SignInTarget {
 
 type Phase =
   | { kind: 'starting' }
+  | { kind: 'installing'; progress: ClaudeInstallProgress }
   | {
       kind: 'waiting'
       loginId: string
@@ -47,13 +58,22 @@ type Phase =
       email: string | null
     }
   | { kind: 'done'; email: string | null; asked: string | null }
-  | { kind: 'stopped'; title: string; body: string }
+  | {
+      kind: 'stopped'
+      title: string
+      body: string
+      /** Claude Code is missing: show the command that installs it. */
+      notInstalled?: boolean
+      /** What the installer printed, when it failed. */
+      log?: string[]
+    }
 
 /**
  * A Claude Code account's sign-in in the ADE (claude-login-ui, §4.3.1):
  * `tmux::accounts::login_start` with no browser on the engine, the link to
  * open here, the code pasted back, `login_code`. Done offers to make it the
- * global account when it isn't. Closing a sign-in under way cancels it.
+ * global account when it isn't. Closing a sign-in under way cancels it. On a
+ * machine without Claude Code it is installed first, then the sign-in starts.
  */
 export function ClaudeSignInDialog({
   target,
@@ -78,6 +98,7 @@ export function ClaudeSignInDialog({
   const [now, setNow] = useState(() => Date.now())
   const loginRef = useRef<string | null>(null)
   const runRef = useRef(0)
+  const installRef = useRef<AbortController | null>(null)
   const ids = useId()
   const codeRef = useRef<HTMLInputElement>(null)
 
@@ -86,7 +107,32 @@ export function ClaudeSignInDialog({
     setPhase({ kind: 'starting' })
     setCode('')
     try {
-      const started = await startLogin(account.id)
+      const started = await startLogin(account.id).catch(async (err) => {
+        const missing = parseAccountsError(err).code === 'not_installed'
+        if (!missing || run !== runRef.current) throw err
+        const abort = new AbortController()
+        installRef.current = abort
+        const installed = await installClaude({
+          onProgress: (progress) => setPhase({ kind: 'installing', progress }),
+          signal: abort.signal,
+        })
+        // Closed while it installed.
+        if (!installed) return null
+        if (installed.kind !== 'succeeded') {
+          const failed = installed.kind === 'failed' ? installed : null
+          setPhase({
+            kind: 'stopped',
+            title: failed ? W.INSTALL_FAILED_TITLE : W.NOT_INSTALLED_TITLE,
+            body: failed?.error ?? W.CANNOT_INSTALL,
+            notInstalled: true,
+            log: failed?.log,
+          })
+          return null
+        }
+        setPhase({ kind: 'starting' })
+        return startLogin(account.id)
+      })
+      if (!started) return
       if (run !== runRef.current) {
         void cancelLogin(started.loginId).catch(() => undefined)
         return
@@ -103,10 +149,12 @@ export function ClaudeSignInDialog({
     } catch (err) {
       if (run !== runRef.current) return
       const e = parseAccountsError(err)
+      const notInstalled = e.code === 'not_installed'
       setPhase({
         kind: 'stopped',
-        title: W.START_FAILED_TITLE,
+        title: notInstalled ? W.NOT_INSTALLED_TITLE : W.START_FAILED_TITLE,
         body: e.message || W.NO_REASON,
+        notInstalled,
       })
     }
   }
@@ -117,6 +165,7 @@ export function ClaudeSignInDialog({
     void begin(target)
     return () => {
       runRef.current++
+      installRef.current?.abort()
       const loginId = loginRef.current
       loginRef.current = null
       if (loginId) void cancelLogin(loginId).catch(() => undefined)
@@ -230,6 +279,10 @@ export function ClaudeSignInDialog({
             <p role="status" className="text-sm text-ink-faint">
               {W.GETTING_LINK}
             </p>
+          ) : null}
+
+          {phase.kind === 'installing' ? (
+            <ClaudeInstallLine progress={phase.progress} />
           ) : null}
 
           {phase.kind === 'waiting' || phase.kind === 'checking' ? (
@@ -378,12 +431,21 @@ export function ClaudeSignInDialog({
           {phase.kind === 'stopped' ? (
             <>
               <p className="text-sm text-ink-faint">{phase.body}</p>
+              {phase.log ? <ClaudeInstallLog log={phase.log} /> : null}
+              {phase.notInstalled ? (
+                <div className="flex flex-col gap-2">
+                  <p className="text-sm text-ink-faint">{W.INSTALL_BY_HAND}</p>
+                  <Terminal>
+                    <CommandLine command={CLAUDE_INSTALL_COMMAND} />
+                  </Terminal>
+                </div>
+              ) : null}
               <div className="flex items-center justify-end gap-2">
                 <Button size="lg" variant="secondary" onClick={close}>
                   {W.CLOSE}
                 </Button>
                 <Button size="lg" onClick={() => void begin(target)}>
-                  {W.NEW_LINK}
+                  {phase.notInstalled ? W.TRY_AGAIN : W.NEW_LINK}
                 </Button>
               </div>
             </>

@@ -150,10 +150,14 @@ describe('the commit box helpers', () => {
   })
 })
 
+/** What `git check-attr -z filter` prints for `paths` when none has one. */
+const noFilter = (...paths: string[]) => paths.map((path) => `${path}\0filter\0unspecified\0`).join('')
+
 describe('gitDescribeChanges', () => {
   it('diffs tracked files against HEAD (renames by both names) and new files against /dev/null', async () => {
     const { host, calls } = hostAnswering((args) => {
       if (args[0] === 'rev-parse') return reply({ stdout: `${SHA_A}\n` })
+      if (args[0] === 'check-attr') return reply({ stdout: noFilter('a.ts', 'b.ts', 'new.md') })
       if (args.includes('--stat=100')) return reply({ stdout: ' a.ts | 2 +-\n' })
       if (args.includes('--no-index')) return reply({ exit_code: 1, stdout: '+++ b/new.md\n+hello\n' })
       return reply({ stdout: 'diff --git a/a.ts b/a.ts\n-x\n+y\n' })
@@ -170,9 +174,9 @@ describe('gitDescribeChanges', () => {
       '-U3',
       'HEAD',
       '--',
-      'a.ts',
-      'old.ts',
-      'b.ts',
+      ':(literal)a.ts',
+      ':(literal)old.ts',
+      ':(literal)b.ts',
     ])
     expect(calls.find((args) => args.includes('--no-index'))).toEqual([
       'diff',
@@ -188,9 +192,18 @@ describe('gitDescribeChanges', () => {
   })
 
   it('compares against the empty tree before the first commit', async () => {
-    const { host, calls } = hostAnswering((args) => (args[0] === 'rev-parse' ? reply({ exit_code: 1 }) : reply()))
+    const { host, calls } = hostAnswering((args) =>
+      args[0] === 'rev-parse'
+        ? reply({ exit_code: 1 })
+        : reply({ stdout: args[0] === 'check-attr' ? noFilter('a.ts') : '' }),
+    )
     await gitDescribeChanges(host, '/r', [{ path: 'a.ts', status: 'added' }])
     expect(calls.find((args) => args.includes('-U3'))).toContain(EMPTY_TREE)
+  })
+
+  it('describes nothing when git does not say which files have a filter', async () => {
+    const { host } = hostAnswering(() => reply())
+    await expect(gitDescribeChanges(host, '/r', [{ path: 'a.ts', status: 'modified' }])).rejects.toThrow(/filter/)
   })
 })
 

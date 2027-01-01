@@ -1,0 +1,32 @@
+iii: v1
+name: chat-client
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: chat-client
+tags: [chat, team, messages, encryption, console-ui, native-ui]
+description: The team chat on your machine — channels, encrypted direct messages and private channels, threads, reactions, files, mentions and search, as a page of the ADE, a native app in the iii app and for agents. It connects to the engine the team's chat-server is on; keys stay on your machines, and what you write without a connection goes out later.
+
+runtime:
+  kind: rust
+
+scripts:
+  install: cargo build
+  start: cargo run --bin chat-client
+
+config:
+  # This machine's copy of the messages, readable by its user only.
+  data_path: data/chat-client
+  # Which team to open when this machine is on several, by host[:port].
+  server: ""
+
+dependencies:
+  configuration: "latest"
+  # Knows the teams this machine is on and gives its token for each.
+  identity: "latest"
+  # Keeps this machine's keys.
+  secrets: "latest"
+  # Runs the native app for an iPhone or an iPad.
+  ui-runtime: "latest"

@@ -289,6 +289,24 @@ describe('requests and chrome', () => {
     expect(r.byTag('got').textContent).toBe('null')
   })
 
+  it('answers a toast with no button at once, and goes on', async () => {
+    r = await renderApp(
+      `import { Column, Button, Text, createSignal, defineApp, iii } from '@iii-dev/native-ui'
+      defineApp({ pages: { root: () => {
+        const [state, setState] = createSignal('before')
+        return (
+          <Column>
+            <Button testTag="save" onPress={async () => { await iii.ui.toast('Saved'); setState('after') }}>Save</Button>
+            <Text testTag="state">{state()}</Text>
+          </Column>
+        )
+      } } })`,
+    )
+    await click(r.byTag('save'))
+    expect(r.container.querySelector('.nui-toast')?.textContent).toContain('Saved')
+    expect(r.byTag('state').textContent).toBe('after')
+  })
+
   it('shows a toast with an action and a confirm, and answers the script', async () => {
     r = await renderApp(`
       import { Button, Column, Text, createSignal, defineApp, iii } from '@iii-dev/native-ui'

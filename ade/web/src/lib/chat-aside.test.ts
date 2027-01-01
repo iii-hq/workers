@@ -15,8 +15,9 @@ import {
   hideSideChats,
   isSummaryPrompt,
   type KanbanBoard,
+  keepUnread,
   lastSpokenEntry,
-  parseGithubRemote,
+  type PullRequestRow,
   parseNumstat,
   parseNumstatFiles,
   parseStatusFiles,
@@ -38,6 +39,8 @@ import {
   splitQuotedMessage,
   summarizeChecks,
   ticketRows,
+  withCounts,
+  withEngineChecks,
   withSideChatQuote,
 } from './chat-aside'
 
@@ -273,15 +276,31 @@ describe('collectChatLinks', () => {
 })
 
 describe('git parsing', () => {
-  it('reads owner/name from GitHub remotes only', () => {
-    expect(parseGithubRemote('git@github.com:iii-hq/workers.git\n')).toBe(
-      'iii-hq/workers',
-    )
-    expect(parseGithubRemote('https://github.com/iii-hq/workers')).toBe(
-      'iii-hq/workers',
-    )
-    expect(parseGithubRemote('ssh://git@github.com/o/r.git')).toBe('o/r')
-    expect(parseGithubRemote('git@gitlab.com:o/r.git')).toBeNull()
+  it.each([
+    ['on GitHub', { repository: 'O/r', host: 'github.com' }, 'o/r'],
+    ['on another host', { repository: 'o/r', host: 'gitlab.com' }, null],
+    [
+      'on a look-alike',
+      { repository: 'o/r', host: 'github.com.example.com' },
+      null,
+    ],
+    ['without a remote', { repository: null, host: null }, null],
+    ['from a worker that names no host', { repository: 'o/r' }, null],
+    ['from a worker without the function', new Error('not found'), null],
+  ])('names the repository only %s', async (_case, origin, repo) => {
+    const calls: string[] = []
+    const call = (async (fn: string, payload?: Record<string, unknown>) => {
+      calls.push(`${fn} ${JSON.stringify(payload)}`)
+      if (fn !== 'shell::scm::repository')
+        return { exit_code: 0, stdout: '## main\n' }
+      if (origin instanceof Error) throw origin
+      return origin
+    }) as Parameters<typeof readGitSummary>[0]
+    const summary = await readGitSummary(call, '/repo')
+    expect(summary).toMatchObject({ branch: 'main', repo })
+    expect(calls).toContain('shell::scm::repository {"path":"/repo"}')
+    // The remote's address never reaches the page.
+    expect(calls.join()).not.toContain('get-url')
   })
 
   it('reads branch and ahead from the status header', () => {
@@ -316,10 +335,11 @@ describe('git parsing', () => {
         stdout: '## feat/x...origin/feat/x [ahead 2]\n M a.ts\n?? b.ts\n',
       },
       diff: { exit_code: 0, stdout: '5\t1\ta.ts\n' },
-      remote: { exit_code: 0, stdout: 'git@github.com:o/r.git\n' },
       'rev-parse': { exit_code: 0, stdout: '/repo\n' },
     }
-    const call = (async (_fn: string, payload?: Record<string, unknown>) => {
+    const call = (async (fn: string, payload?: Record<string, unknown>) => {
+      if (fn === 'shell::scm::repository')
+        return { repository: 'o/r', host: 'github.com' }
       const args = payload?.args as string[]
       return outputs[args.find((arg) => arg in outputs) ?? '']
     }) as Parameters<typeof readGitSummary>[0]
@@ -356,6 +376,95 @@ describe('pull requests', () => {
     )
   })
 
+  it('keeps what a failed read could not get', async () => {
+    const pr = (number: number, state = 'OPEN') => ({
+      number,
+      title: `PR ${number}`,
+      url: `u${number}`,
+      state,
+    })
+    const opts = {
+      repo: 'o/r',
+      branch: 'feat/x',
+      mentioned: [{ repo: 'o/r', number: 4, url: 'u4' }],
+    }
+    let down: string[] = []
+    const source = ghSource(async ([, verb]) => {
+      if (down.includes(verb)) return null
+      const answer =
+        verb === 'list'
+          ? [pr(9)]
+          : verb === 'view'
+            ? pr(4, 'MERGED')
+            : [{ bucket: 'pending' }]
+      return { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
+    })
+    const read = async (last: PullRequestRow[], sameBranch = true) =>
+      keepUnread(await readPullRequests(source, opts), last, sameBranch)
+    const first = await read([])
+    expect(first.map((row) => [row.number, row.checks])).toEqual([
+      [9, 'pending'],
+      [4, null],
+    ])
+    down = ['checks']
+    expect((await read(first))[0].counts?.running).toBe(1)
+    down = ['list', 'view', 'checks']
+    expect(await read(first)).toEqual(first)
+    // Only the branch's list is down: its open one still comes first.
+    down = ['list']
+    expect((await read(first)).map((row) => row.number)).toEqual([9, 4])
+    // The checks were never read here: the engine's stand in, until they are.
+    down = ['checks']
+    const [unread] = await read([])
+    const known = { ...first[0], title: 'engine' }
+    expect(withEngineChecks([unread], [known])[0]).toMatchObject({
+      title: unread.title,
+      checks: 'pending',
+      counts: first[0].counts,
+    })
+    const none = withCounts([unread], { 'o/r#9': null })
+    expect(withEngineChecks(none, [known])[0].checks).toBeNull()
+    down = ['list', 'view', 'checks']
+    // Another branch: its own pull request goes, a mentioned one stays.
+    expect((await read(first, false)).map((row) => row.number)).toEqual([4])
+    // One no longer asked for goes, although another could not be read.
+    const older = { ...first[1], number: 3 }
+    expect((await read([...first, older])).map((row) => row.number)).toEqual([
+      9, 4,
+    ])
+    // The count shown stays, not the one of the last full read.
+    const later = withCounts(first, {
+      'o/r#9': { total: 1, passed: 1, failed: 0, running: 0 },
+    })
+    expect((await read(later))[0]).toMatchObject({
+      checks: 'pass',
+      counts: { running: 0 },
+    })
+    expect(withCounts(later, { 'o/r#9': null })[0].checks).toBeNull()
+    // Old stays old through a full read without an answer, and only then.
+    const old = withCounts(first, { 'o/r#9': 'old' })
+    expect(old[0]).toEqual({ ...first[0], checksOld: true })
+    down = ['checks']
+    expect((await read(old))[0].checksOld).toBe(true)
+    down = []
+    expect((await read(old))[0].checksOld).toBeUndefined()
+    // Answered, and gone: it goes.
+    down = []
+    const gone = { ...first[0], number: 7 }
+    expect((await read([gone, ...first])).map((row) => row.number)).toEqual([
+      9, 4,
+    ])
+  })
+
+  it('tells no checks from no answer', async () => {
+    const source = (stderr: string) =>
+      ghSource(async () => ({ exitCode: 1, stdout: '', stderr }))
+    expect(
+      await source("no checks reported on the 'x' branch").checks('o/r', 1),
+    ).toEqual([])
+    expect(await source('HTTP 403: rate limit').checks('o/r', 1)).toBeNull()
+  })
+
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {
     const calls: string[] = []
     const call = workerExec((verb) => {
@@ -388,14 +497,14 @@ describe('pull requests', () => {
         r.number,
         r.state,
         r.checks,
-        r.failing,
+        r.counts?.failed,
         r.additions,
         r.autoMerge,
         r.mentioned,
       ]),
     ).toEqual([
       [9, 'open', 'fail', 2, 447, true, false],
-      [4, 'merged', null, 0, null, false, true],
+      [4, 'merged', null, undefined, null, false, true],
     ])
     expect(calls).toEqual(['list feat/x', 'view 4', 'checks 9'])
   })
@@ -440,11 +549,6 @@ describe('review fixes', () => {
       say('user', 'https://github.com/iii-hq/workers/pull/5', 2),
     ])
     expect(pullRequests).toHaveLength(1)
-  })
-
-  it('reads GitHub remotes that carry a user or a port', () => {
-    expect(parseGithubRemote('https://bot@github.com/o/r.git')).toBe('o/r')
-    expect(parseGithubRemote('ssh://git@github.com:22/o/r.git')).toBe('o/r')
   })
 
   it('tags a fork and drops the harness links to its parent', () => {
@@ -530,8 +634,8 @@ describe('review fixes', () => {
 
   it('reads git with fsmonitor off, counting untracked files like the IDE', async () => {
     const calls: string[][] = []
-    const call = (async (_fn: string, payload?: Record<string, unknown>) => {
-      calls.push(payload?.args as string[])
+    const call = (async (fn: string, payload?: Record<string, unknown>) => {
+      if (fn === 'shell::exec') calls.push(payload?.args as string[])
       return { exit_code: 0, stdout: '## main\n' }
     }) as Parameters<typeof readGitSummary>[0]
     await readGitSummary(call, '/repo')
@@ -717,7 +821,12 @@ describe('pull requests through gh in the folder', () => {
         branch: 'feat/x',
         mentioned: [],
       }),
-    ).toEqual({ rows: [], branchListed: false })
+    ).toEqual({
+      rows: [],
+      branchListed: false,
+      branchUnread: true,
+      unread: new Set(),
+    })
   })
 })
 

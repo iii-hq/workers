@@ -524,10 +524,11 @@ impl Worker {
             model: launch.and_then(|l| l.model.clone()),
             effort: launch.and_then(|l| l.effort.clone()),
             skip_permissions: None,
+            auto_compact: None,
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
             Ok(_) => Ok(Start::Started),
-            Err(crate::cli::turns::EnsureError::NotTrusted) => Err(
+            Err(crate::cli::turns::EnsureError::NotTrusted(_)) => Err(
                 "Claude Code does not trust the folder on this account yet; it asks with your next message".into(),
             ),
             // A message's turn came meanwhile: it starts Claude Code itself.

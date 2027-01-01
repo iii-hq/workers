@@ -3096,6 +3096,60 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
     assert!(!argv(&s).contains("pr merge"));
 }
 
+/// Where the person lets any agent deploy: they take it back while iii cloud takes the new file.
+#[tokio::test]
+async fn taken_back_between_the_file_and_the_push_nothing_is_pushed_and_the_old_file_goes_back() {
+    let s = setup(next_plan(false)).await;
+    check_of_next(&s);
+    let f = env_file(&s, "worker-compose.yaml", 201).await;
+    direct(&s).await;
+    s.h.ctx
+        .store
+        .update(|st| st.agents_deploy.insert(ENV.into(), "p".into()));
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/machines"
+        )))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"current_deployment_id": null})),
+        )
+        .mount(&s.server)
+        .await;
+    let (file, log, ctx) = (f.manifest.clone(), f.log.clone(), s.h.ctx.clone());
+    Mock::given(method("PATCH"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+        .respond_with(move |r: &Request| {
+            let sent: Value = serde_json::from_slice(&r.body).unwrap();
+            let to = sent["manifest"].as_str().unwrap();
+            *file.lock().unwrap() = to.into();
+            log.lock().unwrap().push(format!("switch to {to}"));
+            ctx.store.update(|st| st.agents_deploy.clear());
+            ResponseTemplate::new(200).set_body_json(json!({"id": ENV, "project_id": "p", "name": "production", "production": false, "branch": "main", "manifest": to, "url": null, "settings": {}}))
+        })
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+    let main = git(&s.repo.origin, &["rev-parse", "main"]);
+    let request = AutoDeployRequest {
+        handoff_id: None,
+        check_id: Some("chk".into()),
+        ..auto_deploy("")
+    };
+    let err = iii_cloud::auto::deploy(&s.h.ctx, request)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "AGENTS_NOT_ALLOWED", "{}", err.message);
+    assert!(
+        err.message
+            .ends_with("production is back on worker-compose.yaml."),
+        "{}",
+        err.message
+    );
+    assert_eq!(git(&s.repo.origin, &["rev-parse", "main"]), main);
+    let next = format!("switch to {NEXT}");
+    assert_eq!(f.log(), [next.as_str(), "switch to worker-compose.yaml"]);
+}
+
 #[tokio::test]
 async fn a_direct_push_that_is_refused_or_finds_main_moved_puts_the_old_file_back() {
     let s = setup(next_plan(false)).await;
@@ -5330,7 +5384,8 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
 
 fn auto_deploy(id: &str) -> AutoDeployRequest {
     AutoDeployRequest {
-        handoff_id: id.into(),
+        handoff_id: Some(id.into()),
+        check_id: None,
         why: None,
         expected_serving: None,
     }
@@ -5457,7 +5512,21 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
         })
     );
     handoff_of(&s, HandoffKind::Ready, None).await;
-    assert_eq!(brief(&s).auto, None);
+    let b = brief(&s);
+    assert_eq!((b.auto, b.agents_deploy), (None, false));
+    assert!(b.next_step.contains("you never deploy"), "{}", b.next_step);
+    // The person lets every agent deploy there: this one is told so, and how.
+    s.h.ctx
+        .store
+        .update(|st| st.agents_deploy.insert(ENV.into(), "p".into()));
+    let b = brief(&s);
+    assert!(b.agents_deploy);
+    assert!(
+        b.next_step.contains("`iii-cloud::auto::deploy {check_id}`"),
+        "{}",
+        b.next_step
+    );
+    assert!(!b.next_step.contains("you never deploy"));
 }
 
 #[tokio::test]

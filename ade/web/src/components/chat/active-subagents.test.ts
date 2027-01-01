@@ -82,6 +82,20 @@ describe('collectSubagentDescendants', () => {
     expect(bounded.truncated).toBe(true)
   })
 
+  it('finds sub-agents behind a long list of chats', () => {
+    const result = collectSubagentDescendants(
+      [
+        ...Array.from({ length: 2_500 }, (_, index) =>
+          conversation(`chat-${index}`),
+        ),
+        conversation('child', { parentId: 'root' }),
+      ],
+      'root',
+    )
+    expect(result.descendants).toHaveLength(1)
+    expect(result.truncated).toBe(false)
+  })
+
   it('stops descending at the configured depth', () => {
     const result = collectSubagentDescendants(
       [

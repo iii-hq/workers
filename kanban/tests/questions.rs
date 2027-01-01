@@ -227,7 +227,14 @@ async fn boot_replay_of_list_entries_repairs_missed_ask_and_settlement_and_survi
         .unwrap();
     // The first live event reached kanban, the settlement did not.
     store
-        .update(|board, _| questions::mirror(board, &entry(Some("KAN-1"), None), None, AT))
+        .update(|board, _| {
+            Ok(questions::mirror(
+                board,
+                &entry(Some("KAN-1"), None),
+                None,
+                AT,
+            )?)
+        })
         .await
         .unwrap();
     let mut missed = entry(None, Some("not_delivered"));
@@ -238,7 +245,7 @@ async fn boot_replay_of_list_entries_repairs_missed_ask_and_settlement_and_survi
         for raw in page["entries"].as_array().unwrap() {
             let entry: AskEntry = serde_json::from_value(raw.clone()).unwrap();
             store
-                .update(|board, _| questions::mirror(board, &entry, Some("KAN-2"), LATER))
+                .update(|board, _| Ok(questions::mirror(board, &entry, Some("KAN-2"), LATER)?))
                 .await
                 .unwrap();
         }
@@ -657,5 +664,59 @@ fn question_answer_and_mirror_sinks_publish_typed_response_schemas() {
                 .any(|key| schema.get(*key).is_some()),
             "untyped schema: {schema}"
         );
+    }
+}
+
+#[test]
+fn a_client_opens_only_its_new_questions_and_settles_the_ones_on_the_board() {
+    let row = |entry: AskEntry, open: bool| questions::MirrorEntry {
+        entry,
+        session_ticket: None,
+        open,
+    };
+    let mut board = board();
+    let old = [row(entry(Some("KAN-1"), None), false)];
+    assert!(
+        questions::mirror_all(&mut board, &old, AT)
+            .unwrap()
+            .is_empty(),
+        "a question of the client's own board is not put on the team's KAN-1"
+    );
+    let asked = [row(entry(Some("KAN-1"), None), true)];
+    assert_eq!(
+        questions::mirror_all(&mut board, &asked, AT).unwrap().len(),
+        1
+    );
+    let settled = [row(entry(Some("KAN-1"), Some("answered")), false)];
+    let added = questions::mirror_all(&mut board, &settled, LATER).unwrap();
+    assert_eq!(added.len(), 1, "an answer missed while away is caught up");
+    assert_eq!(questions::open_questions(get(&board, "KAN-1")), 0);
+    assert!(
+        questions::mirror_all(&mut board, &settled, LATER)
+            .unwrap()
+            .is_empty(),
+        "and once"
+    );
+}
+
+#[test]
+fn a_question_is_answered_only_where_its_harness_is() {
+    let asked = questions::asked_here;
+    assert!(asked(None, None, None).is_ok(), "a question of this board");
+    assert!(asked(Some("m1"), Some("m1"), Some("user")).is_ok());
+    for (asked_on, me, whose, place) in [
+        (Some("m1"), Some("m2"), Some("ana"), "ana's machine"),
+        (Some("m1"), None, Some("ana"), "ana's machine"),
+        (None, Some("m1"), Some("clara"), "clara's machine"),
+        (
+            Some("m1"),
+            Some("m2"),
+            Some("user"),
+            "another machine of yours",
+        ),
+    ] {
+        let error = asked(asked_on, me, whose).unwrap_err().to_string();
+        assert!(error.contains(questions::ASKED_ELSEWHERE), "{error}");
+        assert!(error.contains(place), "{error}");
     }
 }

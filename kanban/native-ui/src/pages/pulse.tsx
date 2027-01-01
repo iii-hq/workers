@@ -548,12 +548,12 @@ function NewsRow(props: { news: Recent; plain?: boolean }) {
       {n().ticket?.title ?? n().milestone?.name ?? ''}
     </Text>
   )
-  const who = () => nameOfPerson(n().who)
+  const who = () => nameOfPerson(n().who, n().owner)
   const project = () => projectRow(n().project_id)
   return (
     <Row gap={11}>
       <Show when={!props.plain}>
-        <Person id={n().who} size={22} />
+        <Person id={n().who} owner={n().owner} size={22} />
       </Show>
       <Show
         when={isWide() && !props.plain}

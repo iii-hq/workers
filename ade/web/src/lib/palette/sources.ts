@@ -131,12 +131,13 @@ export interface PaletteEntry {
  * A first-party search the palette runs as the query is typed, beside the
  * worker sources: rows whose answer lives on the server (a chat found by its
  * messages). A row that shares an id with a local row replaces it, so the
- * server's richer answer wins over the title-only one.
+ * server's richer answer wins over the title-only one. `unread` counts the
+ * matching chats that could not be loaded and have no row for that reason.
  */
 export type PaletteLiveSearch = (input: {
   text: string
   signal: AbortSignal
-}) => Promise<PaletteEntry[]>
+}) => Promise<{ entries: PaletteEntry[]; unread: number }>
 
 export interface EngineSnapshot {
   workers: Array<{

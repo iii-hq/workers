@@ -39,6 +39,20 @@
       "url"
     ],
     "properties": {
+      "asked": {
+        "description": "What a page asked meanwhile: `leave` is the page the tab was on, which has something unsaved, and stays in the tab unless the answer was ok.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Asked"
+        }
+      },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "download": {
         "description": "Set when the url was a file: Chromium downloaded it instead of loading a page, and the tab stays on the page it was on. The file is listed by `browser::downloads::list`; read it with `browser::download` and this guid once it completes.",
         "anyOf": [
@@ -57,9 +71,23 @@
           "null"
         ]
       },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ok": {
         "description": "False when the tab shows Chromium's error page instead of the site; see `error`.",
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "timed_out": {
         "description": "True when the load event did not fire inside the timeout; the page may still be usable; snapshot to check.",
@@ -77,6 +105,84 @@
       }
     },
     "definitions": {
+      "Answered": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AskKind": {
+        "description": "What is asked.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "alert",
+              "confirm",
+              "prompt",
+              "list",
+              "date",
+              "color",
+              "file"
+            ]
+          },
+          {
+            "description": "Whether to leave a page with something unsaved.",
+            "type": "string",
+            "enum": [
+              "leave"
+            ]
+          }
+        ]
+      },
+      "Asked": {
+        "description": "What a page asked during an act, for the agent that acted.",
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "answered": {
+            "description": "None while it is open, waiting for the person who watches.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Answered"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "denied": {
+            "description": "Why nobody was asked, or could answer: a rule of the operator's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "For `browser::ask::answer`, while nobody answered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/AskKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "BeganDownload": {
         "description": "A download the tab's main frame began: what `browser::navigate` reports when the url it was given turned out to be a file.",
         "type": "object",

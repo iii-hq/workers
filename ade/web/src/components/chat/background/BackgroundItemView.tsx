@@ -40,7 +40,6 @@ import {
   itemName,
   itemOutcome,
   itemSource,
-  itemTitle,
   itemTone,
   type MonitorEvent,
   monitorOutcome,
@@ -118,6 +117,9 @@ export function BackgroundItemView(props: BackgroundItemViewProps) {
   const shownRef = useRef<BackgroundItem | null>(null)
   if (item) shownRef.current = item
   const shown = item ?? shownRef.current
+  // Whole, unlike a row's title: a person opened it.
+  const title =
+    shown && (shown.description ?? itemSource(shown) ?? itemName(shown))
   const onOpenChange = (next: boolean) => {
     if (!next) onClose()
   }
@@ -127,7 +129,7 @@ export function BackgroundItemView(props: BackgroundItemViewProps) {
       <BottomSheet open={open} onOpenChange={onOpenChange}>
         {shown ? (
           <BottomSheetContent
-            heading={itemTitle(shown)}
+            heading={title}
             description={<StatusLine item={shown} now={props.now} />}
             closeLabel="Close"
           >
@@ -150,7 +152,7 @@ export function BackgroundItemView(props: BackgroundItemViewProps) {
           <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
             <div className="flex min-w-0 flex-col gap-1 pr-8">
               <DialogTitle>
-                <span className="block truncate">{itemTitle(shown)}</span>
+                <span className="block truncate">{title}</span>
               </DialogTitle>
               <DialogDescription render={<div />}>
                 <StatusLine item={shown} now={props.now} />

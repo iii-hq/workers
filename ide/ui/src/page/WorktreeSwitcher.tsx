@@ -60,6 +60,7 @@ import { BranchPage } from './BranchPage'
 import type { BranchContext, BranchRef, GitWindowRequest } from './branch-menu'
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
 import { basename } from './paths'
+import type { PushTarget } from './push'
 import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
 import {
   BranchNameForm,
@@ -78,12 +79,12 @@ import {
   type Branch,
   branchOf,
   groupBranches,
-  type PushTarget,
   type Worktree,
   type WorktreeList,
   worktreeAt,
   worktreePathFor,
 } from './worktrees'
+import { writeBranchForChanges, writeBranchForItsCommits } from './written-texts'
 
 function describe(head: Head): string {
   const parts = [head.branch ? `branch ${head.branch}` : 'detached HEAD']
@@ -194,10 +195,11 @@ function entriesOf(list: WorktreeList): Entry[] {
   return entries
 }
 
-/** What a push would do, for its confirmation. */
+/** What a push would do, for its confirmation, whose title names the target. */
 export function pushDescription(push: { branch: string; target: PushTarget } | null): string | undefined {
   if (push === null) return undefined
   const { target } = push
+  if (target.tracks !== null) return `${push.branch} tracks ${target.tracks}, which stays as it is.`
   if (target.setUpstream) return `${push.branch} has no upstream yet: ${target.name} becomes it.`
   if (target.ahead === null) return undefined
   if (target.ahead === 0) return `${target.name} already has every commit of ${push.branch}.`
@@ -1009,6 +1011,9 @@ export const WorktreeMenu = memo(function WorktreeMenu({
         worktree={holder !== null && removable(holder) ? holder : null}
         ops={ops}
         busy={busy}
+        writeName={
+          dir === null || ref.remote ? undefined : (revision) => writeBranchForItsCommits(host, dir, ref.name, target, revision)
+        }
         flyout={beside}
         onSettle={onSettle}
         onBack={back}
@@ -1150,9 +1155,11 @@ export const WorktreeMenu = memo(function WorktreeMenu({
                   </div>
                 ) : null}
                 {topForm !== null && list !== null ? (
-                  // Keys typed in the form stay out of the menu's typeahead.
+                  // Keys typed in the form stay out of the menu's typeahead. Each form is a
+                  // new one: what is typed or being written in one never moves into another.
                   // biome-ignore lint/a11y/noStaticElementInteractions: only keeps typing inside the form
                   <div
+                    key={topForm}
                     className="shui-wt-menu-create"
                     onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}
                   >
@@ -1161,6 +1168,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
                         label="New branch"
                         placeholder={`Branch (Enter to create from ${currentBranch ?? 'HEAD'} and check it out)`}
                         busy={busy}
+                        write={dir === null ? undefined : (revision) => writeBranchForChanges(host, dir, revision)}
                         onSubmit={(name) => ops.newBranchHere(name, currentBranch ?? 'HEAD', () => setTopForm(null))}
                         onCancel={() => setTopForm(null)}
                       />
