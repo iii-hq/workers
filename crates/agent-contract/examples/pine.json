@@ -1,0 +1,18 @@
+{
+  "discovery": {},
+  "reply": {"say":"Say hello","expect":"hello"},
+  "late": {"say":"Late output","expect":"hello","receipts":true},
+  "queue": {"say":"Wait","next":"Say hello","expect":"ready","then":"hello","receipts":true},
+  "failed_start": {"say":"Refuse"},
+  "slow": {"say":"Take your time"},
+  "early_stop": {"say":"Cold start","receipts":true},
+  "steer": {"say":"Listen","next":"More","expect":"More","receipts":true},
+  "race": {"say":"Finish","next":"More","expect":"ready","then":"More","receipts":true},
+  "ask": {"say":"Ask","answer":"Blue","expect":"Blue"},
+  "dismiss": {"say":"Ask","expect":"dismissed"},
+  "ask_stop": {"say":"Ask"},
+  "ask_end": {"say":"Close","answer":"Blue"},
+  "ask_two": {"say":"Twice","answer":"Blue","second":"Red","expect":"Blue Red"},
+  "allow": {"say":"Permission","answer":"Yes"},
+  "deny": {"say":"Permission","answer":"No"}
+}
