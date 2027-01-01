@@ -223,13 +223,8 @@ fn coded(error: Error) -> ObserveRejection {
 }
 
 /// An event as the code of a widget reads it, or `None` when it hears nothing of it.
-/// Each one passes here, once, and leaves no other way.
-///
-/// So this is where a private value is cut out of it (`observer_deliver::readable`, as
-/// `Reader::widgets` of the conversation), and where nothing is heard while nobody can
-/// check. A filter is an answer as well: a call that `args.filters` match only by what
-/// is cut is no event. `outside_feed.rs` fails while the harness has the one and this
-/// doesn't use it.
+/// Each one passes here, once, and leaves no other way: what a widget may not read of
+/// it is cut here.
 async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value> {
     let Heard { event, origin } = heard;
     if let Some(origin) = &origin
@@ -240,8 +235,8 @@ async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value>
     Some(event)
 }
 
-/// What a source said when it refused, or stopped, in the words a widget reads: as
-/// [`heard_here`], for a worker quotes what it likes (`private_form::clean_text`).
+/// What a source said when it refused, or stopped, in the words a widget reads. Each one
+/// passes here, as an event by [`heard_here`]: a worker quotes what it likes.
 async fn told_here(_deps: &Deps, _args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
     reason
 }

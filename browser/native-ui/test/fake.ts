@@ -277,10 +277,11 @@ export class FakeBrowser {
       }
       case 'browser::recording::read': {
         this.recorded(p.recording_id)
-        const at = ((p.offset ?? 0) / 3) * 4
-        const size = (this.video.length / 4) * 3 - (this.video.match(/=*$/)?.[0].length ?? 0)
-        const data = this.video.slice(at, at + Math.min(this.chunk, CHUNK))
-        return { data, size, mime: 'video/mp4' }
+        const whole = Buffer.from(this.video, 'base64')
+        const at = p.offset ?? 0
+        // `chunk` is how much of its base64 an answer holds.
+        const most = Math.min((Math.min(this.chunk, CHUNK) / 4) * 3, p.length ?? Number.POSITIVE_INFINITY)
+        return { data: whole.toString('base64', at, at + most), size: whole.length, mime: 'video/mp4' }
       }
       case 'browser::recording::keep': {
         const kept = { bucket: p.bucket ?? 'studio', key: `recordings/${p.recording_id}.mp4`, kept_ms: 5 }
