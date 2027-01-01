@@ -5,9 +5,92 @@
  * source in the Markdown.
  */
 
-import { CATALOG_VERSIONS, catalog } from './catalog'
+import { CATALOG_VERSIONS, catalog, GROUPS, slugOf } from './catalog'
+import { DASHBOARDS, type Dashboard, SECTIONS } from './dashboards'
+import { LOOK } from './look'
+import { WORKERS } from './workers'
 
 const versions = CATALOG_VERSIONS.map((v) => `| ${v.version} | ${v.title} | ${v.added} |`).join('\n')
+
+export const HOME_MD = `native-ui is how a worker of iii draws its own screens. The worker ships one small script; the iii app draws it with native parts on the phone, the tablet and the computer, and this site draws it in the browser.
+
+- [Getting started](/start): what it is, and the first screen.
+- [Components](/catalog): the ${catalog.types.length} parts, each with a page of its own.
+- [Dashboards](/dashboards): ${DASHBOARDS.length} whole screens, with their source.
+- [Workers](/workers): the screens our own workers ship, running.
+- [Playground](/playground): ask for a screen, and an agent builds it in the browser.
+- [The iii API](/api): calls, observers, navigation, dialogs, storage.
+
+## Components
+
+${GROUPS.map((g) => `- **${g.title}** (${LOOK[g.id]?.verb.toLowerCase() ?? ''}): ${g.types.map((t) => `[${t}](/${slugOf(t)})`).join(', ')}`).join('\n')}
+
+## Dashboards
+
+${DASHBOARDS.map((d) => `- [${d.name}](/dashboards/${d.id}): ${d.line}`).join('\n')}
+
+## Workers
+
+${WORKERS.map((w) => `- **${w.name}**: ${w.about}`).join('\n')}
+`
+
+export const DASHBOARDS_MD = `${DASHBOARDS.length} whole screens, each in one file. The numbers are made up; the layout, the colours and what a press does are what to take from them.
+
+${SECTIONS.map(
+  (s) =>
+    `## ${s.title}\n\n${s.line}\n\n${DASHBOARDS.filter((d) => d.section === s.id)
+      .map((d) => `- [${d.name}](/dashboards/${d.id}): ${d.line} ${d.look}`)
+      .join('\n')}`,
+).join('\n\n')}
+`
+
+export const dashboardMd = (d: Dashboard): string => `${d.line} ${d.look}
+
+\`\`\`example
+dash-${d.id}
+\`\`\`
+`
+
+export const WORKERS_MD = `The page runs the native-ui app each of these workers ships, built from the worker's own folder, over the made-up data its tests use. Nothing is recorded: a press calls the worker's functions, and the page lists each call and event as it goes by.
+
+| Worker | What it does | Its app |
+| --- | --- | --- |
+${WORKERS.map((w) => `| ${w.name} | ${w.about} | \`${w.id}/native-ui/src/app.tsx\` |`).join('\n')}
+`
+
+export const PLAYGROUND_MD = `Say what you want to see and an agent builds it: it reads the catalogue, writes the app, compiles it, runs it and fixes what broke, until the screen is up. All of it happens in the browser tab.
+
+## Where your key goes
+
+The playground asks for a key of Anthropic, OpenAI or DeepSeek. The page keeps it in memory and sends it to that provider only, straight from the browser: this site has no server that takes it, and the page's content policy blocks a request to any other address, ours included. It is gone when the tab closes or reloads.
+
+A key in a browser is still a key to look after. Make one for this alone, in a workspace or a project of its own, with a small budget and a short life, and delete it when you are done. An Anthropic organization with zero data retention can't be called from a browser.
+
+Without a key, the page plays a run whose model side was written in advance, mistakes included. The rest (the loop, the compiler, the app) happens for real. There are four, and each ends on an app that is also here as an example:
+
+\`\`\`example
+play-bakery
+\`\`\`
+
+\`\`\`example
+play-tour
+\`\`\`
+
+\`\`\`example
+play-aquarium
+\`\`\`
+
+\`\`\`example
+play-chess
+\`\`\`
+
+## What runs in the tab
+
+- **The loop.** A port to TypeScript of the turn loop of iii's harness: the model's turn, its tool calls, their results, the waits between retries, the limits and Stop. The harness itself is a Rust worker on an iii engine, and it doesn't run in a browser.
+- **The compiler.** The same Babel transform \`buildNativeUi\` uses, in a Web Worker.
+- **The check.** The app runs once in QuickJS, compiled to WebAssembly: the kind of VM a phone runs it in. What it throws goes back to the model.
+- **The screen.** The web port of the app's components, as on every page of this site.
+`
 
 export const OVERVIEW_MD = `native-ui is how a worker draws its own screens in the iii app. The worker ships a small **TSX** bundle; the app runs it in a sandboxed VM on the device (one VM per worker, no network, no \`eval\`) and draws what it describes with its own native components: Jetpack Compose on Android, SwiftUI on iPhone, iPad and the Mac. The script decides **what** appears; the app decides **how and when**: layout, virtualized lists, gestures, text editing, and the phone, tablet and desktop arrangements.
 
@@ -115,10 +198,11 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.on(fn, { args?, filters? }, handler)\` | Observes a function of the app's namespace; returns an unsubscribe. |
 | \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6; before it, a widget's own \`open\` does), within 5 s of a touch on a widget. |
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. From a [widget](/widget) the three questions are \`forbidden\`. |
-| \`iii.chat\` | \`start(text)\`, \`open(session)\`: the app's Chat (catalogue 6). |
+| \`iii.chat\` | \`start(text)\`, \`open(session, { text? })\`: the app's Chat (catalogue 6; the \`text\` of \`open\`, 9). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
+| \`iii.files\` | \`pick({ accept?, max?, maxBytes?, preview? })\`: the person's own photos and files, each sent in pieces to a function of the worker (catalogue 11). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
-| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box, from 7 the hinge. |
+| \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box, from 7 the hinge. \`iii.env.catalog\`: the catalogue the app draws, for an app that also runs on older ones. |
 | \`iii.clipboard\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard (\`writeText\`; \`writeFile\` from catalogue 7), browser, share sheet and files. From a [widget](/widget) all but \`writeText\` are \`forbidden\`. |
 | \`iii.reportError(err, { fatal? })\` | The log, or the app's failure screen. |
 
@@ -183,7 +267,7 @@ api-ui
 
 ## The Chat
 
-Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. It may be a stranger's: the app keeps these forms, which its composers, the engine or Claude Code read as more, as words. A \`#file(…)\`, a mention and a \`/skill:…\` get a character nobody sees after their sign; a \`/\`, \`!\` or \`&\` that starts the text, and an \`@\` before a path that leaves the folder or is hidden, an MCP server's resource (\`@demo:doc://notes\`) or an agent (\`@agent-okapi\`), get a backslash before it. Control characters go, and so does U+FFFC, which the composers keep for the place of a pill; a text of nothing else is \`invalid\`. A file of the folder (\`@src/a.ts\`) may still be attached: the agent works there already. Claude Code also obeys some words without a sign, which stay as they are: \`ultracode\` anywhere sets more agents to work, and \`exit\`, \`quit\`, \`:q\` or \`:wq\` as the whole text closes it, so put words of your own around a stranger's. \`iii.chat.open(session)\` opens a conversation that exists. What the person had written there and not sent stays, and \`text\` goes after it. The Chat comes at once, over a Sheet or a menu of the app's own too; only a question of the app's (\`confirm\`, \`prompt\`, \`openUrl\`, \`saveFile\` on a computer, the microphone's) is answered first. A Sheet left open is there again when the person comes back, unless the script closed it. Both resolve \`true\` as soon as the Chat is there, and \`false\` when the environment has no Chat or no such conversation, or the person left the page before the engine answered; \`open\` also when the engine answers with an error, or not within 10 s, and then nothing moves later either. Asked for by a page that isn't on screen, they wait until it is. From a [widget](/widget) they go at once and need a touch of the last 5 s, as \`iii.nav.push\` (letting go of a held button counts too); else they are \`forbidden\`.
+Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. It may be a stranger's: the app keeps these forms, which its composers, the engine or Claude Code read as more, as words. A \`#file(…)\`, a mention and a \`/skill:…\` get a character nobody sees after their sign; a \`/\`, \`!\` or \`&\` that starts the text, and an \`@\` before a path that leaves the folder or is hidden, an MCP server's resource (\`@demo:doc://notes\`) or an agent (\`@agent-okapi\`), get a backslash before it. Control characters go, and so does U+FFFC, which the composers keep for the place of a pill; a text of nothing else is \`invalid\`. A file of the folder (\`@src/a.ts\`) may still be attached: the agent works there already. Claude Code also obeys some words without a sign, which stay as they are: \`ultracode\` anywhere sets more agents to work, and \`exit\`, \`quit\`, \`:q\` or \`:wq\` as the whole text closes it, so put words of your own around a stranger's. \`iii.chat.open(session)\` opens a conversation that exists; with \`{ text }\` (catalogue 9) the text is in its field, as \`start\`'s, and \`false\` also says that nobody can write in it, while an iii app of an older catalogue rejects with \`unsupported\`. What the person had written there and not sent stays, and \`text\` goes after it. The Chat comes at once, over a Sheet or a menu of the app's own too; only a question of the app's (\`confirm\`, \`prompt\`, \`openUrl\`, \`saveFile\` on a computer, the microphone's) is answered first. A Sheet left open is there again when the person comes back, unless the script closed it. Both resolve \`true\` as soon as the Chat is there, and \`false\` when the environment has no Chat or no such conversation, or the person left the page before the engine answered; \`open\` also when the engine answers with an error, or not within 10 s, and then nothing moves later either. Asked for by a page that isn't on screen, they wait until it is. From a [widget](/widget) they go at once and need a touch of the last 5 s, as \`iii.nav.push\` (letting go of a held button counts too); else they are \`forbidden\`.
 
 \`\`\`example
 api-chat
@@ -212,6 +296,32 @@ const { reason, seconds } = await recording.done // resolves however it ended, o
 api-mic
 \`\`\`
 
+## The person's files
+
+Catalogue 11, for an app that declares any: ask \`iii.env.catalog >= 11\`. \`iii.files.pick\` lets the person choose photos, videos and files in the system's own way, and **a file goes from the app to a function of the worker, never to the script**, which hears its name, its type and its size:
+
+\`\`\`tsx
+const { files, refused } = await iii.files.pick({ accept: ['image/*', '.pdf'], max: 10, preview: true })
+for (const file of files) {
+  await file.sendTo(
+    {
+      fn: 'notes::file::add',
+      args: { upload, name: '$name', size: '$size', data: '$data', offset: '$offset', more: '$more' },
+    },
+    { onProgress: (part) => setPart(file.id, part) }, // 0 to 1
+  )
+}
+\`\`\`
+
+- It needs a touch of the person of the last 5 s on a page, by the rule of \`iii.mic.start\` above, and uses it up. From a [widget](/widget) it is \`forbidden\`; with a choice open already \`busy\`; in an iii app of an older catalogue \`unsupported\`, with nothing asked.
+- \`accept\` has types (\`image/png\`), kinds (\`image/*\`) and endings (\`.pdf\`). \`max\` is 1 by default and at most ${catalog.limits.maxFilesPicked}; \`maxBytes\` ${catalog.limits.maxFileBytes / 1024 / 1024} MiB by default and at most. With \`preview\`, a picture has a small JPEG for an [Image](/image)'s \`src\`.
+- Nothing chosen is no error: both lists are empty. \`refused\` says of each file that can't be taken \`why\`: \`too_many\`, \`type\`, \`too_big\` or \`unreadable\`.
+- In \`args\`, \`$data\` is the piece (base64 of at most ${catalog.limits.fileChunkBytes / 1024} KiB), \`$offset\` where it begins, \`$more\` whether another follows, \`$last\` whether it is the last, and \`$name\`, \`$mime\`, \`$size\`, \`$width\` and \`$height\` the file's. \`sendTo\` resolves with what the function answered to the last piece.
+- After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` to the same \`fn\` and \`args\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
+- \`file.drop()\` lets one go, also while it is sent (\`cancelled\`). The app keeps ${catalog.limits.maxFilesKept} files or ${catalog.limits.maxFilesKeptBytes / 1024 / 1024 / 1024} GiB for a worker at most, then \`pick\` is \`quota\`.
+
+**Files dropped on a page** are another thing. \`filesTo\` (catalogue 12), on any node, says where they go, and the iii app sends them with its own upload for Storage: whole folders, files over 100 MB, a question for each name that is there, and it goes on after the page is closed. So the address is one of Storage's, \`iii://storage/<bucket>/<folder>/\`, and \`iii.env.sendsFiles\` says whether this worker has it here. Every other worker uses \`iii.files\`.
+
 ## Storage
 
 \`iii.storage\` keeps JSON on the device, per environment and worker: \`get\`, \`set\`, \`remove\`, \`keys\`. Keys up to ${catalog.limits.maxStorageKeyChars} characters, values up to ${catalog.limits.maxStorageValueBytes / 1024} KiB, ${catalog.limits.maxStorageBytesPerWorker / 1024} KiB in all (\`quota\`). In the previews it lives in memory.
@@ -236,7 +346,7 @@ api-env
 api-clipboard-url
 \`\`\`
 
-**A file the worker has** (catalogue 7) goes there by itself, and the script never holds it. \`iii.clipboard.writeFile(file, 'image')\` puts a PNG, JPEG or WebP on the clipboard as a picture, \`writeFile(file, 'text')\` a text, as a page's HTML. It resolves when the file is there: say "Copied" then. \`iii.share({ file, filename })\` and \`iii.saveFile({ file, filename })\` take \`file\` in place of \`data\`, up to ${catalog.limits.maxFileBytes / 1024 / 1024} MiB. \`share\` resolves when the system's sheet is shown, whatever the person does there: never say "Sent". \`file\` is \`{ fn, payload?, key? }\`, as an [Image](/image#notes)'s. All three need a touch of the person on a page of the app in the last 60 s, so the worker may draw the picture first; else they are \`forbidden\`. An iii app that draws an older catalogue, or an app that declares one, gets \`unsupported\` at once. They reject with \`cancelled\` when the person stopped one, or a newer copy took its place (nothing happened: say nothing), and with \`too_big\`, \`unsupported\` or what the function failed with.
+**A file the worker has** (catalogue 7) goes there by itself, and the script never holds it. \`iii.clipboard.writeFile(file, 'image')\` puts a PNG, JPEG or WebP on the clipboard as a picture, \`writeFile(file, 'text')\` a text, as a page's HTML. It resolves when the file is there: say "Copied" then. \`iii.share({ file, filename })\` and \`iii.saveFile({ file, filename })\` take \`file\` in place of \`data\`, up to ${catalog.limits.maxFileBytes / 1024 / 1024} MiB. \`share\` resolves when the system's sheet is shown, whatever the person does there: never say "Sent". \`file\` is \`{ fn, payload?, key? }\`, as an [Image](/image#notes)'s. All three need a touch of the person on a page of the app in the last 60 s, so the worker may draw the picture first; else they are \`forbidden\`. An iii app that draws an older catalogue answers \`unsupported\` at once; what your app declares doesn't matter, so ask \`iii.env.catalog >= 7\` first. Some iii apps for Android (catalogues 7 to 9) still answer it to an app that declares less than 7: say what the person can do then. They reject with \`cancelled\` when the person stopped one, or a newer copy took its place (nothing happened: say nothing), and with \`too_big\`, \`unsupported\` or what the function failed with.
 
 \`\`\`example
 api-files

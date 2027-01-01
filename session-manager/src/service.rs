@@ -66,6 +66,7 @@ use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore, StoreError};
+use crate::stored_keys::keep_stored;
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
@@ -125,6 +126,9 @@ impl Clock for SystemClock {
 
 /// How many chats a search reads from their files at a time.
 const SEARCH_READS: usize = 4;
+/// How many function results a search reads to find the one that names a pull
+/// request the chat created. It is among the next few, or there is none.
+const RESULTS_READ_FOR_A_CALL: usize = 50;
 
 /// Run work that keeps a core busy where it holds up no other request.
 async fn off_the_runtime<T: Send + 'static>(
@@ -539,12 +543,16 @@ impl SessionService {
             built |= rebuilt;
             let found = match &origin {
                 Some(want) => text_search::match_scoped(&query, &doc, want),
-                None => text_search::match_doc(&query, &meta.title, &doc),
+                None => text_search::match_session(&query, meta, &doc),
             };
             let Some(found) = found else {
                 continue;
             };
-            let matched_in = if found.snippet.is_some() {
+            let matched_in = if found.pull_request.is_some() {
+                MatchedIn::PullRequest
+            } else if found.branch.is_some() {
+                MatchedIn::Branch
+            } else if found.snippet.is_some() {
                 MatchedIn::Content
             } else {
                 MatchedIn::Title
@@ -562,6 +570,8 @@ impl SessionService {
                     updated_at: meta.updated_at,
                     matched_in,
                     title_ranges: found.title_ranges,
+                    pull_request: found.pull_request,
+                    branch: found.branch,
                     snippet: found.snippet,
                     parent_session_id,
                     root_session_id,
@@ -621,9 +631,15 @@ impl SessionService {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&meta.session_id, stamp, generation);
-        let title = if scoped { "" } else { &meta.title };
+        let needs_texts = |doc: &SearchDoc| {
+            if scoped {
+                text_search::needs_texts(query, "", doc)
+            } else {
+                text_search::session_needs_texts(query, meta, doc)
+            }
+        };
         if let Some(doc) = cached
-            && (doc.has_texts() || !text_search::needs_texts(query, title, &doc))
+            && (doc.has_texts() || !needs_texts(&doc))
         {
             return Ok((doc, false));
         }
@@ -632,8 +648,9 @@ impl SessionService {
         let _pin = PinnedSession::new(self.store.as_ref(), &meta.session_id);
         let mut builder = SearchDocBuilder::default();
         let mut ids: Vec<(String, u64)> = Vec::new();
+        let summaries = self.store.list_entry_summaries(&meta.session_id).await?;
         // Most of a transcript is what tools returned, which no search reads.
-        for summary in self.store.list_entry_summaries(&meta.session_id).await? {
+        for summary in &summaries {
             match summary.role {
                 Some(Role::User | Role::Assistant) => {
                     ids.push((summary.id.to_string(), summary.size));
@@ -649,12 +666,75 @@ impl SessionService {
             })
             .await?;
         }
+        self.add_created_pull_requests(&meta.session_id, &summaries, &mut builder)
+            .await?;
         let doc = off_the_runtime(move || builder.finish()).await?;
         self.search_docs
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .insert(&meta.session_id, stamp, generation, doc.clone(), cache_cap);
         Ok((doc, true))
+    }
+
+    /// Add the results of the calls that created a pull request, which name
+    /// it. A summary doesn't say which call a result answers, and summaries
+    /// come in no order. So what follows the call is read, nearest first, until
+    /// its result is there or [`RESULTS_READ_FOR_A_CALL`] were read: a call that
+    /// waits, or that a fork cut off from its result, has none.
+    async fn add_created_pull_requests(
+        &self,
+        session_id: &str,
+        summaries: &[EntrySummary],
+        builder: &mut SearchDocBuilder,
+    ) -> Result<(), SessionError> {
+        let mut made: Vec<(&str, HashSet<String>)> = Vec::new();
+        for entry in summaries {
+            let calls = builder.create_calls(&entry.id);
+            if !calls.is_empty() {
+                made.push((&entry.id, calls.iter().cloned().collect()));
+            }
+        }
+        if made.is_empty() {
+            return Ok(());
+        }
+        let mut following: HashMap<&str, Vec<&EntrySummary>> = HashMap::new();
+        for entry in summaries {
+            if let Some(parent) = entry.parent_id.as_deref() {
+                following.entry(parent).or_default().push(entry);
+            }
+        }
+        for (asked, mut waiting) in made {
+            let mut results: Vec<(String, u64)> = Vec::new();
+            let mut seen = HashSet::from([asked]);
+            let mut level = vec![asked];
+            while !level.is_empty() && results.len() < RESULTS_READ_FOR_A_CALL {
+                let mut below = Vec::new();
+                for entry in level.iter().filter_map(|id| following.get(id)).flatten() {
+                    if !seen.insert(&entry.id) {
+                        continue;
+                    }
+                    if entry.role == Some(Role::FunctionResult) {
+                        results.push((entry.id.to_string(), entry.size));
+                    }
+                    below.push(&*entry.id);
+                }
+                level = below;
+            }
+            results.truncate(RESULTS_READ_FOR_A_CALL);
+            self.for_each_entry(session_id, &results, |entry| {
+                if let SessionEntry::Message { message, .. } = &entry
+                    && let AgentMessage::FunctionResult {
+                        function_call_id, ..
+                    } = message.as_ref()
+                    && waiting.remove(function_call_id)
+                {
+                    builder.add(&entry);
+                }
+                !waiting.is_empty()
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// Read the entries `ids` names, in that order, a chunk at a time (as
@@ -987,9 +1067,9 @@ impl SessionService {
             meta.description = description;
         }
         if let Some(mut metadata) = req.metadata {
-            // A supplied metadata object replaces the stored one, all but
-            // `archived_at`: only archive/unarchive write it (chat-archive P1).
-            archive::keep_archived_at(meta.metadata.as_ref(), &mut metadata);
+            // A supplied metadata object replaces the stored one, all but the
+            // keys that others write while a client holds its copy.
+            keep_stored(meta.metadata.as_ref(), &mut metadata);
             meta.metadata = Some(metadata);
         }
         let now = self.clock.now_ms();
@@ -3865,6 +3945,286 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pull_request_finds_its_chat_before_the_ones_that_only_name_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let link = "https://github.com/acme/shop/pull/2616";
+        let linked = stamped_session(&service, "till", &[("ship it", link, "a")]).await;
+        let named = stamped_session(&service, "notes", &[("after #2616", "ok", "b")]).await;
+        stamped_session(&service, "ports", &[("port 2616", "ok", "c")]).await;
+
+        let hits = search_in(&service, "#2616", None, None).await;
+        let ids: Vec<&str> = hits.iter().map(|h| h.session_id.as_str()).collect();
+        assert_eq!(ids, [&linked, &named], "the newer chat comes second");
+        let wire = serde_json::to_value(&hits).expect("serialize");
+        assert_eq!(wire[0]["matched_in"], "pull_request");
+        assert_eq!(
+            wire[0]["pull_request"],
+            serde_json::json!({
+                "repo": "acme/shop", "number": 2616, "url": link, "source": "mentioned"
+            })
+        );
+        assert_eq!(wire[1]["matched_in"], "content");
+        assert!(wire[1].get("pull_request").is_none(), "{wire}");
+    }
+
+    /// Prevents: a chat that made a pull request found only as one that names
+    /// it, or not at all, since a search reads no other results of functions.
+    #[tokio::test]
+    async fn a_chat_finds_the_pull_request_it_created_among_its_results() {
+        use crate::search::PullRequestSource::{Created, Mentioned};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let link = "https://github.com/acme/shop/pull/2616";
+        let mut created = Vec::new();
+        for (title, function_id, arguments) in [
+            ("direct", "github::pr::create", serde_json::json!({})),
+            (
+                "wrapped",
+                "agent_call",
+                serde_json::json!({ "function": "github::pr::create" }),
+            ),
+        ] {
+            let id = stamped_session(&service, title, &[("ship it", "on it", "a")]).await;
+            let call = |id: &str, function_id: &str, arguments: serde_json::Value| {
+                serde_json::json!({
+                    "type": "function_call", "id": id, "function_id": function_id,
+                    "arguments": arguments,
+                })
+            };
+            let asks = |calls: Vec<serde_json::Value>| {
+                serde_json::json!({
+                    "role": "assistant", "content": calls, "stop_reason": "function_call",
+                    "model": "m", "provider": "p", "timestamp": 1_000,
+                })
+            };
+            let result = |id: &str, function_id: &str, url: &str| {
+                serde_json::json!({
+                    "role": "function_result", "function_call_id": id,
+                    "function_id": function_id, "content": [], "details": { "url": url },
+                    "is_error": false, "timestamp": 1_000,
+                })
+            };
+            let elsewhere = "https://github.com/acme/shop/pull/7";
+            let messages = [
+                asks(vec![call("c0", "github::pr::list", serde_json::json!({}))]),
+                result("c0", "github::pr::list", elsewhere),
+                asks(vec![call("c1", function_id, arguments)]),
+                // Another agent's message may come before the answer.
+                asks(vec![call("c2", "github::pr::list", serde_json::json!({}))]),
+                result("c2", "github::pr::list", elsewhere),
+                result("c1", "github::pr::create", link),
+            ];
+            for (n, message) in messages.into_iter().enumerate() {
+                let request = AppendRequest {
+                    session_id: id.clone(),
+                    message: Some(serde_json::from_value(message).expect("message")),
+                    custom: None,
+                    parent_id: None,
+                    // The store lists them by id: each answer before its call.
+                    entry_id: Some(format!("e{}", 9 - n)),
+                    origin: None,
+                };
+                service.append(request, false).await.expect("append");
+            }
+            created.push(id);
+        }
+        // A fork has the result as a copy, under ids of its own.
+        let mut forks = Vec::new();
+        for title in ["fork", "another fork", "a third"] {
+            let (forked, _) = service
+                .fork(ForkRequest {
+                    session_id: created[0].clone(),
+                    entry_id: "e4".into(),
+                    title: Some(title.into()),
+                })
+                .await
+                .expect("fork");
+            forks.insert(0, (forked.session_id, Some(Mentioned), false));
+        }
+        let named = stamped_session(&service, "till", &[("look", link, "b")]).await;
+
+        let found = async || {
+            let hits = search_in(&service, "#2616", None, None).await;
+            let of = |hit: &SearchHit| {
+                let source = hit.pull_request.as_ref().map(|pr| pr.source);
+                (hit.session_id.clone(), source, hit.snippet.is_some())
+            };
+            hits.iter().map(of).collect::<Vec<_>>()
+        };
+        let mut expected = vec![
+            (created[1].clone(), Some(Created), false),
+            (created[0].clone(), Some(Created), false),
+            (named, Some(Mentioned), true),
+        ];
+        expected.extend(forks);
+        assert_eq!(found().await, expected);
+        assert!(search_in(&service, "#7", None, None).await.is_empty());
+
+        // Also once the texts were dropped: only the one with a message to
+        // show is read again.
+        for cached in service.search_docs.lock().unwrap().docs.values_mut() {
+            cached.doc.drop_texts();
+        }
+        assert_eq!(found().await, expected);
+        let docs = service.search_docs.lock().unwrap();
+        let with_texts = docs.docs.values().filter(|c| c.doc.has_texts()).count();
+        assert_eq!(with_texts, 1);
+    }
+
+    fn on_branch(branch: &str) -> serde_json::Value {
+        serde_json::json!({
+            "fs_scope": { "root": "/work/shop" },
+            "git": { "folder": "/work/shop", "root": "/work/shop", "branch": branch, "head": "c" },
+        })
+    }
+
+    fn found(hits: &[SearchHit]) -> Vec<(&str, MatchedIn)> {
+        hits.iter()
+            .map(|hit| (hit.title.as_str(), hit.matched_in))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_branch_finds_its_chat_and_an_everyday_word_buries_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let none = serde_json::json!({});
+        session_with(&service, "The main menu", none.clone(), &[]).await;
+        session_with(
+            &service,
+            "said",
+            none.clone(),
+            &["the main fix", "login, then fix"],
+        )
+        .await;
+        session_with(&service, "Review feat/login-fix", none, &[]).await;
+        session_with(&service, "on it", on_branch("feat/login-fix"), &[]).await;
+        for title in ["newer", "newest"] {
+            session_with(&service, title, on_branch("main"), &["hello"]).await;
+        }
+
+        let hits = search_in(&service, "main", None, None).await;
+        let expected = [
+            ("The main menu", MatchedIn::Title),
+            ("said", MatchedIn::Content),
+            ("newest", MatchedIn::Branch),
+            ("newer", MatchedIn::Branch),
+        ];
+        assert_eq!(found(&hits), expected);
+
+        let hits = search_in(&service, "Feat/Login-fix", None, None).await;
+        let expected = [
+            ("on it", MatchedIn::Branch),
+            ("Review feat/login-fix", MatchedIn::Title),
+        ];
+        assert_eq!(found(&hits), expected);
+        let wire = serde_json::to_value(&hits).expect("serialize");
+        assert!(wire[0].get("snippet").is_none(), "{wire}");
+        assert_eq!(wire[0]["matched_in"], "branch");
+        assert_eq!(wire[0]["branch"], "feat/login-fix");
+        assert!(wire[1].get("branch").is_none(), "{wire}");
+
+        let hits = search_in(&service, "login-fix", None, None).await;
+        let expected = [
+            ("Review feat/login-fix", MatchedIn::Title),
+            ("on it", MatchedIn::Branch),
+            ("said", MatchedIn::Content),
+        ];
+        assert_eq!(found(&hits), expected);
+    }
+
+    /// `sign-in` is a word too: who wrote about it comes before who only works
+    /// on a branch named after it.
+    #[tokio::test]
+    async fn a_message_with_the_query_beats_a_part_of_a_branch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let none = serde_json::json!({});
+        session_with(&service, "asked", none.clone(), &["the sign-in page"]).await;
+        session_with(&service, "loose", none, &["sign here, then in"]).await;
+        session_with(&service, "on it", on_branch("feat/sign-in"), &["hello"]).await;
+        let hits = search_in(&service, "sign-in", None, None).await;
+        let expected = [
+            ("asked", MatchedIn::Content),
+            ("on it", MatchedIn::Branch),
+            ("loose", MatchedIn::Content),
+        ];
+        assert_eq!(found(&hits), expected);
+    }
+
+    #[tokio::test]
+    async fn a_branch_hit_keeps_the_message_its_words_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let said = ["hello", "a feat: the login gets a fix"];
+        session_with(&service, "on it", on_branch("feat/login-fix"), &said).await;
+        let hits = search_in(&service, "feat/login-fix", None, None).await;
+        assert_eq!(found(&hits), [("on it", MatchedIn::Branch)]);
+        assert_eq!(hits[0].branch.as_deref(), Some("feat/login-fix"));
+        assert_eq!(hits[0].snippet.as_ref().expect("snippet").text, said[1]);
+        assert_eq!(hits[0].match_count, Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_fork_leaves_its_sources_branch_with_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "source", on_branch("fix/till"), &["hello"]).await;
+        let said = search_in(&service, "hello", None, None).await;
+        let (fork, _) = service
+            .fork(ForkRequest {
+                session_id: id,
+                entry_id: said[0].snippet.as_ref().expect("snippet").entry_id.clone(),
+                title: Some("fork".into()),
+            })
+            .await
+            .expect("fork");
+        let hits = search_in(&service, "fix/till", None, None).await;
+        assert_eq!(hits.len(), 2, "in the same folder it is on the same branch");
+        service
+            .patch_meta(PatchMetaRequest {
+                session_id: fork.session_id,
+                title: None,
+                description: None,
+                set: serde_json::json!({ "fs_scope": { "root": "/work/shop-2" } })
+                    .as_object()
+                    .cloned(),
+                unset: None,
+                touch: None,
+            })
+            .await
+            .expect("patch");
+        let hits = search_in(&service, "fix/till", None, None).await;
+        assert_eq!(found(&hits), [("source", MatchedIn::Branch)]);
+    }
+
+    /// The branch changes with no new message and no new `updated_at`, so a
+    /// cached one would stay.
+    #[tokio::test]
+    async fn a_branch_is_read_live_and_never_under_an_origin_filter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = stamped_session(&service, "notes", &[("hello", "hi", "a")]).await;
+        assert!(search_in(&service, "fix/till", None, None).await.is_empty());
+        service
+            .patch_meta(PatchMetaRequest {
+                session_id: id,
+                title: None,
+                description: None,
+                set: on_branch("fix/till").as_object().cloned(),
+                unset: None,
+                touch: Some(false),
+            })
+            .await
+            .expect("patch");
+        let hits = search_in(&service, "fix/till", None, None).await;
+        assert_eq!(found(&hits), [("notes", MatchedIn::Branch)]);
+        let scoped = search_in(&service, "fix/till", None, Some(bank("a"))).await;
+        assert!(scoped.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_title_only_match_is_excluded_under_a_filter() {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
@@ -4807,6 +5167,80 @@ mod tests {
             .await
             .expect("set-meta");
         assert_eq!(archive::archived_at(&resp.meta), None);
+    }
+
+    /// A whole-map write from a client that holds an old copy, or that has
+    /// never heard of the key, leaves `context_kept` as it is; `patch-meta`
+    /// changes it and removes it.
+    #[tokio::test]
+    async fn set_meta_keeps_what_is_kept_in_the_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({ "model": "a" }), &[]).await;
+        let set = |metadata: serde_json::Value| SetMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            metadata: metadata.as_object().cloned(),
+        };
+        let patch = |set: serde_json::Value, unset: Option<Vec<String>>| PatchMetaRequest {
+            session_id: id.clone(),
+            title: None,
+            description: None,
+            set: set.as_object().cloned(),
+            unset,
+            touch: None,
+        };
+        let is = |meta: &SessionMeta, metadata: serde_json::Value| {
+            assert_eq!(serde_json::json!(meta.metadata), metadata);
+        };
+        let (one, two) = (
+            serde_json::json!([{ "kind": "note", "id": "n_1" }]),
+            serde_json::json!([{ "kind": "note", "id": "n_1" }, { "kind": "note", "id": "n_2" }]),
+        );
+
+        // None is stored: the map of a client whose copy still has one
+        // doesn't bring it back.
+        let (resp, _) = service
+            .set_meta(set(
+                serde_json::json!({ "model": "b", "context_kept": one }),
+            ))
+            .await
+            .expect("set-meta");
+        is(&resp.meta, serde_json::json!({ "model": "b" }));
+
+        let (resp, _) = service
+            .patch_meta(patch(serde_json::json!({ "context_kept": two }), None))
+            .await
+            .expect("patch-meta");
+        let stored = serde_json::json!({ "model": "b", "context_kept": two });
+        is(&resp.meta, stored);
+
+        // Without the key, and with another value: both as stored.
+        for given in [
+            serde_json::json!({ "model": "c" }),
+            serde_json::json!({ "model": "c", "context_kept": one }),
+            serde_json::json!({ "model": "c", "context_kept": null }),
+        ] {
+            let (resp, _) = service.set_meta(set(given)).await.expect("set-meta");
+            let stored = serde_json::json!({ "model": "c", "context_kept": two });
+            is(&resp.meta, stored);
+        }
+
+        let (resp, _) = service
+            .patch_meta(patch(serde_json::json!({ "context_kept": one }), None))
+            .await
+            .expect("patch-meta");
+        let stored = serde_json::json!({ "model": "c", "context_kept": one });
+        is(&resp.meta, stored);
+        let (resp, _) = service
+            .patch_meta(patch(
+                serde_json::json!({}),
+                Some(vec!["context_kept".to_string()]),
+            ))
+            .await
+            .expect("patch-meta");
+        is(&resp.meta, serde_json::json!({ "model": "c" }));
     }
 
     #[tokio::test]

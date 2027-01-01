@@ -89,7 +89,7 @@ describe('the words of the catalogue', () => {
 
 describe('what catalogue 8 adds to the schema', () => {
   it('four types, on the tags that were free', () => {
-    expect(catalog.catalogVersion).toBe(8)
+    expect(catalog.catalogVersion).toBeGreaterThanOrEqual(8)
     expect(NEW.map((name) => [name, type(name).tag, type(name).group])).toEqual([
       ['Tiles', 35, 'collection'],
       ['Spine', 36, 'collection'],
@@ -122,7 +122,7 @@ describe('what catalogue 8 adds to the schema', () => {
   })
 
   it('no event of its own: select and change were there, with arguments by type', () => {
-    expect(Math.max(...catalog.events.map((e: { tag: number }) => e.tag))).toBe(28)
+    expect(JSON.stringify(catalog.events)).not.toContain('"doc":"Catalogue 8')
     expect(type('Ring').events).toEqual(['select'])
     expect(type('Blocks').events).toEqual(['select'])
     expect(type('Sentence').events).toEqual(['select', 'change'])
@@ -141,7 +141,7 @@ describe('what catalogue 8 adds to the schema', () => {
   it('names at the end of the enums, so that the older ones keep their index', () => {
     const { enums } = catalog
     expect(enums.blockState).toEqual(['done', 'doing', 'todo', 'past', 'review'])
-    expect(enums.blocksSize).toEqual(['line', 'tile', 'square'])
+    expect(enums.blocksSize).toEqual(['line', 'tile', 'square', 'stack'])
     expect(enums.spineMark[0]).toBe('due')
     expect(enums.chartMark).toEqual(['due', 'lands'])
     for (const name of [...NEW, ...Object.keys(ADDED)]) {

@@ -2,7 +2,7 @@
 
 [package]
 name = "acp-client"
-version = "0.4.1"
+version = "0.4.4"
 edition = "2024"
 publish = false
 
@@ -33,6 +33,8 @@ iii-console-ui = { path = "../crates/console-ui" }
 iii-attachment-download = { path = "../crates/attachment-download" }
 # How a prompt names the files a message mentions.
 iii-attachment-names = { path = "../crates/attachment-names" }
+# Which functions take the caller's own conversation, for the agent's shell.
+iii-caller-session = { path = "../crates/caller-session" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
 process-wrap = { version = "10", features = ["tokio1"] }

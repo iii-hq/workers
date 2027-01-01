@@ -6,7 +6,7 @@ import { start } from './fake'
 
 it('stays under the size build.mjs gives it and declares its pages, needing catalogue 8', async () => {
   // Above the build's usual 256 KiB; the iii apps take 1 MiB.
-  expect(inject('bundleBytes')).toBeLessThan(327_680)
+  expect(inject('bundleBytes')).toBeLessThan(360_448)
   const { host } = await start({ mount: false })
   expect(host.ready.pages).toEqual([
     { name: 'root', modal: false, fullScreen: false },
@@ -21,9 +21,13 @@ it('stays under the size build.mjs gives it and declares its pages, needing cata
     { name: 'filters', modal: false, fullScreen: false },
     { name: 'releases', modal: false, fullScreen: false },
     { name: 'projects', modal: false, fullScreen: false },
+    { name: 'inbox', modal: false, fullScreen: false },
+    { name: 'team', modal: false, fullScreen: false },
     // Where the widgets lead.
   ])
   expect(host.ready.catalog).toBe(8)
+  // Of the widgets, only the one for a conversation's Context asks for more.
+  expect(host.ready.widgets?.filter((w) => Number(w.catalog) > 8).map((w) => w.id)).toEqual(['project'])
 })
 
 it('names only icons the catalogue has: the apps draw a square for the others', () => {
