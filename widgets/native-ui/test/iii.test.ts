@@ -105,6 +105,19 @@ test('a read that comes too soon keeps what is shown, and is made again by itsel
   expect(host.errors).toEqual([])
 })
 
+test('a read that was made meanwhile is not made once more', async () => {
+  await shown()
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await press('Read again')
+  answers['orders::count'] = { outcome: 'done', value: { count: 14 } }
+  // A touch isn't held back.
+  await press('Read again')
+  expect(text('orders')).toContain('14')
+  const before = calls.length
+  await host.tick(20_000)
+  expect(calls.length).toBe(before)
+})
+
 test('the answer to something else never stands for one that comes too soon', async () => {
   await shown()
   answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
