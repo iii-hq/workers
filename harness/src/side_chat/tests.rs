@@ -13,6 +13,9 @@ use crate::types::turn::{ParentLink, SkillContext};
 pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
+/// A call of it restarts the engine.
+pub(crate) const RESTARTS: &str = "test::restarts";
+
 #[derive(Default)]
 pub(crate) struct Data {
     pub(crate) state: BTreeMap<(String, String), Value>,
@@ -42,6 +45,20 @@ pub(crate) struct Data {
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
+    /// What `secrets` keeps.
+    pub(crate) private: Option<&'static str>,
+    /// The error `secrets` answers with instead.
+    pub(crate) scrub_fails: Option<&'static str>,
+    /// The longest call `secrets` gets to the end of in time, when there is
+    /// one it does not.
+    pub(crate) scrubs_up_to: Option<usize>,
+    /// The observer of what `secrets` says of its forms.
+    pub(crate) watch: Option<String>,
+    /// `secrets` is there, and has yet to take that observer in.
+    pub(crate) not_taken: bool,
+    /// What the engine says of that observer, next to its next answer to
+    /// `payments::reads` and ahead of it on the connection.
+    pub(crate) says: Vec<Value>,
 }
 
 impl Data {
@@ -120,6 +137,21 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_ids"] == json!(["secrets::form::scrub"]) => {
+                let mut scrub = json!({ "function_id": "secrets::form::scrub" });
+                if self.scrub_fails == Some("function_not_found") {
+                    scrub["error"] = json!("not_found");
+                }
+                json!({ "functions": [scrub] })
+            }
+            "engine::observers::get" if self.watch.is_some() && p["id"] == json!(self.watch) => {
+                let gone = self.scrub_fails == Some("function_not_found") && !self.not_taken;
+                let reason = gone.then(|| json!({ "code": "OWNER_UNAVAILABLE", "message": "" }));
+                json!({ "id": p["id"], "state": "pending", "reason": reason })
+            }
+            "engine::observers::get" => {
+                return Err(("OBSERVER_NOT_FOUND".into(), "no such observer".into()));
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
@@ -290,6 +322,23 @@ impl Data {
                             "choices": [{ "id": "always_session", "label": "Always allow in this conversation" }] } })
                     }
                 }
+            }
+            "secrets::form::scrub" => match self.scrub_fails {
+                Some(code) => return Err((code.into(), "it does not check".into())),
+                None => crate::private_form::tests::scrubbed(p, self.private),
+            },
+            "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // Two workers whose errors quote what they were given.
+            "payments::fails" => {
+                let said = format!(
+                    "Quay said: `{}` cannot do that",
+                    crate::private_form::tests::KEY
+                );
+                return Err(("invocation_failed".into(), said));
+            }
+            "state::barrier" => {
+                let said = format!("invalid request: unexpected event {}", p["event"]);
+                return Err(("invalid_request".into(), said));
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
@@ -470,13 +519,54 @@ impl Fake {
                 .await
                 .unwrap();
             let _ = ready.send(());
+            // An engine that started again says what it is after its first answer.
+            let mut unsaid = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
-                let reply = if request["type"] == "registerfunction" {
+                if request["function_id"] == RESTARTS {
+                    _ = socket.close(None).await;
+                    let tcp = loop {
+                        let (tcp, _) = listener.accept().await.unwrap();
+                        // The SDK's traces have a connection of their own.
+                        let mut asks = [0; 9];
+                        _ = tcp.peek(&mut asks).await.unwrap();
+                        if &asks != b"GET /otel" {
+                            break tcp;
+                        }
+                    };
+                    socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    unsaid = Some(hello.clone());
+                    continue;
+                }
+                if request["type"] == "observe"
+                    && request["source"]["function_id"] == "secrets::form::on-changed"
+                {
+                    let mut data = shared.lock().unwrap();
+                    if data.silent.contains("observe") {
+                        continue;
+                    }
+                    data.watch = request["id"].as_str().map(str::to_owned);
+                }
+                if request["function_id"] == "payments::reads" {
+                    let (says, watch) = {
+                        let mut data = shared.lock().unwrap();
+                        (std::mem::take(&mut data.says), data.watch.clone())
+                    };
+                    for mut said in says {
+                        said["type"] = json!("observerstatechanged");
+                        said["id"] = json!(watch);
+                        said["fires"] = json!(0);
+                        let said = Frame::Text(said.to_string().into());
+                        socket.send(said).await.unwrap();
+                    }
+                }
+                let reply = if request["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
+                } else if request["type"] == "registerfunction" {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
@@ -494,7 +584,14 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    let silent = shared.lock().unwrap().silent.contains(function);
+                    let silent = {
+                        let data = shared.lock().unwrap();
+                        let long = data.scrubs_up_to.is_some_and(|most| {
+                            function == "secrets::form::scrub"
+                                && request["data"].to_string().len() > most
+                        });
+                        long || data.silent.contains(function)
+                    };
                     if request["invocation_id"].is_null() || silent {
                         continue;
                     }
@@ -516,6 +613,12 @@ impl Fake {
                     .is_err()
                 {
                     break;
+                }
+                if request["type"] == "invokefunction"
+                    && let Some(hello) = unsaid.take()
+                {
+                    let hello = Frame::Text(hello.to_string().into());
+                    socket.send(hello).await.unwrap();
                 }
             }
         });

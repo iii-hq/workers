@@ -66,6 +66,9 @@ pub struct RecoveryKicks {
     /// What goes on by itself after a restart; see
     /// [`crate::held_queue::after_restart`].
     pub held: Arc<Notify>,
+    /// The private forms that wait for a person; see
+    /// [`crate::private_form`].
+    pub private_forms: Arc<Notify>,
 }
 
 /// Process-wide engine change generation, bumped on every
@@ -120,6 +123,7 @@ pub fn kick(kicks: &RecoveryKicks, change: EngineChange) {
     kicks.ext_turns.notify_one();
     kicks.needs_you.notify_one();
     kicks.background.notify_one();
+    kicks.private_forms.notify_one();
     if change == EngineChange::WorkerAnnounced {
         kicks.catalog.notify_one();
     }
