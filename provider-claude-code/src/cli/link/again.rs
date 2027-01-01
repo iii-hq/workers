@@ -257,7 +257,7 @@ fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: 
     });
 }
 
-fn last_of(file: &Path) -> String {
+pub(super) fn last_of(file: &Path) -> String {
     let size = std::fs::metadata(file).map_or(0, |about| about.len());
     let length = size.min(LAST);
     let bytes = read_at(file, size - length, length).unwrap_or_default();

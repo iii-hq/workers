@@ -1085,6 +1085,40 @@ async fn a_claude_code_nobody_uses_ends() {
 }
 
 #[tokio::test]
+async fn a_long_tool_call_keeps_a_sub_agent_alive() {
+    let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a"}]}});
+    let result =
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]}});
+    for (hours, tail, live) in [
+        (3, format!("{call}\n"), true),
+        (3, format!("{call}\n{result}\n"), false),
+        (28, format!("{call}\n"), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let w = worker(&root);
+        send(&w, "t1", "bake").await;
+        end_of(&w, "t1").await;
+        let open = free(&w).await;
+        let child = w.new_child("c1", "a1", "c1-a1").unwrap();
+        w.with(&child, |c| (c.ready, c.done) = (true, false));
+        let file = w.with(&child, |c| c.file.clone()).flatten().unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, tail).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        w.with("c1", |s| s.last_activity = 0);
+        open.silent_since(super::unused::UNUSED);
+        w.end_unused().await;
+        assert_eq!(w.links.get("c1").is_some(), live);
+        w.stop();
+    }
+}
+
+#[tokio::test]
 async fn a_turn_nothing_comes_of_ends_with_words() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
