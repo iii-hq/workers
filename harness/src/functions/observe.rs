@@ -210,6 +210,12 @@ pub struct ObserveResponse {
     pub observer_id: String,
     /// The effective `once` flag applied (after the per-function default).
     pub once: bool,
+    /// The time now, in UTC.
+    pub now: String,
+    /// When the observer ends by itself, in UTC. Absent: it has no end. If this is not the
+    /// end the user asked for, unobserve it and observe again; tell them this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
     /// Advisory only — the observer was CREATED. Says what applied by default or
     /// what looks suspicious in its wiring (e.g. a filter naming a key someone
     /// already wrote). Read it and act on it if it applies.
@@ -217,11 +223,26 @@ pub struct ObserveResponse {
     pub note: Option<String>,
 }
 
+impl ObserveResponse {
+    fn new(observer_id: String, once: bool, expires_at: Option<i64>, note: Option<String>) -> Self {
+        use crate::usage_daily::utc_label;
+        Self {
+            observer_id,
+            once,
+            now: utc_label(crate::types::message::AgentMessage::now_ms()),
+            ends_at: expires_at.map(utc_label),
+            note,
+        }
+    }
+}
+
 /// Agent-facing unobserve contract. The id is the `observer_id`
 /// `harness::observe` returned.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[schemars(rename = "UnobserveArgs")]
 pub struct UnobserveRequest {
+    /// The `observer_id` that `harness::observe` returned; `observer_id` names it too.
+    #[serde(alias = "observer_id")]
     pub id: String,
 }
 
@@ -239,7 +260,7 @@ pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness 
      `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
      minutes with a notice. When the user asked for it, pass their sentence as `rule.text` and what you settled as `rule.how`; for \
-     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
+     \"every time X happens, do Y\" also `once: false` and an end in `lifecycle`; then tell the user what you set up and until when. Returns `{ observer_id, once, now, ends_at? }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
@@ -308,7 +329,7 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      their sentence as `rule.text` and what you settled as `rule.how`; for \"every time X happens, do Y\" also `once: false` and an end \
      in `lifecycle`. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
-     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
+     `{ observer_id, once, now, ends_at? }`; a `note` is advice about the observer, which was created either way.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
      `id` is the observer_id harness::observe returned.";
 
@@ -1333,16 +1354,11 @@ async fn handle(
     // that double-delivers forever.
     let store = deps.bindings().await;
     if let Some(existing) = store.find_duplicate(session_id, &dedup).await? {
-        let stopped = store
-            .get(&existing)
-            .await?
-            .is_some_and(|binding| binding.is_stopped());
+        let standing = store.get(&existing).await?;
+        let stopped = standing.as_ref().is_some_and(Binding::is_stopped);
+        let ends_at = standing.and_then(|binding| binding.lifecycle.expires_at);
         let note = stopped.then(|| STOPPED_NOTE.to_string());
-        return Ok(ObserveResponse {
-            observer_id: existing,
-            once,
-            note,
-        });
+        return Ok(ObserveResponse::new(existing, once, ends_at, note));
     }
     let mut binding = Binding {
         id: format!("sub_{}", uuid::Uuid::new_v4().simple()),
@@ -1451,11 +1467,8 @@ async fn handle(
     .flatten()
     .collect();
 
-    Ok(ObserveResponse {
-        observer_id: binding.id,
-        once,
-        note: compose_note(notes, policy.offers(UNOBSERVE_ID)),
-    })
+    let note = compose_note(notes, policy.offers(UNOBSERVE_ID));
+    Ok(ObserveResponse::new(binding.id, once, expires_at, note))
 }
 
 /// How an observer came out of the bounded wait.
@@ -2080,14 +2093,11 @@ async fn observe_post_turn(
             "post-turn validator observer failed: {reason}"
         )));
     }
-    Ok(ObserveResponse {
-        observer_id,
-        once: false,
-        note: Some(format!(
-            "post-turn validator bound to THIS session only ({session_id}); unobserve it with \
-             this id when the goal is met."
-        )),
-    })
+    let note = format!(
+        "post-turn validator bound to THIS session only ({session_id}); unobserve it with \
+         this id when the goal is met."
+    );
+    Ok(ObserveResponse::new(observer_id, false, None, Some(note)))
 }
 
 /// A post-turn validator's observer. The engine puts its metadata on each call of
@@ -3323,6 +3333,32 @@ pub(crate) mod tests {
             "function_id": STATE_ON_CHANGED_FN,
             "lifecycle": { "once": false },
         }))));
+    }
+
+    /// Prevents: an agent that worked an end out wrong and tells the user it is exact.
+    #[test]
+    fn the_answer_says_the_time_and_the_end() {
+        let at = 1_798_791_360_000;
+        let told = json!(ObserveResponse::new("sub_1".into(), false, Some(at), None));
+        assert_eq!(told["ends_at"], "2027-01-01T08:16:00Z");
+        assert_eq!(
+            told["now"].as_str().unwrap().len(),
+            "2027-01-01T08:16:00Z".len()
+        );
+        let endless = json!(ObserveResponse::new("sub_1".into(), false, None, None));
+        assert_eq!(endless.get("ends_at"), None);
+    }
+
+    /// Prevents: a refusal for the name `harness::observe` itself gives the id.
+    #[test]
+    fn an_observer_is_removed_by_the_name_it_was_given() {
+        for name in ["id", "observer_id"] {
+            let named = json!({ (name): "sub_1" });
+            let req: UnobserveRequest = serde_json::from_value(named.clone()).unwrap();
+            assert_eq!(req.id, "sub_1");
+            let req: DirectUnobserveRequest = serde_json::from_value(named).unwrap();
+            assert_eq!(req.unobserve.id, "sub_1");
+        }
     }
 
     #[test]

@@ -208,12 +208,23 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "ends_at": {
+        "description": "When the observer ends by itself, in UTC. Absent: it has no end. If this is not the end the user asked for, unobserve it and observe again; tell them this one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "note": {
         "description": "Advisory only — the observer was CREATED. Says what applied by default or what looks suspicious in its wiring (e.g. a filter naming a key someone already wrote). Read it and act on it if it applies.",
         "type": [
           "string",
           "null"
         ]
+      },
+      "now": {
+        "description": "The time now, in UTC.",
+        "type": "string"
       },
       "observer_id": {
         "type": "string"
@@ -224,6 +235,7 @@
       }
     },
     "required": [
+      "now",
       "observer_id",
       "once"
     ],

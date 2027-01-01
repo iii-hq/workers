@@ -77,6 +77,10 @@
   before each call but a plain read, whatever its session is allowed, and so do
   its sub-agents, the observers it makes and the turn an answer to its question
   starts.
+- **`harness::observe` says what time it is and when the observer ends.** Its answer has
+  `now` and `ends_at`, written out in UTC, so an agent that had to work the end out sees
+  whether it is the one the user asked for. `harness::unobserve` takes `observer_id` too,
+  the name `harness::observe` answers with.
 - **An observer can collect.** With `collect: true` on `harness::observe`, and by
   itself with a `rule`, a repeating observer that notifies delivers its first
   event at once and what comes right after it together, `{ collected, events }`;
