@@ -724,6 +724,7 @@ sentinel::trace::get  asks
 session::append  never
 session::append-many  never
 session::archive  asks
+session::archived  asks
 session::attachments::mention::get  asks
 session::attachments::mention::search  asks
 session::config-status  asks
