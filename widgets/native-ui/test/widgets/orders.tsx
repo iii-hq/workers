@@ -2,12 +2,15 @@ import { Button, Column, createSignal, iii, Text, useCall, useObserve } from '@i
 
 export default function Main(props: { place: string; width(): number }) {
   const [day, setDay] = createSignal('monday')
-  const [orders, { refetch }] = useCall<{ count: number }>('orders::count', () => ({ day: day() }))
+  const [orders, { refetch, mutate }] = useCall<{ count: number }>('orders::count', () => ({ day: day() }))
   const [event, setEvent] = createSignal('none')
   useObserve<{ count: number } | null>(
     'orders::on-placed',
     () => ({ args: { shop: 'acme' }, filters: { status: 'placed' } }),
-    (placed) => setEvent(placed ? String(placed.count) : 'nothing'),
+    (placed) => {
+      setEvent(placed ? String(placed.count) : 'nothing')
+      if (placed) mutate(placed)
+    },
   )
   const [said, setSaid] = createSignal('')
   const cancel = () =>

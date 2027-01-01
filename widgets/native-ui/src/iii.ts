@@ -98,11 +98,17 @@ export interface Reading<T> {
   readonly error: CallError | undefined
 }
 
+/** How the last read ended. */
+type Read<T> = { value: T } | { error: CallError }
+
 /**
  * Calls `fn` as a Solid resource, again whenever `payload` changes; `payload`
  * returning undefined (or `enabled` false) means "do not call now". For what
  * only reads: it runs without a touch. One that comes too soon is made again by
  * itself when it may be, and the last answer to the same stays until then.
+ *
+ * `mutate` puts a value in its place, as an event brings it: newer than a read
+ * that failed, and than one that was asked before and is still on its way.
  */
 export function useCall<T>(
   fn: string,
@@ -116,30 +122,36 @@ export function useCall<T>(
   }
   let waits: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(waits))
-  // What the last answer was for.
-  let answered: string | undefined
-  const [resource, { refetch, mutate }] = createResource(source, async ({ given }, { value }) => {
+  let asked: { to: string } | undefined
+  // The newest value, and what it is of.
+  let last: { to?: string; value: T } | undefined
+  let puts = 0
+  const [resource, { refetch, mutate }] = createResource(source, async ({ given }): Promise<Read<T>> => {
     clearTimeout(waits)
-    const asked = JSON.stringify(given)
-    try {
-      const answer = await iii.call<T>(fn, given, opts)
-      answered = asked
-      return answer
-    } catch (error) {
-      const { retryMs } = error as CallError
-      if (retryMs === undefined) throw error
-      clearTimeout(waits)
-      waits = setTimeout(refetch, retryMs)
-      if (answered !== asked) throw error
-      return value as T
-    }
+    const to = JSON.stringify(given)
+    const mine = { to }
+    asked = mine
+    const before = puts
+    const read = await iii.call<T>(fn, given, opts).then(
+      (value): Read<T> => ({ value }),
+      (error: CallError): Read<T> => ({ error }),
+    )
+    // The resource takes the last one that was asked, and no other.
+    if (asked !== mine) return read
+    const retryMs = 'error' in read ? read.error.retryMs : undefined
+    if (retryMs !== undefined) waits = setTimeout(refetch, retryMs)
+    if (last && puts !== before) return { value: last.value }
+    if ('value' in read) last = { to, value: read.value }
+    return retryMs !== undefined && last?.to === to ? { value: last.value } : read
   })
-  // A resource throws what it failed with when it is read, which would end the
-  // whole widget over one call.
-  const reading = () => (resource.error ? undefined : (resource() as T | undefined))
+  const ended = () => {
+    const read = resource()
+    return read && 'error' in read ? { error: read.error } : { value: read?.value }
+  }
+  const reading = () => ended().value
   Object.defineProperties(reading, {
     loading: { get: () => resource.loading },
-    error: { get: () => resource.error },
+    error: { get: () => ended().error },
   })
   return [
     reading as Reading<T>,
@@ -148,7 +160,9 @@ export function useCall<T>(
         refetch()
       },
       mutate: (value: T) => {
-        mutate(() => value)
+        puts += 1
+        last = { to: asked?.to, value }
+        mutate({ value })
       },
     },
   ]

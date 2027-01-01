@@ -12,7 +12,7 @@ type Answer = Record<string, unknown>
 let bundle: string
 let host: TestHost
 /** What the broker answers, by function. */
-let answers: Record<string, Answer>
+let answers: Record<string, Answer | Promise<Answer>>
 let calls: unknown[]
 /** The message of `shown`. */
 let message: number
@@ -129,6 +129,73 @@ test('the answer to something else never stands for one that comes too soon', as
   await host.tick(9_000)
   expect(text('orders')).toContain('3')
   expect(calls.at(-1)).toEqual({ fn: 'orders::count', payload: { day: 'tuesday' } })
+  expect(host.errors).toEqual([])
+})
+
+const orders = (count: number) => ({ outcome: 'done', value: { count } })
+const placed = (count: number) => host.emitObserved('widget::feed', { event: { count } } as never)
+/** The next read is on its way until what this gives back is called. */
+function later() {
+  let end = (_: Answer) => {}
+  answers['orders::count'] = new Promise<Answer>((resolve) => {
+    end = resolve
+  })
+  return async (answer: Answer) => {
+    end(answer)
+    await host.tick(1)
+  }
+}
+
+test('what an event brings is newer than a read that was asked before it', async () => {
+  await shown()
+  for (const old of [orders(12), { outcome: 'failed', code: 'shop_shut', message: 'Come back.' }]) {
+    const end = later()
+    await press('Read again')
+    await placed(20)
+    expect(text('orders')).toContain('20')
+    await end(old)
+    expect(text('orders')).toContain('20')
+  }
+  answers['orders::count'] = orders(21)
+  await press('Read again')
+  expect(text('orders')).toContain('21')
+  expect(host.errors).toEqual([])
+})
+
+test('what an event brings takes the place of a read that failed, until the next one', async () => {
+  await shown()
+  answers['orders::count'] = { outcome: 'failed', code: 'shop_shut', message: 'Come back.' }
+  await press('Read again')
+  expect(text('orders')).toContain('failed: shop_shut')
+  await placed(20)
+  expect(text('orders')).toContain('20')
+  await press('Read again')
+  expect(text('orders')).toContain('failed: shop_shut')
+})
+
+test('what an event brought stays while the next read comes too soon', async () => {
+  await shown()
+  await placed(20)
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await press('Read again')
+  expect(text('orders')).toContain('20')
+  answers['orders::count'] = orders(21)
+  await host.tick(9_000)
+  expect(text('orders')).toContain('21')
+})
+
+test('of two reads on their way, the one that was asked last stays, whichever ends first', async () => {
+  await shown()
+  const first = later()
+  await press('Tuesday')
+  const second = later()
+  await press('Read again')
+  await second(orders(4))
+  await first(orders(3))
+  expect(text('orders')).toContain('4')
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await press('Read again')
+  expect(text('orders')).toContain('4')
   expect(host.errors).toEqual([])
 })
 
