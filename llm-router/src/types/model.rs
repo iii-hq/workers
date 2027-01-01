@@ -30,6 +30,10 @@ pub struct ReasoningEffort {
     pub effort: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The model runs at this effort when a request names none. On at most one
+    /// effort of a model, on none when nobody says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 /// A faster inference route a model offers beyond its standard one (e.g.

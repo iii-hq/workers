@@ -54,6 +54,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean

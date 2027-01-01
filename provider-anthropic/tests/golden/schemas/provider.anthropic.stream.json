@@ -897,6 +897,10 @@
       "ReasoningEffort": {
         "description": "One provider-native reasoning effort advertised for a specific model.\n\nValues intentionally remain strings: provider catalogs can add efforts without requiring a router-wide enum release first.",
         "properties": {
+          "default": {
+            "description": "The model runs at this effort when a request names none. On at most one effort of a model, on none when nobody says.",
+            "type": "boolean"
+          },
           "description": {
             "type": [
               "string",

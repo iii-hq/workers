@@ -5,6 +5,7 @@ import {
   catalogRowsToModelOptions,
   compareModelNames,
   type ProviderListEntry,
+  parseModelRows,
   parseProviderList,
   parseSpeeds,
   preferredStartingModel,
@@ -45,6 +46,27 @@ describe('parseProviderList', () => {
   })
 })
 
+describe('parseModelRows', () => {
+  it('keeps which level is the default, and only a real one', () => {
+    const [row] = parseModelRows([
+      {
+        id: 'm',
+        provider: 'p',
+        reasoning_efforts: [
+          { effort: 'low', default: false },
+          { effort: 'medium', default: true },
+          { effort: 'high', default: 'yes' },
+        ],
+      },
+    ])
+    expect(row.reasoning_efforts?.map((option) => option.default)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ])
+  })
+})
+
 describe('catalogRowsToModelOptions', () => {
   it('preserves model-specific effort order and descriptions', () => {
     const rows: CatalogModelRow[] = [
@@ -54,7 +76,7 @@ describe('catalogRowsToModelOptions', () => {
         display_name: 'GPT-5.6-Sol (Codex)',
         supports_thinking: true,
         reasoning_efforts: [
-          { effort: 'low', description: 'fast responses' },
+          { effort: 'low', description: 'fast responses', default: true },
           { effort: 'xhigh', description: 'extra high reasoning' },
           { effort: 'ultra', description: 'delegated reasoning' },
         ],
@@ -64,7 +86,7 @@ describe('catalogRowsToModelOptions', () => {
     expect(catalogRowsToModelOptions(rows)[0]).toMatchObject({
       id: 'openai-codex::codex/gpt-5.6-sol',
       reasoningEfforts: [
-        { effort: 'low', description: 'fast responses' },
+        { effort: 'low', description: 'fast responses', default: true },
         { effort: 'xhigh', description: 'extra high reasoning' },
         { effort: 'ultra', description: 'delegated reasoning' },
       ],
