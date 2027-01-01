@@ -1928,8 +1928,9 @@ defineApp({ pages: { root: Root }, widgets: { order } })
   under that header with no padding of its own, and a body that is one `Band`
   takes the header into its colour.
 - **Its size** is the pane's width, 280 to 480 dp (`w.box().w`), and its body's
-  height up to `limits.maxContextHeight` (420). Nothing in it scrolls or is
-  typed in, and another height is taken at most once a second.
+  height up to `w.box().h`: `limits.maxContextHeight` (420), and on Android that
+  times the size of the person's letters, up to twice (840). Nothing in it
+  scrolls or is typed in, and another height is taken at most once a second.
 - **Three of a worker at most** (`limits.maxContextWidgets`); the build refuses a
   fourth. Until the person opens or folds them, only the first with something to
   tell stands open, and the others are their one line.
