@@ -188,7 +188,7 @@ export function useThemePreference(): [
   ThemePreference,
   (next: ThemePreference) => void,
 ] {
-  const wanted = preference.use()
+  const wanted = preference.useValue()
 
   useEffect(() => {
     if (wanted !== 'system' || typeof window === 'undefined') return

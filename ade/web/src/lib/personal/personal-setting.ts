@@ -86,7 +86,8 @@ export interface PersonalSetting<V extends ChoiceValue>
   /** `null` takes the choice back. A value the list doesn't have is none. */
   write(value: V | null): void
   subscribe(listener: () => void): () => void
-  use(): V
+  /** A hook. Not called just `use`: the React Compiler wouldn't know it for one. */
+  useValue(): V
 }
 
 /** What this browser had before it first met the engine, where another
@@ -185,7 +186,7 @@ export function personalSetting<V extends ChoiceValue>(
     subscribe: store.subscribe,
     receive: store.receive,
     storeWith: store.storeWith,
-    use: () => useSyncExternalStore(store.subscribe, now, now),
+    useValue: () => useSyncExternalStore(store.subscribe, now, now),
   }
   made.push(setting)
   return setting
