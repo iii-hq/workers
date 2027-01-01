@@ -599,6 +599,17 @@
           },
           "url": {
             "type": "string"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitsFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The one thing an open pull request waits for, the first that fits. Null when nothing is known to say, and for an issue. For a row's words and for sorting: a merge goes by a fresh read, never by this."
           }
         },
         "required": [
@@ -965,6 +976,69 @@
           "category"
         ],
         "type": "object"
+      },
+      "WaitsFor": {
+        "oneOf": [
+          {
+            "enum": [
+              "conflict",
+              "failed_checks",
+              "changes_requested",
+              "draft",
+              "running_checks"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "This account's review.",
+            "enum": [
+              "my_review"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Somebody's review.",
+            "enum": [
+              "review"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its branch has to be updated first.",
+            "enum": [
+              "behind"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its turn in the merge queue.",
+            "enum": [
+              "queue"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Checks that haven't begun: it goes on by itself.",
+            "enum": [
+              "checks"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A person who merges it.",
+            "enum": [
+              "ready"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The service refuses, and none of the others is why.",
+            "enum": [
+              "blocked"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "`github::items::list` response.",

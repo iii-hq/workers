@@ -75,6 +75,10 @@ pub struct Item {
     /// Only while it is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge: Option<Merge>,
+    /// The one thing an open pull request waits for, the first that fits. Null
+    /// when nothing is known to say, and for an issue. For a row's words and
+    /// for sorting: a merge goes by a fresh read, never by this.
+    pub waits_for: Option<WaitsFor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<Size>,
     /// Whether its repository is.
@@ -224,6 +228,31 @@ pub enum MergeState {
     Blocked,
     /// GitHub is still working it out: ask again.
     Unknown,
+}
+
+// In the order in which they are looked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsFor {
+    Conflict,
+    FailedChecks,
+    ChangesRequested,
+    Draft,
+    /// This account's review.
+    MyReview,
+    RunningChecks,
+    /// Somebody's review.
+    Review,
+    /// Its branch has to be updated first.
+    Behind,
+    /// Its turn in the merge queue.
+    Queue,
+    /// Checks that haven't begun: it goes on by itself.
+    Checks,
+    /// A person who merges it.
+    Ready,
+    /// The service refuses, and none of the others is why.
+    Blocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

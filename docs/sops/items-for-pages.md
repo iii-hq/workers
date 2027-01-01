@@ -40,6 +40,7 @@ there, empty when there is nothing in it.
 | `branch?` | `{ head, base, head_sha, base_sha?, fork? }` |
 | `review?` | `{ state, left?, wants_me? }`: `approved`, `changes_requested`, `waiting` or `none`, and whether this account's review is asked for |
 | `merge?` | `{ state, name?, auto?, queue? }`: `ready`, `conflict`, `waiting`, `blocked` or `unknown`. `auto: { method? }` while it goes in by itself, `queue: { position, state }` in a merge queue |
+| `waits_for` | The one thing an open pull request waits for, or null: see [What it waits for](#what-it-waits-for) |
 | `size?` | `{ additions, deletions, files }` |
 | `private?`, `fields?` | Whether the place is, and what else there is: `[{ name, value }]` |
 
@@ -49,6 +50,32 @@ there, empty when there is nothing in it.
   are no `checks`.
 - `merge.state` is `unknown` while the service is still working it out, never
   `conflict`.
+
+### What it waits for
+
+`waits_for` is one word, the first of these that fits, so that every list says
+the same of a pull request:
+
+| Word | When |
+|---|---|
+| `conflict` | It conflicts with its base. The checks may be older than that |
+| `failed_checks` | A check has failed |
+| `changes_requested` | A review asks for changes |
+| `draft` | It is a draft |
+| `my_review` | This account's review is asked for |
+| `running_checks` | A check runs |
+| `review` | Somebody else's review is missing |
+| `behind` | The service wants its branch updated first |
+| `queue` | It stands in the merge queue |
+| `checks` | It goes on by itself once checks that haven't begun are done |
+| `ready` | The service lets it go in |
+| `blocked` | The service refuses, for none of the reasons above |
+
+It is null for an issue, for what is merged or closed, and while the service
+doesn't say yet and nothing above `behind` fits. Null is sent, not left out: to
+a page a missing field means a worker that doesn't know it. The word is for what
+a row says and for sorting. A merge goes by a fresh read, never by this word,
+and `ready` says nothing of another pull request it builds on.
 
 ## Sources
 
@@ -227,6 +254,7 @@ place, and the hosts for those that are connected.
 | `ids` | Builds the id from the rest |
 | `places` | Asks for `place` and another one, and sees which host was asked |
 | `rows` | Brings `thing` about at the stand-in and looks at its row |
+| `waits_for` | Brings `item` about at the stand-in, with its branch behind where it says so, and compares `waits_for` with `word` |
 | `failures` | Reads a list, brings `given` about, and asks again |
 | `observers` | Asks its own filter whether an observer with `args` hears of `event` |
 
