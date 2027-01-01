@@ -772,7 +772,8 @@ async fn what_changes_while_it_is_written_is_written_too() {
     {
         // The state answers once this is let go.
         let _busy = fake.data.lock().unwrap();
-        assert!(scrub::learn(&fake.deps, &json!({ "any": false })));
+        let now = scrub::asked(&fake.deps);
+        assert!(scrub::learn(&fake.deps, &json!({ "any": false }), now));
         std::thread::sleep(std::time::Duration::from_millis(100));
         scrub::filled(&fake.deps, MAIN);
     }
@@ -794,7 +795,8 @@ async fn what_the_state_has_counts_as_soon_as_it_is_written() {
         let _busy = fake.data.lock().unwrap();
         scrub::filled(&fake.deps, MAIN);
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(scrub::learn(&fake.deps, &json!({ "any": false })));
+        let now = scrub::asked(&fake.deps);
+        assert!(scrub::learn(&fake.deps, &json!({ "any": false }), now));
         scrub::changed(&fake.deps, false);
     }
     until(|| writes(&fake) > 0).await;
