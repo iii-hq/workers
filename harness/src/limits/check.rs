@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged};
+use super::judged::{Called, Judged, OTHER_WAY, UNNAMED, itself, judged, links_a_card};
 use super::shell::{self, COMMAND_LINE_NAMESPACE, Call, Reading};
 use super::{always, always_here, forget, keep_always, never, never_called};
 use crate::call_card::function_name;
@@ -137,10 +137,19 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
         },
         Reading::Help => CheckResponse::new(Decision::Allow, None),
         Reading::Tangled => CheckResponse::new(Decision::Deny, Some(HOW_TO_CALL.into())),
+        Reading::Other | Reading::Unnamed
+            if shell::named(&req.command).iter().any(|id| of_one(id)) =>
+        {
+            CheckResponse::new(Decision::Deny, Some(HOW_TO_CALL.into()))
+        }
         Reading::Other => {
             let ids = shell::named(&req.command);
-            match ids.iter().find(|id| never_called(id)) {
-                Some(id) => CheckResponse::new(Decision::Deny, Some(never(id))),
+            let refused = |id: &String| match never_called(id) {
+                true => Some(never(id)),
+                false => links_a_card(id),
+            };
+            match ids.iter().find_map(refused) {
+                Some(reason) => CheckResponse::new(Decision::Deny, Some(reason)),
                 None => CheckResponse::new(Decision::Ask, Some(OTHER_WAY.into())),
             }
         }
@@ -150,7 +159,11 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
                 tracing::warn!(session_id, %error, "could not read what a conversation always allows; the person is asked");
                 Vec::new()
             });
-            let mut answer = match judge(&policy, &call, &always) {
+            let judged = match judge(&policy, &call, &always) {
+                Judged::Refused(reason) => Judged::Refused(reason),
+                judged => anothers(&call, session_id).map_or(judged, Judged::Refused),
+            };
+            let mut answer = match judged {
                 Judged::Runs => CheckResponse::new(Decision::Allow, None),
                 Judged::Refused(reason) => CheckResponse::new(Decision::Deny, Some(reason)),
                 Judged::Asks(asks) => CheckResponse {
@@ -223,6 +236,26 @@ pub(crate) async fn policy_of(
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
     let policy = turn.and_then(|turn| turn.options.functions);
     Ok(policy.filter(FunctionPolicy::asks))
+}
+
+/// Whether `function_id` is about the conversation its caller says it is: the
+/// guide of `widgets` is the same for all.
+fn of_one(function_id: &str) -> bool {
+    super::function_of("widgets::", function_id).is_some_and(|function| function != "guide")
+}
+
+/// Why a call typed in a shell of the conversation `session_id` doesn't run, when
+/// it says that it is another's. Its function gets the agent's word alone; here it
+/// is known who asks.
+fn anothers(call: &Call, session_id: &str) -> Option<String> {
+    let id = &call.function_id;
+    let said = of_one(id).then(|| call.payload()["session_id"].take())?;
+    (said != session_id).then(|| {
+        format!(
+            "{id} was not called: in a command it has to say which conversation makes it, and yours is \
+             {session_id}. Put `\"session_id\": \"{session_id}\"` in its payload."
+        )
+    })
 }
 
 fn name_of(call: &Call) -> String {

@@ -1,0 +1,166 @@
+{
+  "description": "Internal: binds a new Chat conversation to a session of Claude Code's own on this computer, which its next message resumes; until then the conversation shows what happens in it. With `history`, its earlier messages are written into the conversation first.",
+  "function_id": "claude-code::harness::adopt",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "The session a new conversation continues.",
+    "properties": {
+      "agent_session_id": {
+        "description": "Claude Code's own session id.",
+        "type": "string"
+      },
+      "cwd": {
+        "description": "The folder the session was started in, where the conversation resumes it.",
+        "type": "string"
+      },
+      "history": {
+        "default": false,
+        "description": "Write the session's earlier messages into the conversation, when it has no message yet.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "agent_session_id",
+      "cwd",
+      "session_id"
+    ],
+    "title": "AdoptRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AdoptHistory": {
+        "oneOf": [
+          {
+            "enum": [
+              "loaded"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation had messages already.",
+            "enum": [
+              "none"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "AdoptRefusal": {
+        "oneOf": [
+          {
+            "description": "Not a Claude Code session id.",
+            "enum": [
+              "invalid_id"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The folder is not there.",
+            "enum": [
+              "no_folder"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Claude Code has no messages of it here.",
+            "enum": [
+              "cannot_resume"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The conversation ran already.",
+            "enum": [
+              "started"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another conversation continues the session.",
+            "enum": [
+              "in_use"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "commands": {
+            "description": "The results of commands and other calls written.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "first_message": {
+            "description": "The person's first message, on one line.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AdoptHistory"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when `history` was asked for."
+          },
+          "messages": {
+            "description": "The person's and Claude's messages written, those with words.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "adopted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "commands",
+          "messages",
+          "status"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "message": {
+            "description": "Why, for the person.",
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/definitions/AdoptRefusal"
+          },
+          "status": {
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "reason",
+          "status"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "AdoptResponse"
+  }
+}

@@ -8,11 +8,14 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { MessageRule } from '../messages.mjs'
+import { inOrder } from '../mosaic.mjs'
 import { placeTiles } from '../parts.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
 import { Microphone, RATE, tone } from './microphone.mjs'
+import { badAccept, PersonFiles } from './person-files.mjs'
 import { PRELUDE } from './prelude.mjs'
 import {
   catalog,
@@ -55,8 +58,8 @@ export const DEFAULT_ENV = Object.freeze({
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
-  // width and height (catalogue 5) and hinge (catalogue 7) only when a test gives them: an app reads 0 and null by
-  // default, as before a host has measured its pages, and the recorded flows stay as they were.
+  // width and height (catalogue 5), hinge (catalogue 7) and sendsFiles (catalogue 12) only when a test gives them: an
+  // app reads 0, null and false by default, as before a host has measured its pages, and the recorded flows stay as they were.
 })
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
@@ -108,6 +111,8 @@ const TOUCHES = new Set(
     ...['link', 'open', 'play', 'sort', 'filter', 'check', 'end'],
   ].map((name) => eventsByName.get(name).tag),
 )
+/** What a field says of its words. On a page or a widget they are the person's as a touch is, for what it saves as it closes. */
+const WRITES = new Set(['change', 'submit', 'edit'].map((name) => eventsByName.get(name).tag))
 const NO_TOUCH = {
   change: new Set(['TextField', 'Slider', 'Dial']),
   select: new Set(['Scroll', 'Lanes']),
@@ -127,8 +132,18 @@ const FILE_MS = 60_000
 /** The requests that put something over the page until the person answers. */
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
+const BY_ITSELF =
+  'a message or a widget of the Context calls by itself only what its reads names; any other waits for a touch'
+/** The pieces that ask for a file of the worker as they are drawn, and where they have it. */
+const FILES_OF = {
+  Image: (p) => [p.file],
+  Compare: (p) => [p.before, p.after],
+  Markdown: (p) => Object.values(p.images ?? {}).map((image) => image?.file),
+  // One with a poster asks for nothing until it is played.
+  Video: (p) => (p.poster ? [] : [p.src]),
+}
 /** The requests that ask the person something, which no widget may: some host asks before each. */
-const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
+const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile', 'filesPick'])
 
 /** What is wrong with a text for the Chat's field, or null. Control characters and U+FFFC go: one of nothing else is an empty one. */
 function badChatText(value) {
@@ -140,6 +155,9 @@ function badChatText(value) {
 
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
+
+/** Those of catalogue 11. */
+const CATALOG_11_METHODS = new Set(['filesPick', 'filesSend', 'filesDrop'])
 
 /** The requests that take a file of the worker from catalogue 7 on. */
 const TAKE_FILES = new Set(['clipboardWrite', 'share', 'saveFile'])
@@ -180,8 +198,13 @@ function templateSlot(list, item) {
 const UNTOUCHED = 'nobody pressed, held or chose something on a widget of this app in the last 5 seconds'
 const NOTHING_TO_RECORD_FROM =
   'nobody pressed, held or chose something on this page in the last 5 seconds, or a recording started from it already'
+const NOTHING_TO_CHOOSE_FROM =
+  'nobody pressed, held or chose something on this page in the last 5 seconds, or something else came of it already'
 
 const UNTOUCHED_PAGE = 'nobody pressed, held or chose something on a page of this app in the last 60 seconds'
+
+/** Mosaic.actions. */
+const slotOfActions = 3
 
 const ARROWS = ['left', 'right', 'up', 'down']
 const isWhole = (v, min, max) => Number.isInteger(v) && v >= min && v <= max
@@ -227,8 +250,16 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
       ? null
       : 'is not a segment',
+  // The one it is in is no button.
+  Places: ([i], prop) =>
+    Number.isInteger(i) && i >= 0 && i < (prop('titles') ?? []).length && i !== prop('at') ? null : 'is no other place',
   Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
+  Mosaic: ([key], prop, node) => {
+    const keys = node.items.map((it) => it[prop('keyField') || 'key'])
+    if (!keys.includes(key)) return 'is not the key of an item'
+    return inOrder(keys, prop('lead') ?? null)[0] === key ? 'is the first piece, which a press opens,' : null
+  },
   Timeline: ([track, mark, ...item], prop) => {
     const found = (prop('tracks') ?? []).find((t) => t?.id === track)
     if (!found) return 'is not a track'
@@ -394,9 +425,14 @@ class TestHost {
     this.fetching = new Map()
     /** The touch the last hold began with. */
     this.startOfHold = null
+    /** What may be called while messages are drawn (message.itself), and the files their pieces asked for: node → JSON. */
+    this.rule = new MessageRule()
+    this.askedFiles = new Map()
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
+    /** The person's own files (`iii.files`): what a pick chooses, and what the app keeps. */
+    this.files = new PersonFiles(this)
     this.micAllowed = o.micAllowed ?? false
     this.nextInst = 1
     this.deadline = Number.POSITIVE_INFINITY
@@ -491,6 +527,7 @@ class TestHost {
       delete env.height
     }
     if (this.catalog < 7) delete env.hinge
+    if (this.catalog < 12) delete env.sendsFiles
     return {
       catalog: this.catalog,
       features: [...catalog.features],
@@ -567,6 +604,9 @@ class TestHost {
   }
 
   _enqueue(entry, key) {
+    // What is on screen changes with an entry that says so.
+    this.rule.beside(this.deck.length + [...this.widgetMounts.values()].filter((m) => !m.chat).length, this.clock)
+    if (entry[0] === 4 || (entry[0] === 2 && WRITES.has(entry[2]))) this._wrote(entry[1])
     if (entry[0] === 2) this._acted(entry[1], entry[1], entry[2], entry[3])
     else if (entry[0] === 3) this._acted(entry[1], entry[3], entry[4], entry[5])
     const text = JSON.stringify(entry)
@@ -599,10 +639,16 @@ class TestHost {
     }
     if (phase === 'start') this.startOfHold = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
+    this.rule.press(this._inChat(touch.inst) ? touch.inst : 0, touch.at)
+  }
+
+  _wrote(id) {
+    if (!this._inChat(this._instanceOf(id))) this.rule.press(0, this.clock)
   }
 
   /** The hold is over, or its button went: the touch of its start doesn't count any more, another one does. */
   _forgetStart() {
+    if (this.startOfHold) this.rule.takeBack(this._inChat(this.startOfHold.inst) ? this.startOfHold.inst : 0)
     if (this.touch === this.startOfHold) this.touch = null
     if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
     if (this.pageTouch === this.startOfHold) this.pageTouch = null
@@ -691,9 +737,15 @@ class TestHost {
       else if (e[0] === 23) {
         if (this.ready) this._violation('ready came twice')
         this.ready = e[1]
+        const ofContext = (e[1]?.widgets ?? []).filter((w) => w.context)
+        this.rule = new MessageRule(
+          e[1]?.messages,
+          ofContext.map(({ id, context }) => ({ id, reads: context.reads })),
+        )
       } else this.model.apply(e)
     }
     this.model.endOfMessage()
+    this._filesOfMessages()
     this._watchCountdowns()
     this._holds()
   }
@@ -778,6 +830,7 @@ class TestHost {
       // With no page open the toast is a widget's.
       if (this._fromWidget()) this.widgetTouch = this.touch
       else this.pageTouch = this.touch
+      this.rule.press(0, this.clock)
     }
     this._enqueue([8, reqId, ok ? 1 : 0, ok ? (value === undefined ? null : value) : value])
   }
@@ -822,20 +875,27 @@ class TestHost {
     this.pending.set(reqId, { method: name ?? method, args })
     const ns = this.ns
     const ui = this.uiAnswers
-    if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
+    const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_11_METHODS.has(name) ? 11 : 1
+    if (this.catalog < since) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
-    // An older host reads no file, and an app that declares less than 7 would meet one: the SDK refuses both before this.
-    if (TAKE_FILES.has(name) && args.file !== undefined && Math.min(this.catalog, this._declared()) < 7) {
+    // An older host reads no file: the SDK refuses it before this.
+    if (TAKE_FILES.has(name) && args.file !== undefined && this.catalog < 7) {
       return this._error(reqId, 'unsupported', `${name} takes a file from catalogue 7 on`)
     }
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
-    if (QUESTIONS.has(name) && !this.deck.length) {
+    const own = name === 'openUrl' && this._ownAddress(args.url)
+    // The Chat has where to ask, for a message somebody has just touched.
+    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._inChat(this.widgetTouch.inst)
+    if (QUESTIONS.has(name) && !own && !link && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
+        if (!this.rule.mayCall(args.fn, this.clock)) {
+          return this._error(reqId, 'forbidden', `${args.fn}: ${BY_ITSELF}`)
+        }
         // Like the device host: the call fails after its timeoutMs (default
         // limits.callTimeoutMsDefault, at most callTimeoutMsMax) on the fake clock.
         const limits = catalog.limits
@@ -927,6 +987,12 @@ class TestHost {
       case 'clipboardWrite':
         return this._copy(reqId, args)
       case 'openUrl':
+        if (own) {
+          // An address of the worker's own (catalogue 10): the app opens it, and asks nobody.
+          if (this._fromWidget() && !this._lately(this.widgetTouch)) return this._error(reqId, 'forbidden', UNTOUCHED)
+          this.opened.push(args.url)
+          return this._respond(reqId, true, { opened: true })
+        }
         if (!URL_SCHEMES.test(String(args.url))) return this._error(reqId, 'forbidden', 'only http, https and mailto')
         this.opened.push(args.url)
         return this._answer(reqId, ui.openUrl ? () => ui.openUrl(args.url, this) : true, (opened) => ({
@@ -976,6 +1042,12 @@ class TestHost {
           if (ended) this._respond(reqId, true, ended)
           else this._error(reqId, 'invalid', `there is no recording ${args.id}`)
         })
+      case 'filesPick':
+        return this._pickFiles(reqId, args)
+      case 'filesSend':
+        return this.files._send(reqId, args, BY_ITSELF)
+      case 'filesDrop':
+        return this.files._drop(reqId, args.id)
       case 'storageGet':
         return this._respond(reqId, true, { value: this.storage.has(args.key) ? this.storage.get(args.key) : null })
       case 'storageSet': {
@@ -1002,9 +1074,9 @@ class TestHost {
     }
   }
 
-  /** The catalogue the app declares, for a page or for one of its widgets. */
-  _declared() {
-    return Math.max(this.ready?.catalog ?? 1, ...(this.ready?.widgets ?? []).map((w) => w.catalog ?? 0))
+  /** An address of the app's own worker, `iii://<ns>/…`, in an app that opens them (catalogue 10). */
+  _ownAddress(url) {
+    return this.catalog >= 10 && String(url).startsWith(`iii://${this.ns}/`)
   }
 
   /** A request comes from a widget: one is on screen, and none of the app's pages. It doesn't say which. */
@@ -1012,12 +1084,56 @@ class TestHost {
     return !this.deck.length && this.widgetMounts.size > 0
   }
 
-  /** `clipboardWrite`: words at any time, or a file (catalogue 7) for a page somebody touched. */
+  /** A message of the Chat, or a widget beside it: there because somebody opened a conversation. */
+  _inChat(inst) {
+    return this.widgetMounts.get(inst)?.chat !== undefined
+  }
+
+  /** What a violation calls the message, or the widget of the Context, `inst`. */
+  _nameInChat(inst) {
+    const { id, chat } = this.widgetMounts.get(inst)
+    return chat === 'context' ? `the widget "${id}" of the Context` : `the message "${id}"`
+  }
+
+  /**
+   * What the pieces of the messages, and of the widgets of the Context, ask for as they are drawn (message.itself): a
+   * file that waits for a press, and a RemoteScreen, are drawn as a failure in the iii app, so a test hears of them.
+   */
+  _filesOfMessages() {
+    for (const [inst, root] of this.model.roots) {
+      if (!this._inChat(inst)) continue
+      const where = this._nameInChat(inst)
+      for (const { id } of this._subtree(root)) {
+        const { type, props = {} } = this.model.view(id)
+        if (type === 'RemoteScreen' && !this.askedFiles.has(id)) {
+          this.askedFiles.set(id, type)
+          if (!this.rule.mayStream(inst)) this._violation(`RemoteScreen ${id} is in ${where}: it is in none`)
+        }
+        const files = (FILES_OF[type]?.(props) ?? []).filter((file) => typeof file?.fn === 'string')
+        const asked = JSON.stringify(files)
+        if (!files.length || this.askedFiles.get(id) === asked) continue
+        this.askedFiles.set(id, asked)
+        for (const { fn } of files) {
+          if (this.rule.mayRead(inst, fn, this.clock)) continue
+          this._violation(`${type} ${id} of ${where} shows a file of ${fn}: ${BY_ITSELF}`)
+        }
+      }
+    }
+  }
+
+  /** `clipboardWrite`: words, or a file (catalogue 7) for a page somebody touched. */
   _copy(reqId, { text, file, as }) {
     if ((text === undefined) === (file === undefined)) {
       return this._error(reqId, 'invalid', 'the clipboard takes text or a file, one of them')
     }
     if (file === undefined) {
+      if (!this.rule.mayAct(this.clock)) {
+        return this._error(
+          reqId,
+          'forbidden',
+          'a message or a widget of the Context copies nothing by itself: it waits for a touch',
+        )
+      }
       this._giveUp('clipboardWrite', 'something else was copied')
       this.clipboard.push(text)
       return this._respond(reqId, true, null)
@@ -1077,6 +1193,7 @@ class TestHost {
   /** Another page is on top, or none: nothing is shared any more; with none the app is closed. */
   _otherPage() {
     this._giveUp('share', 'the page was left')
+    this.files._left()
     if (this.deck.length) return
     this._giveUp('clipboardWrite', 'the app was closed')
     this._giveUp('saveFile', 'the app was closed')
@@ -1115,6 +1232,20 @@ class TestHost {
         this.askingForMic = false
       }
     })
+  }
+
+  /** `filesPick`: who may ask for files, then what the test says the person chose (`files.next`). */
+  _pickFiles(reqId, args) {
+    const why = badAccept(args.accept)
+    if (why) return this._error(reqId, 'invalid', why)
+    // One on a widget doesn't count, with a page of the app behind it either.
+    const onPage = this._lately(this.touch) && this.deck.some((c) => c.inst === this.touch.inst)
+    if (!onPage) return this._error(reqId, 'forbidden', NOTHING_TO_CHOOSE_FROM)
+    if (this.files.open) return this._error(reqId, 'busy', 'the person is choosing files already')
+    // What opens uses the touch up, whatever comes of it: only `busy` leaves it.
+    this._forgetTouch()
+    this._endHolds()
+    this.files._pick(reqId, args)
   }
 
   _popTop(result) {
@@ -1166,6 +1297,7 @@ class TestHost {
     const inst = this.nextInst++
     this._forgetTouch()
     this.deck.push({ inst, name, params, reqId: null })
+    this._otherPage()
     this._enqueue([6, inst, name, params])
     await this.settle()
     return inst
@@ -1220,8 +1352,8 @@ class TestHost {
   widgetForm(id, size, params = {}) {
     const decl = this.ready?.widgets?.find((w) => w.id === id)
     if (!decl) throw new Error(`widgetForm: the bundle declares no widget "${id}"`)
-    if (!decl.sizes.includes(size)) {
-      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes.join(' ')})`)
+    if (!decl.sizes?.includes(size)) {
+      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes?.join(' ') ?? 'none'})`)
     }
     const values = {}
     for (const p of decl.params) values[p.key] = params[p.key] !== undefined ? params[p.key] : p.default
@@ -1233,6 +1365,150 @@ class TestHost {
     if (!this.widgetMounts.delete(inst)) throw new Error(`unmountWidget: ${inst} is not a mounted widget`)
     this._unmountCard(inst)
     await this.settle()
+  }
+
+  /**
+   * Mounts message `id` (a declared one, catalogue 10) as the Chat does, for
+   * `calls` of its functions: `{fn, input?, output?, state?}`, `done` when
+   * nothing is said. As a host does, a string longer than
+   * `limits.maxMessageValueChars` in one is cut, a call that isn't of the
+   * message is refused, and a started one of a message that waits for the end
+   * isn't given. Resolves with its instance id.
+   */
+  async mountMessage(id, calls, surface = {}) {
+    const decl = this._messageOf(id)
+    const inst = this.nextInst++
+    const box = { w: 660, h: catalog.limits.maxMessageHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, chat: 'message', params: { calls: this._callsOf(decl, calls) }, surface: box })
+    this.rule.mount(inst, id)
+    this._enqueue([6, inst, id, this.widgetMounts.get(inst).params, { kind: 'message', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The answer went on: the calls of a mounted message as they are now, no remount. */
+  async setMessageCalls(inst, calls) {
+    const m = this._mountedMessage(inst)
+    m.params = { calls: this._callsOf(this._messageOf(m.id), calls) }
+    this._enqueue([11, inst, m.params])
+    await this.settle()
+  }
+
+  /** The conversation has another width: `surface`, no remount. */
+  async resizeMessage(inst, w) {
+    const m = this._mountedMessage(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The message left the screen: `unmount`. */
+  async unmountMessage(inst) {
+    this._mountedMessage(inst)
+    this.widgetMounts.delete(inst)
+    this.rule.unmount(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /**
+   * What the Chat shows for a mounted message: `view` when its body has
+   * something, else `text`, else `rows` (the calls as they are without a
+   * declaration), with the words in `text` (null: none) and in `left` the
+   * calls that keep their rows beside it, by their index.
+   */
+  messageShows(inst) {
+    this._mountedMessage(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    const text = root?.props?.text ?? null
+    const drawn = (root?.slots?.body ?? []).length > 0
+    return { shows: drawn ? 'view' : text ? 'text' : 'rows', text, left: root?.props?.left ?? [] }
+  }
+
+  _messageOf(id) {
+    const decl = this.ready?.messages?.find((m) => m.id === id)
+    if (!decl) throw new Error(`the bundle declares no message "${id}"`)
+    return decl
+  }
+
+  _mountedMessage(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (m?.chat !== 'message') throw new Error(`${inst} is not a mounted message`)
+    return m
+  }
+
+  /**
+   * Mounts widget `id` in the Context of a conversation (catalogue 10), with
+   * `known`: the `params` its `context.of` would answer. Resolves with its
+   * instance id.
+   */
+  async mountContext(id, known = {}, surface = {}) {
+    const decl = this.ready?.widgets?.find((w) => w.id === id)
+    if (!decl?.context) throw new Error(`the bundle declares no widget "${id}" of the Context`)
+    const inst = this.nextInst++
+    const box = { w: 360, h: catalog.limits.maxContextHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, chat: 'context', params: { known }, surface: box })
+    this.rule.mount(inst, id, 'context')
+    this._enqueue([6, inst, id, { known }, { kind: 'context', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The worker answered another thing for the conversation: `params`, no remount. */
+  async setKnown(inst, known) {
+    this._mountedContext(inst).params = { known }
+    this._enqueue([11, inst, { known }])
+    await this.settle()
+  }
+
+  /** The pane has another width: `surface`, no remount. */
+  async resizeContext(inst, w) {
+    const m = this._mountedContext(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The widget left the pane: `unmount`. */
+  async unmountContext(inst) {
+    this._mountedContext(inst)
+    this.widgetMounts.delete(inst)
+    this.rule.unmount(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /** What the pane shows for one: `view` when its body has something, else its `text` (null: its line stands for it). */
+  contextShows(inst) {
+    this._mountedContext(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    return { shows: (root?.slots?.body ?? []).length > 0 ? 'view' : 'text', text: root?.props?.text ?? null }
+  }
+
+  _mountedContext(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (m?.chat !== 'context') throw new Error(`${inst} is not a mounted widget of the Context`)
+    return m
+  }
+
+  _callsOf(decl, calls) {
+    const max = catalog.limits.maxMessageValueChars
+    const cut = (value) => {
+      if (typeof value === 'string') return value.slice(0, max)
+      if (Array.isArray(value)) return value.map(cut)
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cut(v)]))
+      }
+      return value
+    }
+    return calls
+      .map(({ fn, input = {}, output = null, state = 'done' }) => {
+        if (!decl.of.includes(fn))
+          throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
+        return { fn, input: cut(input), output: cut(output), state }
+      })
+      .filter((c) => c.state !== 'started' || decl.when === 'started')
+      .slice(0, catalog.limits.maxMessageCalls)
   }
 
   /** Back on the top card: unmounts it and answers its navPush with `{result: null}`. */
@@ -1255,14 +1531,17 @@ class TestHost {
         ...this.callDeadlines.values(),
         this._nextCountdown(),
         this.microphone.next(),
+        this.files._nextAlarm(),
       )
       if (next > target) break
       this.clock = Math.max(this.clock, next)
       this.microphone.hear()
+      this.files._ring()
       this._expireCalls()
     }
     this.clock = target
     this.microphone.hear()
+    this.files._ring()
     this._expireCalls()
     await this.settle()
   }
@@ -1851,9 +2130,18 @@ class TestHost {
       const visible = n.props.get(propByName(n.type, 'visible').tag)
       const path = visible?.[catalog.binding.key]
       if ((path ? at(item, path.split('.')) : visible) === false) return false
-      if (list && n.parent?.id === list.id && n.parent.slot !== templateSlot(list, item)) return false
+      if (!list || n.parent?.id !== list.id) continue
+      if (typesByTag.get(list.type).name !== 'Mosaic') {
+        if (n.parent.slot !== templateSlot(list, item)) return false
+      } else if (n.parent.slot === slotOfActions && this._firstPiece(list) !== row.key) return false
     }
     return true
+  }
+
+  /** The key of the item in a Mosaic's first place, whose buttons are drawn. */
+  _firstPiece(n) {
+    const keys = n.items.map((it) => it[this.model.keyField(n)])
+    return inOrder(keys, n.props.get(propByName(n.type, 'lead').tag) ?? null)[0]
   }
 
   /** The touch is taken away: the button held is canceled. */
@@ -2045,7 +2333,8 @@ class TestHost {
   /** Throws when the video of `node` (of a `row`) can't be at `seconds`. */
   _playable({ id, type, props }, seconds, row) {
     if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
-    if (row || !this._isFile(props?.src) || this._inWidget(id)) throw new Error(`time: Video ${id} plays nothing`)
+    const still = this._inWidget(id) && this.widgetMounts.get(this._instanceOf(id)).chat !== 'message'
+    if (row || !this._isFile(props?.src) || still) throw new Error(`time: Video ${id} plays nothing`)
     if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
   }
 
@@ -2088,6 +2377,10 @@ class TestHost {
     const read = given ? file : (node.props?.file ?? node.props?.src)
     if (typeof read?.fn !== 'string') throw new Error(`readFile: ${node?.type} ${node?.id} has no file`)
     const type = as === 'page' ? 'HtmlView' : (as ?? node?.type)
+    const inst = node && this._instanceOf(node.id)
+    if (node && this._inChat(inst) && !this.rule.mayRead(inst, read.fn, this.clock)) {
+      throw new HostError('forbidden', `readFile: ${read.fn}: ${BY_ITSELF}`)
+    }
     return readWholeFile(read, async (payload) => this._invoke(read.fn, payload), { type, ...options })
   }
 
@@ -2287,7 +2580,7 @@ class TestHost {
   _rows(target, what) {
     const { id, type } = this.find(target)
     const n = this.model.nodes.get(id)
-    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List or a DataGrid`)
+    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List, a Mosaic or a DataGrid`)
     return n
   }
 
@@ -2362,13 +2655,15 @@ class TestHost {
   /** The List, and the node of the template of its item `key`, as that row draws it. */
   _templateNode(listTarget, key, node) {
     const list = this.model.nodes.get(this.find(listTarget).id)
-    if (list.type !== typesByName.get('List').tag) throw new Error('itemEmit: not a List')
+    const { name } = typesByTag.get(list.type)
+    if (name !== 'List' && name !== 'Mosaic') throw new Error('itemEmit: not a List nor a Mosaic')
     const item = this._itemOf(list, key)
     if (!item) throw new Error(`itemEmit: no item with key ${JSON.stringify(key)}`)
-    const slot = templateSlot(list, item)
-    const template = list.slots.get(slot)?.[0]
-    if (template === undefined) throw new Error(`itemEmit: the List has no template ${slot - 1}`)
-    const { id, type, props } = this.model.view(node === undefined ? template : this._findIn(template, node))
+    // A piece of a Mosaic has three templates: a node is looked for in all of them.
+    const slots = name === 'Mosaic' ? (node === undefined ? [1] : [1, 2, 3]) : [templateSlot(list, item)]
+    const templates = slots.flatMap((slot) => list.slots.get(slot)?.slice(0, 1) ?? [])
+    if (!templates.length) throw new Error(`itemEmit: the ${name} has no template ${slots[0] - 1}`)
+    const { id, type, props } = this.model.view(node === undefined ? templates[0] : this._findIn(templates, node))
     const read = ([name, value]) => {
       const path = value?.[catalog.binding.key]
       return [name, path ? at(item, path.split('.')) : value]
@@ -2376,8 +2671,8 @@ class TestHost {
     return { list, drawn: { id, type, props: Object.fromEntries(Object.entries(props ?? {}).map(read)) } }
   }
 
-  _findIn(root, target) {
-    const all = [...this._subtree(root)].filter((n) => this._matches(n, target))
+  _findIn(roots, target) {
+    const all = roots.flatMap((root) => [...this._subtree(root)]).filter((n) => this._matches(n, target))
     if (all.length !== 1) throw new Error(`${all.length} template nodes match ${JSON.stringify(target)}`)
     return all[0].id
   }
@@ -2408,6 +2703,7 @@ class TestHost {
   }
 
   dispose() {
+    this.files._end()
     try {
       this.runTimersFn?.dispose()
       this.nextTimerFn?.dispose()

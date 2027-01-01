@@ -321,7 +321,7 @@ export function validateCommand(command: string): string | null {
 
 /** What the dialogs say when Claude Code is not on the worker's computer. */
 export const CLAUDE_MISSING =
-  'Claude Code is not installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash` (or `npm install -g @anthropic-ai/claude-code`), then try again.'
+  'Claude Code is not installed on this computer. Install it in the ADE (its setup or its Claude sign-in) or by running `curl -fsSL https://claude.ai/install.sh | bash`, then try again.'
 
 /** The options of `env` (GNU and BSD) whose value is the next word. */
 const ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P'])

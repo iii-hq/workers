@@ -4,8 +4,15 @@
    argv form, cwd-scoped to the browsed root, so nothing is shell-tokenized. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { type GitComparisonEntry, type GitFileStatus, type NameStatusEntry, parseNameStatus, READ_ONLY } from './git'
-import { gitFiltered } from './git-actions'
+import {
+  type GitComparisonEntry,
+  type GitFileStatus,
+  IN_ENGLISH,
+  type NameStatusEntry,
+  parseNameStatus,
+  READ_ONLY,
+} from './git'
+import { gitFiltered, literal } from './git-actions'
 
 interface ExecResponse {
   exit_code: number | null
@@ -26,6 +33,7 @@ function git(host: Host, cwd: string, args: string[]): Promise<ExecResponse> {
     args: [READ_ONLY, ...args],
     cwd,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
 }
 
@@ -316,6 +324,8 @@ export async function gitDescribeChanges(
   root: string,
   entries: readonly Pick<GitComparisonEntry, 'path' | 'status' | 'renameFrom'>[],
   budget = 60_000,
+  /** Files whose content must not be in it. */
+  without: readonly string[] = [],
 ): Promise<string> {
   const filtered = await gitFiltered(
     host,
@@ -331,9 +341,12 @@ export async function gitDescribeChanges(
     const head = await git(host, root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     const base = head.exit_code === 0 ? 'HEAD' : EMPTY_TREE
     // Literal: a name read as a pattern (`[id].tsx`) brings in files that were not selected.
-    const paths = tracked
-      .flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
-      .map((path) => `:(literal)${path}`)
+    // A changed file can also be a folder by now, so what is left out is named too.
+    const names = tracked.flatMap((entry) => (entry.renameFrom ? [entry.renameFrom, entry.path] : [entry.path]))
+    const paths = [
+      ...literal(names),
+      ...without.map((path) => `:(exclude,literal)${path}`),
+    ]
     const [stat, patch] = await Promise.all([
       run(
         host,

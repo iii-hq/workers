@@ -37,6 +37,8 @@ pub const STATUS: &str = "chat-server::status";
 const ON_TEAM_CHANGE: &str = "chat-server::on-team-change";
 const GONE_AFTER: Duration = Duration::from_secs(3 * HELLO_EVERY_SECS + 10);
 const TEAM_EVERY: Duration = Duration::from_secs(60);
+/// How often it is looked who came and went. How often that is told, the service says.
+const PEOPLE_EVERY: Duration = Duration::from_secs(1);
 
 struct Seat {
     name: String,
@@ -45,7 +47,19 @@ struct Seat {
     /// The machine as the chat knows it, once it proved which one it is.
     machine: Option<String>,
     sink: String,
+    /// It hears who is active and what people say of themselves.
+    people: bool,
     heard: Instant,
+}
+
+impl Seat {
+    fn caller(&self) -> Caller {
+        Caller {
+            name: self.name.clone(),
+            machine: self.machine.clone(),
+            door: self.member_machine.clone(),
+        }
+    }
 }
 
 pub struct Door {
@@ -133,6 +147,7 @@ impl Door {
                 avatar_url: None,
                 active: true,
                 admin: true,
+                joined_at: None,
             });
         }
         let active: Vec<&str> = team
@@ -236,16 +251,16 @@ impl Door {
                 })
             })
             .transpose()?;
-        self.seats().insert(
-            connection,
-            Seat {
-                name: verified.name.clone(),
-                member_machine: verified.machine,
-                machine: machine.clone(),
-                sink,
-                heard: Instant::now(),
-            },
-        );
+        let seat = Seat {
+            name: verified.name.clone(),
+            member_machine: verified.machine,
+            machine: machine.clone(),
+            sink,
+            people: hello.features.iter().any(|f| f == api::PEOPLE),
+            heard: Instant::now(),
+        };
+        self.service.came_in(&seat.caller())?;
+        self.seats().insert(connection, seat);
         Ok(Welcome {
             name: verified.name,
             protocol: PROTOCOL,
@@ -254,6 +269,7 @@ impl Door {
             now,
             machine,
             max_file_bytes: self.service.max_file_bytes,
+            features: vec![api::UNKNOWN.to_owned(), api::PEOPLE.to_owned()],
         })
     }
 
@@ -262,11 +278,7 @@ impl Door {
         let caller = self
             .seats()
             .get(&connection)
-            .map(|seat| Caller {
-                name: seat.name.clone(),
-                machine: seat.machine.clone(),
-                door: seat.member_machine.clone(),
-            })
+            .map(Seat::caller)
             .ok_or_else(|| ChatError::new(HELLO_FIRST, "Say hello first."))?;
         let service = self.service.clone();
         let (answer, pushes) = tokio::task::spawn_blocking(move || {
@@ -281,19 +293,36 @@ impl Door {
         Ok(Answer { answer })
     }
 
+    /// Tells the machines who came and went, and what people say of themselves now.
+    pub async fn people_news(&self) -> Res<()> {
+        let here = self
+            .seats()
+            .values()
+            .filter_map(|seat| Some((seat.name.clone(), seat.machine.clone()?)))
+            .collect();
+        let pushes = self.service.people_news(&here, now_ms())?;
+        self.tell(pushes).await;
+        Ok(())
+    }
+
     async fn tell(&self, pushes: Vec<Push>) {
         for push in pushes {
+            let of_people = matches!(
+                push.event,
+                api::Event::Presence { .. } | api::Event::Person { .. }
+            );
             let sinks: Vec<String> = self
                 .seats()
                 .values()
-                .filter(|seat| push.to.contains(&seat.name))
-                // A machine that is not in the chat hears only that something changed.
+                .filter(|seat| push.to.contains(&seat.name) && (seat.people || !of_people))
+                // A machine that is not in the chat hears that something changed, and what everybody reads.
                 .filter(|seat| {
                     matches!(push.event, api::Event::State { .. })
                         || seat
                             .machine
                             .as_ref()
                             .is_some_and(|m| self.service.machine_key(&seat.name, m).is_some())
+                        || (push.open && self.service.hears_open(&seat.caller()))
                 })
                 .map(|seat| seat.sink.clone())
                 .collect();
@@ -415,6 +444,17 @@ pub fn follow_team(door: Arc<Door>) {
                 }
             };
             tokio::time::sleep(wait).await;
+        }
+    });
+}
+
+pub fn follow_people(door: Arc<Door>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(PEOPLE_EVERY).await;
+            if let Err(error) = door.people_news().await {
+                tracing::warn!(%error, "who is active was not told");
+            }
         }
     });
 }

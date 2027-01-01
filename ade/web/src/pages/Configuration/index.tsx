@@ -57,6 +57,7 @@ import {
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { hasPartRow } from '@/lib/parts/part-kind'
+import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
   useUiAssetsStatus,
@@ -337,6 +338,7 @@ export function Configuration({
     getDefaultBackend().id === 'real',
   ).visible
   const chatListRow = hasPartRow(usePart(chatLists))
+  const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -346,6 +348,7 @@ export function Configuration({
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
       chatLists: chatListRow,
+      terminalSessions,
     }),
     [
       chatCaps.projects,
@@ -356,6 +359,7 @@ export function Configuration({
       chatCaps.autocompact,
       chatCaps.harnesses,
       chatListRow,
+      terminalSessions,
     ],
   )
   const searchIndex = useMemo(() => {
