@@ -25,6 +25,7 @@ pub struct Began {
     /// The Chat's entry of the message, if it has one.
     pub entry: Option<String>,
     pub message: Value,
+    pub want: Want,
     /// It was a command: `continue` would not run it again.
     pub command: bool,
     /// The ids it was sent under and that no line read so far carries.
@@ -201,6 +202,8 @@ impl Worker {
             }
             return false;
         }
+        // A continuation uses the options of the last launch.
+        let want = if arrived { Want::default() } else { began.want };
         let (message, entry) = match arrived {
             true => (retry_message(), None),
             false => (began.message, began.entry),
@@ -215,7 +218,7 @@ impl Worker {
                 turn.prompt_seen = false;
                 turn.untyped = !arrived;
                 turn.entry.clone_from(&entry);
-                turn.want = Some(Want::default());
+                turn.want = Some(want.clone());
             }
             if !arrived {
                 s.unsent = Some(message.clone());
@@ -229,8 +232,7 @@ impl Worker {
         tracing::info!(session = %id, turn = %turn_id, arrived, "the worker started again: the turn goes on");
         let (me, id, turn) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
-            me.run_turn(&id, &turn, &message, entry, Want::default(), None)
-                .await;
+            me.run_turn(&id, &turn, &message, entry, want, None).await;
         });
         true
     }
@@ -243,6 +245,11 @@ fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: 
         turn: turn.into(),
         entry: entry.map(str::to_string),
         message: message.clone(),
+        want: s
+            .turn
+            .as_ref()
+            .and_then(|t| t.want.clone())
+            .unwrap_or_default(),
         command,
         again,
         unsent,

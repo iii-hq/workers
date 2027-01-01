@@ -773,7 +773,12 @@ async fn a_first_message_nothing_was_started_for_is_for_the_next_worker() {
     let w = worker(&root);
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": "late" }] });
     let mut turn = Turn::new("t1", 0);
-    (turn.want, turn.untyped) = (Some(Want::default()), true);
+    turn.want = Some(Want {
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+        ..Want::default()
+    });
+    turn.untyped = true;
     w.with("c1", |s| {
         (s.started, s.way, s.bg) = (false, Way::Background, None);
         s.claude_session_id = None;
@@ -786,6 +791,8 @@ async fn a_first_message_nothing_was_started_for_is_for_the_next_worker() {
     again.resume_turns().await;
     again.mark_resumed();
     assert_eq!(end_of(&again, "t1").await["status"], "completed");
+    let flags = &starts(&root)[0];
+    assert!(flags.contains("--model sonnet --effort high"), "{flags}");
     let lines = std::fs::read_to_string(again.jsonl_path("c1").unwrap()).unwrap();
     assert_eq!(lines.matches("late").count(), 1, "{lines}");
     again.stop();
