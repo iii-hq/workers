@@ -185,7 +185,9 @@ fn reply_to_follow(entries: &[LoadedEntry], now_ms: i64) -> Option<&str> {
         .iter()
         .rev()
         .find(|entry| matches!(entry.message, Some(AgentMessage::User(_))))
-        .is_some_and(|entry| from_person(entry) && !conversation::notified(entry));
+        .is_some_and(|entry| {
+            entry.sender.is_none() && from_person(entry) && !conversation::notified(entry)
+        });
     let fresh = now_ms - reply.timestamp < FRESH_MS;
     (finished && asked && fresh).then_some(last.entry_id.as_str())
 }

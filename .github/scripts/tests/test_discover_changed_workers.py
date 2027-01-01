@@ -116,6 +116,7 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
         ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
         ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
         ("harness/prompts/next-prompt.txt", "llm-router"),
+        ("harness/tests/golden/agents-never-call.txt", "code-runner"),
     ],
 )
 def test_a_shared_case_table_runs_the_worker_that_reads_it(

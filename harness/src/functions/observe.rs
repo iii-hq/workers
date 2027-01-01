@@ -3552,6 +3552,8 @@ pub(crate) mod tests {
         "mcp-client::login::start",
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
+        crate::functions::EDIT_QUEUED_ID,
+        crate::functions::MOVE_QUEUED_ID,
         crate::functions::TEARDOWN_ID,
         // Another harness's turn controls, and the calls its worker makes
         // back: an agent must not drive an agent that runs with its own
@@ -3661,6 +3663,32 @@ pub(crate) mod tests {
         assert!(!is_harness_event("shell::on-job-finished"));
         // Observing the timer stays allowed: the guard is on calls only.
         assert!(!agent_call_forbidden(crate::timer::ON_TIMER_FN));
+    }
+
+    /// code-runner has a list of its own, for scripts, and its test reads this file: a name
+    /// that is added only here turns that one red.
+    #[test]
+    fn what_agents_never_call_is_written_down() {
+        let catalog = crate::surface::catalog().into_iter();
+        let ids: std::collections::BTreeSet<&str> = catalog
+            .map(|spec| spec.function_id)
+            .filter(|id| agents_never_call(id))
+            .chain(AGENT_FORBIDDEN_CALLS.iter().copied())
+            .collect();
+        let now: String = ids.into_iter().map(|id| format!("{id}\n")).collect();
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/golden/agents-never-call.txt"
+        );
+        if std::env::var("UPDATE_GOLDENS").is_ok_and(|update| update == "1") {
+            std::fs::write(file, &now).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            now,
+            "UPDATE_GOLDENS=1 cargo test writes {file}; a new name belongs in \
+             code-runner/src/agent_dispatch.rs too"
+        );
     }
 
     #[tokio::test]

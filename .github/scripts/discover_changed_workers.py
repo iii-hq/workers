@@ -148,6 +148,8 @@ SHARED_TEST_SUPPORT = {
     "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
     # The instructions of the suggested next message, which that run tries as they are.
     "harness/prompts/next-prompt.txt": ("llm-router",),
+    # What the harness bars for agents, code-runner bars for scripts.
+    "harness/tests/golden/agents-never-call.txt": ("code-runner",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.

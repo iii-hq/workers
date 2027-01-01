@@ -5129,20 +5129,17 @@ export function useConversations(
         // The opening words hold the place until the harness names the chat.
         // A draft gets the same mark when `ensureSession` creates it.
         const title = deriveTitle(message.content)
+        // The harness tells a rename by a title that isn't this one.
+        const patch = { title_by: 'client', title_left: title }
         editMeta(
           id,
           (c) => ({
             ...c,
             title,
-            sessionMetadata: {
-              ...c.sessionMetadata,
-              title_by: 'client',
-              // The harness tells a rename by a title that isn't this one.
-              title_left: title,
-            },
+            sessionMetadata: patchSessionMetadata(c.sessionMetadata, patch),
           }),
           title,
-          ['title_by', 'title_left'],
+          patch,
         )
       }
     },

@@ -128,6 +128,8 @@ pub fn last_words(entries: &[LoadedEntry], count: usize) -> Option<String> {
     let mut shown: Vec<String> = entries
         .iter()
         .rev()
+        // Another chat's agent can name this chat, but its words aren't the person's.
+        .filter(|entry| entry.sender.is_none())
         .filter_map(section)
         .take(count)
         .map(|section| {

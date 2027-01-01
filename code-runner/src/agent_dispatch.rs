@@ -136,6 +136,8 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::child-report",
     "harness::observer::deliver",
     "harness::agent-named",
+    "harness::regenerate-title",
+    "harness::context-widgets",
 ];
 
 /// They use, hand out or replace a stored credential for whoever calls.
@@ -300,6 +302,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::state::compare-and-set",
             // It returns the account's token.
             "::accounts::credential",
+            // The one of another machine, as `mcp-server::handler`.
+            "::mcp-server::handler",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
@@ -350,6 +354,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::side-chat::",
             "harness::delete-session-tree",
             "harness::state::",
+            "harness::chat-key::",
             "harness::handoff::",
             // What a conversation asks the person about, what they always
             // allow in it, who runs Home's chat and what it may do: a guest

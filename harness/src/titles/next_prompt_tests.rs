@@ -45,6 +45,10 @@ fn it_follows_no_notification_and_no_other_chat() {
         values[0]["origin"] = origin.clone();
         assert_eq!(follows(&values), None, "{origin}");
     }
+    let mut values = chat(0);
+    values[0]["sender"] = json!({ "kind": "session", "session_id": "s_other" });
+    assert!(entries(&values)[0].sender.is_some());
+    assert_eq!(follows(&values), None);
 }
 
 #[test]
@@ -107,6 +111,8 @@ fn a_sentence_that_there_is_none_is_no_suggestion() {
 fn the_model_gets_the_last_words_only() {
     let mut noise = user("e_n", "[notification] the build is green");
     noise["origin"] = json!({ "notification": true });
+    let mut other = user("e_other", "What another chat sent");
+    other["sender"] = json!({ "kind": "session", "session_id": "s_other" });
     // Between the two messages that count, so that each would show.
     let mut calls = assistant("e_c", "");
     calls["message"]["content"] = json!([{ "type": "function_call", "id": "c1",
@@ -116,6 +122,7 @@ fn the_model_gets_the_last_words_only() {
         assistant("e_1", "old"),
         user("e_2", "Fix it"),
         noise,
+        other,
         calls,
         assistant("e_3", "Fixed."),
     ];

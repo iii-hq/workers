@@ -2,11 +2,13 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
   getSession,
   listSessions,
+  patchSessionMeta,
   setSessionMeta,
 } from '@/lib/sessions/api'
 import {
@@ -20,6 +22,7 @@ vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
   listSessions: vi.fn(),
+  patchSessionMeta: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
   setSessionMeta: vi.fn(),
@@ -123,6 +126,28 @@ describe('a chat named by its first ask', () => {
         }),
       ),
     )
+  })
+
+  it('patches both provisional title fields on a saved chat', async () => {
+    setChatCapabilitiesForTests({ patchMeta: true })
+    try {
+      await act(async () => api.watchConversation(id))
+      await act(async () => api.appendMessage(id, ask(1)))
+      await vi.waitFor(() =>
+        expect(patchSessionMeta).toHaveBeenCalledWith(
+          expect.objectContaining({
+            session_id: id,
+            title: DERIVED,
+            set: expect.objectContaining({
+              title_by: 'client',
+              title_left: DERIVED,
+            }),
+          }),
+        ),
+      )
+    } finally {
+      setChatCapabilitiesForTests(null)
+    }
   })
 
   it('shows the title the harness wrote', async () => {
