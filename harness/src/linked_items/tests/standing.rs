@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::linked_items::standing::{
-    ChatStanding, StandingRequest, move_out_of_metadata, purge, standing,
+    ChatStanding, LinksChangedEvent, StandingRequest, move_out_of_metadata, purge, standing,
 };
 
 fn read_as(n: u64, title: &str) -> LinkedItem {
@@ -375,9 +375,23 @@ async fn a_link_and_an_unlink_are_told_by_their_ids() {
     unlink(&fixture.deps, off).await.unwrap();
     let id = pr(1, LinkSource::Manual).id;
     let mut events = fixture.told().await;
+    assert_eq!(events.len(), 2);
+    assert_ne!(events[0]["event_id"], events[1]["event_id"]);
     for event in &mut events {
         assert!(event["timestamp"].take().is_i64());
+        let id = event["event_id"].take();
+        assert!(id.as_str().is_some_and(|id| !id.is_empty()));
     }
-    let one = json!({ "session_id": "s", "item_ids": [id], "timestamp": null });
+    let one = json!({ "session_id": "s", "item_ids": [id], "timestamp": null, "event_id": null });
     assert_eq!(events, [one.clone(), one]);
+}
+
+#[tokio::test]
+async fn telling_the_same_change_again_keeps_its_id() {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    link_as(&fixture, "The till", true, LinkSource::Manual).await;
+    let first = fixture.told().await.remove(0);
+    let change: LinksChangedEvent = serde_json::from_value(first.clone()).unwrap();
+    change.announce(&fixture.deps).await;
+    assert_eq!(fixture.told().await, [first.clone(), first]);
 }

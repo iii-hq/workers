@@ -313,7 +313,7 @@ A message with no token is sent as it always was. Titles, previews, a side
 chat's view of its conversation, a memory query and the context of another
 harness's agent get the names too.
 
-## Turn events
+## Observing events
 
 The harness hosts private functions that consumers and sibling workers observe
 with the SDK's `iii.observe` instead of polling `harness::status`. Each returns
@@ -333,6 +333,9 @@ them (see [Agent observers](#agent-observers)).
 - `harness::on-message-queued`, `harness::on-message-returned`, `harness::on-observers-changed`,
   `harness::on-compaction`, `harness::on-session-tree-deletion` and
   `harness::on-ready` — see the worker README for their events.
+- `harness::links::on-changed` — to follow a chat's linked items, filter on
+  `input.session_id`. Once the observer is active, read `harness::links` and
+  read again for each new `event_id`. Earlier changes are not replayed.
 - `harness::projects::on-changed` — a chat project was created, updated or
   deleted (`{ revision, project_id, change }`); refetch
   `harness::projects::list { version: 2 }`.

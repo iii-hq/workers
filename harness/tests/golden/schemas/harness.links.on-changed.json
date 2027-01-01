@@ -5,6 +5,10 @@
     "additionalProperties": false,
     "description": "`harness::links::on-changed`: which items of which chat, never how they stand.",
     "properties": {
+      "event_id": {
+        "description": "The same on every delivery of this change.",
+        "type": "string"
+      },
       "item_ids": {
         "description": "The items that were linked or unlinked, or stand otherwise now.",
         "items": {
@@ -22,6 +26,7 @@
       }
     },
     "required": [
+      "event_id",
       "item_ids",
       "session_id",
       "timestamp"
@@ -34,6 +39,10 @@
     "additionalProperties": false,
     "description": "`harness::links::on-changed`: which items of which chat, never how they stand.",
     "properties": {
+      "event_id": {
+        "description": "The same on every delivery of this change.",
+        "type": "string"
+      },
       "item_ids": {
         "description": "The items that were linked or unlinked, or stand otherwise now.",
         "items": {
@@ -51,6 +60,7 @@
       }
     },
     "required": [
+      "event_id",
       "item_ids",
       "session_id",
       "timestamp"
