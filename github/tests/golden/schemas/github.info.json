@@ -1,5 +1,5 @@
 {
-  "description": "Say which version of the github worker runs and whether it checks the repository of a call. Runs no gh.",
+  "description": "Say which version of the github worker runs, whether it checks the repository of a call, and whether github::on-notification hears from GitHub. Runs no gh.",
   "function_id": "github::info",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9,7 +9,83 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "NotificationsHealth": {
+        "description": "Whether `github::on-notification` hears from GitHub.",
+        "properties": {
+          "held": {
+            "description": "How many events no observer has had yet.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "last_look_at": {
+            "description": "When GitHub last answered.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problem": {
+            "description": "What is wrong and what helps, in plain words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/NotificationsStatus"
+          }
+        },
+        "required": [
+          "held",
+          "status"
+        ],
+        "type": "object"
+      },
+      "NotificationsStatus": {
+        "oneOf": [
+          {
+            "description": "Nothing observes it, so GitHub is not asked.",
+            "enum": [
+              "unobserved"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The worker looks at GitHub about once a minute.",
+            "enum": [
+              "listening"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It does not hear from GitHub for now: `problem` says why. The worker tries again.",
+            "enum": [
+              "retrying"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "GitHub does not let this token read notifications: `problem` says what to do.",
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "properties": {
+      "notifications": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/NotificationsHealth"
+          }
+        ],
+        "description": "Whether `github::on-notification` hears from GitHub, and what helps when it does not."
+      },
       "repo_boundary": {
         "description": "True: no text in a call chooses the server. Every function reaches the host gh itself uses, or one that a person listed in `allowed_hosts` of the configuration. A worker that has no `github::info` passes any host on to gh. It does not cover `github::exec` and `github::api`, which reach any host.",
         "type": "boolean"
@@ -20,6 +96,7 @@
       }
     },
     "required": [
+      "notifications",
       "repo_boundary",
       "version"
     ],

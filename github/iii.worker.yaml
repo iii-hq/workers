@@ -32,6 +32,7 @@ config:
     notifications:
       profile: agent_actionable
       ignore_self: true
+      notify_bot_edits: true
       quiet_ms: 15000
       max_wait_ms: 120000
       max_items: 30

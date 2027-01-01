@@ -252,6 +252,17 @@ function mountSetup(call: Host['iii']['call']) {
 }
 
 describe('WebhookSetup worker updates', () => {
+  it('says that nothing is watched when the stored watches cannot be opened', async () => {
+    const storage_error = 'the watches are stored in store.sqlite3, which cannot be opened'
+    const status = { ...installHttpStatus, storage_error }
+    const container = mountSetup(vi.fn(() => Promise.resolve(status)) as Host['iii']['call'])
+
+    await settle(550)
+    expect(container.textContent).toContain(
+      `Pull requests are not being watched: ${storage_error}.`,
+    )
+  })
+
   it('installs tunnel with compose::add, then follows and re-checks the operation', async () => {
     const operation = deferred<{ status: string }>()
     const call = vi.fn((functionId: string) => {

@@ -21,6 +21,13 @@ fn watch() -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        issue: None,
+        progress: Default::default(),
+        standing: Default::default(),
+        stopped_because: None,
+        limits: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 

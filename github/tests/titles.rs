@@ -14,6 +14,7 @@ async fn every_public_function_has_a_title() {
         github::functions::register_all(&iii, &cell, &called);
         github::reads::register_all(&iii, &cell);
         github::webhooks::register(&iii, &cell).await;
+        github::on_notification::register(&iii, &cell).await;
         github::ui::register(&iii);
         github::native_ui::register(&iii)
     })

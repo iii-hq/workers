@@ -46,20 +46,17 @@ fn crash_intent(s: &Service) {
 
 /// Reclaim the temporary installation after forked test children have exec'd.
 async fn reopen_store(s: &mut Service, dir: &Path) {
-    s.store = None;
+    s.store = Default::default();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         match Store::open(&dir.join("store.sqlite3")) {
             Ok(store) => {
-                s.store = Some(store);
+                s.store = store.into();
                 return;
             }
             // Parallel gh tests can inherit flock until exec closes their copy.
             // Retry only that transient ownership error; never ignore corruption.
-            Err(Failure::Invalid(message))
-                if message == "another process owns this webhook installation"
-                    && tokio::time::Instant::now() < deadline =>
-            {
+            Err(Failure::InUse(_)) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             Err(error) => panic!("failed to reopen temporary webhook store: {error}"),
