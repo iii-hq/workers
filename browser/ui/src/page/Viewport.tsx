@@ -484,7 +484,7 @@ export function Viewport({
         // A second finger makes it a gesture, not a tap.
         pressed.current = e.isPrimary ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null
         const point = touch.current ? mapToPage(e.clientX, e.clientY) : null
-        if (point && !takesKeyboard(remote.current, point)) tapped.current = point
+        if (point) tapped.current = takesKeyboard(remote.current, point) ? null : point
         if (fieldRef.current === document.activeElement) return
         const target = touch.current ? e.currentTarget : fieldRef.current ?? e.currentTarget
         target.focus({ preventScroll: true })

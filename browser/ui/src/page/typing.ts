@@ -110,15 +110,16 @@ export interface Typing {
 }
 
 /** A phone may compose a whole word before committing it. Show it as it
- * grows, then replace only the ending its keyboard corrected. Once a part of it
- * failed the rest is left out: its corrections would take letters that were
- * there before. It may go on over another connection. */
-export function composition() {
+ * grows, then replace only the ending its keyboard corrected. Once something
+ * failed, the click before it or a part of the word, the rest is left out: it
+ * would land, or take letters back, where the person didn't write. It may go on
+ * over another connection. */
+export function composition(began: Typing) {
   let shown = ''
-  let last: Typing | undefined
-  let place: unknown
+  let last = began
+  let place = began.place()
   return (typing: Typing, text: string) => {
-    if (shown && last?.place() !== place) return
+    if (last.place() !== place) return
     last = typing
     place = typing.place()
     compose(typing, shown, text)

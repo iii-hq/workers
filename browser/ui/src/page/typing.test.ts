@@ -107,13 +107,13 @@ describe('typing into a live tab', () => {
     let place = 1
     const pictures = { ...recorder(), place: () => place }
     const video = { ...recorder(), place: () => 'video' }
-    const write = composition()
+    const write = composition(pictures)
     write(pictures, 'he')
     write(pictures, 'ha')
     write(video, 'hat')
     expect(pictures.sent).toEqual(['he', 'Backspace', 'a'])
     expect(video.sent).toEqual(['t'])
-    const failed = composition()
+    const failed = composition(pictures)
     failed(pictures, 'x')
     place = 2
     failed(pictures, 'y')
@@ -191,9 +191,26 @@ describe('typing into a live tab', () => {
     expect(pending).toHaveBeenLastCalledWith(false)
   })
 
+  it('leaves out a word whose click failed before it was finished', async () => {
+    vi.stubGlobal('window', globalThis)
+    const sent: unknown[] = []
+    const call = async (_id: string, data: { text?: string; x?: number }) => {
+      sent.push(data.text ?? data.x)
+      if (data.x) throw new Error('gone')
+    }
+    const run = (act: () => Promise<void>) => act().catch(() => {})
+    const typing = pictureInput({ call } as unknown as ExtensionIii, 'b1', run, vi.fn())
+    typing.click(7, 7)
+    const write = composition(typing)
+    await typing.flush()
+    write(typing, 'word')
+    await typing.flush()
+    expect(sent).toEqual([7])
+  })
+
   it('corrects no letter of before when a composed one failed', async () => {
     const { typing, sent, fail } = slow()
-    const write = composition()
+    const write = composition(typing)
     write(typing, 'x')
     await settled()
     fail()

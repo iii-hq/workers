@@ -114,7 +114,7 @@ export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remo
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
       onCompositionStart={() => {
-        composing.current = { write: composition(), text: '' }
+        composing.current = { write: composition(typing), text: '' }
       }}
       onCompositionUpdate={(e) => {
         if (composing.current) composing.current.text = e.data
