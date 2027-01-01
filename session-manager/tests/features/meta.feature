@@ -5,7 +5,8 @@ Feature: session::set-meta — update title, description and metadata
   title/description/metadata (e.g. once a titling worker generates them
   from the first exchange). Does not change status or messages. Calls
   session::on-meta-updated so consumers render new titles live instead of
-  polling. A supplied metadata object REPLACES the stored one.
+  polling. A supplied metadata object REPLACES the stored one, all but the
+  keys that stay as stored (src/stored_keys.rs).
 
   Background:
     Given a session created with:

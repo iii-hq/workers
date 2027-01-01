@@ -108,8 +108,9 @@ one is a regression even if all types still line up):
    cause), `working` (phase detail), and `done` (terminal detail such as a
    user stop); `idle` clears it.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
-   tenancy hook; merging would leak stale keys). An all-`None` request is a
-   silent no-op.
+   tenancy hook; merging would leak stale keys), all but the few keys of
+   [src/stored_keys.rs](../src/stored_keys.rs), which stay as stored. An
+   all-`None` request is a silent no-op.
 9. **Fork is copy-on-fork:** the root→`entry_id` path (including custom
    entries) is copied with fresh ids, structure preserved, revisions reset to
    0, original timestamps kept, source `metadata` copied (tenancy follows),
