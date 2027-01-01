@@ -123,8 +123,10 @@ cargo test -- --include-ignored --test-threads=1
 ```
 
 [The ACP example](examples/acp.py) uses the existing scripted ACP program.
-It exercises discovery, reply and two messages. Its custom ACP v1 entry
-queues a second message, so expect MISS for steering and OPEN for unscripted cases.
+It runs all sixteen cases twice, once with a v1 entry and once with v2.
+A v1 agent queues the second message, so steering reads MISS. On v2 a slash
+command tests queueing and a plain message tests steering. The two-card
+case asks both questions at once, also on workers that show only one.
 
 ```bash
 cargo build --manifest-path ../../acp-client/Cargo.toml --features test-fixtures --bins

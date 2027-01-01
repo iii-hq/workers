@@ -24,6 +24,8 @@
 //! - `before` / `after`: `{"<method>": [<update>]}` sent before / after the
 //!   answer of that request (replay on `session/load`; `usage_update` after
 //!   `session/new`). `session/prompt` has its own `updates` instead.
+//! - `contract`: the agent contract's prompt steps, keyed by message text.
+//!   See `contract.rs` and `crates/agent-contract/examples/acp.py`.
 //! - `prompts`: `prompts[i]` serves the i-th `session/prompt` of this process,
 //!   and the last entry repeats. The count starts at 0 in every process,
 //!   because the script is read at each start: a test that stops and starts
@@ -132,6 +134,8 @@
 //!   `raw_output: true` its `rawOutput` carries the same base64 too, as an
 //!   Anthropic `image` block.
 
+mod contract;
+
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -149,7 +153,7 @@ struct Agent {
     prompts: AtomicUsize,
     permissions: AtomicUsize,
     /// The prompt threads waiting for the answer to their request, by its id as JSON text.
-    permission_answers: Mutex<HashMap<String, Sender<()>>>,
+    permission_answers: Mutex<HashMap<String, Sender<Value>>>,
     /// One per prompt thread: its session and the channel `session/cancel`
     /// signals. Signalled before the thread stalls too, so a cancel that
     /// arrives early is not lost.
@@ -298,7 +302,7 @@ impl Agent {
                     .unwrap()
                     .remove(&id.to_string());
                 if let Some(waiting) = waiting {
-                    let _ = waiting.send(());
+                    let _ = waiting.send(frame);
                 }
             }
             (Some("session/cancel"), None) => {
@@ -312,6 +316,9 @@ impl Agent {
             (Some("session/prompt"), Some(id))
                 if self.script["answers"].get("session/prompt").is_none() =>
             {
+                if self.script["contract"].is_object() {
+                    contract::note("received", contract::text(&params));
+                }
                 // A v2 prompt while its session's step runs joins that turn.
                 if self.v2.load(Ordering::SeqCst)
                     && self
@@ -558,8 +565,9 @@ impl Agent {
     fn prompt(&self, id: &Value, params: &Value, cancelled: &Receiver<()>) {
         let i = self.prompts.fetch_add(1, Ordering::SeqCst);
         let prompts = self.script["prompts"].as_array();
-        let step = prompts
-            .and_then(|all| all.get(i).or(all.last()))
+        let step = self.script["contract"]
+            .get(contract::text(params))
+            .or_else(|| prompts.and_then(|all| all.get(i).or(all.last())))
             .cloned()
             .unwrap_or(json!({}));
         let session = &params["sessionId"];
@@ -603,6 +611,13 @@ impl Agent {
                 }
             }
         }
+        let contract = self.script["contract"].is_object();
+        if contract {
+            if step["ready"] == true {
+                contract::note("ready", "");
+            }
+            self.contract_questions(session, &step);
+        }
         if step["echo"] == json!(true) {
             let text = echo(&params["prompt"]);
             let update = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
@@ -643,6 +658,10 @@ impl Agent {
             }
             Some(permission) => ask(permission),
             None => {}
+        }
+        if contract && step["finish"] == true {
+            contract::note("finishing", "");
+            contract::wait("finish");
         }
         // v1 ends the turn with the prompt's answer, v2 with an idle state.
         let end = |stop_reason: &str, error: Option<&Value>| {
@@ -695,8 +714,17 @@ impl Agent {
                 }
             }
         }
+        if contract {
+            contract::note("closed", "");
+            if step.get("later").is_some() {
+                contract::wait("emit-late");
+            }
+        }
         let later = Duration::from_millis(step["later_delay_ms"].as_u64().unwrap_or(0));
         self.updates(session, &step["later"], later);
+        if contract && step.get("later").is_some() {
+            contract::note("late", "");
+        }
     }
 
     /// A v2 prompt taken in: each of its blocks echoed as one user message,
@@ -721,6 +749,10 @@ impl Agent {
     /// Sends `permission` (or its `method` and `params`) as request
     /// `perm-<n>` (or its `id`) and waits for its answer.
     fn ask(&self, session: &Value, permission: &Value) {
+        let _ = self.send_question(session, permission).recv();
+    }
+
+    fn send_question(&self, session: &Value, permission: &Value) -> Receiver<Value> {
         let n = self.permissions.fetch_add(1, Ordering::SeqCst) + 1;
         let request_id = permission
             .get("id")
@@ -746,7 +778,7 @@ impl Agent {
             ),
         };
         self.send(json!({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}));
-        let _ = answer.recv();
+        answer
     }
 }
 
