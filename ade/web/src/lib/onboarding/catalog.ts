@@ -29,6 +29,10 @@ export interface SubscriptionProvider {
   deviceLogin?: DeviceProvider
 }
 
+/** Anthropic's own installer: the ready binary in ~/.local/bin, no Node.js. */
+export const CLAUDE_INSTALL_COMMAND =
+  'curl -fsSL https://claude.ai/install.sh | bash'
+
 export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
   {
     toolId: 'claude-code',
@@ -36,7 +40,7 @@ export const SUBSCRIPTION_PROVIDERS: readonly SubscriptionProvider[] = [
     worker: 'provider-claude-code',
     title: 'Claude Code',
     plan: 'your Claude Pro or Max plan',
-    install: 'npm install -g @anthropic-ai/claude-code',
+    install: CLAUDE_INSTALL_COMMAND,
     signIn: 'claude',
     signInNote: 'then type /login',
   },

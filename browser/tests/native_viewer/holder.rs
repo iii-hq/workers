@@ -20,7 +20,7 @@ const HURRY: &[(&str, &str)] = &[("BROWSER_TEST_HOLDS_FASTER", "60")];
 
 /// One engine: those who call are told apart by what their calls carry.
 pub struct Shop {
-    h: Harness,
+    pub h: Harness,
     pub client: IIIClient,
     pub id: String,
 }
@@ -30,9 +30,17 @@ pub struct Agent<'a>(pub &'a Shop, pub &'static str);
 
 impl Shop {
     async fn with(seed: &str, env: &[(&str, &str)]) -> Option<Self> {
+        Self::of(SHOP, seed, env).await
+    }
+
+    pub async fn of(page: &'static str, seed: &str, env: &[(&str, &str)]) -> Option<Self> {
+        Self::at(&serve_html(page), seed, env).await
+    }
+
+    pub async fn at(url: &str, seed: &str, env: &[(&str, &str)]) -> Option<Self> {
         let h = boot_with(seed, env).await?;
         let client = connect(&h).await;
-        let id = open(&client, &serve_html(SHOP)).await;
+        let id = open(&client, url).await;
         Some(Self { h, client, id })
     }
 
@@ -69,7 +77,7 @@ impl Shop {
     }
 
     /// With the page's own keys.
-    fn on(&self, id: &str, args: Value) -> Value {
+    pub fn on(&self, id: &str, args: Value) -> Value {
         let mut payload = json!({ "session_id": id });
         let args = args.as_object().expect("args").clone();
         payload.as_object_mut().unwrap().extend(args);
@@ -77,7 +85,7 @@ impl Shop {
     }
 
     /// Who says nothing of itself: `iii call` in a shell.
-    async fn shell(&self, function: &str, args: Value) -> Value {
+    pub async fn shell(&self, function: &str, args: Value) -> Value {
         call(&self.client, function, self.on(&self.id, args)).await
     }
 
@@ -140,7 +148,7 @@ impl Shop {
     }
 
     /// What a function that observers hear of is called with from now on.
-    async fn hears(&self, function: &'static str) -> UnboundedReceiver<Value> {
+    pub async fn hears(&self, function: &'static str) -> UnboundedReceiver<Value> {
         let (heard, events) = tokio::sync::mpsc::unbounded_channel();
         let hears = format!("iii::browser-test::{}", function.replace("::", "-"));
         self.client.register_function(
@@ -164,7 +172,7 @@ impl Shop {
 }
 
 impl Agent<'_> {
-    async fn try_on(&self, id: &str, function: &str, args: Value) -> Result<Value, String> {
+    pub async fn try_on(&self, id: &str, function: &str, args: Value) -> Result<Value, String> {
         let request = CallRequest {
             function_id: function.to_string(),
             payload: self.0.on(id, args),
@@ -176,7 +184,7 @@ impl Agent<'_> {
         called.map_err(|error| error.to_string())
     }
 
-    async fn on(&self, id: &str, function: &str, args: Value) -> Value {
+    pub async fn on(&self, id: &str, function: &str, args: Value) -> Value {
         let called = self.try_on(id, function, args).await;
         called.unwrap_or_else(|error| panic!("{function}: {error}"))
     }
