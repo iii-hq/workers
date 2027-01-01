@@ -2330,7 +2330,11 @@ async fn end_unstarted(
             return Ok(true);
         }
     }
-    let end = not_started(target, "it could not be saved".into());
+    let not_saved = NotTaken {
+        why: "it could not be saved".into(),
+        refused: false,
+    };
+    let end = not_started(target, not_saved);
     finalize_locked(deps, session_id, turn_id, end, false).await
 }
 
@@ -3144,7 +3148,7 @@ pub(crate) async fn resume_locked(
     let started = async {
         let mut last = Some(record.clone());
         // A refused message goes before them, and its turn's end starts them.
-        if wait_behind(deps, &target, &session_id, &mut last, false)
+        if wait_behind(deps, &target, &session_id, &mut last, Brings::Person)
             .await?
             .is_some()
         {
