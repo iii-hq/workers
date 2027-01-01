@@ -1836,6 +1836,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2628,4 +2629,17 @@ async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
         .await
         .unwrap();
     assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }
