@@ -209,6 +209,14 @@
 
 ### Fixed
 
+- **The Enter of a message never chooses in a dialog of Claude Code's.** It comes a
+  moment after the text. When a dialog, such as a permission's, has the keys by then,
+  the Enter now waits until the person answered it, and what they write in the prompt
+  meanwhile is not sent. A message that waited for a dialog before it was typed is not
+  typed behind their words, nor are those after it while the words stand there, and the
+  Chat says why. A message that Claude Code took while its Enter waited is not said to be
+  lost, and a permission's dialog is not closed as the screen of a command. Words in the
+  prompt that read like a dialog's ("Do you want …") no longer keep a turn from ending.
 - **A Monitor's permission card says what it runs.** It showed only the description
   Claude wrote. A Monitor that runs a command now has the card the same command has in
   `Bash`: the command, its marks and its Always choices. One that opens a WebSocket shows
