@@ -9,7 +9,7 @@ use tmux::accounts::project::Projects;
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::events::{self, Monitor};
-use tmux::functions::{self, Ctx};
+use tmux::functions::{self, Ctx, accounts};
 use tmux::terminal::{self, TerminalManager};
 use tmux::{binary, configuration, install, manifest, ui};
 
@@ -33,6 +33,16 @@ struct Cli {
     install_tmux: bool,
 }
 
+/// What is typed or pasted in a terminal, a sign-in's link and code and an
+/// account's token: not even the error texts of these are kept in the traces.
+const UNTRACED: [&str; 5] = [
+    accounts::CREDENTIAL,
+    accounts::LOGIN_START,
+    accounts::LOGIN_CODE,
+    "tmux::terminal::write",
+    "tmux::terminal::upload",
+];
+
 async fn wait_for_shutdown_signal() -> Result<()> {
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
@@ -54,14 +64,24 @@ fn load_seed(path: &str) -> Option<WorkerConfig> {
         .ok()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // This binary shares its name with tmux. If tmux resolution ever probes
     // a copy of it, answer like a program that is not tmux and stop there.
     if std::env::var_os(binary::PROBE_ENV).is_some() {
         std::process::exit(2);
     }
+    // iii-sdk records each call's input and answer on its span, which would keep
+    // what is typed in a terminal, a sign-in's code and an account's token in the
+    // engine's traces. Off, whatever the environment says.
+    // SAFETY: before the runtime or any other thread.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
 
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -111,6 +131,10 @@ async fn main() -> Result<()> {
         }
     }
     .into_shared();
+    // The variable set in `main` leaves the error texts in the traces: those of
+    // these functions go too. The engine answered, so the SDK's tracer provider
+    // is in place.
+    iii_quiet_traces::install(&UNTRACED);
     iii_console_ui::register_configuration_identity(&iii, "tmux", configuration::config_id());
 
     let console = ConsoleClients::default();

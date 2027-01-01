@@ -1,0 +1,161 @@
+{
+  "description": "The widgets of this conversation, the last written first, without their sources.",
+  "function_id": "widgets::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Place": {
+        "description": "Where a widget may be drawn.",
+        "oneOf": [
+          {
+            "description": "In the conversation.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "In the pane beside it.",
+            "enum": [
+              "context"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A cell of the Dashboard.",
+            "enum": [
+              "dashboard"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A page of its own.",
+            "enum": [
+              "page"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Row": {
+        "description": "A widget, without its source.",
+        "properties": {
+          "calls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kept": {
+            "description": "The person keeps it somewhere: it stays when the conversation goes.",
+            "type": "boolean"
+          },
+          "observes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "places": {
+            "items": {
+              "$ref": "#/definitions/Place"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trouble": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Trouble"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What went wrong with this version on the person's screen."
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "widget_id": {
+            "type": "string"
+          },
+          "written_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "kept",
+          "observes",
+          "places",
+          "session_id",
+          "text",
+          "title",
+          "version",
+          "widget_id",
+          "written_ms"
+        ],
+        "type": "object"
+      },
+      "Trouble": {
+        "description": "What went wrong with it on somebody's screen.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error",
+          "version"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "widgets": {
+        "items": {
+          "$ref": "#/definitions/Row"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "widgets"
+    ],
+    "title": "ListResponse",
+    "type": "object"
+  }
+}

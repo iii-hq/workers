@@ -33,12 +33,23 @@ export function readFile(v: unknown): HostFile | null {
   return { fn, payload: (obj(o.payload) ?? {}) as JsonObject, ...(key ? { key } : {}) }
 }
 
+/** How often the engine said that it can make pictures from now on. */
+let came = 0
+/**
+ * The app asks once for a file, and keeps that it failed for as long as its key is the same: what is read after this
+ * has other keys, and the pictures that failed for want of a browser are asked for again.
+ */
+export const picturesCame = (): void => {
+  came++
+}
+
 /** One picture at growing widths. */
 const readFiles = (v: unknown): BoardFile[] =>
   each(v, (f) => {
     const file = readFile(f)
     const w = num(f.w)
-    return file && w ? { ...file, w } : null
+    if (!file || !w) return null
+    return { ...file, ...(came && file.key ? { key: `${file.key}+${came}` } : {}), w }
   }).sort((a, b) => a.w - b.w)
 
 // ── Boards ──────────────────────────────────────────────────────────────────

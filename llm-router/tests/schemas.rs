@@ -32,7 +32,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the 24 registered functions, in registration
+/// The catalog must cover exactly the registered functions, in registration
 /// order (kept in lockstep with `register::register_router`, which registers
 /// the three event functions first).
 #[test]
@@ -47,6 +47,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::chat",
             "router::complete",
             "router::abort",
+            "router::title",
+            "router::draft",
+            "router::kinds",
             "router::embed",
             "router::embed::providers",
             "router::transcribe",

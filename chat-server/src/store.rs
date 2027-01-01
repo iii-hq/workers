@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 use iii_chat_protocol::api::{ReadMark, Stored, StoredKeys, ThreadRead};
 use iii_chat_protocol::chain::PersonBox;
 use iii_chat_protocol::conversation::{Conversation, KeyBatch};
+use iii_chat_protocol::people::About;
 use iii_chat_protocol::{ChatError, Res, Signed};
 use rusqlite::{Connection, OptionalExtension, params};
 
-const SCHEMA: &str = "
+/// What brings the data from one version to the next, oldest first: a file says in `user_version` how many of them it
+/// had. A step that was released never changes; what is new is a new step at the end. The first is what the releases
+/// without a version made, so that it does nothing to their files.
+const STEPS: &[&str] = &["
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS links (
   person TEXT NOT NULL, chain INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -39,6 +43,9 @@ CREATE TABLE IF NOT EXISTS leaves (
   PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused (
   person TEXT NOT NULL, machine TEXT NOT NULL, PRIMARY KEY (person, machine)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS doors (
+  person TEXT NOT NULL, door TEXT NOT NULL, machine TEXT NOT NULL,
+  PRIMARY KEY (person, door, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reads (
   person TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL,
   PRIMARY KEY (person, conversation, thread)) WITHOUT ROWID;
@@ -48,7 +55,31 @@ CREATE TABLE IF NOT EXISTS mutes (
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY, conversation TEXT NOT NULL, person TEXT NOT NULL, total INTEGER NOT NULL,
   at INTEGER NOT NULL) WITHOUT ROWID;
-";
+", "
+CREATE TABLE about (person TEXT PRIMARY KEY, about TEXT NOT NULL) WITHOUT ROWID;
+",
+    // Whose each emoji of the team is. The first server of one takes no entry of this kind, so none is missing.
+    "
+CREATE TABLE emoji (
+  name TEXT PRIMARY KEY, person TEXT NOT NULL, file TEXT NOT NULL) WITHOUT ROWID;
+"];
+
+/// Each step is kept whole or not at all, also when the machine goes off in the middle.
+fn migrate(db: &Connection) -> anyhow::Result<()> {
+    let done: usize = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    anyhow::ensure!(
+        done <= STEPS.len(),
+        "A newer version of chat-server wrote this data. Update chat-server."
+    );
+    for (at, step) in STEPS.iter().enumerate().skip(done) {
+        let next = at + 1;
+        let write = db.unchecked_transaction()?;
+        write.execute_batch(step)?;
+        write.pragma_update(None, "user_version", next)?;
+        write.commit()?;
+    }
+    Ok(())
+}
 
 pub struct Store {
     pub db: Connection,
@@ -87,7 +118,7 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
-        db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         Ok(Self { db, files })
     }
 
@@ -119,7 +150,7 @@ impl Store {
 
     pub fn set_version(&self, version: u64) -> Res<()> {
         self.run(
-            "INSERT INTO meta VALUES ('version', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1",
+            "INSERT INTO meta (key, value) VALUES ('version', ?1) ON CONFLICT (key) DO UPDATE SET value = ?1",
             [version.to_string()],
         )
         .map(drop)
@@ -145,9 +176,34 @@ impl Store {
         Ok(people)
     }
 
+    /// What each person says of themselves.
+    pub fn abouts(&self) -> Res<BTreeMap<String, About>> {
+        let rows = rows!(self.db, "SELECT person, about FROM about", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
+        Ok(rows
+            .into_iter()
+            .filter_map(|(person, about)| Some((person, serde_json::from_str(&about).ok()?)))
+            .collect())
+    }
+
+    pub fn set_about(&self, person: &str, about: &About) -> Res<()> {
+        if *about == About::default() {
+            return self
+                .run("DELETE FROM about WHERE person = ?1", [person])
+                .map(drop);
+        }
+        let about = serde_json::to_string(about).map_err(broken)?;
+        self.run(
+            "INSERT INTO about (person, about) VALUES (?1, ?2) ON CONFLICT (person) DO UPDATE SET about = ?2",
+            [person, &about],
+        )
+        .map(drop)
+    }
+
     pub fn add_link(&self, person: &str, chain: usize, seq: usize, link: &Signed) -> Res<()> {
         self.run(
-            "INSERT INTO links VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO links (person, chain, seq, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![person, chain, seq, link.payload, link.signature],
         )
         .map(drop)
@@ -155,7 +211,7 @@ impl Store {
 
     pub fn add_box(&self, person: &str, chain: usize, sealed: &PersonBox) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO boxes VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO boxes (person, chain, epoch, machine, sealed) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 person,
                 chain,
@@ -181,7 +237,8 @@ impl Store {
         ))
     }
 
-    /// `door`: the machine as the team knows it.
+    /// `door`: the machine as the team knows it. That of the first time stays: the same request sent again from another
+    /// place, by who saw it, does not bring that place in.
     pub fn add_ask(
         &self,
         person: &str,
@@ -191,7 +248,9 @@ impl Store {
         ask: &Signed,
     ) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (person, machine) DO UPDATE
+             SET at = excluded.at, payload = excluded.payload, signature = excluded.signature",
             params![person, machine, door, at, ask.payload, ask.signature],
         )
         .map(drop)
@@ -200,7 +259,7 @@ impl Store {
     /// The person turned a waiting machine away: neither it nor its place on the team comes back as them.
     pub fn refuse(&self, person: &str, machine: &str) -> Res<()> {
         self.run(
-            "INSERT OR IGNORE INTO refused SELECT person, machine FROM asks WHERE person = ?1 AND machine = ?2
+            "INSERT OR IGNORE INTO refused (person, machine) SELECT person, machine FROM asks WHERE person = ?1 AND machine = ?2
              UNION SELECT person, door FROM asks WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
             [person, machine],
         )
@@ -210,6 +269,47 @@ impl Store {
     pub fn is_refused(&self, person: &str, machine: &str) -> Res<bool> {
         self.db
             .prepare_cached("SELECT 1 FROM refused WHERE person = ?1 AND machine = ?2")
+            .and_then(|mut s| s.exists([person, machine]))
+            .map_err(broken)
+    }
+
+    /// A machine of the chat came in by this place on the team.
+    pub fn note_door(&self, person: &str, door: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO doors (person, door, machine) VALUES (?1, ?2, ?3)",
+            [person, door, machine],
+        )
+        .map(drop)
+    }
+
+    /// The same for a machine that is let in, by the place it asked from.
+    pub fn note_door_asked(&self, person: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO doors (person, door, machine) SELECT person, door, machine FROM asks
+             WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
+            [person, machine],
+        )
+        .map(drop)
+    }
+
+    /// The machines that came in by this place, and whether each said that it goes.
+    pub fn came_by(&self, person: &str, door: &str) -> Res<Vec<(String, bool)>> {
+        Ok(rows!(
+            self.db,
+            "SELECT machine, EXISTS (SELECT 1 FROM leaves l WHERE l.person = d.person AND l.machine = d.machine)
+             FROM doors d WHERE person = ?1 AND door = ?2",
+            [person, door],
+            |r| Ok((r.get(0)?, r.get(1)?))
+        ))
+    }
+
+    /// Whether it is known where this machine came in, or that it went by itself.
+    pub fn is_placed(&self, person: &str, machine: &str) -> Res<bool> {
+        self.db
+            .prepare_cached(
+                "SELECT 1 FROM doors WHERE person = ?1 AND machine = ?2
+                 UNION SELECT 1 FROM leaves WHERE person = ?1 AND machine = ?2",
+            )
             .and_then(|mut s| s.exists([person, machine]))
             .map_err(broken)
     }
@@ -266,7 +366,7 @@ impl Store {
     pub fn save_conversation(&self, conversation: &Conversation, head: u64) -> Res<()> {
         let state = serde_json::to_string(conversation).map_err(broken)?;
         self.run(
-            "INSERT INTO conversations VALUES (?1, ?2, ?3)
+            "INSERT INTO conversations (id, state, head) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET state = ?2, head = ?3",
             params![conversation.id, state, head],
         )
@@ -276,7 +376,8 @@ impl Store {
     pub fn add_entry(&self, entry: &Stored, id: &str, person: &str, is_op: bool) -> Res<()> {
         let signed = entry.signed.as_ref();
         self.run(
-            "INSERT INTO entries VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO entries (conversation, seq, id, person, is_op, at, payload, signature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 entry.conversation,
                 entry.seq,
@@ -449,7 +550,7 @@ impl Store {
 
     pub fn set_mute(&self, person: &str, conversation: &str, muted: bool) -> Res<bool> {
         let sql = if muted {
-            "INSERT OR IGNORE INTO mutes VALUES (?1, ?2)"
+            "INSERT OR IGNORE INTO mutes (person, conversation) VALUES (?1, ?2)"
         } else {
             "DELETE FROM mutes WHERE person = ?1 AND conversation = ?2"
         };
@@ -483,7 +584,7 @@ impl Store {
         at: i64,
     ) -> Res<()> {
         self.run(
-            "INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO files (id, conversation, person, total, at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![id, conversation, person, total, at],
         )
         .map(drop)
@@ -506,6 +607,17 @@ impl Store {
         }
     }
 
+    /// Whether an entry that can be read here has this id in it.
+    pub fn names(&self, conversation: &str, id: &str) -> Res<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM entries WHERE conversation = ?1 AND instr(payload, ?2))",
+                [conversation, id],
+                |r| r.get(0),
+            )
+            .map_err(broken)
+    }
+
     pub fn drop_file(&self, id: &str) -> Res<()> {
         self.run("DELETE FROM files WHERE id = ?1", [id])?;
         match std::fs::remove_dir_all(self.files.join(id)) {
@@ -515,6 +627,37 @@ impl Store {
     }
 
     /// `(messages, files)` kept.
+    /// Who has an emoji of the team, and its picture.
+    pub fn emoji(&self, name: &str) -> Res<Option<(String, String)>> {
+        self.db
+            .query_row(
+                "SELECT person, file FROM emoji WHERE name = ?1",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(broken)
+    }
+
+    pub fn emoji_count(&self) -> Res<usize> {
+        self.db
+            .query_row("SELECT count(*) FROM emoji", [], |r| r.get(0))
+            .map_err(broken)
+    }
+
+    /// Without a file nobody has it any more.
+    pub fn set_emoji(&self, name: &str, person: &str, file: Option<&str>) -> Res<()> {
+        match file {
+            Some(file) => self.run(
+                "INSERT INTO emoji (name, person, file) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (name) DO UPDATE SET person = ?2, file = ?3",
+                [name, person, file],
+            ),
+            None => self.run("DELETE FROM emoji WHERE name = ?1", [name]),
+        }
+        .map(drop)
+    }
+
     pub fn counts(&self) -> Res<(u64, u64)> {
         self.db
             .query_row(

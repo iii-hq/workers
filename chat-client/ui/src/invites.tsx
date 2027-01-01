@@ -1,18 +1,30 @@
 /** Who comes onto the team: the same on the server's own page and for an admin on their machine. */
 
-import { Badge, Button, Card, IconButton, Input, ListItem, SettingsSection, StatusPanel, useConfirm } from '@iii-dev/console-ui'
+import {
+  Badge,
+  Button,
+  Card,
+  IconButton,
+  Input,
+  ListItem,
+  SettingsSection,
+  StatusPanel,
+  uiClasses,
+  useConfirm,
+} from '@iii-dev/console-ui'
 import { TriangleAlert, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { Invite } from './api'
 import { CopyButton, CopyTextButton, Face, SwitchRow, useWhen } from './bits'
-import { enterSubmits, Field } from './dialogs'
+import { enterSubmits } from './dialogs'
+import { Field } from './form'
 import type { ChatModel } from './model'
 import { say } from './say'
 import { at, isAddress, type TeamList, teamLink } from './team'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <SettingsSection action={action} className="tc-group" title={title}>
+    <SettingsSection action={action} className="tc-group" title={<span className={uiClasses.eyebrow}>{title}</span>}>
       {children}
     </SettingsSection>
   )
@@ -37,8 +49,8 @@ export function TeamLink({ team }: { team: TeamList | null }) {
   return (
     <Group title="Team link">
       <p className="tc-panel__faint">
-        One link for everybody, with no secret in it. It opens Team chat on their own machine, and they come in with
-        their account, if the team lets it in. They need the <code>chat-client</code> worker there.
+        Whoever has an account that this team lets in needs no invite: they open Team chat on their own machine, where
+        the <code>chat-client</code> worker is, and press Join. This link opens it there. There is no secret in it.
       </p>
       <CopyTextButton label="Copy team link" text={link} />
     </Group>

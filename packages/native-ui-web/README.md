@@ -45,10 +45,11 @@ app.unmount()
 | `observers` | Fake observed functions by id: `(emit, { args, filters }) => cleanup`. |
 | `storage` | The storage's initial content (kept in memory). |
 | `onLog`, `onHost` | The VM's console and the host's notes (a Row that a phone would give all the height, for one); the running `WebHost` (a wire log, a restart). |
-| `hostOptions` | Anything else of `WebHostOptions` (a custom `vm`, `watchdogMs`, `openUrl`). |
+| `hostOptions` | Anything else of `WebHostOptions` (a custom `vm`, `watchdogMs`, `openUrl`), and `ownPages`: the HTML pages the app shows are your own ([Files, and the surface](#files-and-the-surface-catalogue-7)). |
 
 The preview fills its box: give it a height. A change of `bundle`, `ns`, `page`, `params` or `storage` restarts the
-app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running one.
+app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running one. `hostOptions` is read when the app
+starts.
 
 ## How it runs a bundle
 
@@ -60,9 +61,10 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
 - **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 8, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
   to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, Timeline,
-  HeatGrid, Sentence, a Meter's `tones` and `selected`, a Chart's `tones` and `zeros`, an Image's
+  HeatGrid, Sentence, Countdown, Slider, a Meter's `tones` and `selected`, a Chart's `tones`, `zeros`, `ahead` and
+  `stack: opposed` (not its `live`), an Image's
   `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys`, all of a ListRow and
-  a held button (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii
+  a held button (`onHold`), and nothing else: another of their types is a box with its name ("Dial: only in the iii
   app"), and what else they added to an older type (an Image's `region`, a Divider's `now`) is logged once and not
   drawn. Look
   at the log before a picture of the preview goes anywhere. A Button's `keys` are drawn as on the desktop app: with a
@@ -106,8 +108,12 @@ has the sealed page's Content-Security-Policy and `frame-src 'none'`. So the pag
 nothing of the preview, and goes nowhere: a `location` or a `<meta http-equiv="refresh">` puts the browser's own error
 in its box (`test/sealed.test.ts`, which runs where there is a Chrome). It is less sealed than in the iii app: Chrome
 opens a bare connection to where such a navigation would go before it refuses it, as `<link rel="preconnect">` does,
-with nothing in it but the host's name, and a page has no means to stop that. It was measured in Chromium alone. Show
-here only pages you wrote.
+with nothing in it but the host's name, and a page has no means to stop that. It was measured in Chromium alone.
+
+So a page is shown only in a host that says `ownPages` (`hostOptions`, or the prop of `NativeUiStill`): whoever runs the
+host wrote the pages its app shows. Without it, as by default, an HtmlView is its label, a Canvas keeps the board's
+picture, none of a page's events come (`ready`, `error`, …), and a running app's log (`onLog`) says so once. Leave it off for an app
+that shows pages somebody else wrote: this package can't yet show them as `catalog.json › media.sealed` asks.
 
 ### What is made of parts (catalogue 8)
 

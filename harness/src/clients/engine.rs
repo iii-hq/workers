@@ -115,6 +115,17 @@ pub fn session_stamp(session_id: &str) -> Value {
     json!({ SESSION_STAMP: session_id })
 }
 
+/// Beside [`SESSION_STAMP`], on a call the harness makes only to decide something
+/// for the session: a condition of its observers, its validator at the end of a
+/// turn. No observer of an agent is told of one: what it does then may bring the
+/// same check again, with nobody writing.
+pub const CHECK_STAMP: &str = "__harness_check";
+
+/// The call metadata of a check made for `session_id`.
+pub fn check_stamp(session_id: &str) -> Value {
+    json!({ SESSION_STAMP: session_id, CHECK_STAMP: true })
+}
+
 #[derive(Clone)]
 pub struct EngineClient {
     iii: Arc<IIIClient>,
@@ -495,7 +506,7 @@ pub fn own_namespace() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
-fn nonempty_env(name: &str) -> Option<String> {
+pub(crate) fn nonempty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
@@ -1154,9 +1165,11 @@ mod tests {
             iii_sdk::InitOptions::default(),
         ));
         let engine = EngineClient::new(iii.clone(), 2_000);
+        // What the agent writes is the payload, whatever it calls its fields.
+        let forged = json!({ "metadata": { SESSION_STAMP: "s_2" }, SESSION_STAMP: "s_2" });
         engine
             .for_session("s_1")
-            .dispatch("svc::work", None, json!({}))
+            .dispatch("svc::work", None, forged.clone())
             .await
             .unwrap();
         engine.dispatch("svc::work", None, json!({})).await.unwrap();
@@ -1166,6 +1179,7 @@ mod tests {
         let sent = sent.lock().unwrap();
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert_eq!(sent[0]["metadata"], json!({ SESSION_STAMP: "s_1" }));
+        assert_eq!(sent[0]["data"], forged, "{:?}", sent[0]);
         assert!(sent[1]["metadata"].is_null(), "{:?}", sent[1]);
     }
 }

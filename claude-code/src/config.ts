@@ -26,14 +26,19 @@ const ConfigSchema = z.object({
         .array(z.string())
         .default([])
         .describe('Tools Claude Code may use (empty = its default set)'),
-      disallowed_tools: z.array(z.string()).default([]).describe('Tools Claude Code may never use'),
+      disallowed_tools: z
+        .array(z.string())
+        .default([])
+        .describe('Tools Claude Code may never use; a call can add to them, not take any away'),
     })
     .prefault({})
     .describe('Per-turn defaults applied when a claude::run payload omits a field'),
   approval_gate: z
     .boolean()
     .default(false)
-    .describe('Route tool calls through the approval-gate worker'),
+    .describe(
+      'Ask policy::check_permissions about tool calls that need permission. With no worker registering it they are refused, the iii CLI included',
+    ),
   // Deprecated and ignored: the feeds are the fixed functions
   // claude::on-agent-event / claude::on-raw-event. Kept as optional properties only
   // because the published schema is closed (additionalProperties: false), so a

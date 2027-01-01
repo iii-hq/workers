@@ -96,7 +96,15 @@ pub async fn ui_file_handler(
     } else {
         "no-cache"
     };
-    Response::builder()
+    file_response(bytes, content_type, cache)
+}
+
+/// Every worker file is answered here. `sandbox` without `allow-same-origin`
+/// gives a page an origin of its own, framed or opened by itself, whatever its
+/// type: it has no storage and no cookies, and the console's sockets refuse it.
+fn file_response(bytes: Vec<u8>, content_type: HeaderValue, cache: &'static str) -> Response {
+    let page_part = content_type.to_str().is_ok_and(is_page_part);
+    let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, cache)
@@ -106,10 +114,36 @@ pub async fn ui_file_handler(
         .header(header::X_FRAME_OPTIONS, "SAMEORIGIN")
         .header(
             header::CONTENT_SECURITY_POLICY,
-            "frame-ancestors 'self'; object-src 'none'",
-        )
+            "sandbox allow-scripts; object-src 'none'; frame-ancestors 'self'",
+        );
+    if page_part {
+        // Scripts and fonts are asked for with CORS; pictures are not, and
+        // need the server's `same-origin` default lifted.
+        response = response
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "null")
+            .header("cross-origin-resource-policy", "cross-origin");
+    }
+    response
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Whether a worker's page may load this file as a part of itself. The page's
+/// origin is `null`, which any site can have too, so only these types are
+/// readable from it: the HTML that lists the parts' hashed names is not.
+fn is_page_part(content_type: &str) -> bool {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        essence.as_str(),
+        "text/javascript" | "application/javascript" | "text/css" | "application/wasm"
+    ) || ["image/", "font/", "audio/", "video/"]
+        .iter()
+        .any(|kind| essence.starts_with(kind))
 }
 
 #[cfg(test)]
@@ -143,6 +177,66 @@ mod tests {
         );
         assert!(decode_content(&json!({ "content_base64": "%%%" })).is_none());
         assert!(decode_content(&json!({})).is_none());
+    }
+
+    /// Whatever its type, a file is no page of the console. Only the parts a
+    /// page loads may be read from the origin such a page has.
+    #[test]
+    fn every_file_gets_an_origin_of_its_own() {
+        const KEPT: &str = "public, max-age=31536000, immutable";
+        for (content_type, cache, page_part) in [
+            ("text/html; charset=utf-8", "no-cache", false),
+            ("application/xhtml+xml", "no-cache", false),
+            ("application/json; charset=utf-8", "no-cache", false),
+            ("text/plain; charset=utf-8", "no-cache", false),
+            ("application/octet-stream", KEPT, false),
+            ("Text/JavaScript; charset=utf-8", KEPT, true),
+            ("application/javascript", KEPT, true),
+            ("text/css; charset=utf-8", KEPT, true),
+            ("application/wasm", KEPT, true),
+            ("image/svg+xml", KEPT, true),
+            ("font/woff2", KEPT, true),
+            ("audio/mpeg", KEPT, true),
+            ("video/mp4", KEPT, true),
+        ] {
+            let response =
+                file_response(b"x".to_vec(), HeaderValue::from_static(content_type), cache);
+            assert_eq!(response.status(), StatusCode::OK, "{content_type}");
+            let sent = |name: &str| {
+                let value = response.headers().get(name);
+                value.map(|value| value.to_str().unwrap())
+            };
+            assert_eq!(sent("content-type"), Some(content_type));
+            assert_eq!(sent("cache-control"), Some(cache), "{content_type}");
+            assert_eq!(
+                sent("content-security-policy"),
+                Some("sandbox allow-scripts; object-src 'none'; frame-ancestors 'self'"),
+                "{content_type}"
+            );
+            assert_eq!(
+                sent("x-frame-options"),
+                Some("SAMEORIGIN"),
+                "{content_type}"
+            );
+            assert_eq!(
+                sent("x-content-type-options"),
+                Some("nosniff"),
+                "{content_type}"
+            );
+            // Without a value of its own, the server's default is `same-origin`.
+            assert_eq!(
+                (
+                    sent("access-control-allow-origin"),
+                    sent("cross-origin-resource-policy"),
+                ),
+                if page_part {
+                    (Some("null"), Some("cross-origin"))
+                } else {
+                    (None, None)
+                },
+                "{content_type}"
+            );
+        }
     }
 
     #[tokio::test]

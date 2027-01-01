@@ -26,6 +26,15 @@ pub struct LoadedEntry {
     pub origin: Option<Value>,
 }
 
+impl LoadedEntry {
+    /// An observer's notification or a child report, sent in the user role.
+    pub fn is_notification(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| origin["notification"] == Value::Bool(true))
+    }
+}
+
 /// How much of each message [`SessionClient::messages_from`] asks for.
 /// `Usage` keeps the message shapes but not their bulk: assistant content
 /// is only its `function_call` blocks (no arguments), other roles' content
