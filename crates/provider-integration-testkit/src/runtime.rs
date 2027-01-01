@@ -138,7 +138,7 @@ impl Engine {
             },
             env_watch: Default::default(),
         });
-        secrets::register(&ctx);
+        secrets::register(&ctx).await;
         self.secrets = Some(ctx);
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
