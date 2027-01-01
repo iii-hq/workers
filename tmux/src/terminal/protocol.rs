@@ -7,16 +7,20 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub use super::output_buffer::{OutputFrame, Replay};
 use crate::tmux_cli::WindowArg;
 
-/// Text a person typed or pasted, or an error that does not repeat what came
-/// instead: serde's own says it (`invalid type: integer 4821`).
-pub(crate) fn text<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+/// `T`, or an error that names the field and not what came instead: serde's
+/// own repeats it (`invalid type: integer 4821`), and a person typed or pasted
+/// that.
+pub(crate) fn quietly<'de, D, T>(deserializer: D, expected: &str) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
-    serde_json::from_value(value)
-        .map_err(|_| D::Error::custom("a field that takes text was given something else"))
+    serde_json::from_value(value).map_err(|_| D::Error::custom(expected))
+}
+
+fn data<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    quietly(deserializer, "`data` must be a base64 string")
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -66,7 +70,7 @@ pub struct WriteRequest {
     #[serde(flatten)]
     pub terminal: TerminalRef,
     /// Base64 keyboard input, at most 64 KiB decoded.
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "data")]
     pub data: String,
 }
 
@@ -83,7 +87,7 @@ pub struct UploadRequest {
     /// The file's name. Only its base name is kept, made one safe token: characters outside `A-Z a-z 0-9 . _ -` become `-`, no leading dot, at most 100 bytes; empty is `file`. A known image (PNG, JPEG, GIF, WebP) gets the extension its content has.
     pub name: String,
     /// The file, base64, any type, at most 12 MiB decoded.
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "data")]
     pub data: String,
     /// Its type as the page knows it; the answer names what the bytes are when they are a known image.
     #[serde(default)]
