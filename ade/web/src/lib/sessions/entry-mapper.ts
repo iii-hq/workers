@@ -1350,6 +1350,7 @@ export type FcallPatch = Partial<
     | 'unloaded'
     | 'failed'
     | 'resultEntryId'
+    | 'settledAt'
   >
 >
 
@@ -1445,6 +1446,7 @@ export function applyEntryUpsert(
       running: false,
       pendingApproval: false,
       resultEntryId: item.entry_id,
+      settledAt: result.timestamp,
     }
     const patch = elided
       ? (row: FunctionCallMessage): FcallPatch =>
@@ -1483,6 +1485,7 @@ export function applyEntryUpsert(
         ? { unloaded: true, ...(result.is_error ? { failed: true } : {}) }
         : { output: functionResultOutput(result) }),
       resultEntryId: item.entry_id,
+      settledAt: result.timestamp,
       functionCallId: result.function_call_id,
       sessionId: opts?.sessionId,
       createdAt: result.timestamp,
@@ -1526,6 +1529,7 @@ export function applyEntryUpsert(
       ...segment,
       output: existing.output,
       durationMs: existing.durationMs,
+      settledAt: existing.settledAt,
       running: existing.running,
       pendingApproval: existing.pendingApproval,
       sessionId: existing.sessionId ?? segment.sessionId,

@@ -421,7 +421,7 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            let content = result_content(&function, b);
+            let content = self.result_with_pictures(id, &function, b).await;
             self.append(
                 id,
                 format!("cc_r_{call}"),

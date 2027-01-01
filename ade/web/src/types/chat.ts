@@ -358,6 +358,8 @@ export interface FunctionCallMessage extends BaseMessage {
    * fetch instead of guessing at ids.
    */
   resultEntryId?: string
+  /** When that result was recorded, epoch ms. */
+  settledAt?: number
 }
 
 /**

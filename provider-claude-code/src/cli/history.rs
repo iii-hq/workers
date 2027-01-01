@@ -6,7 +6,8 @@
 //! What is read is the conversation as it stands: a transcript also keeps
 //! what `/rewind` left behind, on branches nothing leads to any more. Left
 //! out: the API errors, the messages of other sessions, and the pictures
-//! (`[image]` in a result, nothing in a prompt). Sub-agents have transcripts
+//! (`[image]` in a result, which `pictures.rs` keeps of a live one; nothing in
+//! a prompt). Sub-agents have transcripts
 //! of their own (`subagents.rs`).
 
 use std::collections::{HashMap, HashSet};

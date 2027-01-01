@@ -39,6 +39,7 @@ pub mod pane;
 pub mod peer;
 pub mod permission;
 pub mod permit;
+pub mod pictures;
 pub mod proxy;
 pub mod put_back;
 pub mod rules;

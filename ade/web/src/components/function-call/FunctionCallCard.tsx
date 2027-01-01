@@ -10,7 +10,11 @@ import {
   useState,
 } from 'react'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
-import { ResultPictures } from '@/components/chat/MessagePicture'
+import {
+  MessagePicture,
+  ResultPictures,
+  resultPictures,
+} from '@/components/chat/MessagePicture'
 import { SandboxErrorView } from '@/components/chat/sandbox/ErrorView'
 import { parseSandboxErrorDisplay } from '@/components/chat/sandbox/parsers'
 import {
@@ -51,7 +55,9 @@ import {
 } from '@/components/ui/CollapsibleCard'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useDiskPicture } from '@/hooks/use-disk-picture'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { pictureRead } from '@/lib/attachments/disk-picture'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
@@ -1088,15 +1094,18 @@ export function FunctionCallCard({
         )
       ) : null}
       {!pending && !running ? (
-        <ResultPictures output={message.output} sessionId={message.sessionId} />
-      ) : null}
-      {!pending && !running ? (
         hasCustomTerminal ? (
-          <div data-function-terminal="">{customTerminal}</div>
+          <>
+            <ResultPictures
+              output={message.output}
+              sessionId={message.sessionId}
+            />
+            <div data-function-terminal="">{customTerminal}</div>
+          </>
         ) : (
           <>
             <ValuePane label="request" value={rawInput} hint={requestHint} />
-            <ValuePane label="response" value={rawOutput} stacked />
+            <ResponsePane message={message} value={rawOutput} />
           </>
         )
       ) : null}
@@ -1420,6 +1429,8 @@ interface ValuePaneProps {
   /** A person decides on the value: long lines wrap, so no part lies off to
  the side, and a JSON text stays as it is sent. */
   waiting?: boolean
+  /** The pictures of a result, over its words. */
+  pictures?: ReactNode
 }
 
 /* Pane chrome — the same recipe as the traces page's payload panes: Inter
@@ -1529,6 +1540,7 @@ function PaneShell({
   lineCount,
   wrap,
   stacked,
+  pictures,
   children,
 }: {
   label: string
@@ -1537,6 +1549,7 @@ function PaneShell({
   lineCount: number
   wrap?: boolean
   stacked?: boolean
+  pictures?: ReactNode
   children: React.ReactNode
 }) {
   const manyLines = lineCount > CLAMP_LINES
@@ -1564,6 +1577,7 @@ function PaneShell({
         </span>
         <PaneCopyButton label={label} text={copyText} />
       </div>
+      {pictures}
       <div
         className={cn(
           clampable && !expanded && `${CLAMP_MAX_H} overflow-hidden`,
@@ -1676,7 +1690,80 @@ export function paneCopyText(value: unknown, asSent = false): string {
     : plainPane(value, asSent).body
 }
 
-function ValuePane({ label, value, stacked, hint, waiting }: ValuePaneProps) {
+/** `value` without the pictures of its content, which are drawn. */
+function withoutPictures(value: unknown): unknown {
+  const content = (value as { content?: unknown } | null)?.content
+  if (!Array.isArray(content)) return value
+  const words = content.filter((block) => block?.type !== 'image')
+  const { details } = value as { details?: unknown }
+  return words.length === 0 && isEmptyValue(details)
+    ? undefined
+    : { ...(value as object), content: words }
+}
+
+/**
+ * What the call answered. A picture is drawn in the pane, as the agent saw
+ * it: one of the result, or, where the result only says that it was one, the
+ * file the call read.
+ */
+function ResponsePane({
+  message,
+  value,
+}: {
+  message: FunctionCallMessageType
+  value: unknown
+}) {
+  const read = useMemo(() => pictureRead(message), [message])
+  const disk = useDiskPicture(read)
+  const pictures =
+    read && disk.dataUrl
+      ? [
+          {
+            id: read.path,
+            name: read.path.slice(read.path.lastIndexOf('/') + 1),
+            size: Math.floor(disk.dataUrl.length * 0.75),
+            type: read.mime,
+            dataUrl: disk.dataUrl,
+          },
+        ]
+      : resultPictures(message.output)
+  return (
+    <ValuePane
+      label="response"
+      value={
+        disk.dataUrl
+          ? undefined
+          : pictures.length > 0
+            ? withoutPictures(value)
+            : value
+      }
+      hint={disk.changed ? 'the file changed since' : undefined}
+      stacked
+      pictures={
+        pictures.length > 0 ? (
+          <div data-result-pictures="" className="flex flex-wrap gap-2 p-3">
+            {pictures.map((picture) => (
+              <MessagePicture
+                key={picture.id}
+                picture={picture}
+                sessionId={message.sessionId}
+              />
+            ))}
+          </div>
+        ) : undefined
+      }
+    />
+  )
+}
+
+function ValuePane({
+  label,
+  value,
+  stacked,
+  hint,
+  waiting,
+  pictures,
+}: ValuePaneProps) {
   const empty = isEmptyValue(value)
   // Only a result comes in the envelope: a request of that shape is shown as
   // it is sent.
@@ -1688,12 +1775,15 @@ function ValuePane({ label, value, stacked, hint, waiting }: ValuePaneProps) {
         className={cn(PANE_FRAME_CLS, !stacked && PANE_FRAME_TOP_CLS)}
         data-function-pane={label}
       >
-        <div className={cn(PANE_HEADER_CLS, 'border-b-0')}>
+        <div className={cn(PANE_HEADER_CLS, !pictures && 'border-b-0')}>
           <span className={PANE_LABEL_CLS}>
             {titleCase(label)}
-            <span className={cn('ml-2', PANE_HINT_CLS)}>empty</span>
+            {pictures ? null : (
+              <span className={cn('ml-2', PANE_HINT_CLS)}>empty</span>
+            )}
           </span>
         </div>
+        {pictures}
       </div>
     )
   }
@@ -1720,9 +1810,11 @@ function ValuePane({ label, value, stacked, hint, waiting }: ValuePaneProps) {
     return (
       <PaneShell
         label={label}
+        hints={hint ? [hint] : undefined}
         copyText={paneCopyText(value)}
         lineCount={lineCount}
         stacked={stacked}
+        pictures={pictures}
       >
         {blocks.map((b) =>
           b.parsed !== undefined ? (
@@ -1759,6 +1851,7 @@ function ValuePane({ label, value, stacked, hint, waiting }: ValuePaneProps) {
       lineCount={countLines(body)}
       wrap={waiting}
       stacked={stacked}
+      pictures={pictures}
     >
       {json ? (
         <JsonHighlight
