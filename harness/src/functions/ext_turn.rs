@@ -2141,6 +2141,12 @@ fn wants_an_answer_now(row: &QueuedMessage) -> bool {
     row.channel != Some(DeliveryChannel::Notification) && !nobody
 }
 
+/// When the send of a message that waits asked to be carried on, if it did.
+fn carry_on_asked_at(row: &QueuedMessage) -> Option<i64> {
+    let opts = row.turn_opts.as_ref().filter(|opts| opts.carry_on)?;
+    opts.carry_on_at.or(Some(row.queued_at))
+}
+
 /// Start the messages queued behind the `finished` turn, until one runs.
 async fn start_queued(
     deps: &Deps,
@@ -2168,16 +2174,12 @@ async fn start_queued(
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
-        let asked_at = |row: &QueuedMessage| {
-            let opts = row.turn_opts.as_ref().filter(|opts| opts.carry_on)?;
-            opts.carry_on_at.or(Some(row.queued_at))
-        };
-        opts.carry_on_at = asked_at(&row);
+        opts.carry_on_at = carry_on_asked_at(&row);
         // Nobody sits in front of news.
         if row.channel == Some(DeliveryChannel::Notification) {
             // Held at a known limit, it holds what waits behind it, and so it goes on for
             // the send that asked.
-            if let Some(at) = queued.iter().filter_map(asked_at).max() {
+            if let Some(at) = queued.iter().filter_map(carry_on_asked_at).max() {
                 (opts.carry_on, opts.news, opts.carry_on_at) = (true, false, Some(at));
             } else if Box::pin(crate::limit_wait::may_wait(deps, session_id)).await {
                 opts.carry_on_news(row.queued_at);
