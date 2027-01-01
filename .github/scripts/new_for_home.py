@@ -3,10 +3,10 @@
 
     new_for_home.py --base origin/main
 
-Home's chat asks the person before it calls a function that `home/src/chat/
-lines.rs` doesn't name, and they may answer "Always allow this here". What
-deletes, spends, sends something out or runs what it is given belongs in
-EACH_TIME there, which asks every time.
+Home's chat asks the person before it calls a function that neither `home/src/
+chat/lines.rs` nor `crates/read-functions` names, and they may answer "Always
+allow this here". What deletes, spends, sends something out or runs what it is
+given belongs in EACH_TIME in the first, which asks every time.
 
 A pull request that adds such a function doesn't run Home's tests, so this says
 it there, on the function's schema file. It is only a warning: the exit code is
@@ -25,18 +25,20 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 LINES = ROOT / "home/src/chat/lines.rs"
-TABLES = ("ARRANGE", "READ", "ACT", "EACH_TIME", "DENIED")
+READS = ROOT / "crates/read-functions/src/lib.rs"
+TABLES = (("ARRANGE", "ACT", "EACH_TIME", "DENIED"), ("READ", "READ_AND_MORE"))
 
 
 def sorted_already() -> list[str]:
-    """The ids and patterns in the five tables of lines.rs."""
-    code = re.sub(r"//.*", "", LINES.read_text())
+    """The ids and patterns in the tables that Home's chat goes by."""
     found: list[str] = []
-    for table in TABLES:
-        listed = re.search(rf"^const {table}: [^=]+= &?\[(.*?)\];", code, re.M | re.S)
-        if not listed:
-            raise ValueError(f"{LINES.name} has no table {table}")
-        found += re.findall(r'"([^"]+)"', listed.group(1))
+    for file, tables in zip((LINES, READS), TABLES):
+        code = re.sub(r"//.*", "", file.read_text())
+        for table in tables:
+            listed = re.search(rf"^(?:pub )?const {table}: [^=]+= &?\[(.*?)\];", code, re.M | re.S)
+            if not listed:
+                raise ValueError(f"{file.name} has no table {table}")
+            found += re.findall(r'"([^"]+)"', listed.group(1))
     return found
 
 

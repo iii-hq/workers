@@ -84,11 +84,13 @@ def test_a_renamed_function_is_a_new_one(repo: Path, capsys: pytest.CaptureFixtu
 
 
 def test_a_comment_sorts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tables = [f"const {table}: &[&str] = &[\n];" for table in new_for_home.TABLES if table != "READ"]
-    tables.append('const READ: &[&str] = &[\n    // "shop::pay",\n    "shop::look",\n];')
-    lines = tmp_path / "lines.rs"
-    lines.write_text("\n".join(tables))
-    monkeypatch.setattr(new_for_home, "LINES", lines)
+    for name, tables in zip(("LINES", "READS"), new_for_home.TABLES):
+        text = [f"const {table}: &[&str] = &[\n];" for table in tables if table != "READ"]
+        if "READ" in tables:
+            text.append('pub const READ: &[&str] = &[\n    // "shop::pay",\n    "shop::look",\n];')
+        file = tmp_path / f"{name}.rs"
+        file.write_text("\n".join(text))
+        monkeypatch.setattr(new_for_home, name, file)
     assert new_for_home.sorted_already() == ["shop::look"]
 
 
