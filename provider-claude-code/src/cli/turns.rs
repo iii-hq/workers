@@ -21,7 +21,7 @@ use crate::cli::worker::Worker;
 
 /// What a session is told about iii, in its system prompt: adapted from
 /// acp-client's note to its agents.
-const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+pub(crate) const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
 The `iii` command line tool is on your PATH, and `III_URL` in your shell points it at this workspace's engine.
 - Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
@@ -29,6 +29,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - When you wait for something only the person can do (wake their computer, approve a sign-in in their browser), say so before you end your turn: `iii call harness::waiting::needs-person session_id=<this conversation's> what="Wake the Mac"`. It needs something you already wait for, such as a background command.
 - Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
+- Write to the agent of another conversation, when its work touches yours: `iii call harness::tell --json '{"to": "<its id>", "message": "..."}'`, as a command of its own. `iii call harness::peers` lists the last active ones of this project, with `all=true` of every one; `search=<words>` finds the others. iii adds which conversation writes. The reply comes to you as a message in this conversation: never poll for it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -1245,6 +1246,9 @@ impl Worker {
                 own_settings,
                 limited,
                 auto_compact,
+                engine_url: own_settings
+                    .then(|| self.config.engine_url.clone())
+                    .flatten(),
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -4244,6 +4248,14 @@ mod tests {
             III_NOTE
                 .contains(r#"@session(id="<its iii session id>"), never by a bare or guessed id"#)
         );
+    }
+
+    // Prevents: two agents that cannot reach each other and ask the person to
+    // carry their words.
+    #[test]
+    fn the_iii_note_says_how_to_write_to_another_agent() {
+        assert!(III_NOTE.contains(r#"iii call harness::tell --json '{"to": "#));
+        assert!(III_NOTE.contains("iii call harness::peers` lists"));
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.
