@@ -37,7 +37,7 @@ describe('editing an engine', () => {
   })
 
   it('keeps trust and its own name only for exactly the same address', () => {
-    const trusted = {
+    const trusted: SavedEngine = {
       ...engine,
       url: 'ws://10.0.0.2:49134/alice?tenant=a',
       trusted: true,

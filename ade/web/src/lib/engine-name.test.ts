@@ -60,18 +60,17 @@ describe('the name an engine gives itself', () => {
     expect(nameOf('one')).toBe('10.0.0.3')
   })
 
-  it('stays with its server when the address is changed, and so does trust', () => {
+  it('stays only while the address stays the same, and so does trust', () => {
     const known: SavedEngine = { ...engine, given: 'Server', trusted: true }
     const to = (address: string) =>
-      editedEngine(known, { ...engineEdit(known), address }, [])
-    expect(to('ws://10.0.0.3:49134/other')).toMatchObject({
-      given: 'Server',
-      trusted: true,
-    })
-    const moved = to('ws://10.0.0.4:49134') as SavedEngine
-    expect(moved.url).toBe('ws://10.0.0.4:49134')
-    expect(moved).not.toHaveProperty('trusted')
-    expect(moved).not.toHaveProperty('given')
+      editedEngine(known, { ...engineEdit(known), address }, []) as SavedEngine
+    expect(to(known.url)).toMatchObject({ given: 'Server', trusted: true })
+    for (const address of ['ws://10.0.0.3:49134/other', 'ws://10.0.0.4:49134']) {
+      const moved = to(address)
+      expect(moved.url).toBe(address)
+      expect(moved).not.toHaveProperty('trusted')
+      expect(moved).not.toHaveProperty('given')
+    }
   })
 })
 
