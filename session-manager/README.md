@@ -107,7 +107,7 @@ all but two keys that others write while a client holds its copy of the map:
 `archived_at` (below) and `context_kept`, what is kept in the conversation's
 Context, stay as stored, present or absent, and `session::patch-meta` is how
 `context_kept` changes.
-`session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
+`session::patch-meta { session_id, title?, description?, set?, unset?, touch?, expected_title? }`
 merges on the server, under the session's write lock: each key in `set`
 replaces that top-level key whole, each key in `unset` is removed, and every
 key the patch does not name stays as stored, so two writers that each change
@@ -118,7 +118,10 @@ calls `session::on-meta-updated` once, with the merged metadata, and answers
 `{ meta }`. Like `set-meta`, a write bumps `updated_at`, which orders
 `session::list`; `touch: false` keeps it, for writes that are not activity
 (the harness moving a conversation into a project) and must not re-order
-lists; the write and its event happen all the same. Write metadata with
+lists; the write and its event happen all the same. With `expected_title` the
+patch is written only while the session still has that title; otherwise nothing
+is written and `meta` is the session as it is, so a title made from an earlier
+one never undoes a rename. Write metadata with
 `patch-meta` unless you mean to replace it all.
 
 `session::list` accepts `roots: true` to keep only sessions whose metadata
@@ -224,6 +227,15 @@ them and a fork copies one path.
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
 provenance without a second lookup.
+
+They also carry `sender` when the writer knew that no person at this chat
+sent the message: `{ "kind": "session", "session_id", "title" }` for a message
+another chat's agent sent. `title` is that chat's title at the time, for a chat
+that is gone; show the live one. Ignore a `kind` you do not know. A message
+without a `sender` is not proof that a person wrote it. `session::append` takes
+it, `session::on-message-added`, `messages-tail` and `messages-range` carry it,
+and a fork copies it; `content: "usage"` leaves it out. It is a field of its own
+because an `origin` marks a message as nobody's own words.
 
 `session::messages { start_at }` opens the first page somewhere on the
 path other than its root: `{ "latest_custom_type": "compaction" }` (the
@@ -381,7 +393,7 @@ deletion.
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
-| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
+| `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |

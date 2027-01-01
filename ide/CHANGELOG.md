@@ -211,6 +211,16 @@
 
 ### Changed
 
+- **What the `secrets` worker keeps is closed to file calls, whatever your own
+  lists say.** `data/secrets` in the project (the values) and
+  `${XDG_CONFIG_HOME:-~/.config}/iii/secrets` (their keys and the manager token)
+  are denied to `shell::fs::*`, `coder::*` and a command's `cwd` as an entry of
+  `fs.denylist_paths` is, without being one: the shipped globs closed them, and
+  a list of your own replaced those. A `data_dir` or `key_file` set elsewhere has
+  to be in the list. Any denied folder is now also passed over by a search that
+  begins above it (`shell::fs::grep`, `coder::search`), and a folder that holds
+  one is not moved. A command still runs as you, and reads what you can.
+
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
@@ -549,6 +559,11 @@
   configuration and is still photographed. A snapshot repository created
   before this already tracks the image; delete its folder under the turn
   store to stop refreshing it.
+- **Changes and diffs keep up while an agent works.** The list of changes and
+  the open diff were read again at each change, and a read that a newer change
+  overtook was thrown away. Where reading takes longer than that, in a big
+  repository or on a busy machine, nothing new was shown until the agent
+  stopped. Reads now run one after another, and each one is shown.
 - **The Timeline showed other chats' files.** The turn history's workspace
   watch records writes that bypass the shell and coder hooks (`sed -i`, a
   formatter, a build step), and two chats working in the same folder at
@@ -586,6 +601,9 @@
   that seeds a pane now retries on any failure — the worker still coming
   up (`function_not_found`) included — and a failed save is retried on the
   next change instead of switching persistence off for the page.
+- **A diff comes back at the line you left.** Going from one diff tab to
+  another and back started at the top again. Each open diff now keeps its
+  place.
 - **The explorer forgot everything on a worker restart.** The worker
   registered its `shell-ui` configuration entry with an `initial_value` of
   `{}` on every boot, and `configuration::register` replaces the stored

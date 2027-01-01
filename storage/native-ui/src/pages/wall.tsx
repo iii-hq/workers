@@ -35,17 +35,18 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
 
   const at = (id: unknown): Latest | undefined => props.wall.files().find((f) => idOf(f) === id)
   const alone = () => props.wall.files().filter((f) => !f.rest)
+  const around = { files: alone, changed: () => void props.wall.again() }
   const open = (id: unknown) => {
     const f = at(id)
     if (f?.rest) openFolder(f.bucket, f.rest.prefix)
-    else if (f) openFile(f, alone)
+    else if (f) openFile(f, around)
   }
   const menu = (id: unknown) => {
     const f = at(id)
     if (!f) return
     void fileMenu(null, f, {
       taken: (name) => props.wall.files().some((o) => o.bucket === f.bucket && o.key.endsWith(`/${name}`)),
-      changed: () => void props.wall.again(),
+      changed: around.changed,
     })
   }
   const large = (what: (f: Latest) => unknown) => (p: Piece) => {
@@ -91,7 +92,7 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
       actions={(row) => (
         <Band ground="black" visible={row.alone} padding={4}>
           <Row gap={2} align="center">
-            <Button kind="ghost" small onPress={large((f) => openFile(f, alone))}>
+            <Button kind="ghost" small onPress={large((f) => openFile(f, around))}>
               Open
             </Button>
             <Button kind="ghost" small onPress={large((f) => copyLink(f.bucket, f.key))}>

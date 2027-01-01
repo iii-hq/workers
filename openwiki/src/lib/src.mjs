@@ -113,6 +113,7 @@ const MAX_GREP_PATTERN = 256;
 const GREP_DEADLINE_MS = 5_000;
 
 export async function srcGrep(wikiId, pattern, max = 200) {
+  const dir = repoDir(wikiId);
   let re;
   if (String(pattern ?? '').length > MAX_GREP_PATTERN) return { matches: [], truncated: false };
   try {
@@ -120,7 +121,6 @@ export async function srcGrep(wikiId, pattern, max = 200) {
   } catch {
     return { matches: [], truncated: false };
   }
-  const dir = repoDir(wikiId);
   const inv = await inventory(wikiId);
   const matches = [];
   let truncated = false;
