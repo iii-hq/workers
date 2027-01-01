@@ -438,6 +438,12 @@
   that process keeps writing, with its output, exit code and a new
   `output_open: true`. That process keeps running; what it writes later is
   not captured. A process that must stay up belongs in `shell::exec_bg`.
+- **`shell::exec` returns at its time limit even when the process can't be
+  killed.** After the kill it waited for the process to end, without a limit.
+  One that is stuck in the system, for example on a network drive that no
+  longer answers, kept the call open for good. It now returns
+  `timed_out: true` after about 5 s, and says so in `stderr` when the command
+  itself is the process that still runs.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the
