@@ -834,8 +834,9 @@ off unless you set it.
 - **A restart of the worker** ends the process, and the turn goes on by itself:
   with the message when Claude Code never got it, else with `continue`; a command
   that was cut is not run again by itself. Once for each turn, and not for a
-  slash command. It goes on without skipped permission prompts, so it may stop at
-  a card. No answer outlives the restart: a call Claude makes again asks again.
+  slash command. `continue` runs without skipped permission prompts, so it may stop
+  at a card; a message Claude Code never got keeps the options it was sent with.
+  No answer outlives the restart: a call Claude makes again asks again.
   When the transcript doesn't show how a call you answered a card about ended,
   the turn does not go on, and the Chat says so.
 - **A process nobody uses** for 15 minutes ends, unless a command, a sub-agent or

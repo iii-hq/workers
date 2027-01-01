@@ -340,6 +340,7 @@ mod tests {
                 tokens: Some(200_000),
                 default: false,
             }),
+            skip_permissions: Some(true),
             ..Want::default()
         });
         note(&mut s, "answer", None, &json!({}), true);
@@ -347,6 +348,8 @@ mod tests {
         assert_eq!(want.model.as_deref(), Some("rye"));
         assert_eq!(want.effort.as_deref(), Some("high"));
         assert_eq!(want.auto_compact.unwrap().tokens, Some(200_000));
+        // As the person sent it, like every other unsent message.
+        assert_eq!(want.skip_permissions, Some(true));
     }
 
     // Prevents: a message sent twice that Claude Code had read in the middle of
