@@ -121,6 +121,7 @@ mod tests {
                 message,
                 custom: None,
                 origin: json!({ "turn_id": "t_1" }).as_object().cloned(),
+                sender: None,
                 timestamp: 9,
             }),
             session_metadata: json!({ "owner": "u_1" }).as_object().cloned(),
