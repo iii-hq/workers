@@ -1,14 +1,8 @@
 import {
-  Badge,
   Button,
   Card,
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
   ListItem,
@@ -21,20 +15,22 @@ import {
 import {
   ArrowDown,
   ArrowUp,
+  AtSign,
   BellRing,
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  Folder,
   KeyRound,
   Laptop,
-  List,
-  ListFilter,
   Lock,
+  MessageSquare,
   Moon,
   PenLine,
   Plus,
   Search,
   ShieldAlert,
+  SquarePen,
   Trash2,
   UserPlus,
   VolumeX,
@@ -42,17 +38,18 @@ import {
 } from '@iii-workers/icons'
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { type Conversation, lockedWords, type Person } from './api'
-import { Avatar } from './bits'
+import { Avatar, Count, Tile, useWhen } from './bits'
 import { KindGlyph } from './conversation'
 import { ConversationMenu, SectionName, useConversationMenu } from './conversation-menu'
 import { Glyph } from './custom'
 import { hasDraft, useDrafts } from './drafts'
+import { Head, HeadButton } from './head'
 import { fold, setListOptions, useListOptions } from './list-options'
 import {
   calls,
+  countOf,
   isListed,
   isNew,
-  type ListOptions,
   type ListPart,
   listed,
   notWrittenTo,
@@ -60,14 +57,17 @@ import {
   type Stays,
   staying,
 } from './lists'
+import { Menu } from './menu'
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
-import { OwnRow } from './own'
+import { useTeamMenu } from './own'
+import { PresentFace } from './presence'
 import { useMenuPress } from './press'
 import { withoutLast } from './query'
 import { type Side, useScreen } from './screen'
 import { type Find, keepSearch, Search as Searching } from './search'
-import { VIEWS, type View } from './views'
+import { lastWords, shortTitle } from './short'
+import { isIn, VIEWS, type View } from './views'
 
 /** With more teammates than this, only the people already talked to are listed. */
 const SHOW_EVERYBODY = 12
@@ -82,7 +82,9 @@ export function Row({
   dim,
   draft,
   after,
-  trailing,
+  marks,
+  under,
+  at,
   said = [],
   menu,
   onOpen,
@@ -91,15 +93,19 @@ export function Row({
   glyph: ReactNode
   label: string
   strong?: boolean
-  /** How often it calls the person. */
+  /** How much of it waits for the person. */
   badge?: number
-  /** How many there are, which calls nobody. */
+  /** How many there are, which waits for nobody. */
   count?: number
   dim?: boolean
   draft?: boolean
   /** Right after the name: what somebody does. */
   after?: ReactNode
-  trailing?: ReactNode
+  /** At the end, before the count. */
+  marks?: ReactNode
+  /** A second line, which is there on a phone: what was said last, and when. */
+  under?: string
+  at?: string
   /** What the eye sees beside the name, in words. */
   said?: readonly (string | false | null | undefined)[]
   /** The content of its menu. */
@@ -114,36 +120,45 @@ export function Row({
     badge ? `${badge} unread` : strong ? 'unread' : '',
     count ? `${count}` : '',
     draft ? 'draft' : '',
+    under,
+    under && at,
   ].filter(Boolean)
   const row = {
     'aria-current': selected ? ('true' as const) : undefined,
     'aria-label': words.length > 1 || menu ? words.join(', ') : undefined,
-    className: `${uiClasses.treeItem} tc-row`,
+    className: 'tc-row',
     'data-dim': dim ? '' : undefined,
     'data-strong': strong ? '' : undefined,
+    'data-two': under === undefined ? undefined : '',
     title: label.length > 24 ? label : undefined,
   }
   const inside = (
     <>
-      <span className={uiClasses.treeItemIcon}>{glyph}</span>
-      <span className={uiClasses.treeItemLabel}>{label}</span>
-      {after ? <span className="tc-row__after">{after}</span> : null}
-      {draft || trailing || badge || count || menu ? (
-        <span className={uiClasses.treeItemTrailing}>
+      <span className="tc-row__glyph">{glyph}</span>
+      <span className="tc-row__body">
+        <span className="tc-row__line">
+          <span className="tc-row__name">{label}</span>
+          {after ? <span className="tc-row__after">{after}</span> : null}
+          {at ? <time>{at}</time> : null}
+        </span>
+        {under === undefined ? null : <span className="tc-row__under">{under}</span>}
+      </span>
+      {draft || marks || badge || count ? (
+        <span className="tc-row__marks">
           {draft ? <PenLine aria-hidden size={16} /> : null}
-          {trailing}
-          {badge ? <Badge variant="accent">{badge > 99 ? '99+' : badge}</Badge> : null}
-          {count ? <Badge>{count > 99 ? '99+' : count}</Badge> : null}
-          {menu ? (
-            <span className={uiClasses.treeItemActions} data-row-menu="">
-              <DropdownMenu onOpenChange={setOpen} open={open}>
-                <DropdownMenuTrigger aria-label={`${label}: more`} className={uiClasses.treeItemAction}>
-                  <Ellipsis size={16} />
-                </DropdownMenuTrigger>
-                {open ? menu : null}
-              </DropdownMenu>
-            </span>
-          ) : null}
+          {marks}
+          {badge ? <Count of={badge} /> : null}
+          {count ? <Count of={count} plain /> : null}
+        </span>
+      ) : null}
+      {menu ? (
+        <span className="tc-row__more" data-row-menu="">
+          <DropdownMenu onOpenChange={setOpen} open={open}>
+            <DropdownMenuTrigger aria-label={`${label}: more`} className="tc-tool">
+              <Ellipsis size={16} />
+            </DropdownMenuTrigger>
+            {open ? menu : null}
+          </DropdownMenu>
         </span>
       ) : null}
     </>
@@ -163,7 +178,7 @@ export function Row({
     <div
       {...row}
       {...press}
-      data-highlighted={open ? 'true' : undefined}
+      data-open={open ? '' : undefined}
       onClick={(e) => isRow(e) && onOpen()}
       onKeyDown={(e) => {
         if (isRow(e) && (e.key === 'Enter' || e.key === ' ')) {
@@ -190,14 +205,16 @@ export function Section({
   action?: { label: string; onClick: () => void }
   /** Its title folds it. */
   fold?: { folded: boolean; toggle: () => void }
-  menu?: ReactNode
+  /** What can be done with it. A finger that rests on the title opens it, too: on a phone no button is drawn. */
+  menu?: (menu: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode
   children: ReactNode
 }) {
-  const { narrow } = useScreen()
+  const [open, setOpen] = useState(false)
+  const press = useMenuPress(() => setOpen(true))
   return (
-    <section aria-label={title} className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined}>
-      <header className="tc-section__head">
-        <h3>
+    <section aria-label={title} className="tc-section">
+      <header className="tc-section__head" {...(menu ? press : undefined)}>
+        <h3 className={uiClasses.eyebrow}>
           {fold ? (
             <button aria-expanded={!fold.folded} className="tc-section__fold" onClick={fold.toggle} type="button">
               <span>{title}</span>
@@ -207,9 +224,9 @@ export function Section({
             title
           )}
         </h3>
-        {menu}
+        {menu?.({ open, onOpenChange: setOpen })}
         {action ? (
-          <IconButton label={action.label} onClick={action.onClick} size="xs">
+          <IconButton className="tc-section__add" label={action.label} onClick={action.onClick} size="xs">
             <Plus size={16} />
           </IconButton>
         ) : null}
@@ -244,12 +261,12 @@ function useStill(now: string): { still: string; within: (element: HTMLElement |
   return { still, within }
 }
 
-/** What there is across the conversations, above them. */
+/** What there is across the conversations, above them. On a phone what is empty gives its room to the rest. */
 function Views({ open }: { open: Side['is'] | null }) {
   const { model, narrow } = useScreen()
   const { still, within } = useStill(
     useChat(model, (s) =>
-      VIEWS.filter((view) => view.when(s))
+      VIEWS.filter((view) => view.when(s) || (!narrow && isIn(s)))
         .map((view) => view.id)
         .join(' '),
     ),
@@ -257,7 +274,7 @@ function Views({ open }: { open: Side['is'] | null }) {
   const shown = still.split(' ')
   const views = VIEWS.filter((view) => shown.includes(view.id))
   return views.length > 0 ? (
-    <div className={`${uiClasses.tree} tc-section`} data-narrow={narrow ? '' : undefined} ref={within}>
+    <div className="tc-section" ref={within}>
       {views.map((view) => (
         <ViewRow key={view.id} selected={view.side.is === open} view={view} />
       ))}
@@ -273,7 +290,7 @@ function ViewRow({ view, selected }: { view: View; selected: boolean }) {
     <Row
       badge={plain ? undefined : news}
       count={plain ? news : undefined}
-      glyph={<Icon size={16} />}
+      glyph={<Icon size={18} />}
       label={label}
       onOpen={() => show(side)}
       selected={selected}
@@ -295,55 +312,16 @@ function Ask({ icon, children, onOpen }: { icon: ReactNode; children: ReactNode;
   )
 }
 
-/** Which conversations are listed and in which order, kept in this browser. */
-function Options() {
-  const { narrow } = useScreen()
-  const { show, sort } = useListOptions()
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <IconButton aria-pressed={show === 'unread'} label="List options" size={narrow ? 'md' : 'sm'}>
-          <ListFilter size={16} />
-        </IconButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="tc-menu">
-        <DropdownMenuRadioGroup
-          onValueChange={(next) => setListOptions({ show: next as ListOptions['show'] })}
-          value={show}
-        >
-          <DropdownMenuLabel>Show</DropdownMenuLabel>
-          <DropdownMenuRadioItem closeOnClick value="all">
-            All
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem closeOnClick value="unread">
-            Unread only
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuRadioGroup
-          onValueChange={(next) => setListOptions({ sort: next as ListOptions['sort'] })}
-          value={sort}
-        >
-          <DropdownMenuLabel>Sort</DropdownMenuLabel>
-          <DropdownMenuRadioItem closeOnClick value="recent">
-            Recent
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem closeOnClick value="name">
-            By name
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
 /** What can be done with a section of one's own. */
 function SectionMenu({
   section,
   onRename,
   onDelete,
+  ...menu
 }: {
   section: ListPart
+  open: boolean
+  onOpenChange: (open: boolean) => void
   onRename: () => void
   onDelete: () => void
 }) {
@@ -352,13 +330,13 @@ function SectionMenu({
   const at = sections.findIndex((s) => s.id === section.id)
   const move = (place: number) => void act(() => model.call('section::set', { id: section.id, place }))
   return (
-    <DropdownMenu>
+    <DropdownMenu {...menu}>
       <DropdownMenuTrigger asChild>
         <IconButton className="tc-section__menu" label={`${section.title}: more`} size="xs">
           <Ellipsis size={16} />
         </IconButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="tc-menu">
+      <Menu align="end">
         <DropdownMenuItem onSelect={onRename}>
           <PenLine size={16} /> Rename
         </DropdownMenuItem>
@@ -375,17 +353,15 @@ function SectionMenu({
         <DropdownMenuItem onSelect={onDelete}>
           <Trash2 size={16} /> Delete
         </DropdownMenuItem>
-      </DropdownMenuContent>
+      </Menu>
     </DropdownMenu>
   )
 }
 
-/** The row of a conversation: what it is, who is there, and what waits in it. */
 /** What stands beside the name of somebody. `known`: the server says who is there. */
 function besideName(person: Person | null | undefined, known: boolean) {
   const here = person?.active && known ? (person.active_now ? 'active' : 'away') : null
   return {
-    dot: here ? <span className="tc-presence" data-is={here} /> : null,
     after: person?.status?.emoji ? <Glyph emoji={person.status.emoji} /> : null,
     moon: person?.paused ? <Moon aria-hidden size={16} /> : null,
     said: [here, person?.status?.text, person?.paused && 'notifications paused'],
@@ -394,26 +370,24 @@ function besideName(person: Person | null | undefined, known: boolean) {
 
 /** Somebody they have not opened a conversation with. */
 function PersonRow({ person: p, onOpen }: { person: Person; onOpen: () => void }) {
-  const { dot, after, moon, said } = besideName(p.in_chat ? p : null, useScreen().status.can.people)
+  const { status, narrow } = useScreen()
+  const { after, moon, said } = besideName(p.in_chat ? p : null, status.can.people)
   return (
     <Row
       after={after}
       dim={!p.in_chat}
-      glyph={
-        <span className="tc-face" data-size="sm">
-          <Avatar person={p} size="sm" />
-          {dot}
-        </span>
-      }
+      glyph={p.in_chat ? <PresentFace person={p} size="sm" /> : <Avatar person={p} size="sm" />}
       label={p.display_name}
+      marks={p.in_chat ? moon : narrow ? null : <span className="tc-row__meta">not here yet</span>}
       onOpen={onOpen}
       said={said}
       selected={false}
-      trailing={p.in_chat ? moon : <span className={uiClasses.treeItemMeta}>not here yet</span>}
+      under={narrow ? (p.in_chat ? (p.status?.text ?? `@${p.name}`) : 'Not here yet') : undefined}
     />
   )
 }
 
+/** The row of a conversation: what it is, who is there, and what waits in it. */
 function TalkRow({
   conversation: c,
   selected,
@@ -423,42 +397,50 @@ function TalkRow({
   selected: boolean
   menu?: ReactNode
 }) {
-  const { people, me, openConversation, status } = useScreen()
-  const other = c.kind === 'direct' && c.people.length <= 2 ? (c.people.find((p) => p.name !== me?.name) ?? null) : null
-  const alone = c.kind === 'direct' && c.people.length <= 1
+  const { people, me, openConversation, status, narrow } = useScreen()
+  const when = useWhen()
+  const two = c.kind === 'direct' && c.people.length <= 2
+  const other = two ? (c.people.find((p) => p.name !== me?.name) ?? null) : null
   const person = other && people.find((p) => p.name === other.name)
-  const { dot, moon, ...beside } = besideName(person, status.can.people)
+  const { moon, after, said } = besideName(person, status.can.people)
+  const count = countOf(c)
+  // That somebody means the person is more than that something was said.
+  const named = c.kind === 'direct' ? 0 : calls(c)
   return (
     <Row
-      after={beside.after}
-      badge={calls(c) || undefined}
+      after={after}
+      at={narrow && c.last ? when.short(c.last.at) : undefined}
+      badge={count || undefined}
       dim={c.muted || !c.member}
       draft={!selected && (c.draft || hasDraft(c.id))}
-      glyph={
-        other || alone ? (
-          <span className="tc-face" data-size="sm">
-            <Avatar person={other ?? c.people[0]} size="sm" />
-            {dot}
-          </span>
-        ) : (
-          <KindGlyph conversation={c} />
-        )
-      }
-      label={c.title}
-      menu={menu}
-      onOpen={() => openConversation(c.id)}
-      said={[...beside.said, c.muted && 'muted']}
-      selected={selected}
-      strong={isNew(c)}
-      trailing={
+      glyph={two ? <PresentFace person={other ?? c.people[0]} size="sm" /> : <KindGlyph conversation={c} size={18} />}
+      label={shortTitle(c, me?.name, people)}
+      marks={
         <>
           {c.muted ? <VolumeX aria-hidden size={16} /> : null}
           {moon}
-          {c.archived ? <span className={uiClasses.treeItemMeta}>archived</span> : null}
+          {c.archived ? <span className="tc-row__meta">archived</span> : null}
+          {named > 0 ? <AtSign aria-hidden className="tc-row__named" size={16} /> : null}
         </>
       }
+      menu={menu}
+      onOpen={() => openConversation(c.id)}
+      said={[...said, c.muted && 'muted', named > 0 && 'you are named']}
+      selected={selected}
+      strong={isNew(c)}
+      under={narrow ? (c.last ? lastWords(c.last, two, people) : (c.topic ?? '')) : undefined}
     />
   )
+}
+
+/** The ADE's own button of the column puts the list away: it remembers it, and has the focus from then on. */
+function hideList(): void {
+  const button = document.querySelector<HTMLButtonElement>('.tc-nav > button[aria-controls]')
+  // Once the menu it was asked from is closed, which hands the focus back.
+  window.setTimeout(() => {
+    button?.focus({ preventScroll: true })
+    button?.click()
+  }, 50)
 }
 
 export function Sidebar({
@@ -479,8 +461,8 @@ export function Sidebar({
   searching: number
   onSearch: () => void
 }) {
-  const { model, status, people, conversations, openDirect, show, create, act, me, narrow, outside, letIn } =
-    useScreen()
+  const { model, status, people, conversations, openDirect, show, create, act, narrow, outside, letIn } = useScreen()
+  const team = useTeamMenu({ onHide: narrow ? undefined : hideList })
   const loading = useChat(model, (s) => s.conversations === null)
   const sections = useChat(model, (s) => s.sections)
   const waiting = useChat(model, (s) => s.waiting)
@@ -489,6 +471,7 @@ export function Sidebar({
   // Only a machine that is in can take another one out.
   const cameIn = outside ? [] : machines.filter((m) => m.new)
   const { query, set, typed, open: finding, change, close } = find
+  /** Around the field, which is there while one searches. */
   const nav = useRef<HTMLDivElement>(null)
   // Nothing is typed, and the person goes on elsewhere: the list is back.
   const idle = finding && query.trim() === ''
@@ -533,11 +516,11 @@ export function Sidebar({
   if (stay !== stays) setStays(stay)
   const parts = listed(conversations, sections, options, selected, stay.ids)
   const only = options.show === 'unread'
-  const team = people.filter((p) => p.active)
+  const everybody = people.filter((p) => p.active)
   const others =
-    !only && team.length <= SHOW_EVERYBODY && !options.folded.includes('directs')
+    !only && everybody.length <= SHOW_EVERYBODY && !options.folded.includes('directs')
       ? notWrittenTo(
-          team.filter((p) => !p.me),
+          everybody.filter((p) => !p.me),
           conversations,
         )
       : []
@@ -565,7 +548,7 @@ export function Sidebar({
     }
     const now = (document.activeElement as Element | null)?.closest('.tc-row, .tc-hit, .tc-person') as HTMLElement
     const at = rows.indexOf(now) + (e.key === 'ArrowDown' ? 1 : -1)
-    if (at < 0) e.currentTarget.querySelector<HTMLElement>('[data-chat-search]')?.focus()
+    if (at < 0) e.currentTarget.querySelector<HTMLElement>('[data-chat-search], [data-chat-find]')?.focus()
     else rows[Math.min(at, rows.length - 1)].focus()
   }
 
@@ -574,9 +557,16 @@ export function Sidebar({
     const head = {
       title: part.title,
       fold: { folded, toggle: () => fold(part.id) },
-      menu: part.own ? (
-        <SectionMenu onDelete={() => void removeSection(part)} onRename={() => setRenaming(part)} section={part} />
-      ) : undefined,
+      menu: part.own
+        ? (menu: { open: boolean; onOpenChange: (open: boolean) => void }) => (
+            <SectionMenu
+              {...menu}
+              onDelete={() => void removeSection(part)}
+              onRename={() => setRenaming(part)}
+              section={part}
+            />
+          )
+        : undefined,
     }
     const row = (c: Conversation) => (
       <TalkRow
@@ -597,9 +587,10 @@ export function Sidebar({
           key={part.id}
         >
           {rows}
-          {folded ? null : (
+          {/* On a phone the team's menu has it, and the new channel. */}
+          {folded || narrow ? null : (
             <Row
-              glyph={<List size={16} />}
+              glyph={<Folder size={18} />}
               label="Browse channels"
               onOpen={() => show({ is: 'browse' })}
               selected={open === 'browse'}
@@ -617,7 +608,7 @@ export function Sidebar({
     }
     if (outside) return null
     return (
-      <Section {...head} action={{ label: 'New message', onClick: () => create('direct') }} key={part.id}>
+      <Section {...head} key={part.id}>
         {rows}
         {others.map(({ person: p, conversation: c }) =>
           c ? (
@@ -630,9 +621,9 @@ export function Sidebar({
             />
           ),
         )}
-        {!folded && team.length === 1 ? (
+        {!folded && everybody.length === 1 ? (
           <Row
-            glyph={<UserPlus size={16} />}
+            glyph={<UserPlus size={18} />}
             label="Invite your team"
             onOpen={() => show({ is: 'team' })}
             selected={false}
@@ -642,58 +633,100 @@ export function Sidebar({
     )
   }
 
+  const field = (
+    <div className="tc-nav__search" ref={nav}>
+      <SearchField
+        aria-label="Search messages, channels and people"
+        data-chat-search=""
+        onChange={(typed) => change({ typed, open: true })}
+        onKeyDown={(e) => {
+          if (e.key === 'Backspace' && !typed && set) {
+            change({ set: withoutLast(set) })
+            return
+          }
+          if (e.key !== 'Escape' || !finding) return
+          e.stopPropagation()
+          // First what is looked for, then the search.
+          if (query) change({ set: '', typed: '' })
+          else leaveSearch()
+        }}
+        placeholder="Search"
+        value={typed}
+      />
+    </div>
+  )
   return (
     <PageSidebar
       className="tc-nav"
       collapsedActions={
         <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton label="You, the team and the list" size="sm">
+                <MessageSquare size={18} />
+              </IconButton>
+            </DropdownMenuTrigger>
+            {team.beside}
+          </DropdownMenu>
           <IconButton label="Search" onClick={onSearch} size="sm">
-            <Search size={16} />
+            <Search size={18} />
           </IconButton>
+          {outside ? null : (
+            <IconButton label="New message" onClick={() => create('direct')} size="sm">
+              <SquarePen size={18} />
+            </IconButton>
+          )}
           {VIEWS.map(({ id, label, icon: Icon, side }) => (
             <IconButton key={id} label={label} onClick={() => show(side)} size="sm">
-              <Icon size={16} />
+              <Icon size={18} />
             </IconButton>
           ))}
         </>
       }
       collapsible
-      defaultWidth={264}
+      defaultWidth={288}
       expandRequest={searching}
       header={
-        <div className="tc-nav__search tc-nav__top" ref={nav}>
-          <SearchField
-            aria-label="Search messages, channels and people"
-            data-chat-search=""
-            onChange={(typed) => change({ typed, open: true })}
-            // The Tab key passes by it on the way to the list.
-            onClick={() => change({ open: true })}
-            onKeyDown={(e) => {
-              if (e.key === 'Backspace' && !typed && set) {
-                change({ set: withoutLast(set) })
-                return
-              }
-              if (e.key !== 'Escape' || !finding) return
-              e.stopPropagation()
-              // First what is looked for, then the search.
-              if (query) change({ set: '', typed: '' })
-              else leaveSearch()
-            }}
-            placeholder="Search"
-            value={typed}
-          />
-          {finding ? null : <Options />}
-        </div>
+        <Head
+          glyph={
+            <Tile own size="sm">
+              <MessageSquare size={16} />
+            </Tile>
+          }
+          instead={finding ? field : undefined}
+          menu={{ label: 'You, the team and the list', content: team.items }}
+          of="list"
+          sub={team.sub}
+          title="Team chat"
+        >
+          {finding ? (
+            <HeadButton label="Close the search" onClick={leaveSearch}>
+              <X size={18} />
+            </HeadButton>
+          ) : (
+            <>
+              <HeadButton data-chat-find="" label="Search" onClick={onSearch}>
+                <Search size={18} />
+              </HeadButton>
+              {outside ? null : (
+                <HeadButton label="New message" onClick={() => create('direct')}>
+                  <SquarePen size={18} />
+                </HeadButton>
+              )}
+            </>
+          )}
+        </Head>
       }
       label="Conversations"
-      maxWidth={400}
-      minWidth={216}
+      maxWidth={420}
+      minWidth={240}
       narrow={narrow}
       onKeyDown={onKeyDown}
       resizable
       side={side}
       storageKey="chat-client:conversations"
     >
+      {team.dialogs}
       {dialogs}
       {dialog}
       {renaming ? (
@@ -745,26 +778,13 @@ export function Sidebar({
             {parts.map(drawn)}
             {outside && status.locked ? (
               <Section title="Not open here yet">
-                <Row glyph={<Lock size={16} />} label={lockedWords(status)} onOpen={letIn} selected={false} />
+                <Row glyph={<Lock size={18} />} label={lockedWords(status)} onOpen={letIn} selected={false} />
               </Section>
             ) : null}
           </>
         )}
       </div>
       {outside ? null : <NotifyHint />}
-      <footer className="tc-nav__foot">
-        {me && !outside ? (
-          <OwnRow me={me} />
-        ) : (
-          <ListItem
-            description={status.machine}
-            label={me?.display_name ?? status.me?.display_name}
-            leading={me ? <Avatar person={me} /> : null}
-            onClick={() => (outside ? letIn() : show({ is: 'machines' }))}
-            title={outside ? 'Let this machine in' : 'Your machines and recovery code'}
-          />
-        )}
-      </footer>
     </PageSidebar>
   )
 }

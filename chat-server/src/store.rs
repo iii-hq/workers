@@ -607,6 +607,17 @@ impl Store {
         }
     }
 
+    /// Whether an entry that can be read here has this id in it.
+    pub fn names(&self, conversation: &str, id: &str) -> Res<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM entries WHERE conversation = ?1 AND instr(payload, ?2))",
+                [conversation, id],
+                |r| r.get(0),
+            )
+            .map_err(broken)
+    }
+
     pub fn drop_file(&self, id: &str) -> Res<()> {
         self.run("DELETE FROM files WHERE id = ?1", [id])?;
         match std::fs::remove_dir_all(self.files.join(id)) {

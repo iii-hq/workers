@@ -27,7 +27,7 @@ export async function tellOut({ id, title, kind }: Conversation) {
   const wrote = textIn(id).trim() !== ''
   const says = `You are not in ${kind === 'direct' ? 'this conversation' : `#${title}`} any more.`
   if (!wrote) iii.ui.toast(says)
-  else if (await iii.ui.toast(`${says} What you wrote is in Drafts & sent.`, { action: 'Open' }))
+  else if (await iii.ui.toast(`${says} What you wrote is in Drafts and sent.`, { action: 'Open' }))
     void iii.nav.push('drafts', { tab: 'drafts' })
 }
 

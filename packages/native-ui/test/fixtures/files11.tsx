@@ -4,6 +4,7 @@ import {
   Column,
   createSignal,
   defineApp,
+  defineMessage,
   defineWidget,
   type IiiError,
   iii,
@@ -77,6 +78,20 @@ defineApp({
     ),
     other: () => <Text>Other</Text>,
   },
+  messages: [
+    defineMessage({
+      id: 'kept',
+      of: ['demo::put'],
+      reads: ['demo::look'],
+      params: () => ({}),
+      text: () => 'Kept',
+      view: () => (
+        <Button testTag="message-pick" onPress={() => pick({})}>
+          Choose
+        </Button>
+      ),
+    }),
+  ],
   widgets: {
     ask: defineWidget({
       title: 'Ask',
@@ -88,6 +103,20 @@ defineApp({
             Choose
           </Button>
           <Text testTag="widget-log">{log().join('\n')}</Text>
+        </Widget>
+      ),
+    }),
+    near: defineWidget({
+      title: 'Near',
+      icon: 'file',
+      places: ['context'],
+      context: { of: 'demo::near', reads: ['demo::look'] },
+      text: () => 'Near',
+      view: () => (
+        <Widget>
+          <Button testTag="context-pick" onPress={() => pick({})}>
+            Choose
+          </Button>
         </Widget>
       ),
     }),

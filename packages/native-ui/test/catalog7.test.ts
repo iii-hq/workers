@@ -177,17 +177,14 @@ describe('the version an app declares', () => {
   })
 
   // An iii app of catalogue 6 would take the file for no text at all, or save an empty one.
-  it.each([
-    ['of catalogue 6', 6],
-    ['of catalogue 7, for an app that declares 6', 7],
-  ])('sends no file to a host %s: unsupported at once', async (_, catalog) => {
-    const h = await createTestHost({ bundle: await fixture('undeclared7'), catalog })
+  it('sends no file to a host of catalogue 6: unsupported at once', async () => {
+    const h = await createTestHost({ bundle: await fixture('undeclared7'), catalog: 6 })
     await h.mount('root')
     for (const tag of ['copy', 'share', 'save']) await h.press(tag)
     expect(log(h)).toBe('copy unsupported, share unsupported, save unsupported')
     expect(h.requests).toEqual([])
     // And the test host takes none that was sent all the same.
-    const raw = await createTestHost({ bundle: await fixture('undeclared7'), catalog, rawRequests: true })
+    const raw = await createTestHost({ bundle: await fixture('undeclared7'), catalog: 6, rawRequests: true })
     await raw.mount('raw')
     await raw.press('touch')
     const file = { fn: 'demo::file' }
@@ -201,6 +198,26 @@ describe('the version an app declares', () => {
       await raw.emitObserved('demo::on-raw', { method: request(name).method, args })
     }
     expect(log(raw)).toBe('raw unsupported, raw unsupported, raw unsupported, raw')
+  })
+
+  // One script for older iii apps and new ones: it declares 6, and asks env.catalog.
+  it('sends one to a host of catalogue 7 whatever the app declares', async () => {
+    const png = Buffer.from('iVBORw0KGgo=', 'base64')
+    const serve = (payload: unknown) => {
+      const { offset, length } = payload as { offset: number; length: number }
+      return { data: png.toString('base64', offset, offset + length), size: png.length, mime: 'image/png' }
+    }
+    const h = await createTestHost({
+      bundle: await fixture('undeclared7'),
+      catalog: 7,
+      calls: { 'demo::file': serve },
+    })
+    await h.mount('root')
+    for (const tag of ['copy', 'share', 'save']) await h.press(tag)
+    expect(log(h)).toBe('copy, share, save')
+    const file = { fn: 'demo::file', key: 'k1' }
+    expect(h.requests.map((r) => r.args.file)).toEqual([file, file, file])
+    expect([h.clipboardFiles.length, h.shared.length, h.saved.length]).toEqual([1, 1, 1])
   })
 
   it('keeps an app of catalogue 7 off a host of catalogue 6', async () => {
