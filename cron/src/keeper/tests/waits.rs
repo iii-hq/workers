@@ -113,6 +113,56 @@ async fn one_that_waits(world: &Arc<World>, more: Wanted) -> (Worker, String, i6
     (keeper, id, at)
 }
 
+#[tokio::test(start_paused = true)]
+async fn changes_together_mean_one_check_and_a_pause_ends_the_wait_at_once() {
+    let world = with_limits(used_up(in_an_hour()));
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..waking(HOURLY)
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(2), None);
+    let keeper = start(&world).await;
+    until("it waits", || waiting(&keeper, &id).is_some()).await;
+    let checks = || world.calls_of(LIMITS).len();
+    assert_eq!(checks(), 1);
+    let changes = keeper.bus.chat_changes();
+    let start = tokio::time::Instant::now();
+    changes.model_changed();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 1..50 {
+        changes.model_changed();
+    }
+    assert_eq!(checks(), 1);
+    until("one more check", || checks() == 2).await;
+    assert!(start.elapsed() < patience().look.to_std().unwrap());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!((checks(), sent(&world)), (2, 0));
+    assert!(waiting(&keeper, &id).is_some());
+
+    // Another burst while the harness is answering asks once, after it answers.
+    let slow = Duration::from_secs(1);
+    world.serves(LIMITS, slow, Ok(used_up(in_an_hour())));
+    changes.model_changed();
+    until("the slow check starts", || checks() == 3).await;
+    for _ in 0..50 {
+        changes.model_changed();
+    }
+    tokio::time::sleep(slow / 2).await;
+    assert_eq!(checks(), 3);
+    says(&world, used_up(in_an_hour()));
+    until("it checks once more", || checks() == 4).await;
+
+    changes.model_changed();
+    let paused = keeper.pause(&id).await.unwrap();
+    assert!(paused.kept.waiting().is_none());
+    assert!(lock(&keeper.entry(&id).unwrap().waits).task.is_none());
+    lifted(&world);
+    changes.model_changed();
+    a_while().await;
+    assert_eq!((checks(), sent(&world)), (4, 0));
+    keeper.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_sent_while_the_limit_holds_and_one_run_is_made_after_seven_fires() {
     let back = in_an_hour();

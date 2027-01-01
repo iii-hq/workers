@@ -205,6 +205,13 @@ impl AgentWork {
         self.only_if.as_ref().and_then(Option::as_deref)
     }
 
+    fn omit_default_harness(&mut self) {
+        // With a chosen chat any explicit harness must still be refused.
+        if self.session_id.is_none() && self.harness.as_deref() == Some(III) {
+            self.harness = None;
+        }
+    }
+
     /// The harness of its new chat, when that is not iii's own.
     pub fn other_harness(&self) -> Option<&str> {
         self.harness.as_deref().filter(|harness| *harness != III)
@@ -463,11 +470,15 @@ impl Definition {
     /// The schedule of a stored record, checked as a new one is: this worker
     /// may not be who wrote it. The error says why it cannot run.
     pub fn stored(id: &str, record: &Value) -> Result<Self, String> {
-        let definition = Self::deserialize(record).map_err(|error| error.to_string())?;
+        let mut definition = Self::deserialize(record).map_err(|error| error.to_string())?;
         if definition.id != id {
             return Err(format!("it is kept as '{id}' and says '{}'", definition.id));
         }
         definition.check().map_err(|refusal| refusal.message)?;
+        // Older records can name iii explicitly. Compare targets as we save them.
+        if let Work::Agent { agent } = &mut definition.target {
+            agent.omit_default_harness();
+        }
         Ok(definition)
     }
 
@@ -505,6 +516,9 @@ impl Definition {
                 agent.only_if.clone_from(&old.only_if);
             }
             if agent.session_id.is_none() {
+                if agent.harness.is_none() {
+                    agent.harness.clone_from(&old.harness);
+                }
                 agent.each_run = agent.each_run.or(old.each_run);
                 agent.quiet = agent.quiet.or(old.quiet);
             }
@@ -576,6 +590,7 @@ impl Definition {
     fn tidy(&mut self) {
         // Keep the stored form and target comparisons free of explicit defaults.
         if let Work::Agent { agent } = &mut self.target {
+            agent.omit_default_harness();
             agent.each_run = agent.each_run.filter(|each| *each != EachRun::SameChat);
             agent.quiet = agent.quiet.filter(|quiet| *quiet);
         }
@@ -818,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn older_editors_keep_each_run_and_quiet_until_explicitly_reset() {
+    fn older_editors_keep_harness_each_run_and_quiet_until_explicitly_reset() {
         let target = |agent: Value| json!({"agent": agent});
         let edit = |agent| {
             crate::manage::update_request(json!({"id": "s1", "target": target(agent)}))
@@ -836,13 +851,38 @@ mod tests {
         let plain = json!({"prompt": "Look", "model": "m"});
         let defaults = new(plain.clone());
         assert_eq!(json!(defaults.target), target(plain.clone()));
-        let saved =
-            new(json!({"prompt": "Before", "model": "m", "each_run": "new_chat", "quiet": true}));
+        let saved = new(json!({
+            "prompt": "Before", "harness": "claude-code", "each_run": "new_chat", "quiet": true
+        }));
+        let profile = json!({"prompt": "Look", "profile": "ops"});
+        assert_eq!(
+            code(saved.changed(edit(profile), 0, now())),
+            codes::INVALID_TARGET
+        );
+        // The model is passed on as given, even one from iii's list.
+        let model = json!({"prompt": "Look", "model": "acme::small"});
+        let next = saved.changed(edit(model), 0, now()).unwrap();
+        assert_eq!(json!(next.target)["agent"]["model"], "acme::small");
+        assert_eq!(json!(next.target)["agent"]["harness"], "claude-code");
+        let reset = json!({"prompt": "Look", "model": "m", "harness": "iii"});
+        let next = saved.changed(edit(reset.clone()), 0, now()).unwrap();
+        assert_eq!(
+            json!(next.target),
+            target(json!({
+                "prompt": "Look", "model": "m", "each_run": "new_chat", "quiet": true
+            }))
+        );
+        let mut old = json!(defaults);
+        old["target"] = target(reset);
+        let read = Definition::stored("s1", &old).unwrap();
+        assert_eq!(read.target, defaults.target);
+        assert!(read.asks_as(&defaults));
         for (reset_chat, reset_quiet) in
             [(false, false), (true, false), (false, true), (true, true)]
         {
             let mut agent = plain.clone();
             let mut expected = plain.clone();
+            expected["harness"] = json!("claude-code");
             if reset_chat {
                 agent["each_run"] = json!("same_chat");
             } else {
@@ -1161,6 +1201,7 @@ mod tests {
             json!({ "prompt": "Look", "harness": "Claude Code" }),
             json!({ "prompt": "Look", "harness": "claude-code", "profile": "ops" }),
             json!({ "prompt": "Look", "harness": "claude-code", "session_id": "chat-7" }),
+            json!({ "prompt": "Look", "harness": "iii", "session_id": "chat-7" }),
             json!({ "prompt": "Look", "each_run": "new_chat", "session_id": "chat-7" }),
             json!({ "prompt": "Look", "each_run": "fresh_session", "session_id": "chat-7" }),
             json!({ "prompt": " /Clear ", "each_run": "fresh_session", "model": "m" }),

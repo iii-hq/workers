@@ -170,7 +170,7 @@ pub struct Patience {
     pub after: TimeDelta,
     /// Between two schedules that waited for the same.
     pub apart: TimeDelta,
-    /// How often one that waits looks whether it still has to.
+    /// The first check without an event. The interval grows to five times this.
     pub look: TimeDelta,
 }
 
@@ -1134,7 +1134,13 @@ impl Keeper {
                     Some((waiting.reason, waiting.since, waiting.until, waiting.passed))
                 };
                 let waits = told(&next) != told(&known);
+                let ended = known.waiting.is_some() && next.waiting.is_none();
                 Entry::write(&entry.log, next, value);
+                // A pause or a successful run by hand can end a wait while
+                // its clock sleeps. The next wait needs a clock of its own.
+                if ended && let Some(task) = lock(&entry.waits).task.take() {
+                    task.abort();
+                }
                 for run in passed.iter().rev() {
                     self.ran(entry, run);
                 }

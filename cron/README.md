@@ -181,7 +181,7 @@ iii call cron::schedules::create --json '{
 | Function | Answers |
 |---|---|
 | `cron::schedules::create { … }` | `{ schedule, durable }` |
-| `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. An agent update keeps omitted each_run and quiet unless you choose a chat with session_id. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. `at` with an offset needs `timezone` here, and `missed` and `overlap` stay as they are. With `revision`, refused if the schedule changed since it was read. |
+| `cron::schedules::update { id, revision?, … }` | `{ schedule, durable }`. An agent update keeps omitted harness, each_run and quiet unless you choose a chat with session_id. Send harness: 'iii' to return to iii's own agent. Changes the fields it is given; `max_fires: null` and `expires_at: null` take the limit away. `at` with an offset needs `timezone` here, and `missed` and `overlap` stay as they are. With `revision`, refused if the schedule changed since it was read. |
 | `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. A run in progress goes on, but one waiting for its model or a free chat ends. |
 | `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
 | `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on, but one waiting for its model or a free chat ends. |
@@ -663,10 +663,16 @@ waited longer: until the same time or, when it has none from the provider, for a
 other without one. It asks again before it starts. Is the limit still used up, a
 new time from the provider counts; without one `until` moves on by 2, 5, 15, 30
 and then 60 minutes, and it starts an hour after the limit was last met, since
-only a try can tell then. While a schedule waits it looks once a minute, so it
-goes on soon after the chat that stood at the limit got an answer. Nobody hears of
-a limit that was lifted early, or of another account picked meanwhile, before
-somebody tries: `cron::schedules::run` does.
+only a try can tell then.
+
+A waiting schedule checks again when it hears `harness::usage-limits::on-changed`
+or `router::provider::on-changed`. Several changes close together lead to one check. Only the answer to `harness::usage-limits::check`
+decides whether the schedule can run. Without news it checks after one minute,
+then after two, four and every five minutes, or sooner when its time comes. A
+change starts the intervals over at one minute. It can
+take up to five minutes to notice that another account was picked, or that a
+limit was lifted with a harness that sends no such event.
+To try at once, use `cron::schedules::run`.
 
 | What happens meanwhile | What becomes of the wait |
 |---|---|
