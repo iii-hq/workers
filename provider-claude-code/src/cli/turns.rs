@@ -21,7 +21,7 @@ use crate::cli::worker::Worker;
 
 /// What a session is told about iii, in its system prompt: adapted from
 /// acp-client's note to its agents.
-const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+pub(crate) const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
 The `iii` command line tool is on your PATH, and `III_URL` in your shell points it at this workspace's engine.
 - Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
@@ -29,6 +29,7 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
 - When the `canvas::` functions exist, show screens on a canvas before you build them: the person sees them side by side in the iii app, plays them and writes notes on them, and the notes come to you as a message. Do it when they ask for a design, a prototype, a mockup or a new UI, or speak of a canvas. First read how: `iii call directory::skills::get id=canvas`, then `id=canvas/craft`. Pull what a canvas has with `canvas::list`, `canvas::get`, `canvas::agreed::read` and `canvas::notes::read`; save with `canvas::create`, `canvas::board::write`, `canvas::notes::answer` and `canvas::rounds::finish`. Give your `session_id`, written out, in every `canvas::` call: without it the call counts as the person's, and their notes don't reach you.
+- Write to the agent of another conversation, when its work touches yours: `iii call harness::tell --json '{"to": "<its id>", "message": "..."}'`, as a command of its own. `iii call harness::peers` lists the last active ones of this project, with `all=true` of every one; `search=<words>` finds the others. iii adds which conversation writes. The reply comes to you as a message in this conversation: never poll for it.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
 Use these only when the person's request is about iii or needs one of its functions.
@@ -516,6 +517,8 @@ impl Worker {
         // A session started before the skip setting: what its transcript
         // says, read once (`skip.rs`).
         self.settle_skip_seen(id).await;
+        // Something said in the session `/bg` moved it to: that one goes on.
+        self.follow_move(id);
         let Some((bg_id, claude, started, launch, cwd, folder, delegated)) = self.with(id, |s| {
             (
                 s.bg.clone(),
@@ -529,6 +532,9 @@ impl Worker {
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
+        // A session that began outside the Chat, started by the worker for the
+        // first time (`adopt.rs`).
+        let adopted = self.with(id, |s| s.outside) == Some(true);
         let limited = self.with(id, |s| s.limited) == Some(true);
         // Neither runs without permission questions, whatever the turn says.
         let asks = delegated || limited;
@@ -623,7 +629,10 @@ impl Worker {
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
-        let fits = fits_flags && fits_setup && fits_folder && fits_start && !sign_in;
+        // A size somebody chose. Its settings file is read anew at any start,
+        // so it needs none of the flags again.
+        let fits_window = crate::cli::window::fits(want.auto_compact, launch.as_ref());
+        let fits = fits_flags && fits_setup && fits_folder && fits_start && fits_window && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
         // only from what is configured now, this and `harness.claude_args`,
@@ -799,10 +808,14 @@ impl Worker {
                 crate::cli::limited::BEGAN_BEFORE.into(),
             ));
         }
+        if step == Start::Keep && adopted {
+            tracing::info!(session = %id, "Claude Code is at work in a session that began outside the Chat: the message does not go to it");
+            return Err(EnsureError::Failed(crate::cli::adopt::AT_WORK.into()));
+        }
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
-                skip_changes = !fits_skip, mode_resets = !fits_mode, sign_in,
+                skip_changes = !fits_skip, mode_resets = !fits_mode, window_changes = !fits_window, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
             // Said once in the Chat, until the restart happens; a move to
@@ -942,6 +955,9 @@ impl Worker {
                             crate::cli::limited::BEGAN_BEFORE.into(),
                         ));
                     }
+                    if adopted {
+                        return Err(EnsureError::Failed(crate::cli::adopt::AT_WORK.into()));
+                    }
                     let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
                     self.wait_ready(id, &pane, expect, asking.as_deref())
                         .await?;
@@ -1036,10 +1052,11 @@ impl Worker {
             effort.as_deref(),
             skipping,
         );
-        // The mode the remaining rules give, after a removed mode rule:
+        // The mode the remaining rules give, after a removed mode rule, or in
+        // place of the one a session that began in a terminal was left in:
         // never beside a mode the flags name already, nor beside the skip
         // flag (Claude Code then runs in bypass whatever the mode says).
-        if !fits_mode
+        if (!fits_mode || adopted)
             && !crate::cli::skip::in_flags(&flags)
             && !flags
                 .iter()
@@ -1097,6 +1114,15 @@ impl Worker {
         let waits_ms = own_settings
             .then(|| crate::cli::inbox::given_ms(crate::cli::inbox::own_deadline(&target)))
             .flatten();
+        let mut defaults = String::new();
+        if own_settings {
+            let asked = self.call_defaults(id, &target, cwd_path);
+            let (given, ended) = self.watching_stop(id, asking.as_deref(), asked).await;
+            if ended {
+                return Err(EnsureError::Stopped);
+            }
+            defaults = given;
+        }
         // Claude Code takes `--dangerously-skip-permissions`,
         // `--permission-mode` and the gate of a conversation with limits
         // only at its start, and its daemon resumes a
@@ -1104,9 +1130,9 @@ impl Worker {
         // daemon forgets it first, and the same session then continues with
         // the new flags, under the same id, as after a move. One `claude rm`
         // must not forget (it may still run, or has a worktree of its own)
-        // is copied, a new id.
-        if !fits_start
-            && fits_folder
+        // is copied, a new id. So too for a background session the person
+        // started, which the worker starts for the first time.
+        if ((!fits_start && fits_folder) || (adopted && !moving))
             && has_transcript
             && let Some(bg_id) = &bg_id
         {
@@ -1140,11 +1166,24 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
-        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms) {
+        let auto_compact = own_settings
+            .then(|| {
+                want.auto_compact
+                    .or(launch.as_ref().and_then(|l| l.auto_compact))
+            })
+            .flatten();
+        if own_settings
+            && let Err(error) =
+                self.write_conversation_settings(id, waits_ms, &defaults, auto_compact)
+        {
             return Err(EnsureError::Failed(format!(
                 "the harness could not write the conversation's Claude Code settings ({error:#})"
             )));
         }
+        // Open in a terminal of the person's: Claude Code starts a copy.
+        let in_terminal = claude.as_deref().is_some_and(|claude| {
+            crate::cli::adopt::open_in_terminal(&config.config_dir, claude).is_some()
+        });
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = std::time::SystemTime::now();
@@ -1184,6 +1223,10 @@ impl Worker {
         }
         let copy = claude.as_ref().is_some_and(|c| *c != new_claude);
         let kept = self.with(id, |s| {
+            // Handed over by `/bg` since this start looked at the session.
+            let alone = s.bg.take().filter(|bg| Some(bg) != bg_id.as_ref());
+            s.moved_to = None;
+            s.outside = false;
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
@@ -1200,18 +1243,21 @@ impl Worker {
                 waits_ms,
                 own_settings,
                 limited,
+                auto_compact,
+                engine_url: own_settings
+                    .then(|| self.config.engine_url.clone())
+                    .flatten(),
             });
             s.restart_held_told = false;
             s.move_held_told = None;
             if copy {
-                // The copy's transcript starts with the conversation so far:
-                // read it from the start, skipping what was handled.
-                s.offset = 0;
-                s.partial.clear();
-                s.tail_bytes = None;
-                s.floor = s.last_ts.clone();
+                s.read_from_the_start();
             }
+            alone
         });
+        if copy {
+            self.left_for_a_copy(claude.clone());
+        }
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
@@ -1286,7 +1332,11 @@ impl Worker {
             (Some(_), true) => self.moved_label(id, was_in_use.as_deref()).await,
             _ => None,
         };
-        let line = if claude.is_none() {
+        let line = if in_terminal && (copy || moving) {
+            format!(
+                "This session is still open in a terminal, so Claude Code goes on here in a copy of it ({how}); what happens in that terminal no longer shows here. To open this one in a terminal: {attach}"
+            )
+        } else if claude.is_none() || (adopted && !running) {
             format!(
                 "Claude Code is running in the background ({how}). To open the same terminal: {attach}"
             )
@@ -1324,6 +1374,9 @@ impl Worker {
                 self.notice(id, &format!("{words}{ended}")).await
             }
             None => self.notice(id, &line).await,
+        }
+        if let Some(Some(alone)) = kept {
+            self.goes_on_alone(id, &alone).await;
         }
         let pane = self
             .attach(id, &new_bg)
@@ -1476,6 +1529,7 @@ impl Worker {
                 .and_then(crate::cli::catalog::effort_for)
                 .map(str::to_string),
             skip_permissions: crate::cli::skip::from_turn(&payload),
+            auto_compact: crate::cli::window::AutoCompact::from_turn(&payload),
         };
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
@@ -2971,6 +3025,10 @@ impl Worker {
         });
         self.save_state();
         let me = self.clone();
+        if self.pane(&id).is_none() && self.followed_in_terminal(&id).is_some() {
+            let (me, id) = (self.clone(), id.clone());
+            tokio::spawn(async move { me.notice(&id, crate::cli::adopt::STOP_THERE).await });
+        }
         let dropped = self.forget_behind(&id, "stopped");
         if dropped > 0 {
             let (me, id) = (self.clone(), id.clone());
@@ -3287,7 +3345,15 @@ impl Worker {
                                 continue;
                             }
                         },
-                        None => false,
+                        // Followed where the person has it open.
+                        None => match self.followed_in_terminal(&id) {
+                            Some(said) => {
+                                self.look_in_terminal(&id, &turn, last_activity, &said)
+                                    .await;
+                                continue;
+                            }
+                            None => false,
+                        },
                     };
                     match (alive, &bg_id) {
                         (true, Some(b)) => match self.attach(&id, b).await {
@@ -3331,8 +3397,7 @@ impl Worker {
                 continue;
             }
             // Idle on two checks in a row: a session that just closed a dialog has not written its transcript yet.
-            let look = self.with(&id, |s| look_idle(s.turn.as_mut(), &turn.id, now_ms()));
-            if look != Some(IdleLook::Again) {
+            if !self.idle_twice(&id, &turn.id) {
                 continue;
             }
             tracing::info!(turn = %turn.id, "turn ended: the session sits idle at its prompt");
@@ -3341,6 +3406,12 @@ impl Worker {
             self.end_turn_of(&id, Some(&turn.id), "completed", json!({}), false)
                 .await;
         }
+    }
+
+    /// Whether the session sat idle on the last look at its turn `turn_id`
+    /// too; this look counts.
+    pub(crate) fn idle_twice(&self, id: &str, turn_id: &str) -> bool {
+        self.with(id, |s| look_idle(s.turn.as_mut(), turn_id, now_ms())) == Some(IdleLook::Again)
     }
 
     /// After a restart, the turns the harness still runs for this worker's
@@ -3433,7 +3504,7 @@ impl Worker {
                 Some(b) => bg::find(&self.claude_config(&id), b)
                     .await
                     .map(|row| row.is_some()),
-                None => Ok(false),
+                None => Ok(self.followed_in_terminal(&id).is_some()),
             };
             match running {
                 Ok(false) => {
@@ -3551,7 +3622,8 @@ impl Worker {
                     }
                 }
                 let config = self.config.on(s.config_dir.as_deref());
-                let running = s.bg.as_ref().map(|bg| Left {
+                // One the person started, and the Chat only followed, stays.
+                let running = s.bg.as_ref().filter(|_| !s.outside).map(|bg| Left {
                     folder: config.config_dir.clone(),
                     bg: bg.clone(),
                 });
@@ -4186,6 +4258,14 @@ mod tests {
         ] {
             assert!(bullet.contains(said), "{said} is missing from {bullet}");
         }
+    }
+
+    // Prevents: two agents that cannot reach each other and ask the person to
+    // carry their words.
+    #[test]
+    fn the_iii_note_says_how_to_write_to_another_agent() {
+        assert!(III_NOTE.contains(r#"iii call harness::tell --json '{"to": "#));
+        assert!(III_NOTE.contains("iii call harness::peers` lists"));
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

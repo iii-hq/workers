@@ -2,6 +2,7 @@
 
 import { ArrowRight, X } from '@iii-workers/icons'
 import { type FormEvent, useId, useRef, useState } from 'react'
+import { track } from '@/lib/analytics'
 import type { Hue } from '@/lib/hues'
 import type { Effort } from '@/playground/types'
 import { Figure } from '../figure'
@@ -32,8 +33,10 @@ function KeyForm({ door, onSeat }: { door: Door; onSeat: (seat: Seat) => void })
       const models = await provider.models()
       if (!models.length) throw new Error('This key has no model that can do this.')
       if (input.current) input.current.value = ''
+      track('playground_key', { by: door.id, works: true })
       onSeat({ provider, model: models[0], models, effort: 'medium' })
     } catch (err) {
+      track('playground_key', { by: door.id, works: false })
       setError(err instanceof Error ? err.message : String(err))
       setBusy(false)
     }

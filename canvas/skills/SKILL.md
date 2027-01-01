@@ -47,8 +47,10 @@ difference between screens somebody accepts and screens somebody shows around.
 4. **Look at it.** `canvas::look` shows the picture and what measures wrong.
    Look as somebody who has never seen it, fix, and look again: the last fix
    too. A picture you didn't open is a screen you didn't look at: open every
-   one. Nothing you haven't looked at is done. If there are no pictures, tell
-   the person: their canvas has a button that brings the browser.
+   one. Nothing you haven't looked at is done. When it says that there is no
+   browser for the pictures yet, go on without them: install none and ask
+   nobody to. The person's canvas says that one is on its way, or how it gets
+   there. Look once it is.
    To try what happens at a press, open the page's `file` with `browser`:
    `browser::sessions::start` on `file://…`, `browser::resize` to the size of
    the screen, `browser::act`; and stop that tab when you are done.

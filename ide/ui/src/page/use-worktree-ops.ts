@@ -28,6 +28,8 @@ import {
 } from './branch-actions'
 import { gitApplyCommitChanges, gitRestoreFrom } from './git-actions'
 import { basename } from './paths'
+import type { PushTarget } from './push'
+import { workingIn } from './working-chats'
 import {
   branchMergeMessage,
   branchOf,
@@ -43,7 +45,6 @@ import {
   mergeBranch,
   mergeMessage,
   mergeWorktree,
-  type PushTarget,
   pruneWorktrees,
   pushBranch,
   pushTarget,
@@ -428,7 +429,7 @@ export function useWorktreeOps(
   }
 
   /** An operation on the folder the view is for, in place: refused while
-      that folder's worktree has unsaved buffers or an agent at work in it,
+      that folder's worktree has unsaved buffers or any chat at work in it,
       since it rewrites the files under both. `own` is its branch, if any. */
   const inPlace = (
     label: string,
@@ -438,7 +439,11 @@ export function useWorktreeOps(
       const cwd = page.root()
       if (cwd === null) throw new Error('the view has no folder')
       const here = worktreeAt(current.worktrees, cwd)
-      const refused = here === null ? null : mergeBlocker(here)
+      // The unsaved files are looked at again: asking for the chats takes a moment.
+      const refused =
+        here === null
+          ? null
+          : (mergeBlocker(here) ?? (await workingIn(host, here)) ?? mergeBlocker(here))
       if (refused !== null) throw new Error(refused)
       return action(cwd, current, here === null ? null : branchOf(here))
     })
@@ -508,7 +513,15 @@ export function useWorktreeOps(
     return null
   }
 
-  const removalBlocker = (wt: Worktree, origin: Origin): string | null => {
+  /** A fast-forward of `branch` changes the files of the worktree that has it
+      checked out, if one does: not under a chat at work in there. */
+  const refuseUnderAgentsOn = async (current: WorktreeList, branch: string | null): Promise<void> => {
+    const holder = current.worktrees.find((wt) => branch !== null && wt.branch === branch && !wt.prunable)
+    const why = holder === undefined ? null : await workingIn(host, holder)
+    if (why !== null) throw new Error(why)
+  }
+
+  const viewBlocker = (wt: Worktree, origin: Origin): string | null => {
     // A page that is gone moves nothing, and what it last saw is no guide to
     // where the chat is now.
     if (!page.mounted()) return 'the view it started from closed; remove it again'
@@ -528,6 +541,10 @@ export function useWorktreeOps(
     }
     return null
   }
+  /** Why `wt` can't go: this page and the others, every chat, and the pages
+      once more, since asking for the chats takes a moment. */
+  const removalBlocker = async (current: WorktreeList, wt: Worktree, origin: Origin): Promise<string | null> =>
+    viewBlocker(wt, origin) ?? (await workingIn(host, wt)) ?? viewBlocker(wt, origin)
 
   // Before a worktree goes, whatever is inside it moves to the default
   // branch's worktree, like worktrunk's `cd` back to main: the page (taking
@@ -593,7 +610,7 @@ export function useWorktreeOps(
       if (tries === 10 || !page.mounted()) return stillIn()
       await new Promise((resolve) => setTimeout(resolve, 200))
     }
-    const why = removalBlocker(wt, origin)
+    const why = await removalBlocker(current, wt, origin)
     if (why !== null) return why
     const lost = await lostWith(current, wt)
     return lost !== null && lost !== accepted ? `${lost} now; remove it again to confirm` : null
@@ -630,7 +647,8 @@ export function useWorktreeOps(
     const name = basename(wt.path)
     const { left, restore } = await leave(current, wt, origin)
     if (!left) return `kept ${name}: the IDE or the chat could not leave it`
-    const why = await finalCheck(current, wt, origin, accepted)
+    // A check that fails brings the page and the chat back as well.
+    const why = await finalCheck(current, wt, origin, accepted).catch((err: unknown) => errorMessage(err))
     if (why !== null) {
       await restoreIfIntact(current, restore, wt)
       return `kept ${name}: ${why}`
@@ -662,7 +680,7 @@ export function useWorktreeOps(
     perform(
       'remove',
       async (current, origin) => {
-        const why = removalBlocker(wt, origin)
+        const why = await removalBlocker(current, wt, origin)
         if (why !== null) return `kept ${basename(wt.path)}: ${why}`
         const lost = await lostWith(current, wt)
         // Something appeared since the dialog asked: ask again with all of it.
@@ -732,7 +750,12 @@ export function useWorktreeOps(
         onRenamed?.(branch)
         return `renamed ${from} to ${branch}`
       }),
-    updateBranch: (branch) => perform('update', (current) => updateBranch(host, current, branch)),
+    updateBranch: (branch) =>
+      perform('update', async (current) => {
+        const ready = () => refuseUnderAgentsOn(current, branch)
+        await ready()
+        return updateBranch(host, current, branch, ready)
+      }),
     commitFiles: (how, sha, paths) =>
       perform(HOW_LABEL[how], async (current) => {
         const cwd = page.root() ?? current.worktrees[0]?.path ?? ''
@@ -750,14 +773,15 @@ export function useWorktreeOps(
       }),
     merge: (wt, options, onMerged) =>
       perform('merge', async (current, origin) => {
-        const refused = mergeBlocker(wt)
+        const refused = mergeBlocker(wt) ?? (await workingIn(host, wt))
         if (refused !== null) throw new Error(refused)
+        await refuseUnderAgentsOn(current, current.defaultBranch)
         const { target, sha } = await mergeWorktree(host, current, wt, options)
         onMerged?.()
         const merged = `merged ${wt.branch} into ${target} (${sha.slice(0, 9)})`
         const name = basename(wt.path)
         try {
-          const why = removalBlocker(wt, origin) ?? (await lostWith(current, wt))
+          const why = (await removalBlocker(current, wt, origin)) ?? (await lostWith(current, wt))
           if (why !== null) return `${merged}; kept ${name}: ${why}`
           return `${merged}; ${await removeNow(current, wt, origin, null)}`
         } catch (err: unknown) {
@@ -767,6 +791,7 @@ export function useWorktreeOps(
     mergeMessage: (wt) => (list === null ? Promise.resolve('') : mergeMessage(host, list, wt).catch(() => '')),
     mergeBranch: (branch, options, onMerged) =>
       perform('merge', async (current) => {
+        await refuseUnderAgentsOn(current, current.defaultBranch)
         const { target, sha, tip } = await mergeBranch(host, current, branch, options)
         onMerged?.()
         const merged = `merged ${branch} into ${target} (${sha.slice(0, 9)})`
@@ -848,7 +873,7 @@ export function useWorktreeOps(
           for (const { wt, reason } of batch.worktrees) {
             const name = basename(wt.path)
             try {
-              const why = removalBlocker(wt, origin)
+              const why = await removalBlocker(now, wt, origin)
               const lost = why === null ? await lostWith(now, wt) : null
               if (why !== null) done.push(`kept ${name}: ${why}`)
               // Something appeared since the dialog asked: that one stays.
@@ -920,7 +945,7 @@ export function useWorktreeOps(
         if (!current.branches.find((entry) => entry.name === branch)?.upstream) {
           return `fetched every remote; ${branch} tracks no remote branch`
         }
-        return updateBranch(host, current, branch)
+        return updateBranch(host, current, branch, () => refuseUnderAgentsOn(current, branch))
       }),
     askPush: (branch) => {
       if (list === null) return

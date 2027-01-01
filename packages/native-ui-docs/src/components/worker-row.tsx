@@ -92,7 +92,7 @@ export function WorkerRow({ first = 0 }: { first?: number }) {
                     </ol>
                   </div>
                 </div>
-                <div className="one-panel">
+                <div className="one-panel ph-no-capture">
                   {near ? (
                     <Fit width={390}>
                       <WorkerApp key={w.id} id={w.id} onWire={hear} onReady={setActs} />

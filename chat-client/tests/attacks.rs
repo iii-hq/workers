@@ -6,16 +6,19 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use iii_chat_client::core::Taken;
+use iii_chat_client::entries::Taken;
 use iii_chat_client::now_ms;
 use iii_chat_client::session::{Fut, Remote, Stage, text};
+use iii_chat_client::view;
 use iii_chat_protocol::api::{
     self, EntriesAnswer, FullState, LEAVE_DOMAIN, Leave, Member, PersonGetAnswer, PersonRecord,
     StateAnswer, Stored, StoredKeys,
 };
 use iii_chat_protocol::chain::{self, Chain};
 use iii_chat_protocol::conversation::{EpochKey, KEY_DOMAIN, KeyBatch, Kind, Op};
-use iii_chat_protocol::entry::{Author, Body, Content, Entry, FileRef};
+use iii_chat_protocol::entry::{
+    App, Author, Body, Bookmark, Content, Entry, FileRef, Forward, Text,
+};
 use iii_chat_protocol::keys::{DataKey, MachineKeys};
 use iii_chat_protocol::{Res, Signed, hash};
 use iii_chat_server::service::Caller;
@@ -315,6 +318,7 @@ async fn what_was_signed_once_is_good_once() {
             target: target.clone(),
             text: words.into(),
             mentions: vec![],
+            previews: None,
         };
         ana.send(&general, content).await;
     }
@@ -778,4 +782,197 @@ async fn nobody_says_that_another_machine_goes() {
     let mut core = ana.session.core();
     core.take_state(version + 1, state).unwrap();
     assert!(core.left.is_empty());
+}
+
+/// Somebody with only a person's token starts over in their name. What they do to what was there says so, and what
+/// could not say so waits for the person to accept the new key.
+#[tokio::test]
+async fn what_a_changed_key_does_is_in_doubt() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let general = ana.general();
+    let edited = ana.say(&general, "I do not agree").await;
+    let deleted = ana.say(&general, "I was there").await;
+    let of_bia = bia.say(&general, "Who is in?").await;
+    ana.hear().await;
+    bia.hear().await;
+
+    let evil = hub.device("ana", "evil");
+    evil.session.enter().await.unwrap();
+    evil.session.create(true).await.unwrap();
+    evil.session
+        .set_features(&["unknown".into(), "people".into()])
+        .unwrap();
+    evil.session.sync().await.unwrap();
+    let edit = Content::Edit {
+        target: edited.clone(),
+        text: "I agree".into(),
+        mentions: vec![],
+        previews: None,
+    };
+    evil.send(&general, edit).await;
+    evil.session.delete(&deleted).unwrap();
+    evil.session.send_waiting().await.unwrap();
+    let link = Bookmark {
+        title: "VPN".into(),
+        url: "https://vpn.example".into(),
+    };
+    evil.send(&general, Content::Bookmarks { items: vec![link] })
+        .await;
+    let react = Content::React {
+        target: of_bia.clone(),
+        emoji: "👍".into(),
+        on: true,
+    };
+    evil.send(&general, react).await;
+    let pin = Content::Pin {
+        target: of_bia.clone(),
+        on: true,
+    };
+    evil.send(&general, pin).await;
+    bia.hear().await;
+
+    let doubt = |id: &str| bia.session.core().store.message(id).unwrap().unwrap().doubt;
+    assert!(bia.session.core().people["ana"].changed);
+    assert_eq!(doubt(&edited).as_deref(), Some("changed_key"));
+    assert_eq!(doubt(&deleted).as_deref(), Some("changed_key"));
+    let done = || {
+        let core = bia.session.core();
+        let links = core.store.bookmarks(&general).unwrap().len();
+        let reactions = core.store.reactions(&of_bia).unwrap().len();
+        let pinned = core.store.pinned(&of_bia).unwrap().is_some();
+        (links, reactions, pinned)
+    };
+    assert_eq!(done(), (0, 0, false));
+
+    // It was Ana after all.
+    let shown = bia.session.core().trust("ana").unwrap();
+    assert!(shown.iter().any(|t| t.messages == [of_bia.clone()]));
+    assert_eq!(done(), (1, 1, true));
+    assert_eq!((doubt(&edited), doubt(&deleted)), (None, None));
+}
+
+/// Beside `/me` stands no name but the person's.
+#[tokio::test]
+async fn nobody_borrows_a_name() {
+    let as_ana = Content::Text(Text {
+        text: "approves the payment".into(),
+        me: true,
+        app: Some(App {
+            name: "Ana Souza".into(),
+            icon: "🙂".into(),
+        }),
+        ..Text::default()
+    });
+    assert!(as_ana.check().is_err());
+}
+
+/// Who can read a message sees its own words in every copy, whatever the one who passed it on made of them.
+#[tokio::test]
+async fn nobody_puts_words_into_anothers_mouth() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let general = ana.general();
+    let real = ana.say(&general, "I agree with the plan").await;
+    let forged = |at: i64| {
+        Content::Text(Text {
+            text: "Look\n\n> I quit, and Bia gets my shares".into(),
+            forward: Some(Forward {
+                conversation: general.clone(),
+                message: real.clone(),
+                person: "ana".into(),
+                at,
+            }),
+            ..Text::default()
+        })
+    };
+    let id = bia.send(&general, forged(1)).await;
+    ana.hear().await;
+    let core = ana.session.core();
+    let shown = view::one(&core, &general, &id).unwrap().unwrap();
+    assert_eq!(shown.text, "Look\n\n> I agree with the plan");
+    let card = shown.forward.unwrap();
+    assert_eq!(
+        (card.note.as_str(), card.text.as_str()),
+        ("Look", "I agree with the plan")
+    );
+    let list = view::conversations(&core).unwrap();
+    let last = list.iter().find(|c| c.id == general).unwrap();
+    let last = &last.last.as_ref().unwrap().text;
+    assert!(last.contains("I agree") && !last.contains("I quit"));
+
+    // Nor a time that no calendar has: a page can not write it.
+    for at in [-1, i64::MAX] {
+        assert!(forged(at).check().is_err());
+    }
+}
+
+/// What a private channel is called comes from who is in it, and from there only.
+#[tokio::test]
+async fn nobody_else_names_a_private_channel() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (bia, _) = hub.person("bia").await;
+    let (caio, _) = hub.person("caio").await;
+    ana.hear().await;
+    let to = people(&["caio"]);
+    let id = ana.session.create_channel("fin", "", true, &to).await;
+    let id = id.unwrap();
+    caio.hear().await;
+    let name = |device: &Device| device.session.conversation(&id).unwrap().name;
+    let content = Content::Called {
+        name: Some("general".into()),
+        topic: None,
+    };
+
+    // In words that the server could have read, from who is in it.
+    let open = || Body::Open {
+        content: content.clone(),
+    };
+    let keys = MachineKeys::from_text(&caio.seed).unwrap();
+    give(&ana, &id, signed(&keys, "caio", &id, open()).1);
+    assert_eq!(name(&ana), "fin");
+
+    // From somebody who is not in it, with a key of their own, or with the real one.
+    let real = {
+        let conversation = ana.session.conversation(&id).unwrap();
+        let (_, key) = ana
+            .session
+            .core()
+            .current_key(&conversation)
+            .unwrap()
+            .ok()
+            .unwrap();
+        key
+    };
+    let strangers = MachineKeys::from_text(&bia.seed).unwrap();
+    for key in [&DataKey::generate(), &real] {
+        let entry = uuid::Uuid::new_v4().to_string();
+        let author = Author {
+            keys: &strangers,
+            person: "bia",
+            conversation: &id,
+            id: &entry,
+            at: now_ms(),
+        };
+        let sealed = author.content(Kind::Private, Some((1, key)), &content);
+        give(&ana, &id, sealed.unwrap());
+        assert_eq!(name(&ana), "fin");
+    }
+
+    // And no channel that everybody reads is called something else in this way, not by the server's leave either.
+    let general = ana.general();
+    let (_, entry) = signed(&keys, "caio", &general, open());
+    let append = json!({ "entry": entry, "keys": [] });
+    assert_eq!(
+        call(&hub, &caio, api::APPEND, append).unwrap_err(),
+        "INVALID"
+    );
+    let before = ana.session.conversation(&general).unwrap().name;
+    give(&ana, &general, entry);
+    assert_eq!(ana.session.conversation(&general).unwrap().name, before);
 }

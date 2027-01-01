@@ -4,6 +4,7 @@ import { NativeUiPreview, WIDE_AT } from '@iii-dev/native-ui-web'
 import { highlightLines } from '@iii-dev/native-ui-web/highlight'
 import { AppWindow, Download, Monitor, Smartphone } from '@iii-workers/icons'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { track } from '@/lib/analytics'
 import { partialString } from '@/playground/names'
 import { CopyButton } from '../copy-button'
 import { Figure } from '../figure'
@@ -65,6 +66,7 @@ function Stand({ bundle, width }: { bundle: string; width: number }) {
       {room.w ? (
         <div className="screen-window" style={{ width: width * scale, height: room.h }}>
           <div style={{ width, height: room.h / scale, transform: `scale(${scale})`, transformOrigin: '0 0' }}>
+            {/* No `ownPages`: a model wrote this app, not the site. */}
             <NativeUiPreview
               bundle={bundle}
               ns="demo"
@@ -102,6 +104,7 @@ export function Screen({ bench, onShow }: { bench: Bench; onShow: (n: number) =>
     const url = URL.createObjectURL(new Blob([version.source], { type: 'text/plain' }))
     const a = Object.assign(document.createElement('a'), { href: url, download: 'app.tsx' })
     a.click()
+    track('code_copied', { what: 'app', how: 'save' })
     setTimeout(() => URL.revokeObjectURL(url), 5000)
   }
   return (
@@ -148,7 +151,7 @@ export function Screen({ bench, onShow }: { bench: Bench; onShow: (n: number) =>
         ) : null}
         {version ? (
           <span className="screen-take">
-            <CopyButton key={version.n} text={version.source} />
+            <CopyButton key={version.n} text={version.source} what="app" />
             <button type="button" className="copy-button" aria-label="Save app.tsx" title="Save app.tsx" onClick={save}>
               <Download size={14} aria-hidden />
             </button>

@@ -13,7 +13,7 @@ operational contract).
 | Function | Caller | Purpose |
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
-| `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. Never call directly. |
+| `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. A call whose own card waits for an answer keeps that card. Never call directly. |
 | `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, turn_resumed? }`. It answers once the released call is over, so give an `allow` time. `pending_at` names the request the answer is for: that of the record the person was shown. Send it whenever a person decides; when the call is held at another time by then, the answer changes nothing. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
@@ -133,7 +133,9 @@ by the test suites when the harness binary is not available:
   returning `{ resolved, turn_resumed }`. The harness takes either for a
   call this worker holds only from the connection that registered
   `approval::gate`, in its own namespace; any other caller gets
-  `function.resolve_not_holder`.
+  `function.resolve_not_holder`. This worker sends `fs_scope` with every `allow`
+  of a folder request and with nothing else: an `execute` that carries it
+  leaves a call `approval::gate` holds waiting (`resolved: false`).
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 

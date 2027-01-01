@@ -114,6 +114,7 @@ It connects to the engine over the local network: if your shell runs in a sandbo
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation, such as `harness::observe`.
 - Name another chat in your reply as @session(id="<its iii session id>"), never by a bare or guessed id: the person sees its title and can open it.
+- Write to the agent of another conversation, when its work touches yours: `iii call harness::tell --json '{{"to": "<its id>", "message": "..."}}'`, as a command of its own. `iii call harness::peers` lists the last active ones of this project, with `all=true` of every one; `search=<words>` finds the others. iii adds which conversation writes. The reply comes to you as a message in this conversation: never poll for it.
 - Run a sub-agent on iii's own harness: call `harness::spawn` with `task`, `model`, `parent_session_id` set to `$III_SESSION_ID` and `display` `{{"name": "<two or three words>"}}`, the name the person sees it by. It answers at once; when its `report` is `all`, the sub-agent's final reply comes back to you as a new message in this conversation when it ends. Otherwise no message comes: it already runs, so observe it as below now (on `capacity`, `harness::unobserve` one you no longer need first), then read its `harness::status` once the way below; if that read is final, use it and remove the observer as below, else wait for the observer's notification.
 - To be notified when the turn of another session on iii's own harness ends (one you started with `harness::send`, say), call `harness::observe` before the send with `session_id` set to `$III_SESSION_ID`, `function_id` `session::on-status-changed` and `filters` `{{"input.session_id": {{"$eq": "<that session>"}}, "input.previous_status": {{"$eq": "working"}}, "input.status": {{"$in": ["done", "error"]}}}}`: that change is the end of its turn, success or error. Then read its reply with `iii call harness::status session_id=<that session> verbose=true`, field `result` (a failed turn's reason is in `result_error` and `failure`). It is final only when `status` there is `completed`, `failed` or `cancelled` and `observing` is false; otherwise observe the same way again, then read it once more. When a read right after observing is final, remove that observer: `iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`.
 - Wait for something to happen: `iii observe <function::id> --once --timeout-ms <ms>` prints the next call of that function as one JSON line and exits (`--filter` picks which call: `iii observe --help`). Use it instead of calling a function again and again, and wait for it in the same turn: a command left in the background does not bring you back once you have answered. This turn ends when you send nothing for {limit} ms, so keep `--timeout-ms` at most {bound} and run it again when it times out. If your `iii` has no `observe` command, poll with a pause instead.
@@ -638,6 +639,35 @@ impl Turn {
         Live::stop(slot, self.timings().stop_grace).await;
     }
 
+    /// Puts the conversation in what `iii call` sends to the functions that
+    /// take the caller's own (`iii_caller_session`), with the entry's own
+    /// defaults in `env`; an entry that sets them empty wants none. An engine
+    /// that doesn't list its functions in `WITHIN` leaves the agent to say it,
+    /// as the note tells it to.
+    async fn say_whose(&self, env: &mut std::collections::BTreeMap<String, String>) {
+        use iii_caller_session::{ENV, LIST, Takers, WITHIN, request};
+        if env.get(ENV).is_some_and(|own| own.trim().is_empty()) {
+            return;
+        }
+        let host = self.manager.host();
+        let listed = host.call(LIST, request(), WITHIN.as_millis() as u64);
+        let takers = match tokio::time::timeout(WITHIN, listed).await {
+            Ok(Ok(list)) => Takers::in_list(&list),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "which functions take the caller's conversation was not read");
+                Takers::default()
+            }
+            Err(_) => {
+                tracing::debug!("which functions take the caller's conversation came too late");
+                Takers::default()
+            }
+        };
+        let there = env.get(ENV).map(String::as_str);
+        if let Some(defaults) = takers.defaults(&self.req.session_id, there) {
+            env.insert(ENV.to_string(), defaults);
+        }
+    }
+
     /// `None` when the turn was stopped before the agent was ready; its
     /// process is stopped then.
     async fn start(
@@ -656,6 +686,7 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        self.say_whose(&mut env).await;
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The

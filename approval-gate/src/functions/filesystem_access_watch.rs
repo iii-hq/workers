@@ -154,14 +154,25 @@ async fn evaluate(deps: &Deps, input: &HookInput, hint: AccessRequest) -> HookOu
                 HookOutput::Continue
             };
         }
+        // Only an allowed call asks for a folder: `approval::resolve` marks the
+        // record approved before it releases the call.
+        Ok(Some(existing)) if existing.kind == PendingKind::Function && !existing.approved => {
+            tracing::warn!(
+                session_id = %input.session_id,
+                function_call_id = %call.id,
+                "filesystem-access-watch: the call still waits for its own answer; keeping its record"
+            );
+            return HookOutput::Continue;
+        }
         Ok(Some(existing))
             if existing.kind == PendingKind::Function
                 && existing.turn_id == input.turn_id
                 && existing.function_id == call.function_id =>
         {
-            // The generic approval currently being resolved is allowed to
-            // transition atomically into a filesystem approval for the same
-            // call. Keeping it until put() avoids a blind gap in the inbox.
+            // The generic approval currently being resolved, marked approved,
+            // is allowed to transition atomically into a filesystem approval
+            // for the same call. Keeping it until put() avoids a blind gap in
+            // the inbox.
             // Its namespace was taken above when this post_call omits it.
         }
         Ok(Some(_)) => {
@@ -565,7 +576,7 @@ mod tests {
                 assistant_excerpt: None,
                 kind: PendingKind::Function,
                 access_request: None,
-                approved: false,
+                approved: true,
             };
             state_set(
                 &stack.iii,
@@ -595,7 +606,7 @@ mod tests {
         .await;
     }
 
-    /// Seeds the generic record the gate holds for `s_1/c_1` in `laptop`.
+    /// Stores the function record of `s_1/c_1` in `laptop`, already approved.
     async fn seed_laptop_generic(stack: &TestStack) {
         let generic = PendingApprovalRecord {
             session_id: "s_1".into(),
@@ -613,7 +624,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
-            approved: false,
+            approved: true,
         };
         state_set(
             &stack.iii,
@@ -621,6 +632,37 @@ mod tests {
             "s_1/c_1",
             serde_json::to_value(generic).unwrap(),
         )
+        .await;
+    }
+
+    /// The watch leaves the card of a call still waiting for its answer as it
+    /// is, whether the failure names that call, another function or another turn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_watch_leaves_a_waiting_calls_card_in_place() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            seed_laptop_generic(&stack).await;
+            let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            held["approved"] = json!(false);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", held.clone()).await;
+
+            let same_call = jail_input("s_1", "c_1", "/a/b");
+            let mut other_function = same_call.clone();
+            other_function.call.as_mut().unwrap().function_id = "shell::exec".into();
+            let mut other_turn = same_call.clone();
+            other_turn.turn_id = "t_2".into();
+            for input in [same_call, other_function, other_turn] {
+                let out = handle(&stack.deps, input.clone()).await;
+                assert_eq!(out.unwrap(), HookOutput::Continue, "{input:?}");
+                assert_eq!(
+                    state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                    held,
+                    "{input:?}"
+                );
+            }
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
         .await;
     }
 

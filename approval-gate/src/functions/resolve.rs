@@ -439,6 +439,8 @@ async fn build_payload(deps: &Deps, req: &ResolveRequest, record: &PendingApprov
     }
 }
 
+/// `grants` goes with every answer to a folder request, even one that names no
+/// folder, and with no other: the harness tells the two apart by it.
 fn execute_payload(req: &ResolveRequest, turn_id: &str, grants: Option<&[String]>) -> Value {
     let mut payload = json!({
         "session_id": req.session_id,
@@ -515,12 +517,12 @@ fn build_grant_allow_payload(req: &ResolveRequest, record: &PendingApprovalRecor
     let Some(grant) = &record.access_request else {
         // Defensive: a filesystem_access record without a access_request should
         // never happen (filesystem-access-watch always sets it), but a missing access request root
-        // must not crash resolve — behave like a plain execute.
+        // must not crash resolve — release the call with no folder.
         tracing::warn!(
             function_call_id = %req.function_call_id,
-            "filesystem_access record missing access_request; releasing without fs_scope.grants"
+            "filesystem_access record missing access_request; releasing with no folder"
         );
-        return execute_payload(req, &record.turn_id, None);
+        return execute_payload(req, &record.turn_id, Some(&[]));
     };
 
     let duration = folder_grant_duration(record, req.access_duration);
@@ -755,6 +757,25 @@ mod tests {
             assert_eq!(folder_grant_duration(&own, Some(Session)), Session);
             assert_eq!(folder_grant_duration(&own, Some(Always)), Always);
             assert_eq!(folder_grant_duration(&own, None), Once);
+        }
+    }
+
+    /// The harness knows the answer to a folder request by its `fs_scope`, so
+    /// one for a request that names no folder carries it too.
+    #[test]
+    fn a_folder_answer_always_carries_fs_scope() {
+        let with_folder = filesystem_replacement();
+        let no_folder = PendingApprovalRecord {
+            access_request: None,
+            ..filesystem_replacement()
+        };
+        for (record, grants) in [
+            (with_folder, json!(["/private/tmp"])),
+            (no_folder, json!([])),
+        ] {
+            let payload = build_grant_allow_payload(&req(ResolveDecision::Allow, None), &record);
+            assert_eq!(payload["action"], json!("execute"));
+            assert_eq!(payload["fs_scope"]["grants"], grants);
         }
     }
 

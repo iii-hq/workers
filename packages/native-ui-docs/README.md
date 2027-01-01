@@ -13,9 +13,23 @@ Private to this repository (not published).
 pnpm --filter @iii-dev/native-ui-docs build   # builds every example with buildNativeUi, then next build
 pnpm --filter @iii-dev/native-ui-docs start   # http://127.0.0.1:4920/components (PORT and HOST override)
 pnpm --filter @iii-dev/native-ui-docs dev     # the same address, with hot reload
+pnpm --filter @iii-dev/native-ui-docs build:static   # what iii.dev serves, in dist/
 pnpm --filter @iii-dev/native-ui-docs typecheck
 pnpm --filter @iii-dev/native-ui-docs test
 ```
+
+## How it is published
+
+iii.dev/components is static files, like the rest of iii.dev and its docs: the same S3 bucket, behind the same
+CloudFront. Nothing here runs on a server.
+
+- A push to `main` that changes the site and passes its CI job starts `deploy-website.yml` of iii-hq/iii
+  (`native-ui-docs-publish` in `ci.yml`). That workflow runs `build:static` on this repository's `main` and uploads
+  `dist/`.
+- iii.dev's edge maps `/components/<page>` to `components/<page>.html`, and sends the Content-Security-Policy of
+  `/components/playground` and `/components/lab/*`. Both are in `infra/terraform/website` of iii-hq/iii. **A change to a
+  header or a rewrite in `next.config.ts` has to be made there too.**
+- Vercel builds a preview for each pull request, and serves no visitor.
 
 ## How it is made
 
@@ -58,6 +72,29 @@ watches a run whose model side was written in advance.
   log that could see it. `test/playground.test.ts` checks where it goes.
 - **The written runs** (`src/playground/runs.ts`) end on `examples/play-*.tsx`. Their drafts are made from those files, so
   after a change to one, run the tests.
+
+## What is measured
+
+The same as on iii.dev and its docs, with the same accounts: Google Tag Manager with GA4, Common Room and PostHog
+(`src/lib/analytics.ts`). Only the build iii.dev serves has it (`MEASURED` in `src/lib/site.ts`): a local run or a
+preview measures nothing.
+
+- **Nothing loads before the visitor accepts.** The banner (`src/components/analytics.tsx`) and the choice
+  (`iii_cookie_consent`) are iii.dev's: who chose there is not asked again here. PostHog comes from the site's own
+  `/posthog-consent.js` (iii-hq/iii, `website/public`), which calls `window.iiiFlushPostHog` when it is ready.
+- **The playground loads none of it**, because its page holds a visitor's key: its layout has no `<Analytics />`, and its
+  Content-Security-Policy would refuse it. What happens there is noted in `localStorage`, if the visitor has accepted,
+  and the next page of the site they open sends it. Who leaves from the playground and never returns is not counted.
+- **The events** are the type `Events`. They say which provider and which idea, and never what somebody wrote, what a
+  model answered, a key, a model's id or an error's text.
+- Mark what moves by itself with `ph-no-capture`: PostHog's session replay would write down every frame of it.
+
+| Event | When |
+|---|---|
+| `code_copied` | Code, a page's Markdown or an app of the playground is copied or saved. |
+| `playground_asked` | The home page's box sends somebody to the playground. |
+| `playground_key` | A key is tried, and whether it works. |
+| `playground_run`, `playground_app`, `playground_change` | A run starts, its app first runs, something more is asked. |
 
 ## Routes (under `/components`)
 

@@ -98,6 +98,7 @@ export function WorkerApp({
       storage={storage}
       calls={sim.stage.calls}
       observers={sim.stage.observers}
+      hostOptions={{ ownPages: true }}
       style={{ height: '100%' }}
     />
   )

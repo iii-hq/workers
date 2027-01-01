@@ -10,20 +10,22 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
 
 use iii_chat_protocol::api::{
-    APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
-    FILE_PUT, FileChunk, FileGet, FilePut, KEYS_ADD, KeysAdd, LEAVE_DOMAIN, Leave, MACHINE_ASK,
-    MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk, MachineDismiss, MachineLeave, MuteSet,
-    PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate, PersonExtend, PersonGet,
-    PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING, ThreadRead, Typing,
+    APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event,
+    FILE_DROP, FILE_GET, FILE_PUT, FileChunk, FileDrop, FileGet, FilePut, KEYS_ADD, KeysAdd,
+    LEAVE_DOMAIN, Leave, MACHINE_ASK, MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk,
+    MachineDismiss, MachineLeave, MuteSet, PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate,
+    PersonExtend, PersonGet, PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING,
+    ThreadRead, Typing, UNKNOWN,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name,
-    direct_id,
+    direct_id, unnamed,
 };
-use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, file_context};
+use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, Text, file_context};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, b64, check_id, codes, unb64};
 use serde::Serialize;
@@ -32,9 +34,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::core::{Core, STARTED_OVER, Taken, not_in_chat};
-use crate::now_ms;
-use crate::store::{Item, Outgoing, broken};
+use crate::core::{Core, NOTES_OPENED, STARTED_OVER, not_in_chat};
+use crate::entries::{Taken, Touched};
+use crate::previews::Reach;
+use crate::store::{Item, Outgoing, Store, broken};
+use crate::{now_ms, view};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -78,6 +82,16 @@ pub enum Note {
         thread: Option<String>,
         person: String,
     },
+    /// The team's emoji are others.
+    Emoji,
+    /// What the person keeps for themselves is another under these keys.
+    Personal {
+        keys: Vec<String>,
+    },
+    /// These are at a machine now, or not any more, or say something else of themselves.
+    People {
+        people: Vec<String>,
+    },
     /// New messages from others that came just now.
     Arrived {
         ids: Vec<String>,
@@ -87,6 +101,11 @@ pub enum Note {
         name: String,
         waiting: bool,
     },
+    /// What an agent wrote for the person to send is another there.
+    Held {
+        conversation: String,
+        thread: Option<String>,
+    },
 }
 
 pub struct Session {
@@ -94,7 +113,7 @@ pub struct Session {
     remote: RwLock<Option<Arc<dyn Remote>>>,
     stage: RwLock<Stage>,
     /// One sync, and one round of sending, at a time.
-    line: tokio::sync::Mutex<()>,
+    pub(crate) line: tokio::sync::Mutex<()>,
     entering: tokio::sync::Mutex<()>,
     asked_at: std::sync::atomic::AtomicI64,
     notes: UnboundedSender<Note>,
@@ -103,15 +122,32 @@ pub struct Session {
     recovery: Mutex<Option<String>>,
     /// The machines the person was told of since the start.
     announced: Mutex<BTreeSet<String>>,
+    /// Who changes the person's preferences has it.
+    pub(crate) prefs: Mutex<()>,
+    /// The messages that wait for what their links say of themselves, and their conversations ([`crate::previews`]).
+    held: Mutex<BTreeMap<String, String>>,
+    reach: Mutex<Reach>,
+    /// One round of sending what is due at a time ([`crate::schedule`]).
+    pub(crate) later: tokio::sync::Mutex<()>,
+    /// Whoever joins a channel holds it: twice at once is once.
+    joining: tokio::sync::Mutex<()>,
+    /// How far the server's clock is ahead of this machine's, in milliseconds.
+    ahead: std::sync::atomic::AtomicI64,
 }
 
 /// The entry that says that nobody confirmed having kept the recovery code.
 const CODE_NOT_KEPT: &str = "code_not_kept";
 /// When this machine came in.
-const READY: &str = "ready";
+pub(crate) const READY: &str = "ready";
+/// What the server said that it does beyond the first release.
+const FEATURES: &str = "features";
 
 /// A request to come in ends after an hour; it is made again before that.
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
+/// How long a machine that waits reads the open channels before it shows its code: mostly they are there at once.
+const LOOK_FIRST: Duration = Duration::from_secs(2);
+/// A file that was put and is not sent by then goes.
+const UNSENT_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The server can not be reached now; the same call may work later.
 pub const OFFLINE: &str = "OFFLINE";
@@ -123,6 +159,15 @@ pub fn offline() -> ChatError {
     )
 }
 
+fn file_gone() -> ChatError {
+    ChatError::new("FILE_GONE", "This file was deleted.")
+}
+
+/// A newer version changed who is in a private channel: whom to encrypt to is not known here.
+pub fn newer_here() -> ChatError {
+    ChatError::new("OTHER_VERSION", "Update Team chat to write here.")
+}
+
 /// Whether the same call can work later without anybody doing anything.
 pub fn passing(error: &ChatError) -> bool {
     matches!(
@@ -131,8 +176,33 @@ pub fn passing(error: &ChatError) -> bool {
     )
 }
 
-fn new_id() -> String {
+fn call_it(conversation: &str, id: String, content: Content) -> Outgoing {
+    Outgoing {
+        id,
+        conversation: conversation.to_owned(),
+        item: Item::Content { content },
+        at: now_ms(),
+        error: None,
+    }
+}
+
+pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+/// Moves the read mark of a conversation. None: it stood there already. Else the threads with an answer that was read, or
+/// is unread again, with it.
+fn marks(
+    core: &Core,
+    id: &str,
+    moves: impl FnOnce(&Store) -> Res<bool>,
+) -> Res<Option<Vec<String>>> {
+    let seen = || Ok::<u64, ChatError>(core.store.talk(id)?.map_or(0, |t| t.seen));
+    let before = seen()?;
+    if !moves(&core.store)? {
+        return Ok(None);
+    }
+    core.store.also_between(id, before, seen()?).map(Some)
 }
 
 impl Session {
@@ -150,7 +220,32 @@ impl Session {
             machine_name,
             recovery: Mutex::default(),
             announced: Mutex::default(),
+            prefs: Mutex::default(),
+            held: Mutex::default(),
+            reach: Mutex::default(),
+            later: tokio::sync::Mutex::new(()),
+            joining: tokio::sync::Mutex::new(()),
+            ahead: Default::default(),
         }
+    }
+
+    pub(crate) fn held(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn reach(&self) -> Reach {
+        *self.reach.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// What the links of messages may lead to. Tests bring pages of their own, on this machine.
+    pub fn set_reach(&self, reach: Reach) {
+        *self.reach.lock().unwrap_or_else(|p| p.into_inner()) = reach;
+    }
+
+    /// Now, as the team's server has it: a machine whose clock is off sends nothing too early. Its own time before the
+    /// server was heard.
+    pub fn now(&self) -> i64 {
+        now_ms() + self.ahead.load(Ordering::Relaxed)
     }
 
     pub fn core(&self) -> MutexGuard<'_, Core> {
@@ -170,7 +265,7 @@ impl Session {
         }
     }
 
-    fn note_of(&self, out: &Outgoing) {
+    pub(crate) fn note_of(&self, out: &Outgoing) {
         self.note(Note::Messages {
             conversation: out.conversation.clone(),
             ids: vec![out.shows().to_owned()],
@@ -186,8 +281,10 @@ impl Session {
     }
 
     pub fn set_remote(&self, remote: Option<Arc<dyn Remote>>) {
+        self.core().around.connected(remote.is_some());
         *self.remote.write().unwrap_or_else(|p| p.into_inner()) = remote;
         self.note(Note::Status);
+        self.look_around(now_ms());
     }
 
     fn remote(&self) -> Res<Arc<dyn Remote>> {
@@ -198,7 +295,11 @@ impl Session {
             .ok_or_else(offline)
     }
 
-    async fn ask<T: DeserializeOwned>(&self, function_id: &str, args: impl Serialize) -> Res<T> {
+    pub(crate) async fn ask<T: DeserializeOwned>(
+        &self,
+        function_id: &str,
+        args: impl Serialize,
+    ) -> Res<T> {
         let payload = serde_json::to_value(args).map_err(broken)?;
         let answer = self.remote()?.call(function_id, payload).await?;
         serde_json::from_value(answer).map_err(|error| {
@@ -210,7 +311,20 @@ impl Session {
         })
     }
 
-    fn need_ready(&self) -> Res<()> {
+    /// What the server said when it was last reached.
+    pub fn set_features(&self, features: &[String]) -> Res<()> {
+        let features = serde_json::to_string(features).map_err(broken)?;
+        self.core().store.set(FEATURES, &features)
+    }
+
+    /// Whether the server does this, as it said last: `unknown` or `people`.
+    pub fn server_does(&self, feature: &str) -> bool {
+        let said = self.core().store.get(FEATURES).ok().flatten();
+        let said = said.and_then(|said| serde_json::from_str::<Vec<String>>(&said).ok());
+        said.is_some_and(|said| said.iter().any(|f| f == feature))
+    }
+
+    pub fn need_ready(&self) -> Res<()> {
         if self.stage() == Stage::Ready {
             Ok(())
         } else {
@@ -232,6 +346,10 @@ impl Session {
         };
         let answer: PersonGetAnswer = match self.ask(PERSON_GET, get).await {
             Err(error) if error.code == "MACHINE_REFUSED" => {
+                if self.stage() != Stage::Refused {
+                    // What it read of the open channels while it waited.
+                    self.core().store.wipe(None)?;
+                }
                 self.set_stage(Stage::Refused);
                 return Ok(Stage::Refused);
             }
@@ -267,6 +385,19 @@ impl Session {
                 if now_ms() - asked > ASK_AGAIN_MS {
                     self.ask_to_come_in().await?;
                 }
+                let mut look = std::pin::pin!(self.look_in());
+                let looked = match tokio::time::timeout(LOOK_FIRST, look.as_mut()).await {
+                    Ok(looked) => looked,
+                    // There is much to read. The person can let this machine in meanwhile.
+                    Err(_) => {
+                        self.set_stage(stage);
+                        look.await
+                    }
+                };
+                if looked.is_err() {
+                    self.set_stage(stage);
+                }
+                looked?;
             }
             Stage::Removed => self.core().store.wipe(None)?,
             Stage::Ready => {
@@ -293,10 +424,27 @@ impl Session {
             return Err(ChatError::invalid("nothing was started over"));
         }
         {
-            let core = self.core();
+            let mut core = self.core();
             core.store.wipe(Some(&core.me))?;
+            core.version = None;
         }
         self.enter().await.map(drop)
+    }
+
+    /// Reads the open channels while this machine waits to be let in. Not on a server from before it let them, nor once
+    /// this machine was taken out.
+    async fn look_in(&self) -> Res<()> {
+        let _line = self.line.lock().await;
+        match self.pull().await {
+            Err(error) if error.code == "MACHINE_NOT_IN_USE" => Ok(()),
+            other => other,
+        }
+    }
+
+    /// While this machine waits to be let in and reads the open channels: how many private conversations wait with it.
+    pub fn locked(&self) -> Option<u32> {
+        let waits = self.stage() == Stage::NewMachine;
+        waits.then(|| self.core().locked).flatten()
     }
 
     fn machine(&self) -> Machine {
@@ -387,10 +535,10 @@ impl Session {
         Ok(())
     }
 
-    /// When this machine came in: what was said before is no news to it.
+    /// When this machine came in: what was said before is no news to it, and nothing is before it is in.
     pub fn since(&self) -> i64 {
         let since = self.core().store.get(READY).ok().flatten();
-        since.and_then(|at| at.parse().ok()).unwrap_or(0)
+        since.and_then(|at| at.parse().ok()).unwrap_or(i64::MAX)
     }
 
     /// Lets this new machine in with the recovery code.
@@ -655,30 +803,38 @@ impl Session {
         let _line = self.line.lock().await;
         self.pull().await?;
         self.take_out_who_left().await?;
+        self.core().around.synced();
         self.tell_reads().await?;
         self.flush().await
     }
 
     async fn pull(&self) -> Res<()> {
         let mut lists = false;
+        let inside = self.stage() == Stage::Ready;
         // A message may come from a machine added a moment ago: then the state is read once more.
         for round in 0..3 {
             let get = {
                 let core = self.core();
+                // Let in a moment ago, it may know this version by a look from outside, which had no keys.
+                let looked = inside && core.locked.is_some();
                 StateGet {
-                    known: core.version.filter(|_| round == 0),
+                    known: core.version.filter(|_| round == 0 && !looked),
                     keys_after: core.keys_after,
                 }
             };
             let state: StateAnswer = self.ask(STATE, get).await?;
+            self.ahead.store(state.now - now_ms(), Ordering::Relaxed);
             if let Some(full) = state.full {
                 let mut core = self.core();
                 let reads = full.reads.clone();
                 let threads = full.threads.clone();
                 let muted = full.muted.clone();
+                if core.locked != full.locked {
+                    self.note(Note::Status);
+                }
                 core.take_state(state.version, full)?;
                 let id = core.keys.id();
-                if core.own()?.active(&id).is_none() {
+                if inside && core.own()?.active(&id).is_none() {
                     return Err(ChatError::new(
                         "MACHINE_NOT_IN_USE",
                         "This machine is not in the chat.",
@@ -690,19 +846,24 @@ impl Session {
                 let readable = state.heads.keys().map(String::as_str).collect();
                 let muted = muted.iter().map(String::as_str).collect();
                 core.store.set_flags(&readable, &muted)?;
+                let mut also = Vec::new();
                 for (id, seq) in reads {
-                    core.store.read_there(&id, seq)?;
+                    let threads = marks(&core, &id, |store| store.read_there(&id, seq))?;
+                    also.extend(threads.map(|threads| (id, threads)));
                 }
                 for read in &threads {
                     core.store.thread_read_there(read)?;
                 }
                 let changed = core.retry_waiting()?;
                 drop(core);
-                self.tell_of_machines()?;
-                lists = true;
-                for (conversation, ids) in changed {
-                    self.note(Note::Messages { conversation, ids });
+                if inside {
+                    self.tell_of_machines()?;
                 }
+                lists = true;
+                for (id, threads) in also {
+                    self.threads_were_read(id, threads);
+                }
+                self.tell_touched(changed);
             }
             let mut stranger = false;
             for (id, head) in &state.heads {
@@ -747,21 +908,12 @@ impl Session {
     /// Takes entries in order. False when one is signed by a machine not heard of.
     fn take(&self, entries: &[Stored], sure: bool) -> Res<bool> {
         let core = self.core();
-        let mut touched: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut new = Vec::new();
+        let mut touched = Vec::new();
         let mut known = true;
         core.store.atomic(|| {
             for stored in entries {
                 match core.take_entry(stored, sure)? {
-                    Taken::In(ids) => {
-                        if let Some(first) = ids.first() {
-                            new.push(first.clone());
-                        }
-                        touched
-                            .entry(stored.conversation.clone())
-                            .or_default()
-                            .extend(ids);
-                    }
+                    Taken::In(changed) => touched.push(changed),
                     Taken::Before => {}
                     Taken::Gap => break,
                     Taken::Stranger => {
@@ -773,13 +925,44 @@ impl Session {
             Ok(())
         })?;
         drop(core);
-        for (conversation, ids) in touched {
+        self.tell_touched(touched);
+        Ok(known)
+    }
+
+    pub(crate) fn tell_touched(&self, mut all: Vec<Touched>) {
+        self.say_answers_gone(&mut all);
+        let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let (mut new, mut personal) = (Vec::new(), Vec::new());
+        let (mut lists, mut emoji) = (false, false);
+        for touched in all {
+            lists |= touched.lists;
+            emoji |= touched.emoji;
+            personal.extend(touched.personal);
+            new.extend(touched.messages.first().filter(|_| touched.news).cloned());
+            for (conversation, id) in touched.copies {
+                messages.entry(conversation).or_default().push(id);
+            }
+            if !touched.messages.is_empty() {
+                let of = messages.entry(touched.conversation).or_default();
+                of.extend(touched.messages);
+            }
+        }
+        // Whoever is told of messages reads the lists, too.
+        if lists && messages.is_empty() {
+            self.note(Note::Lists);
+        }
+        if emoji {
+            self.note(Note::Emoji);
+        }
+        for (conversation, ids) in messages {
             self.note(Note::Messages { conversation, ids });
+        }
+        if !personal.is_empty() {
+            self.note(Note::Personal { keys: personal });
         }
         if !new.is_empty() {
             self.note(Note::Arrived { ids: new });
         }
-        Ok(known)
     }
 
     /// What the server just said. False when the rest has to be read from it ([`Session::sync`]).
@@ -803,8 +986,12 @@ impl Session {
                 thread: None,
                 seq,
             } => {
-                if self.core().store.read_there(&conversation, seq)? {
+                let threads = marks(&self.core(), &conversation, |store| {
+                    store.read_there(&conversation, seq)
+                })?;
+                if let Some(threads) = threads {
                     self.note(Note::Lists);
+                    self.threads_were_read(conversation, threads);
                 }
                 Ok(true)
             }
@@ -819,7 +1006,7 @@ impl Session {
                     seq,
                 };
                 if self.core().store.thread_read_there(&read)? {
-                    self.thread_was_read(read.conversation, read.thread);
+                    self.threads_were_read(read.conversation, vec![read.thread]);
                 }
                 Ok(true)
             }
@@ -833,6 +1020,10 @@ impl Session {
                     thread,
                     person,
                 });
+                Ok(true)
+            }
+            Event::Presence { .. } | Event::Person { .. } => {
+                self.hear_people(event);
                 Ok(true)
             }
         }
@@ -865,7 +1056,17 @@ impl Session {
             }
             core.store.outbox()?
         };
-        for out in waiting.into_iter().filter(|out| out.error.is_none()) {
+        self.send_names().await?;
+        for out in waiting {
+            // As it is now: a preview may have come for it, or the person may have taken it back.
+            let now = self.core().store.outgoing(&out.id)?;
+            let Some(out) = now.filter(|out| out.error.is_none()) else {
+                continue;
+            };
+            // What was written after a message that waits a moment does not overtake it.
+            if self.held().values().any(|held| *held == out.conversation) {
+                continue;
+            }
             match self.send_one(&out).await {
                 Ok(()) => {}
                 Err(error) if passing(&error) => return Err(error),
@@ -875,10 +1076,18 @@ impl Session {
                 }
             }
         }
-        Ok(())
+        self.personal().flush(now_ms()).await
     }
 
     async fn send_one(&self, out: &Outgoing) -> Res<()> {
+        self.post(out).await?;
+        self.core().store.sent(&out.id)?;
+        self.note_of(out);
+        self.wrote(out).await
+    }
+
+    /// Signs an item, sends it and takes it in here. Who calls it has the line.
+    pub(crate) async fn post(&self, out: &Outgoing) -> Res<()> {
         for last in [false, false, true] {
             let conversation = self.conversation(&out.conversation)?;
             let key = if conversation.kind.sealed() && matches!(out.item, Item::Content { .. }) {
@@ -891,12 +1100,7 @@ impl Session {
                 core.sign_item(out, &conversation, key.as_ref().map(|(e, k)| (*e, k)))?
             };
             match self.append(entry, Vec::new()).await {
-                Ok(()) => {
-                    self.core().store.sent(&out.id)?;
-                    self.note_of(out);
-                    self.wrote(out).await?;
-                    return Ok(());
-                }
+                Ok(()) => return Ok(()),
                 // Somebody changed the key, or their machines, in between.
                 Err(error) if error.code == "KEY_OLD" && !last => self.pull().await?,
                 Err(error) => return Err(error),
@@ -922,20 +1126,22 @@ impl Session {
         };
         self.take(std::slice::from_ref(&stored), true)?;
         self.pull_entries(&body.conversation, done.seq, false)
-            .await?;
-        self.note(Note::Lists);
-        Ok(())
+            .await
+            .map(drop)
     }
 
-    /// Who writes in a conversation has read what is above. Not who answers in a thread, reacts, or lets an agent write.
+    /// Who writes in a conversation has read what is above. Not who answers in a thread, reacts, passes something on from
+    /// elsewhere, or lets a program or an agent write.
     async fn wrote(&self, out: &Outgoing) -> Res<()> {
         let Item::Content {
             content:
-                Content::Text {
+                Content::Text(Text {
                     thread: None,
                     agent: false,
+                    forward: None,
+                    app: None,
                     ..
-                },
+                }),
         } = &out.item
         else {
             return Ok(());
@@ -1021,18 +1227,17 @@ impl Session {
         if self.knows(&id)? {
             return Ok(id);
         }
-        let known = self.conversation(conversation)?;
-        if !known.members.contains(&self.core().me) {
-            return Err(ChatError::new(
-                "NOT_ALLOWED",
-                "Join the channel to write in it.",
-            ));
-        }
-        if known.archived {
-            return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
-        }
+        let known = self.may_write(conversation)?;
         if let Item::Content { content } = &item {
             content.check()?;
+            content.fits(&known)?;
+            // One of the first release reads what it keeps of an open channel, and refuses what it does not know.
+            if known.kind == Kind::Open && content.is_new() && !self.server_does(UNKNOWN) {
+                return Err(ChatError::new(
+                    "SERVER_OLD",
+                    "The team's chat server is too old for this. Update chat-server.",
+                ));
+            }
         }
         let out = Outgoing {
             id,
@@ -1044,6 +1249,45 @@ impl Session {
         self.core().store.queue(&out)?;
         self.note_of(&out);
         Ok(out.id)
+    }
+
+    /// A conversation this person can write in now.
+    pub fn may_write(&self, id: &str) -> Res<Conversation> {
+        self.need_ready()?;
+        let known = self.conversation(id)?;
+        if !known.members.contains(&self.core().me) {
+            return Err(ChatError::new(
+                "NOT_ALLOWED",
+                "Join the channel to write in it.",
+            ));
+        }
+        if known.archived {
+            return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
+        }
+        if known.newer {
+            return Err(newer_here());
+        }
+        Ok(known)
+    }
+
+    /// A text as a message, with whom it names.
+    pub fn content(
+        &self,
+        words: &str,
+        thread: Option<String>,
+        files: Vec<FileRef>,
+        agent: bool,
+    ) -> Text {
+        let text = self.with_emoji(words.trim_end());
+        Text {
+            mentions: view::mentions(&self.core(), &text),
+            here: view::names_only_who_is_here(&text),
+            text,
+            thread,
+            files,
+            agent,
+            ..Text::default()
+        }
     }
 
     /// Whether a message of this person with this id is sent or waits.
@@ -1067,9 +1311,9 @@ impl Session {
                 ));
             }
             let item = Item::Delete {
+                files: message.all_files().map(|f| f.id.clone()).collect(),
                 target: message.id,
                 edits: message.edits,
-                files: message.files.into_iter().map(|f| f.id).collect(),
             };
             (message.conversation, item)
         };
@@ -1120,11 +1364,15 @@ impl Session {
         let entry = {
             let core = self.core();
             let before = core.store.talk(id)?.and_then(|t| t.conversation);
+            if change != Op::Leave && before.as_ref().is_some_and(|c| c.newer) {
+                return Err(newer_here());
+            }
             let after = before.filter(|c| c.kind.sealed()).map(|c| c.last);
             core.author(id, &new_id(), now_ms())
                 .sign(Body::Op { change, after })?
         };
         self.append(entry, keys).await?;
+        self.note(Note::Lists);
         self.sync().await
     }
 
@@ -1148,15 +1396,28 @@ impl Session {
     ) -> Res<String> {
         self.need_ready()?;
         let name = channel_name(name)?;
+        let topic = topic.trim().to_owned();
+        self.free_name(&name, None)?;
+        let (wanted, about) = (name.clone(), topic.clone());
+        if private {
+            let (name, topic) = (Some(name.clone()), Some(topic.clone()));
+            Content::Called { name, topic }.check()?;
+        }
         let mut members: BTreeSet<String> = people.iter().cloned().collect();
         members.insert(self.core().me.clone());
+        let salt = new_id();
+        // The server is told the name of an open channel only.
+        let (kind, name, topic) = match private {
+            true => (Kind::Private, unnamed(&salt), String::new()),
+            false => (Kind::Open, name, topic),
+        };
         let create = Op::Create {
-            kind: if private { Kind::Private } else { Kind::Open },
+            kind,
             name,
-            topic: topic.trim().to_owned(),
+            topic,
             members: members.iter().cloned().collect(),
             main: false,
-            salt: new_id(),
+            salt,
         };
         let id = channel_id(&self.core().me, &create)?;
         let keys = if private {
@@ -1164,8 +1425,85 @@ impl Session {
         } else {
             Vec::new()
         };
-        self.change(&id, create, keys).await?;
+        if private {
+            let core = self.core();
+            core.store.call_first(&id, &new_id(), &wanted, &about)?;
+        }
+        match self.change(&id, create, keys).await {
+            // It is there; the line went down after that. Made again, it would be there twice.
+            Err(error) if passing(&error) && self.conversation(&id).is_ok() => {}
+            Err(error) => {
+                if !passing(&error) && self.conversation(&id).is_err() {
+                    self.core().store.call_nothing(&id)?;
+                }
+                return Err(error);
+            }
+            Ok(()) => {}
+        }
         Ok(id)
+    }
+
+    /// Tells the people of private channels what these begin with, where that did not go out yet.
+    async fn send_names(&self) -> Res<()> {
+        let waiting = self.core().store.to_be_called()?;
+        for (id, entry, called) in waiting {
+            if self.may_write(&id).is_err() {
+                continue;
+            }
+            // Always as the same entry: the server may have it, and only its answer was lost.
+            match self.post(&call_it(&id, entry, called)).await {
+                Err(error) if passing(&error) => return Err(error),
+                Err(error) => tracing::warn!(%error, "the name of a private channel was refused"),
+                Ok(()) => self.note(Note::Lists),
+            }
+        }
+        Ok(())
+    }
+
+    /// Nobody tells which channel is meant when two have one name. The server sees to it for the open ones, and knows
+    /// of no private one what it is called.
+    fn free_name(&self, name: &str, of: Option<&str>) -> Res<()> {
+        let talks = self.core().store.talks()?;
+        let mut known = talks.into_iter().filter(|t| !t.gone);
+        let taken = known.any(|t| {
+            let other = t.conversation.filter(|c| c.kind != Kind::Direct);
+            other.is_some_and(|c| c.name == name && Some(c.id.as_str()) != of)
+        });
+        if taken {
+            return Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("There is a channel named {name} already."),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Calls a private channel something else, or says what it is for. Its server sees only that somebody wrote.
+    async fn change_called(&self, id: &str, change: Op) -> Res<()> {
+        self.may_write(id)?;
+        let (name, topic) = match change {
+            Op::Rename { name } => {
+                self.free_name(&name, Some(id))?;
+                (Some(name), None)
+            }
+            Op::Topic { topic } => (None, Some(topic)),
+            _ => unreachable!("only these two are not for the server"),
+        };
+        let content = Content::Called { name, topic };
+        content.check()?;
+        let _line = self.line.lock().await;
+        self.post(&call_it(id, new_id(), content)).await
+    }
+
+    /// The person opened a conversation. That with themselves is in the list from then on.
+    pub fn note_opened(&self, id: &str) -> Res<()> {
+        let core = self.core();
+        if core.is_hidden(id)? {
+            core.store.set(NOTES_OPENED, "1")?;
+            drop(core);
+            self.note(Note::Lists);
+        }
+        Ok(())
     }
 
     /// The direct message with these people, made when there is none yet.
@@ -1195,8 +1533,22 @@ impl Session {
     }
 
     /// Everything but adding people, which brings keys ([`Session::add_people`]).
+    /// Joins an open channel, once however often it is asked for.
+    pub async fn join(&self, id: &str) -> Res<()> {
+        let _one = self.joining.lock().await;
+        if self.conversation(id)?.members.contains(&self.core().me) {
+            return Ok(());
+        }
+        self.change_conversation(id, Op::Join).await
+    }
+
     pub async fn change_conversation(&self, id: &str, change: Op) -> Res<()> {
         self.need_ready()?;
+        if matches!(change, Op::Rename { .. } | Op::Topic { .. })
+            && self.conversation(id)?.kind == Kind::Private
+        {
+            return self.change_called(id, change).await;
+        }
         for last in [false, false, true] {
             self.conversation(id)?;
             match self.change(id, change.clone(), Vec::new()).await {
@@ -1314,9 +1666,11 @@ impl Session {
 
     /// Marks everything up to `seq` as read, or as unread again from there on. Works without the server too.
     pub fn mark_read(&self, id: &str, seq: u64) -> Res<bool> {
-        let moved = self.core().store.read_here(id, seq)?;
-        if moved {
+        let threads = marks(&self.core(), id, |store| store.read_here(id, seq))?;
+        let moved = threads.is_some();
+        if let Some(threads) = threads {
             self.note(Note::Lists);
+            self.threads_were_read(id.to_owned(), threads);
         }
         Ok(moved)
     }
@@ -1340,19 +1694,23 @@ impl Session {
             .thread_read_here(&root.conversation, &root.id, seq)?;
         drop(core);
         if moved {
-            self.thread_was_read(root.conversation, root.id);
+            self.threads_were_read(root.conversation, vec![root.id]);
         }
         Ok(moved)
     }
 
-    fn thread_was_read(&self, conversation: String, root: String) {
-        self.note(Note::Messages {
-            conversation,
-            ids: vec![root],
-        });
+    /// What each is about says how many of its answers are new.
+    fn threads_were_read(&self, conversation: String, ids: Vec<String>) {
+        if !ids.is_empty() {
+            self.note(Note::Messages { conversation, ids });
+        }
     }
 
     pub async fn tell_read_marks(&self) -> Res<()> {
+        // Those of a machine that waits to be let in go out once it is in.
+        if self.stage() != Stage::Ready {
+            return Ok(());
+        }
         self.tell_reads().await
     }
 
@@ -1377,7 +1735,11 @@ impl Session {
         max: u64,
     ) -> Res<FileRef> {
         self.need_ready()?;
-        let kind = self.conversation(conversation)?.kind;
+        let known = self.conversation(conversation)?;
+        if known.newer {
+            return Err(newer_here());
+        }
+        let kind = known.kind;
         if data.is_empty() {
             return Err(ChatError::invalid("This file is empty."));
         }
@@ -1423,24 +1785,29 @@ impl Session {
         Ok(file)
     }
 
-    /// A file of a message, from this machine when it was opened before.
+    /// A file of a message, or a picture of one of its previews. Without a message, that of an emoji of the team.
     pub async fn get_file(&self, message: &str, file: &str) -> Res<(FileRef, Vec<u8>)> {
-        let gone = || ChatError::new("FILE_GONE", "This file was deleted.");
-        let (conversation, file, path) = {
+        if message.is_empty() {
+            return self.emoji_file(file).await;
+        }
+        let (conversation, file) = {
             let core = self.core();
-            let message = core.store.message(message)?.ok_or_else(gone)?;
-            let file = message
-                .files
-                .into_iter()
-                .find(|f| f.id == file)
-                .ok_or_else(gone)?;
-            let path = core.store.file_path(&file.id).map_err(|_| gone())?;
-            (message.conversation, file, path)
+            let message = core.store.message(message)?.ok_or_else(file_gone)?;
+            let found = message.all_files().find(|f| f.id == file).cloned();
+            (message.conversation, found.ok_or_else(file_gone)?)
         };
+        let data = self.fetch(&conversation, &file).await?;
+        Ok((file, data))
+    }
+
+    /// What is in a file of a conversation, from this machine when it was opened before.
+    pub async fn fetch(&self, conversation: &str, file: &FileRef) -> Res<Vec<u8>> {
+        let path = self.core().store.file_path(&file.id);
+        let path = path.map_err(|_| file_gone())?;
         if let Ok(data) = std::fs::read(&path)
             && b64(&Sha256::digest(&data)) == file.sha256
         {
-            return Ok((file, data));
+            return Ok(data);
         }
         let key = file
             .key
@@ -1453,7 +1820,7 @@ impl Session {
         let mut data = Vec::new();
         for index in 0..total {
             let get = FileGet {
-                conversation: conversation.clone(),
+                conversation: conversation.to_owned(),
                 id: file.id.clone(),
                 index,
             };
@@ -1467,7 +1834,7 @@ impl Session {
                     let context = file_context(&file.id, index, total);
                     data.extend(key.decrypt(&context, &bytes[..12], &bytes[12..])?);
                 }
-                Some(_) => return Err(gone()),
+                Some(_) => return Err(file_gone()),
                 None => data.extend(bytes),
             }
             if data.len() as u64 > file.size {
@@ -1478,7 +1845,7 @@ impl Session {
             return Err(other());
         }
         std::fs::write(&path, &data).map_err(broken)?;
-        Ok((file, data))
+        Ok(data)
     }
 
     /// The files of a message about to be sent, from what was put before.
@@ -1491,6 +1858,50 @@ impl Session {
                 })
             })
             .collect()
+    }
+
+    /// Takes away a file that was put here and is sent in no message, on this machine and on the server. One that is not
+    /// known is as good as gone.
+    pub async fn drop_file(&self, id: &str) -> Res<()> {
+        self.need_ready()?;
+        check_id(id)?;
+        let conversation = {
+            let core = self.core();
+            if core.store.is_sent(id)? {
+                return Err(ChatError::new("FILE_IN_USE", "A message has this file."));
+            }
+            let Some(conversation) = core.store.upload_to(id)? else {
+                return Ok(());
+            };
+            let _ = std::fs::remove_file(core.store.file_path(id)?);
+            conversation
+        };
+        let id = id.to_owned();
+        let drop = FileDrop {
+            conversation,
+            id: id.clone(),
+        };
+        match self.ask::<Value>(FILE_DROP, drop).await {
+            // The server is away: it stays known here, for [`Self::sweep`].
+            Err(error) if passing(&error) => Ok(()),
+            // Or it does not know how, and keeps it.
+            _ => self.core().store.drop_upload(&id),
+        }
+    }
+
+    /// Takes away the files that were put here long ago and never sent. Only who put them can tell: the server can not
+    /// read which files a private message has.
+    pub async fn sweep(&self) -> Res<()> {
+        let old = self.core().store.uploads_before(now_ms() - UNSENT_FOR)?;
+        for id in old {
+            match self.drop_file(&id).await {
+                Err(error) if error.code == "FILE_IN_USE" => {
+                    self.core().store.drop_upload(&id)?;
+                }
+                other => other?,
+            }
+        }
+        Ok(())
     }
 
     /// The names of `people` that are not in the chat yet, so that a caller can say it before trying.
@@ -1526,11 +1937,12 @@ pub fn text(
     mentions: Vec<String>,
     agent: bool,
 ) -> Content {
-    Content::Text {
+    Content::Text(Text {
         text: text.trim_end().to_owned(),
         thread,
         files,
         mentions,
         agent,
-    }
+        ..Text::default()
+    })
 }

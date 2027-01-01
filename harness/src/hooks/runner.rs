@@ -4,10 +4,11 @@
 //! function's deliver hook ([`deliver`]) runs the chain over the observers
 //! that matched the call: in priority order, each called through its observer
 //! and each seeing the input as mutated by the previous; the first
-//! `deny`/`hold` short-circuits. Failures (an error, a timeout, a call the
+//! `deny`/`hold` short-circuits, but a `deny` at post_call withholds the
+//! result and the chain goes on. Failures (an error, a timeout, a call the
 //! engine refuses such as `OVERFLOW` or `OBSERVER_NOT_ACTIVE`) resolve by
-//! `on_error` (fail-closed `pre_*` deny, fail-open `post_*` skip). The merged
-//! outcome ([`HookChainOutcome`]) is what the harness gets back. Mutations are
+//! `on_error` (fail-closed deny, fail-open skip). The merged outcome
+//! ([`HookChainOutcome`]) is what the harness gets back. Mutations are
 //! recorded into the written entry's `origin` via the returned annotations.
 
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ use crate::clients::router::generation_capture::{AppendSource, CaptureMode, capt
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::filesystem_scope::is_scoped_function;
+use crate::private_form::{Reader, clean_outcome, for_the_log};
 use crate::types::content::ContentBlock;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 
@@ -42,6 +44,8 @@ struct HookMutations {
     append_messages: Vec<Value>,
     arguments: Option<Value>,
     content: Option<Vec<ContentBlock>>,
+    /// The answer has a `content` that is no list of content blocks.
+    content_unreadable: bool,
     details: Option<Value>,
     is_error: Option<bool>,
     /// post_call: `fs_scope.root`, the session's new working directory.
@@ -154,6 +158,29 @@ pub enum PostCallOutcome {
     },
 }
 
+/// What the `pre_call` chain decided about a call with `arguments`; no chain ran
+/// without an `outcome`.
+fn pre_call_outcome(outcome: Option<HookChainOutcome>, arguments: &Value) -> PreCallOutcome {
+    let outcome = outcome.unwrap_or_default();
+    let left = outcome.arguments.unwrap_or_else(|| arguments.clone());
+    match outcome.decision {
+        ChainDecision::Deny => PreCallOutcome::Deny(
+            outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string()),
+        ),
+        ChainDecision::Hold => PreCallOutcome::Hold {
+            held_by: outcome.held_by.unwrap_or_default(),
+            arguments: left,
+            annotations: outcome.annotations,
+        },
+        ChainDecision::Continue => PreCallOutcome::Continue {
+            arguments: left,
+            annotations: outcome.annotations,
+        },
+    }
+}
+
 /// The `call` of a `pre_call` input: `description` only when the model gave one.
 fn with_description(mut call: Value, description: Option<&str>) -> Value {
     if let Some(description) = description {
@@ -244,16 +271,22 @@ impl HookRegistry {
 
     /// Run `point`'s chain for `input` and return the merged outcome. `None`
     /// when nobody observes the point: the chain is empty. A chain that never
-    /// answers resolves by the point's default `on_error`.
+    /// answers resolves by [`chain_timed_out`].
     ///
     /// The harness owns the hook functions and holds their observers, so it
     /// runs the chain here, as the functions' deliver hook does for any other
     /// caller. Calling its own function through the engine sent the whole
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
-    async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
+    async fn call_point(
+        &self,
+        point: HookPoint,
+        input: Value,
+        deps: &Deps,
+        reader: Reader<'_>,
+    ) -> Option<HookChainOutcome> {
         let observers = self.iii.observers(point.function_id());
-        self.call_point_with(point, input, observers, None, None)
+        self.call_point_with(point, input, observers, None, deps, reader)
             .await
     }
 
@@ -262,13 +295,17 @@ impl HookRegistry {
     /// transcript the step already loaded and the Memory ownership its turn
     /// already proved, and for its post_turn call, whose `deps` say what an
     /// agent's validator may do.
+    ///
+    /// Everything a hook says passes here on its way to `reader`, and no
+    /// private value passes with it.
     async fn call_point_with(
         &self,
         point: HookPoint,
         input: Value,
         observers: Vec<Observer>,
         trusted_entries: Option<&[LoadedEntry]>,
-        deps: Option<&Deps>,
+        deps: &Deps,
+        reader: Reader<'_>,
     ) -> Option<HookChainOutcome> {
         let function_id = point.function_id();
         if observers.is_empty() {
@@ -286,26 +323,28 @@ impl HookRegistry {
         // observers' calls in the turn's waterfall.
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
-            deliver_outcome(self.iii.clone(), point, call, observers, trusted, deps)
+            let judges = (point == HookPoint::PostTurn).then_some(deps);
+            deliver_outcome(self.iii.clone(), point, call, observers, trusted, judges)
         });
-        let failure =
-            match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
-                Ok(outcome) => return Some(outcome),
-                Err(_) => format!("{function_id} chain timed out"),
-            };
-        if point.default_fail_closed() {
-            tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
-            Some(HookChainOutcome::deny(failure))
-        } else {
-            tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
-            None
+        match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
+            Ok(outcome) => Some(clean_outcome(deps, reader, outcome).await),
+            Err(_) => chain_timed_out(point),
         }
     }
 
     /// `pre_turn`: veto only. `Err(reason)` ends the turn.
-    pub async fn run_pre_turn(&self, record: &TurnRecord, step: u64) -> Result<(), String> {
+    pub async fn run_pre_turn(
+        &self,
+        deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+    ) -> Result<(), String> {
         let input = self.envelope(HookPoint::PreTurn, record, step);
-        match self.call_point(HookPoint::PreTurn, input).await {
+        let agent = Reader::agent(&record.session_id);
+        match self
+            .call_point(HookPoint::PreTurn, input, deps, agent)
+            .await
+        {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(outcome
                 .reason
                 .unwrap_or_else(|| "denied by hook".to_string())),
@@ -320,6 +359,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run_pre_generate(
         &self,
+        deps: &Deps,
         record: &TurnRecord,
         step: u64,
         base_system_prompt: Option<String>,
@@ -353,7 +393,8 @@ impl HookRegistry {
                 input,
                 observers,
                 Some(entries),
-                None,
+                deps,
+                Reader::agent(&record.session_id),
             )
             .await
         {
@@ -378,10 +419,19 @@ impl HookRegistry {
     }
 
     /// `post_generate`: observe only (usage accounting, safety logging).
-    pub async fn run_post_generate(&self, record: &TurnRecord, step: u64, message: Value) {
+    pub async fn run_post_generate(
+        &self,
+        deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+        message: Value,
+    ) {
         let mut input = self.envelope(HookPoint::PostGenerate, record, step);
         input["generated"] = serde_json::json!({ "message": message });
-        let _ = self.call_point(HookPoint::PostGenerate, input).await;
+        let agent = Reader::agent(&record.session_id);
+        let _ = self
+            .call_point(HookPoint::PostGenerate, input, deps, agent)
+            .await;
     }
 
     /// `pre_call`: deny / hold / rewrite arguments. Only observers whose
@@ -395,6 +445,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn pre_call_chain(
         &self,
+        deps: &Deps,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -425,36 +476,117 @@ impl HookRegistry {
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
-        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, None);
-        let Some(outcome) = chain.await else {
-            return PreCallOutcome::Continue {
-                arguments: arguments.clone(),
-                annotations: Map::new(),
-            };
-        };
-        match outcome.decision {
-            ChainDecision::Deny => PreCallOutcome::Deny(
-                outcome
-                    .reason
-                    .unwrap_or_else(|| "denied by hook".to_string()),
-            ),
-            ChainDecision::Hold => PreCallOutcome::Hold {
-                held_by: outcome.held_by.unwrap_or_default(),
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-            },
-            ChainDecision::Continue => PreCallOutcome::Continue {
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-            },
+        let agent = Reader::agent(&record.session_id);
+        let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, deps, agent);
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The `pre_call` hooks but the approval gate's own, for a call that no turn
+    /// holds ([`crate::functions::outside`]): there the gate would keep a card
+    /// that nothing settles, so its caller asks `approval::evaluate` instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_pre_call_beside_gate(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+    ) -> PreCallOutcome {
+        let point = HookPoint::PreCall;
+        let mut input = self.call_hook_input(
+            point,
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+        );
+        if (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks) {
+            input["limited"] = Value::Bool(true);
         }
+        let observers = self.beside_gate(point);
+        let chain = self.call_point_with(point, input, observers, None, deps, reader);
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The observers of `point` that are not the approval gate's.
+    fn beside_gate(&self, point: HookPoint) -> Vec<Observer> {
+        let mut observers = self.iii.observers(point.function_id());
+        observers.retain(|observer| !super::gate::held_by_gate(observer.target()));
+        observers
     }
 
     /// `post_call`: rewrite result content / details / is_error (redaction,
-    /// truncation). Returns the (possibly rewritten) result + annotations.
+    /// truncation), or withhold the result. Returns the result as the chain
+    /// left it, and the annotations.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_post_call(
         &self,
+        deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        let observers = self.iii.observers(HookPoint::PostCall.function_id());
+        self.post_call_over(
+            deps,
+            Reader::agent(&record.session_id),
+            observers,
+            record,
+            step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    /// [`Self::run_post_call`] without the approval gate's own watch, which would
+    /// hold the result of a call that no turn holds
+    /// ([`Self::run_pre_call_beside_gate`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_post_call_beside_gate(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        self.post_call_over(
+            deps,
+            reader,
+            self.beside_gate(HookPoint::PostCall),
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_call_over(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        observers: Vec<Observer>,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -479,7 +611,8 @@ impl HookRegistry {
             "is_error": result.is_error,
             "details": result.details,
         });
-        let Some(outcome) = self.call_point(HookPoint::PostCall, input).await else {
+        let chain = self.call_point_with(HookPoint::PostCall, input, observers, None, deps, reader);
+        let Some(outcome) = chain.await else {
             return PostCallOutcome::Result {
                 result,
                 annotations: Map::new(),
@@ -531,7 +664,9 @@ impl HookRegistry {
         let mut input = self.envelope(HookPoint::PostTurn, record, step);
         input["result"] = result.clone();
         let observers = self.iii.observers(HookPoint::PostTurn.function_id());
-        let outcome = self.call_point_with(HookPoint::PostTurn, input, observers, None, Some(deps));
+        let agent = Reader::agent(&record.session_id);
+        let outcome =
+            self.call_point_with(HookPoint::PostTurn, input, observers, None, deps, agent);
         match outcome.await {
             Some(outcome) if outcome.decision == ChainDecision::Deny => Err(PostTurnDeny {
                 reason: outcome
@@ -541,6 +676,28 @@ impl HookRegistry {
             }),
             _ => Ok(()),
         }
+    }
+}
+
+/// What a chain that never answers comes to: the point's default `on_error`.
+/// After a call the result is withheld, whatever its observers asked for: what
+/// the earlier hooks took out of it is lost with the chain.
+fn chain_timed_out(point: HookPoint) -> Option<HookChainOutcome> {
+    let failure = format!("{} chain timed out", point.function_id());
+    if point == HookPoint::PostCall {
+        tracing::warn!(point = point.input_name(), %failure, "result withheld");
+        let mut result = json!({});
+        withhold(&mut result, point.function_id());
+        Some(HookChainOutcome {
+            result: Some(result),
+            ..HookChainOutcome::default()
+        })
+    } else if point.default_fail_closed() {
+        tracing::warn!(point = point.input_name(), %failure, "hook chain failed closed (deny)");
+        Some(HookChainOutcome::deny(failure))
+    } else {
+        tracing::warn!(point = point.input_name(), %failure, "hook chain failed open (skip)");
+        None
     }
 }
 
@@ -1163,10 +1320,26 @@ async fn chain_post_call(
         if !functions_match(binding, &namespace, &function_id) {
             continue;
         }
-        match invoke(invoker, binding, input.clone()).await {
+        let outcome = match invoke(invoker, binding, input.clone()).await {
+            HookOutcome::Continue(m) if m.content_unreadable => {
+                let message = "`mutations.content` is no list of content blocks".to_string();
+                match on_error(binding, message) {
+                    // The answer's other fields still count.
+                    HookOutcome::Continue(_) => HookOutcome::Continue(m),
+                    denied => denied,
+                }
+            }
+            outcome => outcome,
+        };
+        match outcome {
             HookOutcome::Continue(m) => {
-                if let Some(c) = m.content {
-                    input["result"]["content"] = json!(c);
+                // `details` is the function's whole answer: the old one still
+                // says what new `content` no longer does.
+                if let Some(content) = m.content.map(|content| json!(content))
+                    && content != input["result"]["content"]
+                {
+                    input["result"]["content"] = content;
+                    input["result"]["details"] = Value::Null;
                 }
                 if let Some(d) = m.details {
                     input["result"]["details"] = d;
@@ -1187,9 +1360,10 @@ async fn chain_post_call(
                 }
                 merge(&mut annotations, m.annotations);
             }
-            // Deny is not valid at post_call; fail-open like existing
-            // post-call error handling.
-            HookOutcome::Deny(_) => {}
+            HookOutcome::Deny(_) => {
+                tracing::warn!(target = %binding.target, "post_call hook withheld the result");
+                withhold(&mut input["result"], &binding.target);
+            }
             HookOutcome::Hold(_) => {
                 return HookChainOutcome {
                     decision: ChainDecision::Hold,
@@ -1206,6 +1380,21 @@ async fn chain_post_call(
         annotations,
         ..HookChainOutcome::default()
     }
+}
+
+/// Put an error in the place of a call's `result` that `hook` did not let
+/// through. It does not say why: a reason can quote the result.
+fn withhold(result: &mut Value, hook: &str) {
+    let error = crate::call::invocation_error_result(
+        Some("result_withheld".to_string()),
+        format!(
+            "The call was made, but the hook `{hook}` did not let its result through. Do not \
+             repeat the call to see the result."
+        ),
+    );
+    result["content"] = json!(error.content);
+    result["details"] = error.details;
+    result["is_error"] = Value::Bool(error.is_error);
 }
 
 async fn chain_post_turn(
@@ -1357,11 +1546,12 @@ fn copy_path(src: &Value, dst: &mut Value, segments: &[&str]) {
 }
 
 fn on_error(binding: &HookBinding, message: String) -> HookOutcome {
+    let said = for_the_log(&message);
     if binding.fail_closed {
-        tracing::warn!(target = %binding.target, %message, "hook failed closed (deny)");
+        tracing::warn!(target = %binding.target, message = %said, "hook failed closed (deny)");
         HookOutcome::Deny(message)
     } else {
-        tracing::warn!(target = %binding.target, %message, "hook failed open (skip)");
+        tracing::warn!(target = %binding.target, message = %said, "hook failed open (skip)");
         HookOutcome::Continue(HookMutations::default())
     }
 }
@@ -1396,8 +1586,10 @@ fn parse_mutations(value: &Value) -> HookMutations {
             muts.append_messages = arr.clone();
         }
         muts.arguments = m.get("arguments").cloned();
-        if let Some(c) = m.get("content") {
-            muts.content = serde_json::from_value(c.clone()).ok();
+        let content = m.get("content").cloned();
+        match content.map(serde_json::from_value).transpose() {
+            Ok(content) => muts.content = content,
+            Err(_) => muts.content_unreadable = true,
         }
         muts.details = m.get("details").cloned();
         muts.is_error = m.get("is_error").and_then(Value::as_bool);
@@ -2409,6 +2601,8 @@ mod tests {
             ("state::set", Some(&empty), "", &scope, 0),
             ("queue::replace", Some(&empty), "/changes", &json!([]), 0),
             ("queue::discard", Some(&empty), "/value", &empty, 1),
+            ("session::append", None, "/value", &empty, 0),
+            ("session::get", None, "/value", &empty, 1),
             ("coder::create-file", Some(&file), "/value", &empty, 0),
             ("fp::pipe", Some(&pipe), "", &json!([[]]), 0),
             ("fp::pipe", Some(&pipe), "/value", &json!([]), 1),
@@ -2487,6 +2681,140 @@ mod tests {
         let held = post_call_chain(&invoker, "shell::exec", &[ide, "gate"]).await;
         assert_eq!(held.decision, ChainDecision::Hold);
         assert_eq!(held.fs_scope_root, None);
+    }
+
+    const RAW: &str = "token-1234";
+
+    /// The post_call chain over a result with [`RAW`] in `content` and in
+    /// `details`, every target observing with the `on_error` given.
+    async fn chain_over_raw(
+        invoker: &Scripted,
+        targets: &[&str],
+        fail_closed: bool,
+    ) -> HookChainOutcome {
+        let chain = targets
+            .iter()
+            .map(|target| HookBinding {
+                fail_closed,
+                ..binding(target, 0)
+            })
+            .collect();
+        let mut input = call_input("shell::exec", json!({}));
+        input["point"] = json!("post_call");
+        input["result"] = json!({ "function_call_id": "c_1", "function_id": "shell::exec",
+            "content": [{ "type": "text", "text": RAW }], "is_error": false,
+            "details": { "stdout": RAW } });
+        run_chain(HookPoint::PostCall, invoker, chain, input).await
+    }
+
+    #[tokio::test]
+    async fn new_content_without_details_drops_the_old_details() {
+        let masked = json!([{ "type": "text", "text": "masked" }]);
+        let raw = json!([{ "type": "text", "text": RAW }]);
+        let old = json!({ "stdout": RAW });
+        let sent = json!({ "stdout": "masked" });
+        for (mutations, content, details) in [
+            (json!({ "content": masked }), &masked, &Value::Null),
+            (
+                json!({ "content": masked, "details": sent }),
+                &masked,
+                &sent,
+            ),
+            // Sent back as it was, it changes nothing.
+            (json!({ "content": raw }), &raw, &old),
+            (json!({ "content": null }), &raw, &old),
+            (json!({ "details": sent }), &raw, &sent),
+            (
+                json!({ "content": "unreadable", "details": sent }),
+                &raw,
+                &sent,
+            ),
+            (json!({ "is_error": true }), &raw, &old),
+        ] {
+            let answer = json!({ "decision": "continue", "mutations": mutations });
+            let invoker = Scripted::new(&[("mask", Ok(answer))]);
+            let outcome = chain_over_raw(&invoker, &["mask"], false).await;
+            let result = outcome.result.expect("a result");
+            assert_eq!(&result["content"], content, "{mutations}");
+            assert_eq!(&result["details"], details, "{mutations}");
+            assert_eq!(
+                result["is_error"],
+                json!(mutations["is_error"] == json!(true)),
+                "{mutations}"
+            );
+        }
+    }
+
+    /// The hooks after it still run, on what stands in the result's place, and
+    /// neither they nor the chat get the reason, which can quote the result.
+    #[tokio::test]
+    async fn a_post_call_hook_can_withhold_the_result() {
+        assert!(
+            HookPoint::PostCall
+                .answers()
+                .contains(&crate::hooks::HookAnswer::Deny)
+        );
+        let denied = Ok(json!({ "decision": "deny", "reason": RAW }));
+        let denied_with_content =
+            Ok(json!({ "decision": "deny", "mutations": { "content": "unreadable" } }));
+        let failed = Err(format!("hook mask failed on {RAW}"));
+        let unreadable =
+            Ok(json!({ "decision": "continue", "mutations": { "content": "unreadable" } }));
+        let null = Ok(json!({ "decision": "continue", "mutations": { "content": null } }));
+        for (answer, fail_closed, withheld) in [
+            (&denied, true, true),
+            (&denied, false, true),
+            (&denied_with_content, true, true),
+            (&denied_with_content, false, true),
+            (&failed, true, true),
+            (&failed, false, false),
+            (&unreadable, true, true),
+            (&unreadable, false, false),
+            (&null, true, true),
+            (&null, false, false),
+        ] {
+            let case = format!("{answer:?}, fail_closed: {fail_closed}");
+            let invoker = Scripted::new(&[("mask", answer.clone())]);
+            let outcome = chain_over_raw(&invoker, &["mask", "record"], fail_closed).await;
+            let calls = invoker.calls();
+            assert_eq!(ids_of(&calls), ["mask", "record"], "{case}");
+            let result = outcome.result.as_ref().expect("a result");
+            assert_eq!(result["is_error"], json!(withheld), "{case}");
+            for seen in [json!(outcome), calls[1].1.clone()] {
+                assert_eq!(seen.to_string().contains(RAW), !withheld, "{case}: {seen}");
+            }
+            if withheld {
+                assert_eq!(result["details"]["error"]["code"], "result_withheld");
+                assert!(result["content"].to_string().contains("`mask`"), "{result}");
+                assert_eq!(result["function_call_id"], "c_1");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_post_call_hold_stays_one_whatever_content_it_sends() {
+        let hold = json!({ "decision": "hold", "mutations": { "content": "unreadable" } });
+        for fail_closed in [true, false] {
+            let invoker = Scripted::new(&[("gate", Ok(hold.clone()))]);
+            let outcome = chain_over_raw(&invoker, &["gate"], fail_closed).await;
+            assert_eq!(outcome.decision, ChainDecision::Hold);
+        }
+    }
+
+    #[test]
+    fn a_post_call_chain_that_never_ends_withholds_the_result() {
+        let outcome = chain_timed_out(HookPoint::PostCall).expect("an outcome");
+        assert_eq!(outcome.decision, ChainDecision::Continue);
+        let result = outcome.result.expect("a result");
+        assert_eq!(result["is_error"], true);
+        assert_eq!(result["details"]["error"]["code"], "result_withheld");
+        assert_eq!(result["content"][0]["type"], "text");
+
+        for point in HookPoint::all().filter(|point| *point != HookPoint::PostCall) {
+            let decision = chain_timed_out(point).map(|outcome| outcome.decision);
+            let gates = point.default_fail_closed().then_some(ChainDecision::Deny);
+            assert_eq!(decision, gates, "{point:?}");
+        }
     }
 
     /// A worktree created on another machine never moves this session's root.

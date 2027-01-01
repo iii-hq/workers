@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::chain::PersonBox;
 use crate::keys::{Machine, MachineKeys};
+use crate::people::About;
 use crate::{ChatError, PROTOCOL, Res, Signed};
 
 pub const HELLO: &str = "chat-server::team::hello";
@@ -39,6 +40,12 @@ pub const MUTE: &str = "chat-server::mute::set";
 pub const TYPING: &str = "chat-server::typing";
 pub const FILE_PUT: &str = "chat-server::file::put";
 pub const FILE_GET: &str = "chat-server::file::get";
+pub const FILE_DROP: &str = "chat-server::file::drop";
+/// These a server has that says [`PEOPLE`].
+pub const PRESENCE_SET: &str = "chat-server::presence::set";
+pub const PRESENCE_GET: &str = "chat-server::presence::get";
+pub const PERSON_SET_STATUS: &str = "chat-server::person::set-status";
+pub const PERSON_SET_PROFILE: &str = "chat-server::person::set-profile";
 
 pub const PROOF_DOMAIN: &str = "chat/hello/v1";
 pub const ASK_DOMAIN: &str = "chat/machine-ask/v1";
@@ -49,6 +56,12 @@ pub const ASK_TTL_MS: i64 = 60 * 60 * 1000;
 pub const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
 /// A client says hello at least this often; the server forgets one that did not for three times as long.
 pub const HELLO_EVERY_SECS: u64 = 10;
+
+/// Said in [`Hello::features`] and [`Welcome::features`]: a content of a kind that is not known is kept word for word, to
+/// be read by who knows it.
+pub const UNKNOWN: &str = "unknown";
+/// Said there by who tells, or hears, who is active and what people say of themselves.
+pub const PEOPLE: &str = "people";
 
 /// The function a client registers for the server's events. Built from the id a client gives, never taken from it.
 pub fn sink(client: &str) -> Option<String> {
@@ -123,6 +136,9 @@ pub struct Hello {
     /// None while the machine is not in the chat yet.
     #[serde(default)]
     pub proof: Option<Signed>,
+    /// What this client does beyond the first release, such as [`UNKNOWN`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 impl Hello {
@@ -138,6 +154,7 @@ impl Hello {
             protocol: PROTOCOL,
             prefix,
             proof,
+            features: vec![UNKNOWN.into(), PEOPLE.into()],
         }
     }
 }
@@ -156,6 +173,9 @@ pub struct Welcome {
     /// The machine of the proof, once it checked.
     pub machine: Option<String>,
     pub max_file_bytes: u64,
+    /// What this server does beyond the first release, such as [`UNKNOWN`]. One of the first release says nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -185,6 +205,9 @@ pub struct Member {
     pub active: bool,
     #[serde(default)]
     pub admin: bool,
+    /// When they joined the team. None for its host, who was there before anybody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -310,6 +333,10 @@ pub struct FullState {
     pub left: Vec<Signed>,
     /// The person's shared secrets, sealed to the calling machine.
     pub boxes: Vec<PersonBox>,
+    /// Only for a machine that waits to be let in, which gets the open channels alone: how many private conversations
+    /// of this person there are besides.
+    #[serde(default)]
+    pub locked: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -408,6 +435,13 @@ pub struct FileGet {
     pub index: u32,
 }
 
+/// A file that this person put and sent in no message. In a private conversation the server has their word for that.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileDrop {
+    pub conversation: String,
+    pub id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FileChunk {
     pub total: u32,
@@ -435,5 +469,15 @@ pub enum Event {
         conversation: String,
         thread: Option<String>,
         person: String,
+    },
+    // A client of the first release does not know the ones from here on. They go only to who says [`PEOPLE`], and what
+    // happens within a few seconds goes as one.
+    /// Who is at one of their machines now, and who at none any more.
+    Presence {
+        people: BTreeMap<String, bool>,
+    },
+    /// What people say of themselves now.
+    Person {
+        people: BTreeMap<String, About>,
     },
 }

@@ -7,7 +7,8 @@
 //! Runs inside the harness's at-least-once steps and is idempotent: a
 //! redelivered step re-runs the gate for the same `function_call_id`; the
 //! pending-record write is keyed on it, so a duplicate hold is a no-op on the
-//! existing record (and emits no second `pending_created`). With a policy
+//! existing record (and emits no second `pending_created`). A folder request
+//! under that key is not the call's own card, which replaces it. With a policy
 //! configured, a call that already has a pending record holds again before
 //! anything is decided anew: a redelivered step does not ask the policy
 //! twice, and a second answer cannot release a call a person has yet to
@@ -109,16 +110,19 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         // person approved for this very call: that one walks the ladder
         // without asking the policy again.
         match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
-            Ok(Some(value))
-                if pending::parse_record(&value)
-                    .is_some_and(|record| approves(&record, &call, &input.turn_id)) =>
-            {
-                // Matched as upstream matches it (function, namespace, turn),
-                // not on arguments: hooks between bindings may rewrite them,
-                // and the harness's hook chain is trusted with that.
-                asker = Asker::Approved;
-            }
-            Ok(Some(_)) => return Ok(HookOutput::Hold),
+            Ok(Some(value)) => match pending::parse_record(&value) {
+                Some(record) if approves(&record, &call, &input.turn_id) => {
+                    // Matched as upstream matches it (function, namespace, turn),
+                    // not on arguments: hooks between bindings may rewrite them,
+                    // and the harness's hook chain is trusted with that.
+                    asker = Asker::Approved;
+                }
+                // Not this call's own card: `hold` puts that one in its place.
+                Some(record) if record.kind == PendingKind::FilesystemAccess => {
+                    return Ok(hold(deps, &input, &call, started).await);
+                }
+                _ => return Ok(HookOutput::Hold),
+            },
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!(error = %e, function_call_id = %call.id, "pending record read failed; denying the call");
@@ -259,7 +263,8 @@ async fn hold(
 
     // Idempotency backstop: a duplicate that raced past the check in
     // `handle` re-holds the same call, unless a person already approved it
-    // and its resume reaches this gate again.
+    // and its resume reaches this gate again. A folder request is not this
+    // call's own card, which takes its place below.
     let prior = match pending::stored(iii, &input.session_id, &call.id).await {
         Ok(prior) => prior.unwrap_or_default(),
         Err(e) => {
@@ -274,8 +279,8 @@ async fn hold(
         Some(existing) if approves(&existing, call, &input.turn_id) => {
             return HookOutput::Continue;
         }
-        Some(_existing) => return HookOutput::Hold,
-        None => {}
+        Some(existing) if existing.kind == PendingKind::Function => return HookOutput::Hold,
+        _ => {}
     }
 
     // Whatever the hook has left after keeping back time for the write. With
@@ -1218,15 +1223,48 @@ mod tests {
         .await;
     }
 
+    /// A folder request under the key of a call the gate is about to hold is
+    /// not that call's card: its own takes the place and is told. With a policy
+    /// too, which is not asked: this one cannot answer, so asking it would deny.
     #[tokio::test(flavor = "multi_thread")]
-    async fn gate_ignores_an_approved_filesystem_access_record() {
+    async fn a_folder_request_gives_way_to_the_calls_own_card() {
         with_stack(BootOpts::needs_approval(), |stack| async move {
-            let access = held_record("shell::run", None, PendingKind::FilesystemAccess, true);
-            seed_held(&stack.iii, &access).await;
-            assert_eq!(
-                handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
-                HookOutput::Hold
-            );
+            let mut told = 0;
+            for policy in [None, Some("test-policy::absent")] {
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    rules: Vec::new(),
+                    policy: policy.map(|id| crate::config::PolicyConfig {
+                        function_id: id.into(),
+                        timeout_ms: 500,
+                    }),
+                    ..crate::config::WorkerConfig::default()
+                });
+                for approved in [false, true] {
+                    let case = format!("policy {policy:?}, approved {approved}");
+                    let folder =
+                        held_record("shell::run", None, PendingKind::FilesystemAccess, approved);
+                    seed_held(&stack.iii, &folder).await;
+                    assert_eq!(
+                        handle(&stack.deps, hook_input("shell::run")).await.unwrap(),
+                        HookOutput::Hold,
+                        "{case}"
+                    );
+                    let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+                    let own = pending::parse_record(&held).unwrap();
+                    assert_eq!(own.kind, PendingKind::Function, "{case}");
+                    assert!(!own.approved, "{case}");
+                    assert_ne!(own.pending_at, folder.pending_at, "{case}");
+                    told += 1;
+                    assert!(
+                        wait_for(3_000, || log_snapshot(&stack.created).len() == told).await,
+                        "{case}"
+                    );
+                    let created = log_snapshot(&stack.created);
+                    assert_eq!(created[told - 1]["pending_at"], held["pending_at"]);
+                }
+            }
+            settle().await;
+            assert_eq!(log_snapshot(&stack.created).len(), told, "each told once");
         })
         .await;
     }

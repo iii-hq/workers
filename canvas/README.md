@@ -264,9 +264,10 @@ and the log says which.
   in the iii app's sealed view and in the browser worker's sealed page, where
   nothing reaches the network, a file or another page.
 - **Whoever reaches the engine directly is trusted by it.** The harness marks
-  the calls of its agents, and an agent outside iii says its conversation in
-  `session_id`. A call with neither is taken for the person's: the engine can't
-  tell a program on your machine from you. Don't open the engine's port to
+  the calls of its agents, every call made in a turn carries its conversation
+  (`iii.session.id` in the baggage), and an agent outside iii says its own in
+  `session_id`. A call with none of them is taken for the person's: the engine
+  can't tell a program on your machine from you. Don't open the engine's port to
   anybody you wouldn't hand the keyboard.
 - Deleting, giving a canvas away, changing, removing and sending notes,
   installing the browser and the settings are a person's: the worker refuses

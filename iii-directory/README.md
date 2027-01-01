@@ -436,7 +436,7 @@ A few rules:
   or an empty or whitespace entry makes the profile invalid (a scan skips it,
   a write is refused). `get` serves it as `functions_policy` (omitted when
   no profile in the chain sets it). See the harness README for how it is
-  enforced, and why an allow-list with `shell::*` or `fp::*` is not read-only.
+  enforced, and why an allow-list with `shell::*` is not read-only.
 - **Agent profiles inherit.** `extends: <id>` names one parent profile
   (chains allowed, at most 8 hops). The resolved system prompt served by
   `get` is the parent's resolved prompt followed by a blank line and this

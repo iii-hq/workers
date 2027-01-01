@@ -29,6 +29,8 @@
 /* ── The figures ────────────────────────────────────────────────────────── */
 
 .fig {
+  /* A click on one is a click on what it stands in. */
+  pointer-events: none;
   --u: 48px;
   --stem: 80px;
   --body: var(--on);

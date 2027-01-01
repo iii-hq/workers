@@ -1,0 +1,170 @@
+/* menus, which are drawn at the end of the document */
+
+[data-iii-ui="chat-client"] .tc-menu {
+  min-width: 232px;
+  padding: 6px;
+  border: 1px solid var(--color-popover-edge);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-tc-menu);
+  font-size: 14px;
+  letter-spacing: normal;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-menu--sub {
+  min-width: 192px;
+}
+/* Its right edge is the edge of the buttons it comes from, not of the last one. */
+[data-iii-ui="chat-client"] .tc-menu--message {
+  width: 268px;
+  margin-right: -4px;
+}
+/* It ends where Send does. */
+[data-iii-ui="chat-client"] .tc-menu--later {
+  width: 290px;
+  margin-right: -34px;
+}
+/* From the name in a header: it begins where the header does, under the tile. */
+/* Under the glyph, and not under the words that open it. */
+[data-iii-ui="chat-client"] .tc-menu--list:not([data-side="right"]) {
+  margin-left: -38px;
+}
+[data-iii-ui="chat-client"] .tc-menu--talk {
+  margin-left: -48px;
+}
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"] {
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: inherit;
+}
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"]:is([data-highlighted], [data-popup-open]) {
+  background: var(--color-surface-selected);
+}
+/* Each icon in the middle of the same room, whatever its size. */
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"] > svg {
+  width: 18px;
+  height: 18px;
+  margin: 0 3px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"][data-variant="destructive"],
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"][data-variant="destructive"] > svg {
+  color: var(--color-alert);
+}
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"][data-disabled],
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"][data-disabled] > svg {
+  color: var(--color-ink-disabled);
+  opacity: 1;
+}
+[data-iii-ui="chat-client"] .tc-menu--later [role="menuitem"] {
+  min-height: 42px;
+}
+/* What opens another one says so at its end. */
+[data-iii-ui="chat-client"] .tc-menu [aria-haspopup] > svg:last-child {
+  width: 16px;
+  height: 16px;
+  margin: 0 -2px 0 auto;
+}
+/* "Remind me…" says that more comes. */
+[data-iii-ui="chat-client"] .tc-menu--message [aria-haspopup] > svg:last-child {
+  display: none;
+}
+[data-iii-ui="chat-client"] .tc-menu :is([role="menuitemcheckbox"], [role="menuitemradio"]) {
+  padding-right: 36px;
+}
+[data-iii-ui="chat-client"] .tc-menu [data-slot="dropdown-menu-label"] {
+  padding: 7px 10px 6px;
+}
+[data-iii-ui="chat-client"] .tc-menu [role="separator"] {
+  height: 1px;
+  margin: 6px 10px;
+  background: var(--color-edge);
+}
+[data-iii-ui="chat-client"] .tc-menu__away {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  margin: 0 6.5px;
+  border: 2px solid var(--color-ink-faint);
+  border-radius: var(--radius-full);
+}
+[data-iii-ui="chat-client"] .tc-menu__away[data-is="active"] {
+  border-color: transparent;
+  background: var(--color-ok);
+}
+[data-iii-ui="chat-client"] .tc-menu__note,
+[data-iii-ui="chat-client"] .tc-menu__when {
+  margin: 0;
+  padding: 8px 10px 6px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+/* A name that somebody chose does not make a menu wider than a phone. */
+[data-iii-ui="chat-client"] .tc-menu__name {
+  overflow: hidden;
+  max-width: min(280px, 60vw);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-menu__quick {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+[data-iii-ui="chat-client"] .tc-menu .tc-menu__quick > [role="menuitem"] {
+  flex: 1;
+  justify-content: center;
+  height: 48px;
+  border-radius: var(--radius-tc-card);
+  background: var(--color-surface-selected);
+  font-size: 22px;
+}
+@media (pointer: coarse) {
+  [data-iii-ui="chat-client"] .tc-menu [role^="menuitem"] {
+    min-height: 44px;
+  }
+  [data-iii-ui="chat-client"] .tc-menu--later [role="menuitem"] {
+    min-height: 52px;
+  }
+}
+/* On a phone it is a sheet at the lower edge, over a veil. What places it beside its button places it there. */
+[data-iii-ui="chat-client"] :has(> .tc-menu--sheet) {
+  position: fixed !important;
+  inset: auto 0 0 !important;
+  width: auto !important;
+  transform: none !important;
+}
+[data-iii-ui="chat-client"] :has(> .tc-menu--sheet)::before {
+  position: fixed;
+  inset: 0;
+  background: var(--color-tc-veil);
+  content: "";
+  pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-menu--sheet {
+  position: relative;
+  width: 100%;
+  max-width: none;
+  max-height: 86vh;
+  margin: 0;
+  padding: 14px 12px max(26px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border-width: 1px 0 0;
+  border-radius: var(--radius-3xl) var(--radius-3xl) 0 0;
+  overscroll-behavior: contain;
+  animation: chat-client-sheet var(--motion-duration-panel) var(--motion-ease-enter) both;
+}
+@keyframes chat-client-sheet {
+  from {
+    opacity: 0;
+    translate: 0 60%;
+  }
+}
+[data-iii-ui="chat-client"] .tc-menu--sheet [role="separator"] {
+  margin: 4px 10px;
+}

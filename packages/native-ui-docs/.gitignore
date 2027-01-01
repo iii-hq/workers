@@ -6,5 +6,8 @@ public/workers/
 src/generated/
 next-env.d.ts
 .next/
+# The static build (build:static)
+out/
+dist/
 # Screenshots of a local check
 evidence/

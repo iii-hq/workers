@@ -1617,7 +1617,7 @@ class NativeUiTests(FakeEngineCase):
 
     @unittest.skipUnless(os.environ.get("III_KIT_NPM"), "asks npm: set III_KIT_NPM=1 (the publishing workflow does)")
     def test_npm_has_what_the_skill_teaches(self):
-        """The kit reaches people at once and the SDK only once a maintainer approves it: not the kit first."""
+        """The kit and the SDK reach people by two workflows: not the kit first."""
         with urllib.request.urlopen("https://registry.npmjs.org/@iii-dev/native-ui/latest", timeout=60) as r:
             latest = json.load(r)
         with urllib.request.urlopen(latest["dist"]["tarball"], timeout=60) as r:
@@ -1625,7 +1625,7 @@ class NativeUiTests(FakeEngineCase):
                 has = json.load(files.extractfile("package/catalog.json"))["catalogVersion"]
         self.assertGreaterEqual(has, max(self.taught()), (
             f"npm's latest @iii-dev/native-ui, {latest['version']}, has catalogue {has}: "
-            "approve the version staged by publish-npm-packages.yml first"))
+            "publish-npm-packages.yml has to publish it first"))
 
 
 class CloudDeployTests(FakeEngineCase):

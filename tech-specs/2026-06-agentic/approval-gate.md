@@ -809,12 +809,12 @@ type ClearSettingsResponse = { cleared: boolean };
 ## Redaction
 
 `arguments_excerpt` on pending records and `args_excerpt` on denial envelopes pass through a
-recursive redaction walk before leaving the worker (ported from
-`harness/src/approval-gate/redact.ts`): secret-keyed values (`password`, `token`, `api_key`,
-`secret`, `authorization`, `*_key`, `*_token`, …) are replaced with `<redacted>`, strings are
-clipped to 256 code points, and recursion is depth-capped (hostile self-referential args cannot
-overflow). The walk never mutates its input. This is what makes pending records safe to forward to
-notification channels (push payloads, Slack messages) without leaking call arguments.
+recursive redaction walk before leaving the worker: values under the credential-named keys that
+are hidden from the [policy](#yaml-policy-dependency), and under `page_token` and `*_page_token`,
+are replaced with `<redacted>` (a `true`, `false` or `null` stays), strings are clipped to 256 code
+points, and recursion is depth-capped (hostile self-referential args cannot overflow). The walk
+never mutates its input. This is what makes pending records safe to forward to notification channels
+(push payloads, Slack messages) without leaking call arguments.
 
 ## Human-only defense
 
@@ -842,9 +842,9 @@ and the policy decides the rest. The gate calls it in its own namespace with
 `{ function_id, namespace?, session_id, args }` under `policy.timeout_ms` (default 2000). `args`
 are whole except that values under credential-named keys become `"<redacted>"`. The key is
 lowercased and stripped of `-` and `_`, then matched on its ending (`password`, `secret`, `token`,
-`apikey`, `privatekey`, `auth`, `authorization`, `credentials`, `cookie`, …): a wider rule than the
-[redaction](#redaction) of the pending record, which it covers, so `accessToken` and `x-api-key` are
-caught while `max_tokens` is not. A value the called function's registered request schema marks
+`apikey`, `privatekey`, `auth`, `authorization`, `credentials`, `cookie`, …), so `accessToken` and
+`x-api-key` are caught while `max_tokens` is not; the [redaction](#redaction) of the pending record
+uses the same names. A value the called function's registered request schema marks
 `"writeOnly": true` is replaced too, whatever its key (`secrets::set`'s `value`): the gate reads the
 schema with `engine::functions::info` before it asks, within the policy's budget, and replaces every
 value when it cannot read or fully walk it; a policy `allow` on values replaced that way holds the

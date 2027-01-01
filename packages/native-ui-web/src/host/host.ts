@@ -128,6 +128,11 @@ export interface WebHostOptions {
    * host draws go on from there. For an app over data of a fixed day.
    */
   now?: number
+  /**
+   * Whoever runs this host wrote the HTML the app shows (an HtmlView's page, a Canvas's `playing`). Without it an
+   * HtmlView is its label, and a Canvas keeps the board's picture.
+   */
+  ownPages?: boolean
   /** Where the bundle runs (default: a Web Worker). */
   vm?: VmFactory
   /** `init.host` (default `web <version>`). */

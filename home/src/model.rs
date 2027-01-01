@@ -84,7 +84,20 @@ pub struct View {
     pub extra: Map<String, Value>,
 }
 
+/// A view that one page fills, in place of widgets, has it here:
+/// `widgets/<id>`, a page that the worker `widgets` keeps. Only the person puts
+/// one there. It is a key that an app which draws no pages keeps as it came.
+pub const PAGE: &str = "page";
+/// What the page may do, as the person saw it: `{calls, observes}`, a list of
+/// functions each. A later version of it that has more waits for them.
+pub const SAW: &str = "saw";
+
 impl View {
+    /// The page that fills it.
+    pub fn page(&self) -> Option<&str> {
+        self.extra.get(PAGE)?.as_str()
+    }
+
     pub fn item(&self, id: &str) -> Option<usize> {
         self.items.iter().position(|item| item.id == id)
     }

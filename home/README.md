@@ -83,12 +83,34 @@ few seconds.
 `add_view` with `temp: true` makes a view for one question: only the device that is looking shows it, and it goes by
 itself after a day, unless you keep it (`set_view` with `temp: false`).
 
+### A page that an agent made
+
+A view has widgets, or one page in their place: what an agent wrote with the
+[`widgets`](https://github.com/iii-hq/workers/tree/main/widgets) worker and the person keeps. Their app adds it:
+`add_view { name, items: [], page: "widgets/<id>", saw: { calls, observes } }`, where `saw` has the functions that the
+person saw the page call and observe, and `set_view { view, saw }` when a later version has more and they say yes. Both
+keys are taken from the person's apps alone (`HOME_PERSON_ONLY`). Such a view takes no widgets and is no start of another;
+it is renamed, moved, removed and brought back by `home::undo` as any. `widgets` takes it off when the page is gone, and
+may change nothing else here.
+
+The board of `home::get` and `home::import` says in `takes` what a view may have beside widgets: `["page"]`. An app that
+doesn't know a word there skips it, and one that doesn't find `page` offers no page.
+
 ### Widgets of your own worker
 
 They come from its native UI for the iii app
 ([`@iii-dev/native-ui`](https://github.com/iii-hq/workers/tree/main/packages/native-ui)); `home::widgets` finds them as
 soon as the worker connects, by the words of their title and blurb: write the blurb with the words somebody would look
 for.
+
+## The Context of a conversation
+
+The iii app shows, beside a conversation, what the workers know of it, each in a widget of its own
+(`harness::context-widgets`). What the person chooses there is kept here, once for every conversation and device:
+`home::context::get` answers `{ rev, widgets: { "kanban/project": { "shown": false } }, order: ["github/pr"] }`, by
+`<ns>/<widget>`. A widget that isn't in it was never touched, and the app decides whether it shows. `home::context::set`
+takes `{ widget, shown?, open? }` or `{ order }`, keeps what is left out and takes a choice back with null; only the
+person's apps may call it. `home::context::on-changed` has all of it after each change.
 
 ## Home's chat
 
@@ -165,6 +187,6 @@ permission.
 The rules in
 [`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/home/iii-permissions.yaml) let agents look, arrange,
 undo and point without asking, and keep from them `home::import` and `home::here`, where a device speaks for itself, and
-all of `home::chat::*`. The worker refuses those two, and what changes the chat, to whoever is not one of the person's
-apps.
+all of `home::chat::*`. The worker refuses those two, what changes the chat, and a page, to whoever is not one of the
+person's apps.
 [`skills/SKILL.md`](https://github.com/iii-hq/workers/blob/main/home/skills/SKILL.md) tells them how.

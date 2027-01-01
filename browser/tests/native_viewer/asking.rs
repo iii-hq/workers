@@ -42,6 +42,14 @@ impl Asking {
     }
 
     async fn watch(&mut self) {
+        let source =
+            Source::function("browser::on-ask-event").args(json!({ "session_id": self.id }));
+        let (events, observer) = self.hears(source).await;
+        self.events = events;
+        self.observer = Some(observer);
+    }
+
+    async fn hears(&mut self, source: Source) -> (UnboundedReceiver<Value>, ObserverHandle) {
         let (heard, events) = tokio::sync::mpsc::unbounded_channel();
         self.watched += 1;
         let hears = format!("iii::browser-test::ask-{}", self.watched);
@@ -52,18 +60,14 @@ impl Asking {
                 Ok::<_, iii_sdk::errors::Error>(json!(null))
             }),
         );
-        let observer = self.client.observe(
-            Source::function("browser::on-ask-event")
-                .args(json!({ "session_id": self.id }))
-                .capture([Capture::Output]),
-            &hears,
-        );
+        let observer = self
+            .client
+            .observe(source.capture([Capture::Output]), &hears);
         timeout(Duration::from_secs(30), observer.ready())
             .await
             .expect("observer not active in time")
             .expect("observer refused");
-        self.events = events;
-        self.observer = Some(observer);
+        (events, observer)
     }
 
     async fn leave(&mut self) {
@@ -114,7 +118,8 @@ impl Asking {
     }
 
     async fn tap_at(&self, x: f64, y: f64) {
-        let tap = json!({ "session_id": self.id, "action": "click", "x": x, "y": y, "ghost_cursor": false });
+        let tap =
+            json!({ "session_id": self.id, "action": "click", "x": x, "y": y, "by": "person" });
         call(&self.client, "browser::act", tap).await;
     }
 
@@ -152,7 +157,12 @@ impl Asking {
     }
 
     async fn try_answer(&self, ask: &Value, answer: Value) -> Result<Value, String> {
-        let answer = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_answer": answer });
+        let answer = json!({
+            "session_id": self.id,
+            "ask_id": ask["id"],
+            "secret_answer": answer,
+            "by": "person",
+        });
         try_call(&self.client, "browser::ask::answer", answer).await
     }
 
@@ -162,7 +172,8 @@ impl Asking {
     }
 
     async fn piece(&self, ask: &Value, file: Value) -> Result<Value, String> {
-        let file = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_file": file });
+        let file = json!({ "session_id": self.id, "ask_id": ask["id"], "secret_file": file,
+            "by": "person" });
         try_call(&self.client, "browser::ask::file", file).await
     }
 
@@ -295,6 +306,71 @@ async fn a_question_waits_for_who_watches_and_takes_one_answer() {
 
 /// The viewer of a page may not know of questions: the page goes on all the
 /// same, and the agent hears what was asked.
+// A grid of tabs shows that a page asks, and answers for nobody.
+#[tokio::test]
+async fn how_many_questions_wait_is_told_with_the_tab() {
+    // The two minutes of an agent's page are two seconds.
+    let Some(h) = boot_with("", &[("BROWSER_TEST_HOLDS_FASTER", "60")]).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let mut on = Asking::alone(&h, &serve_html(DIALOGS)).await;
+    let (mut updated, _observer) = on
+        .hears(Source::function("browser::on-session-updated"))
+        .await;
+    let row = async |on: &Asking, what: &str| {
+        let list = call(&on.client, "browser::sessions::list", json!({})).await;
+        list["sessions"][0][what].clone()
+    };
+    // Once nobody has the page, nothing else has the worker look again.
+    while row(&on, "holder").await != json!(null) {
+        sleep(Duration::from_millis(100)).await;
+    }
+    // The next number that is not the one before.
+    let mut last = json!(0);
+    let mut next = async || {
+        let other = async {
+            loop {
+                let event = updated.recv().await.expect("the observer went");
+                if event["asks"] != last {
+                    assert_eq!(event["holder"], json!(null), "{event}");
+                    last = event["asks"].clone();
+                    return last.clone();
+                }
+            }
+        };
+        timeout(Duration::from_secs(3), other).await.ok()
+    };
+    // Nobody watches: the page goes on by itself, and nothing waits.
+    on.tap_at(60.0, 28.0).await;
+    assert_eq!(next().await, None);
+
+    on.watch().await;
+    for ok in [true, false] {
+        on.tap_at(60.0, 28.0).await;
+        let ask = on.ask("confirm").await;
+        assert_eq!(next().await, Some(json!(1)));
+        assert_eq!(row(&on, "asks").await, 1);
+        assert!(on.answer(&ask, json!({ "ok": ok })).await);
+        assert_eq!(next().await, Some(json!(0)));
+        assert_eq!(row(&on, "asks").await, 0);
+        on.nothing().await;
+    }
+    // One after another is one that waits.
+    on.tap_at(60.0, 124.0).await;
+    assert_eq!(next().await, Some(json!(1)));
+    for kind in ["alert", "confirm", "prompt"] {
+        let ask = on.ask(kind).await;
+        let answer = json!({ "ok": true, "value": "Ana" });
+        assert!(on.answer(&ask, answer).await);
+    }
+    assert_eq!(next().await, Some(json!(0)));
+    assert_eq!(row(&on, "asks").await, 0);
+    let answered = json!([false, true, false, true, "Ana"]);
+    assert_eq!(on.page("log").await, answered);
+    on.done().await;
+}
+
 #[tokio::test]
 async fn a_page_with_nobody_to_ask_never_stands_still() {
     let Some(h) = boot("").await else {
@@ -647,7 +723,7 @@ async fn a_list_a_date_and_a_colour_are_chosen_from_afar() {
     on.tap("own").await;
     // The next field of the page is one to choose from, too.
     on.page("country.focus(), log.splice(0), true").await;
-    let step = json!({ "session_id": on.id, "step": 1 });
+    let step = json!({ "session_id": on.id, "step": 1, "by": "person" });
     call(&on.client, "browser::field::step", step).await;
     let ask = on.ask("list").await;
     assert_eq!(ask["label"], "Toppings", "{ask}");

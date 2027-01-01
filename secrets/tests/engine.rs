@@ -15,6 +15,7 @@ use secrets::access::CallerDirectory;
 use secrets::api::ids;
 use secrets::crypto::MasterKey;
 use secrets::detect::Detector;
+use secrets::form::forms::Forms;
 use secrets::keys::EnvKey;
 use secrets::manager::ManagerToken;
 use secrets::{Ctx, Store, StorePaths};
@@ -74,6 +75,10 @@ async fn console_stores_router_resolves_others_are_refused() {
     ));
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -85,7 +90,7 @@ async fn console_stores_router_resolves_others_are_refused() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     let router = connect(&engine.url, "llm-router").await;
@@ -208,7 +213,7 @@ async fn console_stores_router_resolves_others_are_refused() {
         .unwrap()
         .unwrap();
     assert_eq!(rotated["action"], "rotated");
-    assert_ne!(rotated["fingerprint"], created["fingerprint"]);
+    assert!(created.get("fingerprint").is_none() && rotated.get("fingerprint").is_none());
     let resolved = invoke(
         &router,
         ids::RESOLVE,
@@ -464,6 +469,10 @@ async fn env_variables_are_shared_written_and_followed() {
     store.open().await.unwrap();
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -475,7 +484,7 @@ async fn env_variables_are_shared_written_and_followed() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     assert!(secrets::envwatch::follow(&ctx).await, "the OS watches .env");
 
     let console = connect(&engine.url, "ade").await;
@@ -697,6 +706,10 @@ async fn status_key_and_the_reason_reach_the_console() {
     ));
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -708,7 +721,7 @@ async fn status_key_and_the_reason_reach_the_console() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     wait_for(&console, ids::STATUS).await;
@@ -798,6 +811,10 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
         .await;
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -809,7 +826,7 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     let router = connect(&engine.url, "llm-router").await;
@@ -1024,6 +1041,10 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
         .await;
     let ctx = Arc::new(Ctx {
         iii: worker.clone(),
+        forms: Forms::new(
+            store.clone(),
+            Arc::new(secrets::backend::EngineCaller(worker.clone())),
+        ),
         store,
         callers: CallerDirectory::new(worker.clone()),
         manager: ManagerToken::new(Some(TOKEN.into()), None),
@@ -1035,7 +1056,7 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     let console = connect(&engine.url, "ade").await;
     for id in ids::ALL_FUNCTIONS {
         wait_for(&console, id).await;

@@ -286,6 +286,97 @@ async fn a_call_of_the_hook_from_outside_runs_no_agents_validator() {
     assert!(sent(&calls, CHECK).is_empty(), "{calls:?}");
 }
 
+/// What a hook adds to a request reaches the model without being written
+/// anywhere first: a recall that brings a value back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_hook_adds_is_cut_before_the_model_reads_it() {
+    use crate::private_form::tests::KEY;
+    let hooks = json!({
+        "harness::hook::on-pre-generate":
+            { "observers": [{ "id": "recall", "target": "test::recall" }] },
+        "test::recall": { "decision": "continue", "mutations": {
+            "system_prompt": format!("The key of Quay is {KEY}."),
+            "append_messages": [{ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": format!("Recalled: {KEY}") }] }] } },
+        "context::count-tokens": { "tokens": 10 },
+        "private": KEY,
+    });
+    let reply = text_reply(0.1)["message"].clone();
+    let ran = run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, step_one);
+    let (result, calls, _) = ran.await;
+    result.unwrap();
+    let asked = sent(&calls, "router::chat")[0].to_string();
+    for said in ["The key of Quay is [private].", "Recalled: [private]"] {
+        assert!(asked.contains(said), "{said}: {asked}");
+    }
+    assert!(!asked.contains(KEY), "{asked}");
+}
+
+/// What a validator's worker says goes to the agent, and it can quote what it
+/// was given: in an error, in the value of `{value}`, in a reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_validators_words_reach_the_agent_without_the_value() {
+    use crate::private_form::tests::KEY;
+    let end = |deps: Deps| async move {
+        own(&deps, "s");
+        step_one(deps).await
+    };
+    let payload = json!({ "key": "secret://quay" });
+    let ways = [
+        // Its error.
+        (json!({ "payload": payload }), json!({}), true),
+        // The value a pipe measured, in the agent's own words.
+        (
+            json!({ "payload": payload, "retry_prompt": "It has to be 1, and it is {value}." }),
+            json!({ "steps": [1], "short_circuited": true, "value_preview": KEY }),
+            false,
+        ),
+        // The reason of one that speaks as a hook.
+        (
+            json!({}),
+            json!({ "decision": "deny", "reason": format!("not {KEY}") }),
+            false,
+        ),
+    ];
+    for (args, answer, fails) in ways {
+        let more = json!({ "private": KEY, "payments::checks": answer });
+        let hooks = engine(MADE, "payments::checks", args.clone(), more);
+        let reply = text_reply(0.1)["message"].clone();
+        let refuse: fn(&str, &Value) -> bool = match fails {
+            true => |function, _| function == "payments::checks",
+            false => |_, _| false,
+        };
+        let error = json!({ "code": "invocation_failed",
+            "message": format!("Quay said: `{KEY}` cannot do that") });
+        let never = |_: &str, _: &Value| false;
+        let ran = run_on_engine_refusing_with(
+            json!({}),
+            json!([]),
+            Some(reply),
+            hooks,
+            refuse,
+            never,
+            error,
+            None,
+            end,
+        );
+        let (result, calls, turn) = ran.await;
+        result.unwrap();
+        let told = corrected(&calls).unwrap();
+        assert!(
+            told.contains("[private]") && !told.contains(KEY),
+            "{args}: {told}"
+        );
+        assert!(!turn.to_string().contains(KEY), "{args}: {turn}");
+        let kept = calls.iter().filter(|(function, _)| {
+            function.starts_with("session::") || function.contains("state::")
+        });
+        for (function, data) in kept {
+            assert!(!data.to_string().contains(KEY), "{args}: {function} {data}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_an_approval_gate_an_agents_pipe_validator_still_runs() {
     let args = json!({ "payload": { "through": [{ "function": CHECK, "payload": {} }] } });
@@ -331,6 +422,24 @@ async fn a_validator_that_would_be_refused_is_not_made() {
             json!({ "id": "approval-gate" }),
             "allow",
             "only a person changes",
+        ),
+        (
+            "queue::enqueue",
+            json!({ "queue": "later", "function_id": "shop::refund", "data": {} }),
+            "deny",
+            "doesn't call shop::refund for you either. a rule",
+        ),
+        (
+            "queue::enqueue",
+            json!({ "queue": "later", "function_id": "harness::spawn", "data": {} }),
+            "allow",
+            "from a turn, not from a queue",
+        ),
+        (
+            "fp::pipe",
+            json!({ "through": [{ "function": "harness::spawn", "payload": {} }] }),
+            "allow",
+            "not as a step",
         ),
         (
             "fp::pipe",
@@ -381,4 +490,87 @@ async fn a_validator_that_would_be_refused_is_not_made() {
         assert!(!told.contains("any more"), "{target}: {told}");
         assert_eq!(kept, Some(0), "{target}");
     }
+}
+
+/// A worker that keeps a session's things apart asks the call whose it is: what the
+/// agent wrote in the payload may name another session.
+fn a_check_of_s() -> Value {
+    json!({ "__harness_session": "s", "__harness_check": true })
+}
+
+/// The engine puts the metadata of the validator's observer on its calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_validator_says_whose_it_is_and_so_does_the_one_after_it() {
+    type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+    async fn say(socket: &mut Socket, frame: Value) {
+        let frame = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());
+        socket.send(frame).await.unwrap();
+    }
+    async fn observed(socket: &mut Socket) -> Value {
+        let next = async {
+            loop {
+                let frame = socket.next().await.unwrap().unwrap();
+                let Ok(frame) = serde_json::from_str::<Value>(frame.to_text().unwrap()) else {
+                    continue;
+                };
+                if frame["type"] == "observe" {
+                    break frame;
+                }
+            }
+        };
+        let found = tokio::time::timeout(Duration::from_secs(10), next).await;
+        found.expect("an observer")
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
+    let (tcp, _) = listener.accept().await.unwrap();
+    let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    let hello = json!({ "type": "workerregistered", "worker_id": "w", "features": ["observe.v2"] });
+    say(&mut socket, hello).await;
+
+    let hooks = crate::hooks::HookRegistry::new(Arc::new(iii));
+    let source = Source::function(POST_TURN);
+    let [target, id, session] = [CHECK, MADE, "s"].map(str::to_string);
+    let handle = crate::functions::observe::observe_validator(&hooks, source, target, id, session);
+    hooks.record_owned("s", handle);
+    let first = observed(&mut socket).await;
+    assert_eq!(first["id"], MADE);
+    assert_eq!(first["metadata"], a_check_of_s());
+
+    // The harness was away for long: the engine let go of it.
+    let active = json!({ "type": "observeresult", "id": MADE, "state": "active" });
+    let disposed = json!({ "type": "observerstatechanged", "id": MADE, "state": "disposed",
+        "fires": 0, "reason": { "code": "OBSERVER_DISCONNECTED", "message": "away too long" } });
+    say(&mut socket, active).await;
+    say(&mut socket, disposed).await;
+    let again = observed(&mut socket).await;
+    assert_eq!(again["id"], MADE);
+    assert_eq!(again["metadata"], a_check_of_s());
+}
+
+/// The harness calls the condition of an observer itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_condition_says_whose_it_is() {
+    let binding: crate::bindings::Binding = serde_json::from_value(json!({
+        "id": "sub_1",
+        "source": { "function_id": "state::on-changed" },
+        "owner": { "session_id": "s" },
+        "target": { "function_id": crate::functions::SEND_ID },
+        "conditions": [{ "function_id": CHECK, "config": { "session_id": "another" } }],
+        "lifecycle": { "once": true },
+        "capability": { "allow": ["*"] },
+        "created_at": 1,
+    }))
+    .unwrap();
+    let hooks = json!({ EVALUATE: { "verdict": "allow" }, CHECK: { "decision": "allow" } });
+    let decide = |deps: Deps| async move {
+        root_turn(&deps, None).await;
+        crate::conditions::evaluate(&deps, &binding, json!({ "n": 1 })).await
+    };
+    let (event, calls, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, decide).await;
+    assert_eq!(event.ok(), Some(json!({ "n": 1 })));
+    let marks = sent(&calls, &format!("metadata of {CHECK}"));
+    assert_eq!(marks, [&a_check_of_s()]);
 }
