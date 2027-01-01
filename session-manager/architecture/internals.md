@@ -11,7 +11,7 @@ in-process.
 
 | Path | Responsibility |
 |---|---|
-| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 37 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
+| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 47 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
 | [src/config.rs](../src/config.rs) | `WorkerConfig { adapter, default_list_limit, max_list_limit, max_attachment_bytes, max_upload_bytes, search_cache_mb }` with serde + `schemars::JsonSchema`. `adapter` is an adjacently tagged enum `StorageAdapter` (`name` + `config`, `rename_all = "snake_case"`) → `Fs(FsBackendConfig)` / `Bridge(BridgeBackendConfig)`, each `config` a typed `deny_unknown_fields` struct; `schemars` emits a `oneOf` so the console shows a variant picker plus the selected adapter's fields. `resolve_adapter()` returns the typed selection; bridge `url` is required at parse time. `~/` expansion for `data_dir`; `${VAR}` seed expansion; `json_schema()` / `to_json` / `from_json` / `from_file`; `boot_signature()` = the `adapter` half, compared on reload to decide rebuild-vs-tune. |
 | [src/configuration.rs](../src/configuration.rs) | Integration with the `configuration` worker: `register_config` (schema + seed), `fetch_config`, the hot-swappable `AppState` (live `SessionRuntime` + reload lock + `ReloadStatus`), `apply_runtime` / `reload_serialized` (build a candidate then swap; last-good on failure), `register_config_observer` (registers `session::on-config-change` and observes `configuration::on-updated` with it, filtered to this entry's `configuration:updated` events), `register_config_status` (`session::config-status`), `ConfigCell` (per-call list-limit snapshot). |
 | [src/runtime.rs](../src/runtime.rs) | `SessionRuntime` (store + service + sink + local emitter + `AdapterMode` + optional bridge remote and relay; `close_bridge` retires both), `SessionBuildContext`, `build_runtime` (constructs the runtime for an adapter; pure, so the reload path builds a candidate and only swaps on success). |
@@ -20,8 +20,16 @@ in-process.
 | [src/names.rs](../src/names.rs) | `unique_name`: an attachment's name, numbered when the session has it. Pure, unit-tested. |
 | [src/manifest.rs](../src/manifest.rs) | `--manifest` JSON for the registry publish pipeline; `default_config` mirrors `WorkerConfig::default()`. |
 | [src/types.rs](../src/types.rs) | Wire contracts: `Role`, `ContentBlock` (5 variants), `AgentMessage` (4 roles), `SessionEntry` (message/custom envelope), `SessionMeta`, `SessionStatus`, `CustomPayload`, `ArchivedFilter`, `SessionSize`, `metadata_matches` (subset-equality helper for `session::list`). All serde + `schemars::JsonSchema`; serde tags keep the JSON byte-compatible with the spec's TypeScript. |
-| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child`, `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage` and `archived_ids`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
-| [src/stored_keys.rs](../src/stored_keys.rs) | `STORED_KEYS`: the metadata keys `set-meta` leaves as stored (`archived_at`, `context_kept`), and why. Pure. |
+| [src/archive.rs](../src/archive.rs) | Archived conversations and tree sizes, over the metas one call loaded: `archived_at` / `is_child`, `Forest` (parents through `parent_session_id`, else `side_chat_of`; `lineage`, `archived_ids` and `ids_marked`, each walk cycle-guarded and memoised), `tree_members` (children indexed by parent once per call, walked down from the targets only) + `tree_sizes` (each target's tree and the union, from one `stored_sizes` call). Pure, unit-tested. |
+| [src/settled.rs](../src/settled.rs) | `Settled { at, by? }` under `metadata.settled`; what counts as settled (`settled_ids`: marked, and nothing in the tree works) and what takes the mark off (`opens`, `says_somebody`) |
+| [src/snooze.rs](../src/snooze.rs) | `Snooze { at, until?, woke_at? }` under `metadata.snoozed`; asleep is decided against now when read |
+| [src/wakes.rs](../src/wakes.rs) | Tells of each snooze that is over: `NextWake` in the main instance's `Emitter` hears when the next one ends, `look` stores `woke_at` and calls `session::on-meta-updated`; the sessions are read at the start and when one is due |
+| [src/groups.rs](../src/groups.rs) | `ChatGroup` under `metadata.chat_group`, carried whole by each member; `collect` rebuilds the groups from the metas, the highest `revision` winning; a child is in none, whatever it carries |
+| [src/read_marks.rs](../src/read_marks.rs) | `metadata.read_at` and when a conversation is unread; the writes are in [src/service/read_marks.rs](../src/service/read_marks.rs), and `set_status` marks the first result |
+| [src/pins.rs](../src/pins.rs) | `Pin { at, position }` under `metadata.pinned`, the order of the pins and the number between two neighbours; the writes are in [src/service/pins.rs](../src/service/pins.rs), `pin` under one lock for all pins, then each session's own |
+| [src/reserved.rs](../src/reserved.rs) | The keys only their own functions write (`archived_at`, `settled`, `snoozed`, `chat_group`, `read_at`, `pinned`): `refuse_write` for the merging writers, `keep` for `set-meta` |
+| [src/service/placement.rs](../src/service/placement.rs) | The writes behind `session::settle`, `session::reopen`, `session::snooze`, `session::unsnooze` and `session::groups::*`; group writes hold one lock for all groups, then each member's session lock, and hand back the event of each write also when a later one fails |
+| [src/stored_keys.rs](../src/stored_keys.rs) | `STORED_KEYS`: the metadata keys `set-meta` leaves as stored (`archived_at`, `settled`, `snoozed`, `chat_group`, `context_kept`), and why. Pure. |
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
@@ -30,8 +38,8 @@ in-process.
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: what a request may ask, and what each refusal says. |
-| [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 37 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/events.rs](../src/events.rs) | The seven private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 49 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
 | [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (27 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
@@ -58,7 +66,8 @@ flowchart LR
   (wrong types / unknown enum values fail before any logic), then business
   validation in the service (`session/not_found`, `session/parent_not_found`, ...).
 - The service returns events; the handler publishes them **after** the
-  mutation succeeded. Event delivery is fire-and-forget — a failed delivery
+  mutation succeeded (a group change that failed halfway: those of the sessions
+  it had written). Event delivery is fire-and-forget — a failed delivery
   never fails the mutation.
 
 ## 3. Domain model and hard invariants
@@ -66,7 +75,7 @@ flowchart LR
 State per session (logical model, independent of backend):
 
 - `SessionMeta` — `session_id`, `title`, `description`, `status`
-  (idle/working/done/error), optional `status_reason`, `kind`
+  (idle/working/done/error), optional `status_reason` and `status_failure`, `kind`
   (user/automation/e2e — who the session is for, set at creation, copied by
   `fork`, never changed afterwards; absent in pre-`kind` records, which read
   back as `user`), optional `harness` (the worker name of the loop that runs
@@ -102,11 +111,13 @@ one is a regression even if all types still line up):
 6. **Entry timestamps never change after creation** (they anchor history);
    event timestamps are the mutation time. `meta.updated_at` bumps on every
    mutation of the session.
-7. **`set_status` is spec-strict:** same status AND same stored reason ⇒ no
-   write, no event. A reason change alone re-emits (live phase detail within
+7. **`set_status` is spec-strict:** same status AND same stored reason and
+   failure ⇒ no write, no event. A reason change alone re-emits (live phase detail within
    one `working` stretch). `status_reason` is stored with `error` (failure
    cause), `working` (phase detail), and `done` (terminal detail such as a
-   user stop); `idle` clears it.
+   user stop); `idle` clears it. `status_failure` (`{ code, resets_at_ms? }`)
+   is stored with `error` only. `status_since` moves only when the status
+   itself becomes another one.
 8. **`set_meta` replaces `metadata` wholesale** when supplied (it is the
    tenancy hook; merging would leak stale keys), all but the few keys of
    [src/stored_keys.rs](../src/stored_keys.rs), which stay as stored. An
@@ -148,6 +159,10 @@ at or after it; only that page's bodies are read.
   hold. Reads take no lock. Lock entries are never removed (a few dozen bytes
   per touched session per process lifetime) — removing them would allow two
   waiters to serialize on different locks.
+- **One lock for all chat groups**, held by a group change from reading the
+  members to writing the last of them, and by `fork` while it reads its source's
+  group and writes the copy. It is taken before a session's lock and never while
+  holding one: `fork` lets go of its source first.
 - **Single-writer assumption:** one session-manager instance is the only
   writer of its store. In bridge topologies the *main* is the storage owner
   but each bridged instance serializes only its own sessions — deployments
@@ -343,11 +358,11 @@ deny them to agents.
 
 ### 6.1 Event functions
 
-Six private event functions, registered first by
+Seven private event functions, registered first by
 `events::register_event_functions`: `session::on-created`,
 `session::on-message-added`, `session::on-message-updated`,
 `session::on-status-changed`, `session::on-meta-updated`,
-`session::on-deleted`. Each handler returns the event it is called with
+`session::on-settled-changed`, `session::on-deleted`. Each handler returns the event it is called with
 (`WithSessionMetadata<E>`: the event's fields plus `session_metadata`), so
 its observers receive the event, and its request and response schemas are
 the same. `private` means only this worker may call them: a call from
@@ -362,7 +377,7 @@ has none) for the tenancy filter: `session::on-meta-updated` carries the
 metadata. A `kind:"custom"` entry's `session::on-message-added` event
 carries `custom` and no `message`, so a role filter never matches it.
 
-All six carry `trace_hidden` metadata and are called inside an
+All seven carry `trace_hidden` metadata and are called inside an
 `iii.tag.hidden` baggage scope: every mutation (every streaming delta) calls
 one, so trace UIs hide them by default.
 
@@ -472,11 +487,11 @@ Boot rules (see `main.rs` header for the full sequence):
 - **Invalid bridge `config` ⇒ fatal.** A bridge without a `url` fails at parse
   time, so a misconfigured bridge never silently falls back to writing a local
   fs store.
-- Registration order: the six event functions + the internal
+- Registration order: the seven event functions + the internal
   `session::store::on-events` feed (both registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the
-  37 functions → `session::on-config-change` and its observer of
+  49 functions → `session::on-config-change` and its observer of
   `configuration::on-updated` → `session::config-status`.
   Handlers read the live runtime from `AppState` per call, so registration
   happens once and never needs to repeat across a reload.
@@ -512,7 +527,7 @@ contract (see [integration.md §6](integration.md)). Mapping happens once, in
 `session/not_found`, `session/entry_not_found`, `session/parent_not_found`,
 `session/invalid_entry_kind`, `session/details_not_supported`,
 `session/empty_batch`, `session/invalid_cursor`, `session/invalid_request`,
-`session/storage`. Adding a variant means: add the code, a `Display` test in
+`session/conflict`, `session/storage`. Adding a variant means: add the code, a `Display` test in
 `error.rs`, and an `errors.feature` scenario.
 
 ## 9. Determinism hooks recap

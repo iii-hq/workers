@@ -2132,7 +2132,14 @@ async fn settle(
     let session = deps.session().await;
     if let Some((status, reason)) =
         crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
-        && let Err(error) = session.set_status(session_id, status, reason).await
+        && let Err(error) = session
+            .set_ended_status(
+                session_id,
+                status,
+                reason,
+                crate::session_status::failure_for(done.status, done.failure.as_ref()),
+            )
+            .await
     {
         tracing::warn!(session_id, %error, "could not write the foreign session's status");
     }
@@ -2194,6 +2201,10 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    // One that holds its message for a retry too: only the person retries it.
+    if end.status == TurnStatus::Failed && queued.is_empty() {
+        crate::snooze::turn_failed(deps, session_id);
+    }
     deps.events
         .emit_completed(
             session_id,

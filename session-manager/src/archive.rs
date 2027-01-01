@@ -17,7 +17,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::error::SessionError;
 use crate::store::StoredSize;
 use crate::types::{JsonMap, SessionMeta, SessionSize};
 
@@ -67,24 +66,13 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
     meta_str(meta, "side_chat_of").is_some()
 }
 
+/// The metadata keys that name a session's parent, the first that is set.
+pub const PARENT_KEYS: [&str; 2] = ["parent_session_id", "side_chat_of"];
+
 /// The id of `meta`'s parent: `metadata.parent_session_id`, else
 /// `metadata.side_chat_of` (non-empty strings only).
-fn parent_id(meta: &SessionMeta) -> Option<&str> {
-    meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
-}
-
-/// `session/invalid_request` when a write other than `session::archive` /
-/// `session::unarchive` names `archived_at` (D16): `create` / `ensure`
-/// metadata, `patch-meta` `set` / `unset`, `set-harness` `unset`.
-pub fn refuse_archived_at_write<'k>(
-    mut keys: impl Iterator<Item = &'k str>,
-) -> Result<(), SessionError> {
-    if keys.any(|key| key == ARCHIVED_AT_KEY) {
-        return Err(SessionError::InvalidRequest(
-            "archived_at is written by session::archive and session::unarchive".into(),
-        ));
-    }
-    Ok(())
+pub fn parent_id(meta: &SessionMeta) -> Option<&str> {
+    PARENT_KEYS.iter().find_map(|key| meta_str(meta, key))
 }
 
 /// Every stored session by id, to walk parents without another store read.
@@ -123,10 +111,24 @@ impl<'a> Forest<'a> {
         out
     }
 
-    /// The ids of every session that counts as archived. Each session is
-    /// walked once: a walk stops at a session already decided and hands its
-    /// answer down the path it took.
+    /// The ids of every session that counts as archived.
     pub fn archived_ids(&self) -> HashSet<&'a str> {
+        self.ids_marked(|session| archived_at(session).is_some())
+    }
+
+    /// The ids of every session that `has` it, and of all their ancestors.
+    pub fn ids_with(&self, has: impl Fn(&SessionMeta) -> bool) -> HashSet<&'a str> {
+        self.metas
+            .iter()
+            .filter(|session| has(session))
+            .flat_map(|session| self.lineage(session))
+            .collect()
+    }
+
+    /// The ids of every session that is marked itself or below a marked one.
+    /// Each session is walked once: a walk stops at a session already decided
+    /// and hands its answer down the path it took.
+    pub fn ids_marked(&self, is_marked: impl Fn(&SessionMeta) -> bool) -> HashSet<&'a str> {
         let mut decided: HashMap<&'a str, bool> = HashMap::with_capacity(self.metas.len());
         for meta in self.metas {
             if decided.contains_key(meta.session_id.as_str()) {
@@ -135,11 +137,11 @@ impl<'a> Forest<'a> {
             let mut path: Vec<&'a str> = Vec::new();
             let mut on_path: HashSet<&'a str> = HashSet::new();
             let mut current = Some(meta);
-            let mut archived = false;
+            let mut marked = false;
             while let Some(session) = current {
                 let id = session.session_id.as_str();
                 if let Some(&known) = decided.get(id) {
-                    archived = known;
+                    marked = known;
                     break;
                 }
                 if !on_path.insert(id) {
@@ -147,19 +149,19 @@ impl<'a> Forest<'a> {
                     break;
                 }
                 path.push(id);
-                if archived_at(session).is_some() {
-                    archived = true;
+                if is_marked(session) {
+                    marked = true;
                     break;
                 }
                 current = self.parent(session);
             }
             for id in path {
-                decided.insert(id, archived);
+                decided.insert(id, marked);
             }
         }
         decided
             .into_iter()
-            .filter_map(|(id, archived)| archived.then_some(id))
+            .filter_map(|(id, marked)| marked.then_some(id))
             .collect()
     }
 
@@ -260,6 +262,8 @@ mod tests {
             description: String::new(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
+            status_since: None,
             kind: SessionKind::User,
             harness: None,
             earlier_harnesses: None,

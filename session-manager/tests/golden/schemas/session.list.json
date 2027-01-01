@@ -13,13 +13,15 @@
         "type": "string"
       },
       "ListOrder": {
-        "description": "Sort order for `session::list`. `archived_desc`: the session's own `metadata.archived_at`, newest first, then `updated_at` newest first, then id; sessions without it last. `size_desc`: the size of the session's tree (`size.bytes`), largest first, then id; computed even when `include_size` is false. Ties break by id, descending in every order but `created_asc`. A cursor holds its last row's keys as they were: in `size_desc` and `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
+        "description": "Sort order for `session::list`. `archived_desc`: the session's own `metadata.archived_at`, newest first, then `updated_at` newest first, then id; sessions without it last. `size_desc`: the size of the session's tree (`size.bytes`), largest first, then id; computed even when `include_size` is false. `snoozed_asc`: the session's own `metadata.snoozed`, the first to wake first, then those without a time, then sessions without it. `settled_desc`: the session's own `metadata.settled`, the last settled first, then as in `archived_desc`. Ties break by id, descending in every order but `created_asc` and `snoozed_asc`. A cursor holds its last row's keys as they were: in `size_desc` and `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "enum": [
           "created_asc",
           "created_desc",
           "updated_desc",
           "archived_desc",
-          "size_desc"
+          "size_desc",
+          "snoozed_asc",
+          "settled_desc"
         ],
         "type": "string"
       },
@@ -41,6 +43,33 @@
           "error"
         ],
         "type": "string"
+      },
+      "SettledFilter": {
+        "description": "Which sessions `session::list` keeps by the settled mark: `exclude` leaves out every settled session, `only` keeps only those, `any` (the default) keeps every session. A session is settled when it or an ancestor (followed as for [`ArchivedFilter`]) has `metadata.settled` and nothing in that conversation has the status `working`.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
+      },
+      "SnoozedFilter": {
+        "description": "Which sessions `session::list` keeps by snooze: `exclude` leaves out every session that is asleep now, `only` keeps only those, `any` (the default) keeps every session. A session is asleep when it or an ancestor (followed as for [`ArchivedFilter`]) has a `metadata.snoozed` whose `until` lies ahead or is absent; one whose time has come is awake.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
+      },
+      "UnreadFilter": {
+        "description": "Which sessions `session::list` keeps by the read mark: `exclude` leaves out every unread session, `only` keeps only those, `any` (the default) keeps every session. A session is unread when its last turn came to its end, not stopped, after its own `metadata.read_at`. One without that key counts as read, as every sub-agent and side chat does.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -59,6 +88,13 @@
         "description": "Opaque pagination cursor from a previous response, bound to its order. With `size_desc` or `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "grouped": {
+        "description": "When true, only sessions in a chat group (`metadata.chat_group`). Omit or set false for every session.",
+        "type": [
+          "boolean",
           "null"
         ]
       },
@@ -124,6 +160,13 @@
         ],
         "description": "Sort order. Default `updated_desc`."
       },
+      "pinned": {
+        "description": "When true, only pinned sessions (`metadata.pinned`), archived ones among them unless `archived` leaves them out. The order is theirs to read: `position`, the lowest on top.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "roots": {
         "description": "When true, only sessions without a `spawned_by` key in metadata. Omit or set false for every session, including sub-agents.",
         "type": [
@@ -131,12 +174,34 @@
           "null"
         ]
       },
+      "settled": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SettledFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keep sessions by whether they are settled. Default `any`."
+      },
       "side_chats": {
         "description": "When false, leave out side chats (metadata `side_chat_of`), which a chat shows inside their conversation, never as list rows, so `totals` counts only rows. Omit or set true for every session.",
         "type": [
           "boolean",
           "null"
         ]
+      },
+      "snoozed": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SnoozedFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keep sessions by whether they are asleep now. Default `any`."
       },
       "status": {
         "anyOf": [
@@ -148,6 +213,17 @@
           }
         ],
         "description": "Only sessions with this status."
+      },
+      "unread": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/UnreadFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keep sessions by whether they are unread. Default `any`."
       }
     },
     "title": "ListRequest",
@@ -337,10 +413,29 @@
           "status": {
             "$ref": "#/definitions/SessionStatus"
           },
+          "status_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StatusFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the last turn failed, as a code: set with `error` and cleared by every other status. Absent when the writer gave none, and on records written before this field existed."
+          },
           "status_reason": {
             "description": "Short lifecycle detail retained on `working`, `done`, and `error`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "status_since": {
+            "description": "When the status last changed, in milliseconds since epoch. A new reason or failure of the same status, a rename or a message leaves it. Absent until the first change, on a fork, and on records written before this field existed.",
+            "format": "int64",
+            "type": [
+              "integer",
               "null"
             ]
           },
@@ -418,6 +513,28 @@
           "error"
         ],
         "type": "string"
+      },
+      "StatusFailure": {
+        "description": "Why a session's last turn failed, for a client that shows more than the words of `status_reason`.",
+        "properties": {
+          "code": {
+            "description": "The failure's code as `harness::status` answers it, such as `llm.usage_limit` (a used-up plan) or `llm.auth_expired`.",
+            "type": "string"
+          },
+          "resets_at_ms": {
+            "description": "When what the turn ran out of is there again, in unix milliseconds: for `llm.usage_limit`, the reset of the limit. Absent when nobody said.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
       }
     },
     "properties": {

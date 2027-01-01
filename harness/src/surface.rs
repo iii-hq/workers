@@ -107,6 +107,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::background::STOP_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<crate::functions::settle::SettleRequest, crate::functions::settle::SettleResponse>(
+            crate::functions::settle::ID,
+        ),
         spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
         spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
             crate::tell::peers::PEERS_ID,

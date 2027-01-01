@@ -217,8 +217,8 @@ There are two shapes:
 
 - **Notify me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events (`harness::on-turn-started`, `harness::on-turn-completed`); observe what work writes. A spawned child's end notifies you without an observer.
 - **Call a function:** `target: { function_id: "<any function your policy allows>", payload: {...},
-  event_into: "/event" }`. The event is injected at `event_into` and the result is DISCARDED. It
-  cannot notify or answer the user; `harness::*` and approval-requiring targets are refused.
+  event_into: "/event" }`. The event goes at `event_into`. The result is DISCARDED. Targets cannot
+  require approval. Use a `harness::*` target only if its contract allows it.
 
 `once` is TOP-LEVEL, never inside `target`. By default, Notify me is once and Call a function is standing;
 cron recurs and the timer fires once. Use `lifecycle: { max_fires: N }` or relative

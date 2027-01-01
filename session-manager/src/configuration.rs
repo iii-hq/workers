@@ -323,6 +323,7 @@ async fn swap_runtime(state: &AppState, new_runtime: SessionRuntime) {
         }
         std::mem::replace(&mut *guard, new_runtime)
     };
+    old_runtime.local_emitter.next_wake.look_again();
 
     match crate::resync::resync_observers(&old_metas, new_store.as_ref(), new_emitter.as_ref())
         .await
@@ -718,6 +719,8 @@ pub(crate) mod tests {
             description: "d".to_string(),
             status: SessionStatus::Idle,
             status_reason: None,
+            status_failure: None,
+            status_since: None,
             kind: SessionKind::User,
             harness: None,
             earlier_harnesses: None,

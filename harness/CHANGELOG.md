@@ -73,6 +73,12 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **The session's status says which failure a turn ended on.** The write of
+  `error` carries `failure { code, resets_at_ms? }` beside the words, for iii's
+  turns and for those another harness reports a code for, so a chat list can
+  tell a used-up usage limit
+  (`llm.usage_limit`) from any other failure. Needs a session-manager that keeps
+  it (`status_failure`); an older one ignores the field.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
@@ -167,6 +173,8 @@
   with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
   for an agent whose own deadline ran out; an earlier harness keeps it as
   `other`.
+- **A pin is the person's.** An agent's call to `session::pin` or
+  `session::unpin` is refused.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?, description?}`, internal, for
   the worker that runs the agent: the title replaces a client's provisional
@@ -192,6 +200,19 @@
   then names. A multi-account family's `used_by.conversations` counts each
   account's conversations; a single-account family's counts those its
   turns named too.
+- **An agent can say that its own conversation is done**: `harness::settle`, with a
+  session-manager that has `session::settle`, also as the target of an observer
+  ("once these pull requests are merged"). It reaches no other conversation.
+  While something in a settled conversation waits for the person, it is open.
+  A pinned conversation, and one in which a message the person wrote still waits,
+  is settled by nobody but them.
+- **A snoozed conversation is back when it needs the person**, with a
+  session-manager that has `session::snooze`. A question, an approval or
+  anything else in the Needs-you index ends the snooze of its main conversation,
+  a sub-agent's and a side chat's too, and so do a turn that failed and a message
+  the person sends. A question that was open when they put it to sleep does not.
+  `harness::needs-you::list` answers `wakes_snoozed: true`: a client offers snooze
+  only when it is there.
 
 ### Fixed
 

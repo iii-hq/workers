@@ -203,9 +203,10 @@ pub struct UnobserveResponse {
 /// native provider tool AND overlaid onto `engine::functions::info/list` responses, so
 /// discovery describes exactly what the intercept accepts.
 pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness session: each time it runs, omit `target` to be \
-     notified in this session with what it returned, or name a non-harness `target.function_id` \
-     to call with it. Pass the function's `args` when it takes them and `filters` on its \
-     `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
+     notified in this session with what it returned, or name a `target.function_id` \
+     to call with it. The only harness target is `harness::settle`. Pass the function's `args` \
+     when it takes them and `filters` on its `input.<field>` to choose calls. \
+     Without a `target`, set `lifecycle.expires_in_ms` (except on a \
      timer) to how long the work should take; a one-shot observer without it expires after 10 \
      minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
@@ -269,9 +270,10 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
 pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness session named in `session_id` (required outside a \
      turn: an existing session of this harness). Each time the function runs, omit `target` to \
      notify that session with what it returned (a session another harness runs gets it as a new \
-     turn there), or name a non-harness `target.function_id` to call with it. Pass the \
-     function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
-     Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
+     turn there), or name a `target.function_id` to call with it. The only harness \
+     target is `harness::settle`. Pass the function's `args` when it takes them and \
+     `filters` on its `input.<field>` to choose calls. Without a `target`, set \
+     `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
      without it expires after 10 minutes with a notice. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
      `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
@@ -534,6 +536,7 @@ pub(crate) async fn invoke_for(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
+            | crate::functions::settle::ID
             | crate::tell::TELL_ID
             | crate::tell::peers::PEERS_ID
             | crate::functions::link_card::ID => {
@@ -615,6 +618,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::tell::peers::PEERS_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
+            | crate::functions::settle::ID
     ) || crate::side_chat::consult::is_source(function_id)
 }
 
@@ -712,6 +716,12 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // What the person keeps at the top of their list is theirs too.
+        || function_id == crate::clients::session::PIN_FN
+        || function_id == crate::clients::session::UNPIN_FN
+        // They take any conversation; `harness::settle` is about one's own.
+        || function_id == crate::clients::session::SETTLE
+        || function_id == crate::clients::session::REOPEN
         || [
             "harness::state::",
             // The key that ties another harness's agent to its chat.
@@ -1703,8 +1713,14 @@ async fn resolve_target(
         // deployment's approval gate — a delivered call runs outside any turn
         // and can never raise a prompt.
         Some(requested) => {
-            validate_call_target(&requested.function_id, policy)
-                .map_err(HarnessError::InvalidRequest)?;
+            let settles = requested.function_id == crate::functions::settle::ID;
+            if settles {
+                only_a_main_conversation(deps, session_id).await?;
+                may_settle_by_rule(req, policy)
+            } else {
+                validate_call_target(&requested.function_id, policy)
+            }
+            .map_err(HarnessError::InvalidRequest)?;
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
@@ -1721,9 +1737,12 @@ async fn resolve_target(
             )
             .await
             .map_err(HarnessError::InvalidRequest)?;
-            // Said now, not by an observer that is there and never calls.
-            crate::limits::runs_unattended(policy, &target.function_id, &arguments)
-                .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
+            // Said now, not by an observer that is there and never calls. One
+            // that settles was asked above, as a call of the agent's own.
+            if !settles {
+                crate::limits::runs_unattended(policy, &target.function_id, &arguments)
+                    .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
+            }
             let limited = policy.asks();
             approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
@@ -1739,6 +1758,62 @@ async fn resolve_target(
             Ok(target)
         }
     }
+}
+
+/// A rule of a sub-agent or a side chat would fail each time it fires.
+async fn only_a_main_conversation(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let stored = deps.session().await.stored(session_id).await?;
+    let is_child = stored.is_some_and(|stored| {
+        ["parent_session_id", crate::side_chat::SIDE_CHAT_OF]
+            .iter()
+            .any(|key| {
+                stored
+                    .metadata
+                    .get(*key)
+                    .is_some_and(|value| !value.is_null())
+            })
+    });
+    if is_child {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{}` is for a main conversation: a sub-agent or a side chat goes with its own",
+            crate::functions::settle::ID
+        )));
+    }
+    Ok(())
+}
+
+/// `harness::settle` is the one harness function a rule may call: it reaches
+/// nothing but the conversation the rule belongs to. So it needs no card where
+/// a call of the agent's own needs none, and is refused where that is. A rule
+/// that listens to a conversation being changed would undo the person's own
+/// "Reopen" at once, and one that listens to messages what the next message
+/// does.
+fn may_settle_by_rule(req: &ObserveRequest, policy: &CompiledPolicy) -> Result<(), String> {
+    let stored = req
+        .target
+        .as_ref()
+        .and_then(|target| target.payload.as_ref());
+    crate::functions::settle::wanted(stored)?;
+    let id = crate::functions::settle::ID;
+    if !policy.offers(id) {
+        return Err(format!(
+            "`{id}` is not permitted by this session's dispatch policy"
+        ));
+    }
+    // Reopening is told by the first two; a message opens it again.
+    if [
+        crate::configuration::ON_SETTLED_CHANGED_FN,
+        "session::on-meta-updated",
+        "session::on-message-added",
+    ]
+    .contains(&req.function_id.as_str())
+    {
+        return Err(format!(
+            "`{id}` can't be the target of `{}`: it would undo what the person just did",
+            req.function_id
+        ));
+    }
+    Ok(())
 }
 
 /// Conditions execute with worker authority too, so they cross the same
@@ -2077,7 +2152,8 @@ fn validate_post_turn_scope(
 
 /// Gate a call binding's target. `harness::*` is refused outright — a binding
 /// can notify its owner or call a plain function, never start an agent or
-/// re-enter the harness control plane (the observe controls included) — and
+/// re-enter the harness control plane (the observe controls included; its one
+/// exception is [`may_settle_by_rule`]) — and
 /// everything else must be callable by the OBSERVER: the delivered call runs
 /// with worker authority outside the turn loop, so without this a narrowed
 /// session could wire a reaction to any function on the bus.
@@ -3540,6 +3616,9 @@ pub(crate) mod tests {
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
+        // Any conversation; an agent has `harness::settle` for its own.
+        "session::settle",
+        "session::reopen",
         "harness::ask::answer",
         "harness::ask::settle",
         "kanban::question::answer",
@@ -3884,6 +3963,8 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "session::pin",
+            "session::unpin",
             "voice::talk::options",
             "voice::talk::start",
             "voice::talk::push",
@@ -3995,6 +4076,64 @@ pub(crate) mod tests {
                 assert_eq!(result.details["error"], "policy_denied", "{id}");
                 assert_eq!(result.details["function_id"], id);
             }
+        }
+    }
+
+    #[test]
+    fn a_rule_may_settle_unless_it_is_denied_or_would_undo_the_person() {
+        let on = |function_id: &str| {
+            req(json!({
+                "function_id": function_id,
+                "target": { "function_id": "harness::settle" }
+            }))
+        };
+        let merged = on("github::pr::on-merged");
+        let policy = |list: Value| {
+            let policy: crate::types::turn::FunctionPolicy = serde_json::from_value(list).unwrap();
+            CompiledPolicy::from(Some(&policy))
+        };
+        for may in [
+            policy(json!({ "allow": ["*"] })),
+            policy(json!({ "ask": ["*"] })),
+        ] {
+            assert_eq!(may_settle_by_rule(&merged, &may), Ok(()));
+            for undoes in [
+                "session::on-settled-changed",
+                "session::on-meta-updated",
+                "session::on-message-added",
+            ] {
+                let refusal = may_settle_by_rule(&on(undoes), &may).unwrap_err();
+                assert!(refusal.contains("undo"), "{refusal}");
+            }
+        }
+        for may_not in [
+            policy(json!({ "allow": ["state::get"] })),
+            policy(json!({ "allow": ["*"], "deny": ["harness::settle"] })),
+        ] {
+            assert!(may_settle_by_rule(&merged, &may_not).is_err());
+        }
+        // No other way in: a condition or a validator stays refused.
+        assert!(validate_call_target("harness::settle", &policy_allowing(&["*"])).is_err());
+    }
+
+    // Prevents: no rule that settles in a conversation whose policy only asks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rule_that_settles_is_made_where_others_are_asked_about() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        let rule = req(json!({
+            "function_id": "github::pr::on-merged",
+            "target": { "function_id": "harness::settle" }
+        }));
+        for (list, made) in [
+            (json!({ "ask": ["*"] }), true),
+            (json!({ "ask": ["*"], "deny": ["harness::settle"] }), false),
+        ] {
+            let policy: crate::types::turn::FunctionPolicy =
+                serde_json::from_value(list.clone()).unwrap();
+            let policy = CompiledPolicy::from(Some(&policy));
+            let target = resolve_target(&fake.deps, &rule, MAIN, &policy).await;
+            assert_eq!(target.is_ok(), made, "{list}: {target:?}");
         }
     }
 

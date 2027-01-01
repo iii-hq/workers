@@ -83,7 +83,7 @@ pub(super) fn itself(
     if never_called(id) {
         return Err(never(id));
     }
-    if from_outside && let Some(reason) = links_a_card(id) {
+    if from_outside && let Some(reason) = own_call_only(id) {
         return Err(reason);
     }
     match policy.verdict(namespace, id) {
@@ -225,7 +225,7 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
                  makes it. Call it yourself."
             ));
         }
-        if let Some(reason) = links_a_card(id) {
+        if let Some(reason) = own_call_only(id) {
             return Some(reason);
         }
         let landing = inner.landing.as_deref();
@@ -359,15 +359,18 @@ fn makes(call: Called) -> Vec<Inner> {
 }
 
 /// Why `id` is refused to a call that reaches it through another program, when
-/// it links a card: the harness writes the agent's own chat only into the
-/// agent's own call.
-pub(super) fn links_a_card(id: &str) -> Option<String> {
-    (function_of("harness::", id) == Some("link-card")).then(|| {
-        format!(
-            "{id} was not called: only a direct call of your own links a card, to your own chat, \
-             not a shell command or a call inside another."
-        )
-    })
+/// it is about the agent's own chat: the harness writes which one that is only
+/// into the agent's own call.
+pub(super) fn own_call_only(id: &str) -> Option<String> {
+    let does = match function_of("harness::", id)? {
+        "link-card" => "links a card, to your own chat",
+        "settle" => "settles your own chat",
+        _ => return None,
+    };
+    Some(format!(
+        "{id} was not called: only a direct call of your own {does}, not a shell command or a \
+         call inside another."
+    ))
 }
 
 fn unwritten_scope(named: &str) -> String {
@@ -545,7 +548,7 @@ fn named_in(call: Called) -> Vec<Inside> {
                 Some(Reading::Other) => {
                     let line = shell::written(payload).unwrap_or_default();
                     let mut never = shell::named(&line).into_iter();
-                    match never.any(|id| never_called(&id) || links_a_card(&id).is_some()) {
+                    match never.any(|id| never_called(&id) || own_call_only(&id).is_some()) {
                         true => vec![Inside::Refused(IN_A_SHELL)],
                         false => vec![Inside::Unread(A_COMMAND)],
                     }

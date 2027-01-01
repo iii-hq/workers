@@ -15,12 +15,12 @@ pub struct SetMetaRequest {
     /// New description (omit to keep the current one).
     pub description: Option<String>,
     /// New metadata object — **replaces** the stored one wholesale, except
-    /// two keys whose stored value (or its absence) is kept whatever this map
-    /// holds: `archived_at`, which only `session::archive` /
-    /// `session::unarchive` change, and `context_kept` (what is kept in the
-    /// conversation's Context), which `session::patch-meta` changes. To
-    /// change some keys and leave the others as they are, use
-    /// `session::patch-meta`.
+    /// the keys whose stored value (or its absence) is kept whatever this map
+    /// holds: `archived_at`, `settled`, `snoozed`, `chat_group`, `read_at` and
+    /// `pinned`, which only their own functions change, and `context_kept`
+    /// (what is kept in the conversation's Context), which
+    /// `session::patch-meta` changes. To change some keys and leave the others
+    /// as they are, use `session::patch-meta`.
     pub metadata: Option<JsonMap>,
 }
 

@@ -381,9 +381,8 @@ harness::observe {
 ```
 
 Omit `target` to be notified in this session; name `target: { function_id,
-payload?, event_into? }` to have a plain function called with the event
-(never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
-deadline.
+payload?, event_into? }` to have a plain function called with the event.
+`harness::on-timer { at | in_ms }` is the one-shot deadline.
 
 Agents cannot observe the turn events. `harness::observe` refuses
 `harness::on-turn-completed`, `harness::on-turn-started` and every other

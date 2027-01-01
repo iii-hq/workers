@@ -29,10 +29,11 @@ use session_manager::error::SessionError;
 use session_manager::events::Emitter;
 use session_manager::functions::{
     Deps, append, append_many, archive, attachment_mention, create, delete, delete_attachment,
-    ensure, fork, get, get_attachment, get_message, list, list_attachments, mention, messages,
-    messages_range, messages_tail, patch_meta, put_attachment, search, set_active_leaf, set_draft,
-    set_harness, set_meta, set_status, sizes, unarchive, update_message, upload_abort,
-    upload_chunk, upload_finish, upload_start, upload_status,
+    ensure, fork, get, get_attachment, get_message, groups_assign, groups_delete, groups_list,
+    groups_save, list, list_attachments, mark_read, mark_unread, mention, messages, messages_range,
+    messages_tail, patch_meta, pin, put_attachment, reopen, search, set_active_leaf, set_draft,
+    set_harness, set_meta, set_status, settle, sizes, snooze, unarchive, unpin, unsnooze,
+    update_message, upload_abort, upload_chunk, upload_finish, upload_start, upload_status,
 };
 use session_manager::service::SessionService;
 use session_manager::store::FsStore;
@@ -290,6 +291,18 @@ pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Val
         "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
         "session::archive" => out(archive::handle(deps, parse(payload)?).await),
         "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
+        "session::settle" => out(settle::handle(deps, parse(payload)?).await),
+        "session::reopen" => out(reopen::handle(deps, parse(payload)?).await),
+        "session::snooze" => out(snooze::handle(deps, parse(payload)?).await),
+        "session::unsnooze" => out(unsnooze::handle(deps, parse(payload)?).await),
+        "session::groups::list" => out(groups_list::handle(deps, parse(payload)?).await),
+        "session::groups::save" => out(groups_save::handle(deps, parse(payload)?).await),
+        "session::groups::assign" => out(groups_assign::handle(deps, parse(payload)?).await),
+        "session::groups::delete" => out(groups_delete::handle(deps, parse(payload)?).await),
+        "session::mark-read" => out(mark_read::handle(deps, parse(payload)?).await),
+        "session::mark-unread" => out(mark_unread::handle(deps, parse(payload)?).await),
+        "session::pin" => out(pin::handle(deps, parse(payload)?).await),
+        "session::unpin" => out(unpin::handle(deps, parse(payload)?).await),
         "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
         "session::search" => out(search::handle(deps, parse(payload)?).await),
         "session::mention::search" => out(mention::search(deps, parse(payload)?).await),

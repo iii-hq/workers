@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnFailure;
 
 /// One active-path entry as returned by `session::messages`.
 #[derive(Debug, Clone, Deserialize)]
@@ -224,6 +225,13 @@ pub const ROOT_PAGE: u64 = 500;
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
+/// Keeping a conversation at the top of the lists, and letting it go: the
+/// person's, never an agent's.
+pub(crate) const PIN_FN: &str = "session::pin";
+pub(crate) const UNPIN_FN: &str = "session::unpin";
+pub(crate) const UNSNOOZE: &str = "session::unsnooze";
+pub(crate) const SETTLE: &str = "session::settle";
+pub(crate) const REOPEN: &str = "session::reopen";
 
 impl SessionSummary {
     /// A top-level metadata string, when set and non-empty.
@@ -829,11 +837,65 @@ impl SessionClient {
         status: &str,
         reason: Option<&str>,
     ) -> Result<(), HarnessError> {
+        self.set_ended_status(session_id, status, reason, None)
+            .await
+    }
+
+    /// [`Self::set_status`] with the failure a turn ended on: its code, and
+    /// when a used-up limit resets. An older session-manager ignores it.
+    pub async fn set_ended_status(
+        &self,
+        session_id: &str,
+        status: &str,
+        reason: Option<&str>,
+        failure: Option<&TurnFailure>,
+    ) -> Result<(), HarnessError> {
         let mut payload = json!({ "session_id": session_id, "status": status });
         if let Some(r) = reason {
             payload["reason"] = json!(r);
         }
-        self.call("session::set-status", payload).await.map(|_| ())
+        if let Some(failure) = failure {
+            payload["failure"] = json!({ "code": failure.code });
+            if let Some(at) = failure.details.as_ref().and_then(|d| d.resets_at_ms) {
+                payload["failure"]["resets_at_ms"] = json!(at);
+            }
+        }
+        let answer = self.call("session::set-status", payload).await?;
+        if let Some(problem) = answer.get("failure_problem").and_then(Value::as_str) {
+            tracing::warn!(
+                session_id,
+                problem,
+                "the session keeps less of the failure than was said"
+            );
+        }
+        Ok(())
+    }
+
+    /// End a snooze; with `since` (epoch ms) only one that began by then.
+    pub(crate) async fn unsnooze(
+        &self,
+        session_id: &str,
+        since: Option<i64>,
+    ) -> Result<(), HarnessError> {
+        let mut payload = json!({ "session_id": session_id });
+        if let Some(since) = since {
+            payload["since"] = json!(since);
+        }
+        self.call(UNSNOOZE, payload).await.map(|_| ())
+    }
+
+    /// Mark a conversation as done. `by` is only for whoever reads it later.
+    pub(crate) async fn settle(&self, session_id: &str, by: &str) -> Result<(), HarnessError> {
+        self.call(SETTLE, json!({ "session_id": session_id, "by": by }))
+            .await
+            .map(|_| ())
+    }
+
+    /// Take the settled mark off a conversation; one that is open stays so.
+    pub(crate) async fn reopen(&self, session_id: &str) -> Result<(), HarnessError> {
+        self.call(REOPEN, json!({ "session_id": session_id }))
+            .await
+            .map(|_| ())
     }
 
     /// Store the harness a session runs in, dropping the `unset` metadata keys.

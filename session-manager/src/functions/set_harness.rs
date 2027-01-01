@@ -22,8 +22,9 @@ pub struct SetHarnessRequest {
     /// characters).
     pub harness: String,
     /// Top-level metadata keys to remove in the same write (a switch removes
-    /// `model`, `thinking_level`, `speed`); `archived_at` is refused
-    /// (`session/invalid_request`): only `session::unarchive` removes it.
+    /// `model`, `thinking_level`, `speed`); `archived_at`, `settled`, `snoozed`,
+    /// `chat_group`, `read_at` and `pinned` are refused (`session/invalid_request`):
+    /// only their own functions remove them.
     pub unset: Option<Vec<String>>,
 }
 

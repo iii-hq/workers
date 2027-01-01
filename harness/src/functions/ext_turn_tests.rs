@@ -543,6 +543,16 @@ impl Stack {
             .map(|(_, p)| p.clone())
             .collect()
     }
+    /// The first call of `function`, once it is there.
+    async fn eventually(&self, function: &str) -> Value {
+        for _ in 0..400 {
+            if let Some(call) = self.calls(function).into_iter().next() {
+                return call;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("{function} was never called");
+    }
     pub(crate) fn appended(&self, session: &str) -> Vec<Value> {
         self.data
             .lock()
@@ -1512,6 +1522,10 @@ async fn a_failed_report_writes_no_error_notice() {
         stack.calls("session::set-status").pop().unwrap(),
         json!({ "session_id": "s1", "status": "error", "reason": "the agent exited" })
     );
+    // Nothing follows it, so a snooze that began before this ends.
+    let woken = stack.eventually("session::unsnooze").await;
+    assert_eq!(woken["session_id"], "s1");
+    assert!(woken["since"].as_i64().unwrap() > 0);
     let error_entry = format!("e_{turn}_error");
     assert!(
         !stack
@@ -3878,6 +3892,12 @@ async fn a_failed_turn_is_retried_by_its_worker_on_a_new_account() {
     let report = verbose_status(&stack).await;
     assert_eq!(report["failure"]["code"], "llm.usage_limit");
     assert_eq!(report["failure"]["details"]["window"], "five_hour");
+    // The chat list tells a used-up plan from any other failure by this.
+    assert_eq!(
+        stack.calls("session::set-status").pop().unwrap(),
+        json!({ "session_id": "s1", "status": "error", "reason": "usage limit",
+            "failure": { "code": "llm.usage_limit", "resets_at_ms": 1_700_000_000_000_u64 } })
+    );
     let appended = stack.appended("s1").len();
     // The person moves the conversation to the global account.
     stack.data.lock().unwrap().metadata = json!({"claude_account":"main"});
