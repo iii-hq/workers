@@ -83,8 +83,6 @@ export const storage = {
       bucket,
       key,
     }),
-  read: (bucket: string, key: string, offset: number, length: number) =>
-    call<{ data: string; size: number; mime: string }>('readForMessage', { bucket, key, offset, length }),
   link: (bucket: string, key: string) =>
     call<{ url: string; expires_at: string }>('presignUrl', { bucket, key, method: 'GET', expires_in_seconds: 86_400 }),
   /** Never over a file that is there: `OBJECT_EXISTS`. */

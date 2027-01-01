@@ -33,6 +33,7 @@ import type {
   LaneMark,
   LineMarks,
   MarkdownImages,
+  MoreFiles,
   MosaicRule,
   NodeRef,
   Padding,
@@ -1290,6 +1291,28 @@ export interface FileFaceProps extends CommonProps {
   over?: Prop<FaceOver>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
+}
+
+/** FileView (63). Catalogue 12: one file, whole, in the app's own viewer: the pages of a PDF, a text with its colours, a table, JSON, Markdown, what is in a ZIP (media.view). The host reads it, draws it and has the find, the zoom, the wrap and the line to go to; the script says which file it is and hears of nothing that is in it. It fills the box its parent gives (weight, height; 400 dp with neither) and scrolls inside itself. Another file: from its start. One reads on a page: the first in the page's order that has a file; any other is the title face of a FileFace and asks for nothing. A page that comes over another: the one under it asks for nothing more, goes on showing what it had while it can be seen, and lets go of its memory once it is covered; back, it is where it was. Not in a List's template, a message nor a widget. A screen reader: name and the kind, then what is in it. */
+export interface FileViewProps extends CommonProps {
+  /** {fn, payload?, key?}, as media.file. key says which version of the file this is: its etag, or its size and the time it was last written, together; never the name alone. Without one it is read each time it is opened, and nothing is kept (media.cache). null: the title face, and nothing under it. */
+  file?: Prop<HostFile>
+  /** The file's name, without its folders. Its ending says the kind when mime doesn't. */
+  name?: Prop<string>
+  /** The type of the file, when it is known. */
+  mime?: Prop<string>
+  /** In bytes. With it a file that is too large to show is told without asking for any of it. */
+  size?: Prop<number>
+  /** {before?, after?}, true where there is another file to go to: the left and the right arrow, or a swipe, are step. null: no step. */
+  more?: Prop<MoreFiles>
+  /** A preview beside a list the arrows run through. Nothing is asked for until it has been the same file for 300 ms; a file of media.view.asks bytes or more that has to be copied waits for a press, with its size; and one that may hold keys (face.secret) is its title face. */
+  rest?: Prop<boolean>
+  onStep?: (by: number) => void
+  onError?: (message: string) => void
+  /** In the place of a file of a kind that has no viewer. Without one: the title face and No preview. What went wrong with a file of a kind that has one, the host says itself. */
+  none?: JSX.Element
+  /** Slot 0 (`none`). */
+  children?: JSX.Element
 }
 
 /** Compare (68). Catalogue 7: before and after of one picture, in one frame. Each is as wide as the frame, from its top; what goes past the frame's bottom is cut, and under a shorter one the ground shows. The frame has the shape of the after once it is known, else of the before, else aspect (with region, of that part of it); it is as wide as its box and as tall as that shape asks, or, with a height given too, by fit. It has the hairline of a board (surface.look), inside its edge and with its corners, over both pictures and under the line and the pins; side by side, and on a fold, each of the two frames has it. Each picture is a media.file (at most limits.maxPictureBytes and 8,192 px a side), with a still box in the faint fill until it is there and media.failure in its place when it can't be shown; when one changes the old one stays until the new one is there. In a widget: the after with its label, whatever mode says. In a List template: the after alone. A screen reader: in wipe a slider named label, whose value is the two labels with what is seen of each (Before 50 %, Now 50 %; missing = before and now, in env.locale); in side and fold two pictures, each with label and its own name; in hold the after, with an action that shows the before and one that goes back. */

@@ -72,6 +72,7 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
       folder.pick(null)
       void folder.read()
     },
+    files: folder.files,
     details: (f) => folder.pick(f.key),
   }
   const press = (row: Entry) => {
@@ -79,7 +80,7 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
     const f = folder.file(row.key)
     if (!f) return
     if (isWide() && folder.selected() !== row.key) folder.pick(row.key)
-    else openFile(f)
+    else openFile(f, folder.files)
   }
   const menu = (row: Entry) => {
     if (row.folder) return void folderMenu(null, bucket, row.key)
@@ -139,7 +140,9 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
             </Column>
           }
           detail={
-            <Show when={picked()}>{(f) => <Beside file={f()} onMenu={(at) => void fileMenu(at, f(), around)} />}</Show>
+            <Show when={picked()}>
+              {(f) => <Beside file={f()} files={folder.files} onMenu={(at) => void fileMenu(at, f(), around)} />}
+            </Show>
           }
         />
       </Show>

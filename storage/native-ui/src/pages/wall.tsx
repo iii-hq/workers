@@ -34,10 +34,11 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
   createEffect(() => pieces.set(props.wall.files().map(piece)))
 
   const at = (id: unknown): Latest | undefined => props.wall.files().find((f) => idOf(f) === id)
+  const alone = () => props.wall.files().filter((f) => !f.rest)
   const open = (id: unknown) => {
     const f = at(id)
     if (f?.rest) openFolder(f.bucket, f.rest.prefix)
-    else if (f) openFile(f)
+    else if (f) openFile(f, alone)
   }
   const menu = (id: unknown) => {
     const f = at(id)
@@ -90,7 +91,7 @@ export function WallView(props: { wall: Wall; inside?: boolean; header?: JSX.Ele
       actions={(row) => (
         <Band ground="black" visible={row.alone} padding={4}>
           <Row gap={2} align="center">
-            <Button kind="ghost" small onPress={large(openFile)}>
+            <Button kind="ghost" small onPress={large((f) => openFile(f, alone))}>
               Open
             </Button>
             <Button kind="ghost" small onPress={large((f) => copyLink(f.bucket, f.key))}>

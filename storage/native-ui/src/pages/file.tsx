@@ -1,39 +1,38 @@
-/** A file, as far as the catalogue can show one; "No preview" for the rest. */
+/** A file, whole: a picture and a film in pieces of their own, anything else in the app's viewer. */
 import {
   Button,
-  CodeView,
   Column,
+  createMemo,
   createResource,
   createSignal,
   EmptyState,
+  FileView,
   IconButton,
   Image,
   iii,
-  Markdown,
   Match,
   type NodeRef,
   Page,
   type PageRef,
   Row,
-  Scroll,
   Sheet,
   Show,
   Spinner,
   Video,
 } from '@iii-dev/native-ui'
 import { Switch } from 'solid-js'
-import { copyLink, download, fileMenu } from '../actions'
+import { among, copyLink, download, fileMenu } from '../actions'
 import { failureOf, type Stored, storage, whole } from '../api'
-import { endingOf, nameOf, shownAs, TEXT } from '../kinds'
+import { nameOf, shownAs } from '../kinds'
 import { problemOf } from '../problem'
-import { textOf } from '../text'
-import { Notice, Trouble } from '../ui'
+import { Trouble } from '../ui'
+import { asItIs } from '../version'
 import { Details } from './details'
 
 export function FilePage(props: { page: PageRef }) {
   const { bucket, key, etag } = props.page.params as { bucket: string; key: string; etag?: string }
   const p = props.page.params
-  const [file] = createResource(async (): Promise<Stored> => {
+  const [first] = createResource(async (): Promise<Stored> => {
     if (etag)
       return {
         bucket,
@@ -45,29 +44,66 @@ export function FilePage(props: { page: PageRef }) {
       }
     return { bucket, key, ...(await storage.head(bucket, key)) }
   })
+  const files = among()
+  /** The one that the arrows went to. */
+  const [gone, setGone] = createSignal<Stored>()
+  const name = () => nameOf(gone()?.key ?? key)
+  const at = createMemo(() => {
+    const f = gone() ?? { bucket, key }
+    return files().findIndex((o) => o.bucket === f.bucket && o.key === f.key)
+  })
+  const more = createMemo(() => ({ before: at() > 0, after: at() >= 0 && at() < files().length - 1 }))
+  const step = (by: number) => {
+    const next = files()[at() + by]
+    if (at() >= 0 && next) setGone(next)
+  }
   const [info, setInfo] = createSignal(false)
-  const [failed, setFailed] = createSignal(false)
-  let more: NodeRef | undefined
-  const name = nameOf(key)
+  let dots: NodeRef | undefined
 
   return (
     <Page
-      title={name}
-      subtitle={bucket}
+      title={name()}
+      subtitle={gone()?.bucket ?? bucket}
       testTag="file"
+      shortcuts={[
+        { id: 'before', keys: 'arrowleft', label: 'The file before' },
+        { id: 'after', keys: 'arrowright', label: 'The file after' },
+      ]}
+      onShortcut={(id: string) => step(id === 'after' ? 1 : -1)}
       actions={
         <Row gap={4}>
-          <IconButton icon="link" label="Copy link" testTag="copy" onPress={() => void copyLink(bucket, key)} />
+          <Show when={more().before || more().after}>
+            <IconButton
+              icon="chevron-left"
+              label="The file before"
+              testTag="before"
+              enabled={more().before}
+              onPress={() => step(-1)}
+            />
+            <IconButton
+              icon="chevron-right"
+              label="The file after"
+              testTag="after"
+              enabled={more().after}
+              onPress={() => step(1)}
+            />
+          </Show>
+          <IconButton
+            icon="link"
+            label="Copy link"
+            testTag="copy"
+            onPress={() => void copyLink(gone()?.bucket ?? bucket, gone()?.key ?? key)}
+          />
           <IconButton icon="info" label="Details" testTag="info" onPress={() => setInfo(true)} />
           <IconButton
-            ref={more}
+            ref={dots}
             icon="ellipsis"
             label="More"
             testTag="more"
             onPress={() => {
-              const f = file()
+              const f = gone() ?? first()
               if (f)
-                void fileMenu(more ?? null, f, {
+                void fileMenu(dots ?? null, f, {
                   taken: () => false,
                   changed: () => iii.nav.pop(props.page, 'changed'),
                 })
@@ -77,16 +113,16 @@ export function FilePage(props: { page: PageRef }) {
       }
     >
       <Show
-        when={!file.error}
+        when={gone() || !first.error}
         fallback={
           <Trouble
-            of={{ ...problemOf(failureOf(file.error), bucket), title: 'Couldn’t open this file' }}
+            of={{ ...problemOf(failureOf(first.error), bucket), title: 'Couldn’t open this file' }}
             onDo={() => iii.nav.pop(props.page)}
           />
         }
       >
         <Show
-          when={file()}
+          when={gone() ?? first()}
           fallback={
             <Column weight={1} align="center" justify="center">
               <Spinner testTag="loading" />
@@ -95,31 +131,8 @@ export function FilePage(props: { page: PageRef }) {
         >
           {(f) => (
             <>
-              <Switch fallback={<NoPreview file={f()} />}>
-                <Match when={failed()}>
-                  <NoPreview file={f()} />
-                </Match>
-                <Match when={shownAs(f()) === 'picture'}>
-                  <Image
-                    testTag="picture"
-                    file={whole(f())}
-                    zoom
-                    weight={1}
-                    width={-1}
-                    a11yLabel={name}
-                    onError={() => setFailed(true)}
-                  />
-                </Match>
-                <Match when={shownAs(f()) === 'video'}>
-                  <Column weight={1} justify="center" padding={16}>
-                    <Video testTag="video" src={whole(f())} label={name} width={-1} />
-                  </Column>
-                </Match>
-                <Match when={shownAs(f()) === 'markdown' || shownAs(f()) === 'code'}>
-                  <Words file={f()} markdown={shownAs(f()) === 'markdown'} />
-                </Match>
-              </Switch>
-              <Sheet open={info()} title={name} onDismiss={() => setInfo(false)}>
+              <Whole file={f()} more={more()} onStep={step} />
+              <Sheet open={info()} title={name()} onDismiss={() => setInfo(false)}>
                 <Details of={f()} />
               </Sheet>
             </>
@@ -130,46 +143,48 @@ export function FilePage(props: { page: PageRef }) {
   )
 }
 
-function Words(props: { file: Stored; markdown: boolean }) {
-  const f = props.file
-  const [text] = createResource(async () => textOf((await storage.read(f.bucket, f.key, 0, TEXT)).data))
+function Whole(props: { file: Stored; more: { before: boolean; after: boolean }; onStep(by: number): void }) {
+  const [f, wrong] = asItIs(() => props.file)
+  const [failed, setFailed] = createSignal<string>()
+  const as = createMemo(() => (failed() === f().key ? 'none' : shownAs(f())))
   return (
-    <Show
-      when={!text.error}
+    <Switch
       fallback={
-        <Trouble
-          of={{ ...problemOf(failureOf(text.error), f.bucket), title: 'Couldn’t read this file', remedies: [] }}
-          onDo={() => {}}
+        <FileView
+          testTag="viewer"
+          weight={1}
+          width={-1}
+          file={whole(f())}
+          name={nameOf(f().key)}
+          mime={f().content_type ?? undefined}
+          size={f().size}
+          more={props.more}
+          none={<NoPreview file={f()} />}
+          onStep={(by: number) => props.onStep(by)}
+          onError={wrong}
         />
       }
     >
-      <Show
-        when={text() !== undefined}
-        fallback={
-          <Column weight={1} align="center" justify="center">
-            <Spinner testTag="loading" />
-          </Column>
-        }
-      >
-        <Show when={f.size > TEXT}>
-          <Notice
-            tag="cut"
-            text="Only the start of this file is here."
-            act={{ label: 'Download', run: () => void download(f) }}
-          />
-        </Show>
-        <Scroll weight={1} padding={16}>
-          <Show
-            when={props.markdown}
-            fallback={
-              <CodeView testTag="code" text={text() ?? ''} language={endingOf(nameOf(f.key))} lineNumbers selectable />
-            }
-          >
-            <Markdown testTag="markdown" text={text() ?? ''} selectable />
-          </Show>
-        </Scroll>
-      </Show>
-    </Show>
+      <Match when={as() === 'none'}>
+        <NoPreview file={f()} />
+      </Match>
+      <Match when={as() === 'picture'}>
+        <Image
+          testTag="picture"
+          file={whole(f())}
+          zoom
+          weight={1}
+          width={-1}
+          a11yLabel={nameOf(f().key)}
+          onError={() => setFailed(f().key)}
+        />
+      </Match>
+      <Match when={as() === 'video'}>
+        <Column weight={1} justify="center" padding={16}>
+          <Video testTag="video" src={whole(f())} label={nameOf(f().key)} width={-1} />
+        </Column>
+      </Match>
+    </Switch>
   )
 }
 

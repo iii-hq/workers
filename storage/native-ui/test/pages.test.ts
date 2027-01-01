@@ -1,8 +1,8 @@
 /** A folder, a file and the bucket editor, in the VM. */
 import { describe, expect, it } from 'vitest'
-import { shownAs } from '../src/kinds'
+import { hasPages, shownAs } from '../src/kinds'
 import { copyName, wrongWith } from '../src/names'
-import { textOf } from '../src/text'
+import { sizeOf } from '../src/words'
 import { bucket, file, NARROW, shop } from './shop'
 
 const FOLDER = { bucket: 'acme-media', prefix: 'scans/' }
@@ -28,7 +28,7 @@ describe('a folder', () => {
     await h.mount('folder', FOLDER)
     expect(names(h)).toEqual(['old', 'Page-1.jpg', 'page-2.jpg', 'page-10.md'])
     expect(h.items('entries')[1]).toMatchObject({
-      size: '48 KB',
+      size: '46 KB',
       at: Date.parse(files()[2].last_modified),
       icon: 'image',
     })
@@ -62,7 +62,7 @@ describe('a folder', () => {
     expect(h.prop('folder', 'showDetail')).toBe(true)
     expect(h.prop('beside', 'title')).toBe('page-2.jpg')
     expect(h.findAll({ type: 'Text' }, { within: h.find('details').id }).map((t) => t.props?.text)).toEqual(
-      expect.arrayContaining(['Picture (JPG)', '5 MB (5,000,000 bytes)', 'acme-media/scans/page-2.jpg']),
+      expect.arrayContaining(['Picture (JPG)', '4.8 MB (5,000,000 bytes)', 'acme-media/scans/page-2.jpg']),
     )
     await h.itemPress('entries', 'scans/page-2.jpg')
     expect(h.deck.at(-1)).toMatchObject({ name: 'file' })
@@ -179,14 +179,23 @@ describe('a file', () => {
     ['a.png', 9 * 1024 * 1024, 'none'],
     ['a.mp4', 1000, 'video'],
     ['a.mov', 1000, 'none'],
-    ['a.md', 1000, 'markdown'],
-    ['a.rs', 1000, 'code'],
-    ['a.svg', 1000, 'code'],
-    ['a.pdf', 1000, 'none'],
-    ['a.mp3', 1000, 'none'],
-    ['a.fig', 1000, 'none'],
+    ['a.md', 1000, 'viewer'],
+    ['a.svg', 1000, 'viewer'],
+    ['a.pdf', 90_000_000, 'viewer'],
+    ['a.fig', 1000, 'viewer'],
   ])('%s of %s bytes is shown as %s', (key, size, as) => {
     expect(shownAs({ key, size })).toBe(as)
+  })
+
+  it('beside a list has pages when the viewer has some for it, else its face', () => {
+    const paged = ['a.pdf', 'a.md', 'a.csv', 'a.log', 'a.rs', 'a.svg', 'a.zip', 'a.fig', 'a.mp3', 'a.tar', 'a.png']
+    expect(paged.filter((key) => hasPages({ key, size: 9 })).join(' ')).toBe('a.pdf a.md a.csv a.log a.rs a.svg a.zip')
+    expect(hasPages({ key: 'plan', size: 9, content_type: 'text/plain; charset=utf-8' })).toBe(true)
+  })
+
+  it('has its size in the words of the app, which says it too', () => {
+    const said = [0, 1023, 1024, 1536, 87_534_985, 1024 ** 2 * 10.9, 2 * 1024 ** 3].map(sizeOf)
+    expect(said).toEqual(['0 B', '1023 B', '1 KB', '1.5 KB', '83 MB', '10 MB', '2 GB'])
   })
 
   const page = (key: string, size = 40) => ({
@@ -225,20 +234,70 @@ describe('a file', () => {
     })
   })
 
-  it('that is Markdown is read by the script, its start when it is long', async () => {
-    const { h } = await shop()
+  it('that is anything else is given to the app’s viewer, in the version that the page knows', async () => {
+    const { h, s } = await shop()
     await h.mount('file', page('week.md', 300_000))
-    expect(h.prop('markdown', 'text')).toBe('# Quay\n\nThe market opens on Tuesday.\n')
-    expect(h.prop('cut', 'text')).toBe('Only the start of this file is here.')
+    expect(h.find('viewer').props).toMatchObject({
+      name: 'week.md',
+      size: 300_000,
+      file: { fn: 'storage::readForMessage', payload: { bucket: 'reports', key: 'week.md', etag: '"e"' }, key: '"e"' },
+      more: { before: false, after: false },
+    })
+    // The script reads nothing of it, and has nothing to go to.
+    expect(s.asked.map((a) => a.fn)).not.toContain('readForMessage')
+    expect(h.findAll({}).some((n) => n.props?.testTag === 'after')).toBe(false)
   })
 
-  it('with nothing to show it says so, and downloads', async () => {
+  it('without a viewer has the page’s own words, and downloads', async () => {
     const { h } = await shop()
-    await h.mount('file', page('plan.pdf'))
+    await h.mount('file', page('plan.fig'))
     expect(h.prop('no-preview', 'title')).toBe('No preview')
     await h.press('download')
-    expect(h.toasts).toEqual([{ kind: 'success', text: 'Saved to Downloads/iii/plan.pdf' }])
+    expect(h.toasts).toEqual([{ kind: 'success', text: 'Saved to Downloads/iii/plan.fig' }])
     expect(h.saved).toHaveLength(1)
+  })
+
+  it('goes on to the ones that were beside it in its folder, in the order they had there', async () => {
+    const { h } = await shop({ files: files() })
+    await h.mount('folder', FOLDER)
+    await h.itemPress('entries', 'scans/page-10.md')
+    // Beside the list it waits until the arrows rest.
+    expect(h.find('beside-file').props).toMatchObject({
+      rest: true,
+      name: 'page-10.md',
+      file: { key: expect.any(String) },
+    })
+    await h.press('open')
+    // Page-1.jpg, page-2.jpg, page-10.md: the last.
+    expect(h.prop('viewer', 'more')).toEqual({ before: true, after: false })
+    expect(h.prop('after', 'enabled')).toBe(false)
+    await h.emit('viewer', 'step', [1])
+    expect(h.prop('file', 'title')).toBe('page-10.md')
+    await h.emit('viewer', 'step', [-1])
+    expect(h.prop('file', 'title')).toBe('page-2.jpg')
+    expect(h.find('picture').props?.file).toMatchObject({ payload: { key: 'scans/page-2.jpg' } })
+    // A picture has no step of its own: the arrows are the page's.
+    await h.shortcut('arrowright')
+    expect(h.prop('viewer', 'name')).toBe('page-10.md')
+    await h.shortcut('arrowright')
+    await h.shortcut('arrowleft')
+    expect(h.prop('file', 'title')).toBe('page-2.jpg')
+    await h.press('after')
+    expect(h.prop('viewer', 'name')).toBe('page-10.md')
+  })
+
+  it('that somebody wrote again is asked about again, and shown as it is now', async () => {
+    const { h, s } = await shop({ files: [file('reports', 'week.md', 1, { etag: '"new"', size: 9 })] })
+    await h.mount('file', page('week.md'))
+    await h.emit('viewer', 'error', ['invocation_failed: {"code":"SOURCE_CHANGED","message":"It changed"}'])
+    expect(h.find('viewer').props).toMatchObject({ size: 9, file: { key: '"new"', payload: { etag: '"new"' } } })
+    // Written on and on, or the worker's word against the bucket's: it stops asking.
+    for (let i = 0; i < 9; i++) await h.emit('viewer', 'error', ['invocation_failed: {"code":"SOURCE_CHANGED"}'])
+    expect(s.asked.filter((a) => a.fn === 'headObject')).toHaveLength(3)
+    // Another failure asks for nothing.
+    s.asked.length = 0
+    await h.emit('viewer', 'error', ['unsupported: damaged'])
+    expect(s.asked).toEqual([])
   })
 
   it('known only by its name asks what it is first', async () => {
@@ -329,23 +388,5 @@ describe('a name', () => {
   it('of a copy keeps its ending', () => {
     expect(copyName('a.tar.gz', free)).toBe('a-copy.tar.gz')
     expect(copyName('.env', (n) => n === '.env-copy')).toBe('.env-copy-2')
-  })
-})
-
-describe('the letters of a text', () => {
-  it.each([
-    '',
-    'a',
-    'ab',
-    'abc',
-    'São Paulo, 京都, 🌊 done',
-    `${'x'.repeat(10_000)}é`,
-  ])('come back as they were', (s) => {
-    expect(textOf(Buffer.from(s).toString('base64'))).toBe(s)
-  })
-
-  it('leave out one cut in the middle, and mark one that is broken', () => {
-    expect(textOf(Buffer.from('ab京').subarray(0, 4).toString('base64'))).toBe('ab')
-    expect(textOf(Buffer.from([0x61, 0xff, 0x62]).toString('base64'))).toBe('a\uFFFDb')
   })
 })

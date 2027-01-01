@@ -11,8 +11,8 @@ import {
 } from '@iii-dev/native-ui'
 import { CHANGED, type Failure, failureOf, type Stored, storage } from './api'
 import { filesTo } from './bring'
-import { sizeOf } from './files'
 import { kindOf, look, nameOf } from './kinds'
+import { sizeOf } from './words'
 
 export type Order = 'name' | 'size' | 'date'
 
@@ -167,6 +167,8 @@ export function useFolder(bucket: string, prefix: string) {
     selected,
     read,
     file: (key: string) => files.get(key),
+    /** Its files as they are in the list. */
+    files: () => entries.map((e) => e.file),
     taken: (name: string) => files.has(prefix + name) || folders.includes(`${prefix}${name}/`),
     sort(next: Order) {
       setOrder(next)

@@ -5,10 +5,10 @@
  */
 import { batch, createEffect, createList, createMemo, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
 import { type Failure, failureOf, type Stored, storage } from './api'
-import { sizeOf } from './files'
 import { folderOf, nameOf } from './kinds'
 import { buckets, bucketsFailed, readBuckets } from './latest'
 import { faceOf } from './piece'
+import { sizeOf } from './words'
 
 /** A bucket on its way through a search. */
 export interface Look {

@@ -53,8 +53,12 @@ export const download = (f: Stored) =>
 
 const share = (f: Stored) => attempt(() => iii.share({ file: whole(f), filename: nameOf(f.key) }))
 
-/** The page a file opens in; the files it goes through with the arrows are the ones the page before it shows. */
-export const openFile = (f: Stored) =>
+/** The files that the page of the one just opened goes through, in the order in which they were on screen. */
+let shown: () => readonly Stored[] = () => []
+export const among = () => shown
+
+export const openFile = (f: Stored, files: () => readonly Stored[] = () => []) => {
+  shown = files
   void iii.nav.push('file', {
     bucket: f.bucket,
     key: f.key,
@@ -63,6 +67,8 @@ export const openFile = (f: Stored) =>
     at: f.last_modified,
     type: f.content_type ?? null,
   })
+}
+
 /** "Find a file", in `bucket` at first when the person is in one. */
 export const findFile = (bucket?: string) => void iii.nav.push('find', bucket === undefined ? {} : { bucket })
 
@@ -124,6 +130,8 @@ export interface Around {
   taken(name: string): boolean
   /** Something changed: read again. */
   changed(): void
+  /** The files it is among, as they are on screen. */
+  files?(): readonly Stored[]
   /** Shows its details, where the page has a place for them. */
   details?(f: Stored): void
 }
@@ -135,7 +143,7 @@ export function fileMenu(anchor: NodeRef | null, f: Stored, around: Around): Pro
   // The desktop app says macos on a Mac and web on Linux and Windows.
   const computer = iii.env.platform === 'macos' || iii.env.platform === 'web'
   return choose(anchor, nameOf(f.key), [
-    { label: 'View', icon: 'eye', run: () => openFile(f) },
+    { label: 'View', icon: 'eye', run: () => openFile(f, around.files) },
     { label: computer ? 'Save as…' : 'Download', icon: 'download', run: () => download(f) },
     !computer && { label: 'Share', icon: 'share', run: () => share(f) },
     { label: 'Copy link', icon: 'link', run: () => copyLink(f.bucket, f.key) },

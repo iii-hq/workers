@@ -91,21 +91,25 @@ export function kindWords(key: string, type?: string | null): string {
   return ending && ending !== word.toUpperCase() ? `${title} (${ending})` : title
 }
 
-/** What a text shows: the catalogue draws 200,000 characters of one. */
-export const TEXT = 200_000
 /** The largest picture, and the largest video, that the catalogue fetches (limits.maxPictureBytes, maxFileBytes). */
 const PICTURE = 8 * 1024 * 1024
 const PLAYS = 100 * 1024 * 1024
 
-/** Which of the catalogue's pieces shows a file; none: the page says "No preview". */
+/** Whether the app's viewer has pages for a file. Beside a list one that it has none for keeps its face, which is lower. */
+export function hasPages(f: { key: string; size: number; content_type?: string | null }): boolean {
+  const kind = kindOf(f.key, f.content_type)
+  if (kind === 'archive') return endingOf(nameOf(f.key)) === 'zip'
+  return kind !== 'audio' && kind !== 'other' && shownAs(f) === 'viewer'
+}
+
+/** Which of the catalogue's pieces shows a file; none: a picture or a film that they can't draw. */
 export function shownAs(f: {
   key: string
   size: number
   content_type?: string | null
-}): 'picture' | 'video' | 'markdown' | 'code' | 'none' {
+}): 'picture' | 'video' | 'viewer' | 'none' {
   const kind = kindOf(f.key, f.content_type)
   if (kind === 'picture') return drawable(f.key) && f.size <= PICTURE ? 'picture' : 'none'
   if (kind === 'video') return /\.(mp4|m4v|webm)$/i.test(f.key) && f.size <= PLAYS ? 'video' : 'none'
-  if (kind === 'markdown') return 'markdown'
-  return ['code', 'log', 'text', 'table', 'drawing'].includes(kind) ? 'code' : 'none'
+  return 'viewer'
 }

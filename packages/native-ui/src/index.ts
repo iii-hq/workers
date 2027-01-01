@@ -205,6 +205,7 @@ export type {
   LineMarks,
   MarkdownImage,
   MarkdownImages,
+  MoreFiles,
   MosaicRule,
   NodeRef,
   Padding,

@@ -4,20 +4,25 @@ import {
   Column,
   createMemo,
   FileFace,
+  FileView,
   IconButton,
   type NodeRef,
   Page,
   Row,
   Scroll,
+  Show,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
 import { copyLink, download, openFile } from '../actions'
-import type { Stored } from '../api'
-import { sizeOf } from '../files'
-import { kindWords, nameOf } from '../kinds'
+import { type Stored, whole } from '../api'
+import { hasPages, kindWords, nameOf } from '../kinds'
 import { faceOf } from '../piece'
-import { grouped } from '../words'
+import { asItIs } from '../version'
+import { grouped, sizeOf } from '../words'
+
+/** How tall a file is beside its folder: a page of a PDF, as wide as the column, nearly whole. */
+const VIEWER = 440
 
 /** What is known of a file, a line each. */
 export function Details(props: { of: Stored }) {
@@ -35,7 +40,7 @@ export function Details(props: { of: Stored }) {
   return (
     <Column gap={10} padding={16} testTag="details">
       {line('Kind', () => kindWords(f().key, f().content_type))}
-      {line('Size', () => (f().size < 1000 ? sizeOf(f().size) : `${sizeOf(f().size)} (${grouped(f().size)} bytes)`))}
+      {line('Size', () => (f().size < 1024 ? sizeOf(f().size) : `${sizeOf(f().size)} (${grouped(f().size)} bytes)`))}
       <Row gap={12}>
         <Text role="small" tone="muted" width={96}>
           Modified
@@ -49,26 +54,46 @@ export function Details(props: { of: Stored }) {
   )
 }
 
-/** Its face, what is known of it, and what to do with it. */
-const About = (props: { file: Stored }) => {
-  const f = () => props.file
-  const face = createMemo(() => faceOf(f()))
+const Face = (props: { file: Stored; onPress(): void }) => {
+  const face = createMemo(() => faceOf(props.file))
+  return (
+    <FileFace
+      testTag="beside-face"
+      name={face().name}
+      mime={face().mime ?? undefined}
+      size={face().size}
+      file={face().file ?? undefined}
+      pictures={face().pictures ?? undefined}
+      height={260}
+      width={-1}
+      onPress={props.onPress}
+    />
+  )
+}
+
+/** The file, what is known of it, and what to do with it. */
+const About = (props: { file: Stored; files(): readonly Stored[] }) => {
+  const [f, wrong] = asItIs(() => props.file)
+  const open = () => openFile(f(), props.files)
   return (
     <>
-      <FileFace
-        testTag="beside-face"
-        name={face().name}
-        mime={face().mime ?? undefined}
-        size={face().size}
-        file={face().file ?? undefined}
-        pictures={face().pictures ?? undefined}
-        height={260}
-        width={-1}
-        onPress={() => openFile(f())}
-      />
+      <Show when={hasPages(f())} fallback={<Face file={f()} onPress={open} />}>
+        <FileView
+          testTag="beside-file"
+          rest
+          height={VIEWER}
+          width={-1}
+          file={whole(f())}
+          name={nameOf(f().key)}
+          mime={f().content_type ?? undefined}
+          size={f().size}
+          none={<Face file={f()} onPress={open} />}
+          onError={wrong}
+        />
+      </Show>
       <Details of={f()} />
       <Row gap={8} padding={16}>
-        <Button kind="primary" testTag="open" onPress={() => openFile(f())}>
+        <Button kind="primary" testTag="open" onPress={open}>
           Open
         </Button>
         <Button icon="link" testTag="copy" onPress={() => void copyLink(f().bucket, f().key)}>
@@ -96,10 +121,10 @@ const More = (props: { onMenu(anchor: NodeRef | null): void }) => {
 }
 
 /** The page beside a list. */
-export const Beside = (props: { file: Stored; onMenu(anchor: NodeRef | null): void }) => (
+export const Beside = (props: { file: Stored; files(): readonly Stored[]; onMenu(anchor: NodeRef | null): void }) => (
   <Page title={nameOf(props.file.key)} testTag="beside" actions={<More onMenu={props.onMenu} />}>
     <Column weight={1}>
-      <About file={props.file} />
+      <About file={props.file} files={props.files} />
     </Column>
   </Page>
 )
@@ -107,7 +132,7 @@ export const Beside = (props: { file: Stored; onMenu(anchor: NodeRef | null): vo
 const LAST = 380
 
 /** The last of the columns. Its title has a width of its own: the desktop gives no share to anything inside a sideways Scroll. */
-export const Last = (props: { file: Stored; onMenu(anchor: NodeRef | null): void }) => (
+export const Last = (props: { file: Stored; files(): readonly Stored[]; onMenu(anchor: NodeRef | null): void }) => (
   <Column width={LAST} height={-1} testTag="beside">
     <Row gap={8} align="center" padding={[10, 8, 10, 16]}>
       <Column width={LAST - 72}>
@@ -118,7 +143,7 @@ export const Last = (props: { file: Stored; onMenu(anchor: NodeRef | null): void
       <More onMenu={props.onMenu} />
     </Row>
     <Scroll weight={1}>
-      <About file={props.file} />
+      <About file={props.file} files={props.files} />
     </Scroll>
   </Column>
 )
