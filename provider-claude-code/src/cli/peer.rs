@@ -159,6 +159,61 @@ fn claimed_by_another(folders: &[PathBuf], id: uuid::Uuid, pid: u32) -> bool {
         })
 }
 
+/// A live process that says it is a session, as its file says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Live {
+    pid: u32,
+    /// `uds:<socket>`, as an [`Address`] has it.
+    from: String,
+    started: Option<String>,
+    name: Option<String>,
+}
+
+/// The session a `SendMessage` to `to` went to: the one that has that
+/// socket, in any of `folders`, or that name, in `own`, the sender's folder
+/// (Claude Code finds by name only there). None when it is not one alone.
+fn addressed(folders: &[PathBuf], own: &Path, to: &str) -> Option<Live> {
+    let socket = to.strip_prefix("uds:");
+    let own = [own.to_path_buf()];
+    let folders = if socket.is_some() { folders } else { &own };
+    let mut found = folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder.join("sessions")).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| session_file(&entry.path()))
+        .filter(|said| match socket {
+            Some(socket) => said["messagingSocketPath"] == socket,
+            None => said["name"] == to,
+        })
+        .filter_map(|said| {
+            let pid = u32::try_from(said["pid"].as_u64()?).ok()?;
+            let started = said["procStart"].as_str();
+            runs(pid, started).then(|| {
+                Some(Live {
+                    pid,
+                    from: format!("uds:{}", said["messagingSocketPath"].as_str()?),
+                    started: started.map(str::to_string),
+                    name: said["name"].as_str().map(str::to_string),
+                })
+            })?
+        });
+    let one = found.next()?;
+    found.all(|other| other.pid == one.pid).then_some(one)
+}
+
+/// Whether `block`, the result of a `SendMessage`, says that the message went
+/// to another session: only then it has the message's id (2.1.357). One to a
+/// sub-agent has none, and a failure says `success: false` and is no error.
+fn went_to_a_session(block: &Value) -> bool {
+    if block["is_error"] == true {
+        return false;
+    }
+    let text = crate::cli::background::text_of(&block["content"]);
+    serde_json::from_str::<Value>(text.trim())
+        .is_ok_and(|said| said["success"] == true && said["msg_id"].is_string())
+}
+
 /// What the daemon of the Claude Code folder `folder` runs, by background
 /// session: the list it keeps.
 fn daemon_list(folder: &Path) -> Option<Value> {
@@ -590,6 +645,33 @@ impl Worker {
                 .filter(|title| !title.trim().is_empty()),
         };
         Sender::here(title.as_deref().or(claimed), conversation, &session.cwd)
+    }
+
+    /// Who the `SendMessage` `call` of the conversation `id` went to, when
+    /// its result `block` says it did: the session that has the address, by
+    /// the checks a sender goes through. None when that is not sure: the Chat
+    /// then shows the call, as it always did.
+    pub(crate) async fn recipient(&self, id: &str, call: &str, block: &Value) -> Option<Sender> {
+        let to = self.with(id, |s| s.sends.remove(&call.to_string()))??;
+        if !went_to_a_session(block) {
+            return None;
+        }
+        let folders = match self.claude_folders().await {
+            Ok(folders) => folders,
+            Err(_) => self.known_folders(),
+        };
+        let own = self.claude_config(id).config_dir;
+        let live = tokio::task::spawn_blocking(move || addressed(&folders, &own, &to))
+            .await
+            .ok()
+            .flatten()?;
+        let at = Address {
+            from: Some(&live.from),
+            pid: Some(live.pid),
+            started: live.started.as_deref(),
+        };
+        let session = self.session_at(at).await?;
+        Some(self.sender(Some(&session), live.name.as_deref()).await)
     }
 
     /// The transcript line `entry` is a message from another session that

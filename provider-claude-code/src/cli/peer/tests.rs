@@ -1071,3 +1071,109 @@ async fn only_the_reply_to_a_message_waits_for_its_line() {
     // Read: the next reply waits for nothing.
     assert_eq!(w.with("c1", |s| s.peer_prompt), Some(false));
 }
+
+/// The transcript's lines of a `SendMessage` of `c1` to `to`, which Claude
+/// Code answers with `said`; then the result's entry in the Chat.
+async fn sent(w: &Arc<Worker>, call: &str, to: &str, said: &str) -> Value {
+    w.on_assistant(
+        "c1",
+        &json!({ "type": "assistant", "uuid": call, "message": {
+            "id": format!("m_{call}"), "role": "assistant", "model": "claude-opus-5-6",
+            "content": [{ "type": "tool_use", "id": call, "name": "SendMessage",
+                "input": { "to": to, "summary": "x", "message": "Is the total ready?" } }],
+        } }),
+    )
+    .await;
+    let over = json!([{ "type": "tool_result", "tool_use_id": call,
+        "content": [{ "type": "text", "text": said }] }]);
+    w.on_tool_results("c1", &over).await;
+    let result = calls_to(w, "session::append").pop().unwrap();
+    assert_eq!(result["entry_id"], format!("cc_r_{call}"));
+    result["message"].clone()
+}
+
+// Prevents: a message Claude Code sent shown as gone to a conversation that
+// did not get it, or that nothing says got it.
+#[tokio::test]
+async fn what_claude_sent_says_who_got_it() {
+    const WENT: &str = r#"{"success":true,"message":"x","msg_id":"0b0e"}"#;
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    reply(
+        &w,
+        "session::get",
+        |_| json!({ "meta": { "title": "Phone checkout" } }),
+    );
+    let folder = root.path().join("slot");
+    let pid = std::process::id();
+    let socket = format!("uds:/run/{pid}.sock");
+    let mut second = Sess::new("c2", "/w/acme-api");
+    second.claude_session_id = Some(ID.into());
+    second.bg = Some("ab12cd34".into());
+    w.world().sessions.insert("c2".into(), second);
+    session_file(&folder, pid, Value::Null);
+    roster(&folder, "ab12cd34", pid, started(pid).as_deref());
+
+    // By its socket, and by the name Claude Code gives it.
+    for (call, to) in [("t1", socket.as_str()), ("t2", "Release checklist")] {
+        let result = sent(&w, call, to, WENT).await;
+        let who = &result["details"]["recipient"];
+        assert_eq!(who["session_id"], "c2", "{to}");
+        assert_eq!(who["name"], "Phone checkout", "{to}");
+        assert_eq!(who["where"], "this_computer", "{to}");
+        assert_eq!(result["function_id"], "claude-code::SendMessage");
+    }
+    // To nobody known, to a sub-agent, or not gone at all.
+    for (call, to, said) in [
+        ("t3", "uds:/run/1.sock", WENT),
+        ("t4", "Release", WENT),
+        (
+            "t5",
+            "Release checklist",
+            r#"{"success":true,"message":"x"}"#,
+        ),
+        (
+            "t6",
+            "Release checklist",
+            r#"{"success":false,"message":"x","msg_id":"0b0e"}"#,
+        ),
+        ("t7", "Release checklist", "x"),
+    ] {
+        let result = sent(&w, call, to, said).await;
+        assert_eq!(result.get("details"), None, "{call}");
+    }
+
+    // Two of that name: which one got it is not known. The socket is one's.
+    let mut other = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let theirs = json!({ "sessionId": "6f2c1f0e-3f0b-4f5e-9a51-0d6f3a1f7b11" });
+    session_file(&folder, other.id(), theirs);
+    let result = sent(&w, "t8", "Release checklist", WENT).await;
+    assert_eq!(result.get("details"), None);
+    let result = sent(&w, "t9", &socket, WENT).await;
+    assert_eq!(result["details"]["recipient"]["session_id"], "c2");
+    let _ = other.kill();
+    let _ = other.wait();
+
+    // One that ended since is nobody's name any more.
+    let result = sent(&w, "t10", "Release checklist", WENT).await;
+    assert_eq!(result["details"]["recipient"]["session_id"], "c2");
+    assert_eq!(w.with("c1", |s| s.sends.newest(9).len()), Some(0));
+}
+
+// Prevents: a session of another account, which Claude Code does not find by
+// name, taken for the one that got the message.
+#[test]
+fn a_name_is_looked_for_in_the_senders_own_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, studio) = (root.path().join("main"), root.path().join("studio"));
+    let folders = [main.clone(), studio.clone()];
+    let pid = std::process::id();
+    session_file(&studio, pid, Value::Null);
+    let by = |own: &Path, to: &str| addressed(&folders, own, to).map(|live| live.pid);
+    assert_eq!(by(&studio, "Release checklist"), Some(pid));
+    assert_eq!(by(&main, "Release checklist"), None);
+    assert_eq!(by(&main, &format!("uds:/run/{pid}.sock")), Some(pid));
+}

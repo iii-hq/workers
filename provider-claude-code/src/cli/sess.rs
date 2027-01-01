@@ -454,6 +454,9 @@ pub struct Sess {
     pub messages: BoundedMap<String, Msg>,
     /// Tool call id -> the function id the Chat shows.
     pub calls: BoundedMap<String, String>,
+    /// Who the `SendMessage` calls not answered yet are for, as the call
+    /// says it, by call id (`peer.rs`).
+    pub sends: BoundedMap<String, String>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
     pub chain: Chain,
@@ -694,6 +697,7 @@ impl Sess {
             external: VecDeque::new(),
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
+            sends: BoundedMap::new(2_000),
             streamed: BoundedSet::new(500),
             chain: Chain::new(),
             asks: Vec::new(),

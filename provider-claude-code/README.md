@@ -1146,6 +1146,13 @@ in every conversation, Decline.
   to the main agent is none. An entry the Chat did not take goes again, and
   those of later messages wait behind it: for as long as the Chat is out of
   reach, and for 100 rounds where it answers with an error.
+- **What Claude sent** with `SendMessage` says who got it: the call's result has
+  `details.recipient` (`name`, `session_id` when it is an iii conversation,
+  `folder`, `where`), by the checks a sender goes through. The session is the
+  one that has the socket the call names, or the only one of the same Claude
+  Code folder that has the name. There is none for a message to a sub-agent,
+  one that did not go, one to another computer, and where two sessions have
+  the name or the process ended since. It says who, and not that it was read.
 - **"In this conversation"** is a rule of the conversation's ledger, of kind
   `peer_messages`: it delivers what a session found on this computer sends,
   with no card. `claude-code::permissions::remove` drops it at once.
