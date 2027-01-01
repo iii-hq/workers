@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.29.5"
+version = "1.29.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -742,6 +742,7 @@ dependencies = [
  "anyhow",
  "clap",
  "harness",
+ "iii-private-values",
  "iii-sdk",
  "jsonschema",
  "nix 0.29.0",
@@ -1102,6 +1103,14 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-private-values"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "serde_json",
 ]
 
 [[package]]

@@ -61,6 +61,8 @@ hmac = "0.12"
 # Content-MD5 of DeleteObjects: S3-compatible stores (MinIO) still require it.
 md-5 = "0.11"
 sha2 = "0.10"
+# storage::findObjects: "sao" finds "São".
+unicode-normalization = "0.1"
 # storage::thumbnail: only the four formats it reads. moxcms, which image already
 # brings, turns their colours into sRGB.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

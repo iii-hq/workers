@@ -25,6 +25,8 @@ export interface Env {
    * with the `posture` it goes with.
    */
   hinge?: { at: number; size: number } | null
+  /** Catalogue 12: the app sends files itself (`filesTo`, `?upload=files`), as on a computer. Sent only when the test gives it. */
+  sendsFiles?: boolean
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>

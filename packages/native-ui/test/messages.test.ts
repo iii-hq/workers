@@ -65,6 +65,7 @@ describe('the declaration of a message', () => {
       'message "a": reads: must be functions of demo (demo::…), not other::get',
     ],
     [`[defineMessage({ id: 'a', ${MADE}, when: 'soon' })]`, `message "a": when is 'done' or 'started', got "soon"`],
+    [`[defineMessage({ id: 'a', ${MADE}, catalog: 9 })]`, 'message "a": catalog is a version from 10 to'],
     [`[defineMessage({ id: 'a', ${MADE}, text: undefined })]`, 'message "a": has no text'],
     [
       `Array.from({ length: 25 }, (_, i) => defineMessage({ id: 'm' + i, ${MADE} }))`,
@@ -81,6 +82,28 @@ describe('the declaration of a message', () => {
          defineApp({ pages: { root: () => <Page title="x" /> }, messages: ${messages} as never })`,
       )
       await expect(buildNativeUi({ entry, outfile: join(dir, 'native.js'), ns: 'demo' })).rejects.toThrow(error)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('needs the catalogue of the pages, or the one it says itself', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-ui-messages-'))
+    try {
+      const entry = join(dir, 'app.tsx')
+      const newest = catalog.catalogVersion
+      writeFileSync(
+        entry,
+        `import { defineApp, defineMessage, Page } from '@iii-dev/native-ui'
+         const made = (id: string) => ({ id, of: ['demo::' + id], params: () => ({}), text: () => 'x', view: () => null })
+         defineApp({
+           catalog: ${newest},
+           pages: { root: () => <Page title="x" /> },
+           messages: [defineMessage(made('a')), defineMessage({ ...made('b'), catalog: 10 })],
+         })`,
+      )
+      const built = await buildNativeUi({ entry, outfile: join(dir, 'native.js'), ns: 'demo' })
+      expect(built.messages.map((m) => m.catalog)).toEqual([newest, 10])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -385,7 +408,7 @@ describe('what a message may ask', () => {
 })
 
 describe('message.json', () => {
-  const { descriptors, folds, heights, crews, rules } = JSON.parse(
+  const { descriptors, folds, shell, heights, lines, crews, rules } = JSON.parse(
     readFileSync(join(pkg, 'vectors/message.json'), 'utf8'),
   )
 
@@ -396,6 +419,36 @@ describe('message.json', () => {
       if (beside) expect(has, name).toBe(d.messages ? 'messages' : 'nothing')
     }
     expect(new Set(descriptors.map((c: { has: string }) => c.has))).toEqual(new Set(['all', 'messages', 'nothing']))
+  })
+
+  it('takes a command for a call only when it begins with iii, and names another engine in none', () => {
+    type Case = { engine: { port: number; namespace: string } | null; command: string; call: { fn: string } | null }
+    expect(new Set(shell.map((c: Case) => JSON.stringify([c.engine, c.command]))).size).toBe(shell.length)
+    for (const { engine, command, call } of shell as Case[]) {
+      if (!call) continue
+      expect(command).toMatch(/^(\/\S+\/)?(iii|(sh|bash|zsh) -l?c ['"]iii) /)
+      expect(command).toContain(`call ${call.fn}`)
+      for (const [, port] of command.matchAll(/(?:--port[= ]|:)(\d{5})\b/g))
+        expect(Number(port), command).toBe(engine?.port)
+      for (const [, name] of command.matchAll(/(?:--namespace[= ]| -n ?)(\w+)/g))
+        expect(name, command).toBe(engine?.namespace)
+    }
+    for (const way of ['--engine', '--address', '--port', '--namespace', '-n ', 'III_URL']) {
+      expect(
+        shell.some((c: Case) => !c.call && c.command.includes(way)),
+        way,
+      ).toBe(true)
+    }
+  })
+
+  it('has one line of Unicode characters where it says a line, whatever ends the other one', () => {
+    for (const { name, text, is } of lines as { name: string; text: string; is: boolean }[]) {
+      const said = text.trim()
+      expect(said !== '' && [...said].length <= catalog.limits.maxContextLineChars && !said.includes('\n'), name).toBe(
+        is,
+      )
+    }
+    expect(lines.some((c: { text: string; is: boolean }) => !c.is && c.text.includes('\r\n'))).toBe(true)
   })
 
   it('lets nothing out of a message that neither its declaration names nor a press asked for', () => {
