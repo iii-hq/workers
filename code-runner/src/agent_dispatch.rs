@@ -15,6 +15,18 @@ const SECRETS_READS: &[&str] = &[
     "secrets::detect",
 ];
 
+/// The `secrets::` name in `function_id`, without the machine that stands in
+/// front of one, as the harness reads it.
+fn secrets_name(function_id: &str) -> Option<&str> {
+    let behind = || Some(function_id.find("::secrets::")? + 2);
+    let at = if function_id.starts_with("secrets::") {
+        0
+    } else {
+        behind()?
+    };
+    Some(&function_id[at..])
+}
+
 /// The session-manager's reads. The rest write any conversation by its id: its
 /// messages and call results, the project it is in, whether it exists; and
 /// `session::store::*` goes past the session-manager's own checks.
@@ -139,6 +151,8 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::child-report",
     "harness::observer::deliver",
     "harness::agent-named",
+    "harness::regenerate-title",
+    "harness::context-widgets",
 ];
 
 /// They use, hand out or replace a stored credential for whoever calls.
@@ -291,7 +305,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || function_id == "engine::workers::register"
-        || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
+        || secrets_name(function_id).is_some_and(|name| !SECRETS_READS.contains(&name))
         || (function_id.starts_with("identity::") && !IDENTITY_READS.contains(&function_id))
         || (function_id.starts_with("session::")
             && !SESSION_READS.contains(&function_id)
@@ -341,6 +355,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::state::compare-and-set",
             // It returns the account's token.
             "::accounts::credential",
+            // The one of another machine, as `mcp-server::handler`.
+            "::mcp-server::handler",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
@@ -391,6 +407,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::side-chat::",
             "harness::delete-session-tree",
             "harness::state::",
+            "harness::chat-key::",
             "harness::handoff::",
             // What a conversation asks the person about, what they always
             // allow in it, who runs Home's chat and what it may do: a guest

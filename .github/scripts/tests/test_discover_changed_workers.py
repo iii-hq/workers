@@ -115,6 +115,7 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
         ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
         ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
         ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+        ("harness/tests/golden/agents-never-call.txt", "code-runner"),
     ],
 )
 def test_a_shared_case_table_runs_the_worker_that_reads_it(
@@ -373,6 +374,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "crates/attachment-names/fixtures/sentences.json",
         "acp-client/src/builtin.rs",
         "session-manager/tests/stored-names.json",
         "judge/assets/marks/laya.svg",

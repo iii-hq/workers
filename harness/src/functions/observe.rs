@@ -608,7 +608,6 @@ pub fn is_harness_control(function_id: &str) -> bool {
         crate::functions::SEND_ID
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
-            | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
             | crate::tell::TELL_ID
@@ -694,6 +693,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
+        || function_id == crate::titles::regenerate::ID
         // The person's app draws and reports a widget with these, and asks what
         // is on the Dashboard, by its id alone; the last two take what the engine tells `widgets`.
         || matches!(
@@ -3603,6 +3603,8 @@ pub(crate) mod tests {
         "mcp-client::login::start",
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
+        crate::functions::EDIT_QUEUED_ID,
+        crate::functions::MOVE_QUEUED_ID,
         crate::functions::TEARDOWN_ID,
         crate::accounts::RETRY_ID,
         // Another harness's turn controls, and the calls its worker makes
@@ -3629,6 +3631,7 @@ pub(crate) mod tests {
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
+        crate::titles::regenerate::ID,
         // Only the worker an answer went to reports its relay; the Needs-you
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,
@@ -3711,6 +3714,32 @@ pub(crate) mod tests {
         assert!(!is_harness_event("shell::on-job-finished"));
         // Observing the timer stays allowed: the guard is on calls only.
         assert!(!agent_call_forbidden(crate::timer::ON_TIMER_FN));
+    }
+
+    /// code-runner has a list of its own, for scripts, and its test reads this file: a name
+    /// that is added only here turns that one red.
+    #[test]
+    fn what_agents_never_call_is_written_down() {
+        let catalog = crate::surface::catalog().into_iter();
+        let ids: std::collections::BTreeSet<&str> = catalog
+            .map(|spec| spec.function_id)
+            .filter(|id| agents_never_call(id))
+            .chain(AGENT_FORBIDDEN_CALLS.iter().copied())
+            .collect();
+        let now: String = ids.into_iter().map(|id| format!("{id}\n")).collect();
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/golden/agents-never-call.txt"
+        );
+        if std::env::var("UPDATE_GOLDENS").is_ok_and(|update| update == "1") {
+            std::fs::write(file, &now).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            now,
+            "UPDATE_GOLDENS=1 cargo test writes {file}; a new name belongs in \
+             code-runner/src/agent_dispatch.rs too"
+        );
     }
 
     #[tokio::test]

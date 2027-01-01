@@ -59,7 +59,7 @@ pub async fn told(deps: &Deps, by: &str, to: &str, chats: &mut [Chat]) {
     for chat in chats {
         let (title, folder) = clean.next().unwrap_or_default();
         // Shortened after the cut: a part of a value is not known for one.
-        chat.title = crate::description::one_line(&title, TITLE_MAX);
+        chat.title = crate::text::one_line(&title, TITLE_MAX);
         chat.folder = folder;
     }
 }

@@ -198,6 +198,12 @@ const FORBIDDEN: &[&str] = &[
     "harness::teardown",
     "harness::child-report",
     "harness::agent-named",
+    "harness::regenerate-title",
+    "harness::context-widgets",
+    "laptop::mcp-server::handler",
+    "harness::chat-key::register",
+    "harness::chat-key::revoke",
+    "harness::chat-key::check",
     "harness::delete-session-tree",
     "kanban::question::answer",
     "kanban::question::on-ask",
@@ -286,6 +292,10 @@ const FORBIDDEN: &[&str] = &[
     "secrets::on-config-change",
     "secrets::on-changed",
     "secrets::future-operation",
+    // A name with a machine in front is read as the harness reads it.
+    "laptop::secrets::resolve",
+    "laptop::secrets::form::fill",
+    "laptop::secrets::list::secrets::resolve",
 ];
 
 async fn denied<T: std::fmt::Debug>(
@@ -315,6 +325,20 @@ async fn node_and_python_reject_operator_calls_including_queued_and_void_calls()
         ] {
             denied(target, node.call(target.into(), json!({}), 10_000, action)).await;
         }
+        denied(target, python.call(target.into(), json!({}), 10_000)).await;
+    }
+}
+
+/// What the harness bars for agents, which its own test writes down, is barred here too.
+#[tokio::test]
+async fn what_agents_never_call_no_script_calls() {
+    let iii = Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:0"));
+    let node = IIIEngine::new(iii.clone());
+    let python = IIIBridge::new(iii);
+    let barred = include_str!("../../harness/tests/golden/agents-never-call.txt");
+    assert!(barred.lines().count() > 50);
+    for target in barred.lines() {
+        denied(target, node.call(target.into(), json!({}), 10_000, None)).await;
         denied(target, python.call(target.into(), json!({}), 10_000)).await;
     }
 }
@@ -436,6 +460,10 @@ async fn ordinary_calls_still_reach_the_transport() {
         "secrets::get",
         "secrets::status",
         "secrets::detect",
+        "laptop::secrets::list",
+        "laptop::secrets::get",
+        "laptop::secrets::status",
+        "laptop::secrets::detect",
         "session::get",
         "session::list",
         "session::messages",

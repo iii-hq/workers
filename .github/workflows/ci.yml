@@ -162,6 +162,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+
+      # A warning only, on the schema file of a new function.
+      - name: New functions for the chat on Home
+        continue-on-error: true
+        run: python3 .github/scripts/new_for_home.py --base HEAD^1
 
       - name: Validate workers
         env:

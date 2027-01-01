@@ -13,6 +13,7 @@
 //! a declined one it does not write.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1183,7 +1184,14 @@ impl Worker {
             return;
         }
         if pane::open_dialog(screen).is_none() {
-            let _ = pane.erase_left();
+            // It also forgets that the person's words kept one, once they went:
+            // saved, or a worker that starts again would keep the next one.
+            let kept = || self.with(id, |s| s.kept.load(Ordering::SeqCst)) == Some(true);
+            let was = kept();
+            let _ = pane.keeps_words(false);
+            if was && !kept() {
+                self.save_state();
+            }
             self.take_back(id, pane, true).await;
         }
         if self.with(id, |s| s.stop_owed.is_some()) != Some(true) {

@@ -241,7 +241,7 @@ impl Said {
         let Said { text, reply_to } = cut(deps, &from.chat.session_id, to, self).await?;
         // Shortened after the cut: a part of a value is not known for one.
         let reply_to = reply_to
-            .map(|id| crate::description::one_line(&id, REPLY_TO_MAX))
+            .map(|id| crate::text::one_line(&id, REPLY_TO_MAX))
             .filter(|id| !id.is_empty());
         Ok(Self { text, reply_to })
     }

@@ -711,7 +711,7 @@ async fn judge(
         return hooked;
     }
     // A tool of the turn, which reaches nothing but it.
-    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+    if function_id == crate::todo::TODO_ID
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {
@@ -812,7 +812,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         // It still runs this once: the person said yes to it.
         tracing::warn!(session_id = %entry.session_id, %error, "could not keep what the person always allows here");
     }
-    call_card::settle(deps, entry, answer);
+    call_card::settle(deps, entry, HOLDER, answer);
     true
 }
 
