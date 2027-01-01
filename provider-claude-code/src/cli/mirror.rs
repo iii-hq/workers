@@ -273,16 +273,13 @@ impl Worker {
             } else {
                 text
             };
-            let kind = entry["error"].as_str();
-            let failure = crate::cli::accounts::Failure::Api {
-                message: message.clone(),
-                code: crate::cli::accounts::api_error_code(kind, &message),
-            };
+            use crate::cli::accounts::{Failure, sign_in_error};
+            let failure = Failure::from_api(entry, message);
             // Noted as Claude Code said it: a sign-in error ("Not logged
             // in", a refused token) has the turn run again, or gets words
             // that say where to sign the account in, where the turn ends on
             // it (`Worker::run_again_after_sign_in`), not while it is read.
-            let sign_in = crate::cli::accounts::sign_in_error(&message).is_some();
+            let sign_in = matches!(&failure, Failure::Api { message, .. } if sign_in_error(message).is_some());
             let wake = self
                 .with(id, |s| {
                     if s.turn.is_none() {

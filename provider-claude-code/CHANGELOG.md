@@ -64,6 +64,9 @@
 - **A failed turn says which kind of API error it met.** The turn's failure code is
   `llm.transient` when Anthropic is down, overloaded or cut the answer off, `llm.rate_limited`, or
   `llm.auth_expired` when somebody has to sign in, by what Claude Code calls the error.
+  A gateway in front of Claude Code can refuse a request with a rate limit that says
+  when to try again. One that ends in `retry after` and a pause of two minutes or more is
+  `llm.usage_limit` with that time and names no account. A shorter pause stays `llm.rate_limited`.
   Anything else stays `llm.generation_failed`, as all of them were.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,

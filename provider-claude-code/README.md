@@ -1597,6 +1597,13 @@ Any other API error fails the turn with the kind Claude Code's transcript names:
 `llm.rate_limited` for too many requests, `llm.auth_expired` for a refused
 sign-in, else `llm.generation_failed` (a prompt that is too long, say).
 
+A gateway in front of Claude Code can refuse a request with a rate limit that
+says when to try again. When a `rate_limit` error ends with `retry after` and a
+pause of two minutes or more, the turn fails with `llm.usage_limit` and
+`resets_at_ms` counted from the transcript entry. The gateway names no account,
+so the failure names none.
+A shorter pause stays `llm.rate_limited`.
+
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
 Chat shows its limit card: continue in another account (the conversation

@@ -102,7 +102,6 @@ pub fn api_error_code(kind: Option<&str>, message: &str) -> &'static str {
         _ if sign_in_error(message).is_some() => SIGN_IN_CODE,
         Some("authentication_failed") => SIGN_IN_CODE,
         Some("server_error" | "overloaded") => PROVIDER_DOWN_CODE,
-        // Also a plan's limit the proxy didn't see ([`Failure::Limit`]), which lasts longer.
         Some("rate_limit") => RATE_LIMITED_CODE,
         _ => API_ERROR_CODE,
     }
@@ -144,6 +143,8 @@ impl SessAccount {
     }
 }
 
+mod gateway;
+
 /// Why the running turn fails, noticed before it ends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
@@ -159,6 +160,8 @@ pub enum Failure {
         window: Option<&'static str>,
         resets_at_ms: Option<u64>,
     },
+    /// The gateway names no account.
+    GatewayLimit { resets_at_ms: u64 },
     /// tmux gave no token for the conversation's account.
     Account {
         account: String,
@@ -180,6 +183,19 @@ pub enum Failure {
 }
 
 impl Failure {
+    pub fn from_api(entry: &Value, message: String) -> Self {
+        let kind = entry["error"].as_str();
+        if kind == Some("rate_limit")
+            && let Some(limit) = gateway::limit(&message, entry["timestamp"].as_str())
+        {
+            return limit;
+        }
+        Self::Api {
+            code: api_error_code(kind, &message),
+            message,
+        }
+    }
+
     /// A failure noticed later replaces this one only when it says more: a
     /// limit or an account the proxy saw beats the error text Claude Code
     /// wrote about it.
@@ -190,12 +206,15 @@ impl Failure {
     /// Words (Claude Code's, or the worker's), not a limit or an account
     /// the proxy saw.
     fn is_words(&self) -> bool {
-        matches!(self, Failure::Api { .. } | Failure::Written { .. })
+        matches!(
+            self,
+            Failure::GatewayLimit { .. } | Failure::Api { .. } | Failure::Written { .. }
+        )
     }
 
     pub fn code(&self) -> &'static str {
         match self {
-            Failure::Limit { .. } => USAGE_LIMIT_CODE,
+            Failure::Limit { .. } | Failure::GatewayLimit { .. } => USAGE_LIMIT_CODE,
             Failure::Account { unknown: true, .. } => UNKNOWN_ACCOUNT_CODE,
             Failure::Account { .. } => ACCOUNT_UNAVAILABLE_CODE,
             Failure::Api { code, .. } | Failure::Written { code, .. } => code,
@@ -205,6 +224,9 @@ impl Failure {
     /// What the turn's end says, for `harness::turn::report`.
     pub fn reason(&self) -> String {
         match self {
+            Failure::GatewayLimit { .. } => {
+                "The gateway has no room for this request right now.".to_string()
+            }
             Failure::Limit { account, .. } => match account {
                 Some(account) => {
                     format!("The Claude Code account {account} reached its usage limit.")
@@ -228,6 +250,9 @@ impl Failure {
     /// account, or the account that is gone.
     fn details(&self) -> Option<Value> {
         match self {
+            Failure::GatewayLimit { resets_at_ms } => {
+                Some(json!({ "usage_limit": true, "resets_at_ms": resets_at_ms }))
+            }
             Failure::Limit {
                 account,
                 window,
@@ -287,7 +312,7 @@ impl Failure {
             Failure::Api { message, .. } | Failure::Written { message, .. } => {
                 data["detail"] = json!(message)
             }
-            Failure::Limit { .. } => {}
+            Failure::Limit { .. } | Failure::GatewayLimit { .. } => {}
         }
         json!({ "custom_type": "error", "data": data })
     }
@@ -5337,6 +5362,94 @@ esac
             report["failure"]["details"].clone(),
             row["custom"]["data"]["details"].clone(),
         )
+    }
+
+    #[tokio::test]
+    async fn the_gateway_names_a_time_but_no_account_even_on_a_second_read() {
+        let root = tempfile::tempdir().unwrap();
+        let w = limit_worker(root.path(), false);
+        conversation(
+            &w,
+            ("personal", "global"),
+            Some(root.path().join("accounts/team")),
+        );
+        let mut entry = api_error(
+            "API Error: Request rejected (429) · Busy (retry after 1h2m41s)",
+        );
+        entry["error"] = json!("rate_limit");
+        entry["timestamp"] = json!("2026-01-01T00:00:00.123Z");
+        let expected = json!({ "usage_limit": true, "resets_at_ms": 1_767_229_361_123u64 });
+        entry["message"]["id"] = json!("streamed");
+        w.with("c1", |s| s.streamed.insert("streamed".into()));
+        for child in [false, true] {
+            if child {
+                w.handle_child_entry("c1", &entry).await;
+            } else {
+                w.on_assistant("c1", &entry).await;
+            }
+            let failure = w.with("c1", |s| s.failure.clone()).flatten().unwrap();
+            assert_eq!(
+                failure.report(),
+                json!({ "code": "llm.usage_limit", "retryable": false, "details": expected })
+            );
+            let proxy = Failure::Limit {
+                account: None,
+                folder: None,
+                window: Some("week"),
+                resets_at_ms: None,
+            };
+            assert!(failure.yields_to(&proxy));
+            assert!(!proxy.yields_to(&failure));
+        }
+        let (reason, details, row) = ended(&w).await;
+        assert_eq!(
+            reason,
+            "The gateway has no room for this request right now."
+        );
+        assert_eq!(details, expected);
+        assert_eq!(row, expected);
+    }
+
+    #[test]
+    fn only_a_long_final_pause_on_a_rate_limit_counts() {
+        let mut entry = json!({"error": "rate_limit", "timestamp": "1970-01-01T00:00:00.000Z"});
+        for (tail, ms) in [
+            ("retry after 3761", 3_761_000),
+            ("(retry after 3761s)", 3_761_000),
+            ("[retry after 2m0s]", 120_000),
+            ("retry after 1h0m0s", 3_600_000),
+            ("retry after 2m1.5s", 121_500),
+            ("retry after 2m300ms", 120_300),
+            ("Busy (retry after 2m0s)\n", 120_000),
+        ] {
+            assert_eq!(
+                Failure::from_api(&entry, tail.into()),
+                Failure::GatewayLimit { resets_at_ms: ms }
+            );
+        }
+        for tail in [
+            "41s",
+            "1.5s",
+            "300ms",
+            "119.999s",
+            "2m) later",
+            "2m later",
+            "2m0",
+            "2m2m",
+            "2m)",
+            "2m💬",
+            "769h",
+            "18446744073709551615h",
+            "9999999999999999999999",
+        ] {
+            let failure = Failure::from_api(&entry, format!("Busy, retry after {tail}"));
+            assert_eq!(failure.code(), RATE_LIMITED_CODE, "{tail}");
+        }
+        entry["error"] = json!("server_error");
+        assert_eq!(
+            Failure::from_api(&entry, "retry after 2m".into()).code(),
+            PROVIDER_DOWN_CODE
+        );
     }
 
     // Prevents: the turn of a conversation switched to the global account,
