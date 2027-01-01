@@ -76,8 +76,14 @@ impl Fake {
             more_with: more_with.clone(),
             ..Function::default()
         });
+        let spends = Function {
+            read_only: true,
+            spends_quota: true,
+            ..Function::default()
+        };
         let functions = functions.into_iter().chain(
             [
+                ("parcels::where-is", spends),
                 ("orders::on-new", tells),
                 ("orders::list", reads),
                 ("orders::on-each", tells_more),
@@ -129,6 +135,7 @@ pub fn done(value: Value) -> Called {
         message: None,
         ask_id: None,
         expires_ms: None,
+        retry_ms: None,
     }
 }
 

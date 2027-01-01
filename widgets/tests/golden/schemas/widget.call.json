@@ -111,6 +111,15 @@
       "outcome": {
         "$ref": "#/definitions/Outcome"
       },
+      "retry_ms": {
+        "description": "`refused` with `too_soon`: in how many ms it may be asked again.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "value": true
     },
     "required": [
