@@ -416,6 +416,36 @@ pub async fn resolve(deps: &Deps, session: &SessionClient, record: &TurnRecord) 
     resolve_with(&metadata, &projects, &cfg.autocompact)
 }
 
+/// [`resolve`] for a conversation another harness runs. `None` when what decides
+/// can't be read: a size that applies is not taken away for that.
+pub async fn resolve_session(deps: &Deps, session_id: &str) -> Option<Resolution> {
+    let session = deps.session().await;
+    let read = async |id: &str| match session.metadata_of(id).await {
+        Ok(metadata) => Some(metadata),
+        Err(error) => {
+            tracing::warn!(session_id, %error, "autocompact: session metadata unreadable");
+            None
+        }
+    };
+    let own = read(session_id).await?.unwrap_or_default();
+    let metadata = match crate::side_chat::side_chat_parent(&own) {
+        Some(parent) => read(parent).await?.unwrap_or(own),
+        None => own,
+    };
+    let cfg = deps.cfg().await;
+    let mut projects = Vec::new();
+    if level_of(metadata.get(SESSION_KEY)) == Level::Inherit && project_id_of(&metadata).is_some() {
+        match deps.projects.list(&cfg.projects_file_path).await {
+            Ok(document) => projects = document.projects,
+            Err(error) => {
+                tracing::warn!(session_id, %error, "autocompact: the projects could not be read");
+                return None;
+            }
+        }
+    }
+    Some(resolve_with(&metadata, &projects, &cfg.autocompact))
+}
+
 /// What a turn keeps of its resolution: the setting, the rule, and the
 /// session's back-off while it still holds (judged on the stored snapshot;
 /// the turn's own snapshots judge it at each later step).

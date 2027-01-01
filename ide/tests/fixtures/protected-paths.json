@@ -24,5 +24,10 @@
   { "glob": "a\\*b", "path": "axb", "protected": false },
   { "glob": "a.b", "path": "axb", "protected": false },
   { "glob": "{a,b/**}", "path": "b/c", "protected": true },
+  { "glob": "{**/.env,x}", "path": ".env", "protected": true },
+  { "glob": "config/{**/*.pem,**/*.key}", "path": "config/server.pem", "protected": true },
+  { "glob": "config/{**/*.pem,**/*.key}", "path": "config/server.key", "protected": true },
+  { "glob": "config/{**/*.pem,**/*.key}", "path": "config/a/b/server.key", "protected": true },
+  { "glob": "config/{**/*.pem,**/*.key}", "path": "server.key", "protected": false },
   { "glob": "Secret.txt", "path": "secret.txt", "protected": false }
 ]

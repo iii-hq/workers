@@ -126,20 +126,16 @@ export function useChromium(onReady: () => void): Chromium {
 
 /** What an install step says, and how far it is (null = indeterminate). */
 export function describe(p: InstallProgress): { text: string; value: number | null } {
-  const version = p.version ? ` ${p.version}` : ''
   const fraction = p.bytes_total ? Math.min(1, p.bytes_done / p.bytes_total) : null
   switch (p.phase) {
     case 'downloading':
-      return {
-        text: `Downloading Chrome for Testing${version} · ${megabytes(p.bytes_done, p.bytes_total)}`,
-        value: fraction,
-      }
+      return { text: megabytes(p.bytes_done, p.bytes_total), value: fraction }
     case 'extracting':
       return { text: `Unpacking · ${megabytes(p.bytes_done, p.bytes_total)}`, value: fraction }
     case 'verifying':
       return { text: 'Checking that it starts…', value: null }
     default:
-      return { text: 'Finding the latest Chrome for Testing…', value: null }
+      return { text: 'Looking for the newest one…', value: null }
   }
 }
 
@@ -148,6 +144,10 @@ export function ChromiumSetup(props: { chromium: Chromium }) {
   const c = props.chromium
   const online = () => iii.env.online
   const support = () => c.status()?.install
+  const size = () => {
+    const mb = support()?.approx_download_mb
+    return typeof mb === 'number' && mb > 0 ? ` of about ${Math.round(mb)} MB` : ''
+  }
   const failure = () => {
     const p = c.progress()
     return [p?.error, p?.hint].filter(Boolean).join('\n\n') || 'The install stopped.'
@@ -156,7 +156,7 @@ export function ChromiumSetup(props: { chromium: Chromium }) {
     <Column testTag="chromium" weight={1} gap={16} padding={[24, 16]}>
       <Show when={c.state() === 'installing'}>
         <Column testTag="chromium-installing" gap={12}>
-          <Text role="heading">Installing Chromium</Text>
+          <Text role="heading">Getting it ready</Text>
           <Progress testTag="chromium-progress" value={describe(c.progress() ?? emptyJob).value} tone="accent" />
           <Text testTag="chromium-phase" role="small" tone="muted">
             {describe(c.progress() ?? emptyJob).text}
@@ -167,7 +167,7 @@ export function ChromiumSetup(props: { chromium: Chromium }) {
         <StatusPanel
           testTag="chromium-failed"
           variant="alert"
-          headline="Chromium didn't install"
+          headline="The browser isn't ready"
           detail={failure()}
           action={
             <Button testTag="chromium-retry" small enabled={online()} onPress={c.install}>
@@ -180,16 +180,16 @@ export function ChromiumSetup(props: { chromium: Chromium }) {
         <EmptyState
           testTag="chromium-missing"
           icon="globe"
-          title="Chromium isn't installed on the engine"
+          title={support()?.supported === false ? "The browser can't run here" : 'Open a page here'}
           description={
             support()?.supported === false
-              ? `The browser worker needs Chrome for Testing on the engine's host. ${support()?.reason ?? ''}`.trim()
-              : "The browser worker needs Chrome for Testing on the engine's host."
+              ? `It needs a Chromium on the engine's machine. ${support()?.reason ?? ''}`.trim()
+              : `The browser needs a one-time download${size()}`
           }
           actions={
             <Show when={support()?.supported !== false}>
               <Button testTag="chromium-install" kind="primary" icon="download" enabled={online()} onPress={c.install}>
-                Install Chromium
+                Get it ready
               </Button>
             </Show>
           }

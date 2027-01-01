@@ -158,6 +158,32 @@ describe('the commit panel', () => {
     panel.unmount()
   })
 
+  it('leaves a file in conflict unticked until it is said to be resolved', async () => {
+    const { repo, host } = repository('## main\0M  a.ts\0UU z.ts\0', 'M\0a.ts\0M\0z.ts\0')
+    const first = await gitChanges(host, '/repo')
+    const panel = mount(
+      ({ git }: { git: GitState | null }) =>
+        useSourceControl(host, '/repo', 0, true, () => {}, { git, refresh: async () => null }),
+      { git: first },
+    )
+    await settle()
+    const included = () => panel.result.included.map((entry) => entry.path)
+    // The conflict is listed first, and only the other change is ticked.
+    expect(panel.result.changes.map((entry) => entry.path)).toEqual(['z.ts', 'a.ts'])
+    expect(included()).toEqual(['a.ts'])
+    panel.result.setIncluded([panel.result.changes[0]], true)
+    expect(included()).toEqual(['z.ts', 'a.ts'])
+    panel.result.setIncluded([panel.result.changes[0]], false)
+    expect(included()).toEqual(['a.ts'])
+
+    // Settled with git add: a change like any other, which keeps its tick.
+    repo.status = '## main\0M  a.ts\0M  z.ts\0'
+    panel.rerender({ git: await gitChanges(host, '/repo', first) })
+    await settle()
+    expect(included()).toEqual(['a.ts'])
+    panel.unmount()
+  })
+
   // The panel on a repository with a rename and an unversioned file, read.
   async function ready() {
     const { repo, host } = repository('## main\0R  b.ts\0a.ts\0?? n.md\0', 'R100\0a.ts\0b.ts\0')
@@ -175,7 +201,7 @@ describe('the commit panel', () => {
   it('adds unversioned files to git with git add -A', async () => {
     const { repo, panel, onChanged } = await ready()
     expect(await panel.result.add(panel.result.unversioned)).toBe(true)
-    expect(repo.args).toEqual([['add', '-A', '--', 'n.md']])
+    expect(repo.args).toEqual([['add', '-A', '--', ':(literal)n.md']])
     expect(panel.result.note).toEqual({ text: 'added 1 file to git', failed: false })
     expect(onChanged).toHaveBeenCalledTimes(1)
     panel.unmount()

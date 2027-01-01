@@ -402,12 +402,13 @@ function TextField({ p, parent }: NodeProps): ReactNode {
     ref.current?.focus({ preventScroll: true })
   }, [autofocus, top])
 
-  // A multi-line field grows with its text, from `lines` lines.
+  // A multi-line field grows with its text, from `lines` lines to eight, and scrolls from there on, as in the apps.
   useLayoutEffect(() => {
     const el = ref.current
     if (single || !el) return
     el.style.height = 'auto'
-    el.style.height = `${el.scrollHeight}px`
+    const most = (Number.parseFloat(getComputedStyle(el).lineHeight) || 20) * Math.max(lines, 8)
+    el.style.height = `${Math.min(el.scrollHeight, most)}px`
   })
 
   const submit = () => host.emit(id, 'submit', [node.text ?? ''])

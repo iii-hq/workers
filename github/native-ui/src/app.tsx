@@ -1,7 +1,8 @@
 /**
  * The github worker's native app for the iii app: what waits for the person
  * in each repository, one at a time, a repository, a pull request with its
- * artifacts, checks and files, an issue, and the widgets. Published by
+ * artifacts, checks and files, an issue, the widgets, and what the Chat shows
+ * where an agent opened or merged a pull request. Published by
  * src/native_ui.rs as github/native.js; it needs catalogue 6 (pictures and
  * videos through the worker, HtmlView, the Chat, page shortcuts).
  *
@@ -10,6 +11,7 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { pull } from './message'
 import { ArtifactPage } from './pages/artifact'
 import { FilePage } from './pages/file'
 import { ItemPage } from './pages/item'
@@ -33,4 +35,5 @@ defineApp({
   },
   // In the gallery's order.
   widgets: { waiting, next, repositories, built, stopped, release, agents },
+  messages: [pull],
 })
