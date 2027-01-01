@@ -1,23 +1,23 @@
 //! What the worker is made of, and what more than one of its functions does.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 use tokio::time::Instant;
 
-use crate::broker::{Asked, Broker, No, Opened, codes as why, no, pass_gone};
+use crate::broker::{Asked, At, Broker, No, Opened, codes as why, no, pass_gone, seen};
 use crate::compiler::child::{Broken, Compiler};
 use crate::compiler::{Built, Diag, Options};
 use crate::error::{Res, bad, codes, not_found, refuse};
 use crate::events::Changed;
 use crate::lists::{is_an_id, never, not_told, only_reads};
-use crate::others::{Called, Decision, Harness, Others};
-use crate::shelf::{Draft, Place, Shelf, Widget, Wrote, now_ms};
+use crate::others::{Called, Decision, Harness, Kept, Others};
+use crate::shelf::{Draft, Place, Saw, Shelf, Widget, Wrote, now_ms};
 
 /// What an agent may write in one file.
 const LONGEST_SOURCE: usize = 64 << 10;
@@ -40,9 +40,13 @@ pub struct Worker {
     changes: broadcast::Sender<Changed>,
     /// The apps on the engine that draw widgets, by their observer, and the
     /// catalogue each draws.
-    apps: Mutex<HashMap<String, u32>>,
+    apps: Mutex<HashMap<String, App>>,
     /// When a harness that keeps agents out was last there.
     kept_out: Mutex<Option<Instant>>,
+    /// One reading of the Dashboard at a time.
+    learning: tokio::sync::Mutex<()>,
+    /// The Dashboard changed since the last reading began.
+    to_learn: Notify,
 }
 
 /// What `widgets::write` was asked for. What is left out of a widget written
@@ -88,6 +92,17 @@ pub struct Can {
     pub does: Does,
     /// It is on the engine now.
     pub here: bool,
+    /// Only on the Dashboard: the version there is now does this, and the person
+    /// hasn't said yes to it. Until then it isn't done there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
+}
+
+/// The conversations that are about to be deleted.
+pub enum These {
+    /// With every one that was started from them.
+    Named(HashSet<String>),
+    Archived,
 }
 
 /// A widget, and the pass to draw it with.
@@ -95,6 +110,18 @@ pub struct Open {
     pub widget: Widget,
     pub pass: String,
     pub can: Vec<Can>,
+    /// Only on the Dashboard: the conversation that is in the archive, its own or
+    /// one above it. It reads then, and changes nothing.
+    pub archived: Option<String>,
+}
+
+/// An app that draws widgets, as it says of itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct App {
+    /// Up to which catalogue.
+    pub draws: u32,
+    /// It opens a widget as a page too.
+    pub pages: bool,
 }
 
 impl Worker {
@@ -107,6 +134,8 @@ impl Worker {
             changes: broadcast::channel(256).0,
             apps: Mutex::default(),
             kept_out: Mutex::default(),
+            learning: tokio::sync::Mutex::default(),
+            to_learn: Notify::new(),
         }))
     }
 
@@ -140,13 +169,13 @@ yours: update it (`iii call compose::update worker=harness`)"
         Err(refuse(codes::HARNESS_OUTDATED, why))
     }
 
-    fn apps(&self) -> MutexGuard<'_, HashMap<String, u32>> {
+    fn apps(&self) -> MutexGuard<'_, HashMap<String, App>> {
         self.apps.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An app that draws widgets of the catalogue `draws` is on the engine.
-    pub fn app_came(&self, observer: &str, draws: u32) {
-        self.apps().insert(observer.to_string(), draws);
+    /// `app` is on the engine.
+    pub fn app_came(&self, observer: &str, app: App) {
+        self.apps().insert(observer.to_string(), app);
     }
 
     pub fn app_left(&self, observer: &str) {
@@ -155,7 +184,7 @@ yours: update it (`iii call compose::update worker=harness`)"
 
     /// An app that draws a widget of `catalog` is on the engine.
     pub fn is_seen(&self, catalog: u32) -> bool {
-        self.apps().values().any(|draws| *draws >= catalog)
+        self.apps().values().any(|app| app.draws >= catalog)
     }
 
     /// What an agent is told when the apps that are here can't draw what it wrote.
@@ -165,6 +194,24 @@ yours: update it (`iii call compose::update worker=harness`)"
         (!self.apps().is_empty() && !self.is_seen(catalog)).then(|| {
             "the iii app that is connected is too old to draw this widget, and shows its `text`: say in your answer \
 what the person needs to know."
+                .to_string()
+        })
+    }
+
+    /// The same, when it wrote a page and none of them has pages.
+    fn no_page(&self, draft: &Draft) -> Option<String> {
+        let page = draft.places.contains(&Place::Page);
+        let (none, any) = {
+            let apps = self.apps();
+            (
+                apps.is_empty(),
+                apps.values()
+                    .any(|app| app.draws >= draft.catalog && app.pages),
+            )
+        };
+        (page && !none && !any).then(|| {
+            "the iii app that is connected can't open a page, and the person sees nothing of this one there. Unless \
+they asked for a page, write it again with `places: [\"message\"]`."
                 .to_string()
         })
     }
@@ -183,7 +230,7 @@ what the person needs to know."
         done.unwrap_or_else(|error| Err(refuse(codes::DISK, error.to_string())))
     }
 
-    async fn get(&self, id: &str) -> Res<Widget> {
+    pub async fn get(&self, id: &str) -> Res<Widget> {
         let id = id.to_string();
         self.shelf(move |shelf| shelf.get(&id)).await
     }
@@ -209,6 +256,7 @@ what the person needs to know."
             observes: draft.observes.clone(),
             title: draft.title.clone(),
             text: draft.text.clone(),
+            page: draft.places.contains(&Place::Page),
             modules: false,
         };
         let built = self.compiler.compile(&draft.source, &options).await;
@@ -223,18 +271,18 @@ what the person needs to know."
         let warnings = warnings.iter().take(MISTAKES);
         let mut warnings: Vec<String> = warnings.map(|one| one.say(&draft.source)).collect();
         warnings.extend(self.heard(&draft).await?);
-        warnings.extend(self.too_new(catalog));
         let draft = Draft {
             code,
             catalog,
             ..draft
         };
+        warnings.extend(self.too_new(catalog).or_else(|| self.no_page(&draft)));
         let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
         let Wrote { widget, gone } = wrote;
         self.went(&gone);
         self.tell_change(&widget, false);
         Ok(Written {
-            can: self.can(&widget).await,
+            can: self.can(&widget, At::Chat).await,
             widget,
             warnings,
         })
@@ -299,7 +347,7 @@ what the person needs to know."
 
     /// What the widget can do, in the words of the workers whose functions it
     /// has in its lists.
-    async fn can(&self, widget: &Widget) -> Vec<Can> {
+    async fn can(&self, widget: &Widget, at: At) -> Vec<Can> {
         let ids: Vec<String> = widget
             .observes
             .iter()
@@ -315,6 +363,7 @@ what the person needs to know."
             title: known.get(id).and_then(|known| known.title.clone()),
             does,
             here: known.contains_key(id),
+            new: seen(widget, at, id, does == Does::Observes).is_err(),
         };
         let observes = widget.observes.iter().map(|id| can(id, Does::Observes));
         let calls = widget.calls.iter().map(|id| {
@@ -329,20 +378,43 @@ what the person needs to know."
         observes.chain(calls).collect()
     }
 
-    pub async fn open(&self, id: String) -> Res<Open> {
+    /// The Dashboard is read first when the widget is drawn there: the person may
+    /// have put it there, or said yes to what is new in it, a moment ago.
+    pub async fn open(&self, id: String, at: At) -> Res<Open> {
+        let known = match at {
+            At::Chat => Ok(()),
+            At::Dashboard => self.learn().await,
+        };
         let widget = self.shelf(move |shelf| shelf.look(&id)).await?;
+        let mut archived = None;
+        if at == At::Dashboard {
+            if widget.dashboard.is_none() {
+                known?;
+                let why = "this widget isn't on the Dashboard, or not any more";
+                return Err(refuse(codes::NOT_KEPT, why));
+            }
+            let talk = self.others.talk(&widget.session_id).await;
+            archived = talk.ok().flatten().and_then(|talk| talk.archived);
+        }
         Ok(Open {
-            pass: self.broker.open(&widget),
-            can: self.can(&widget).await,
+            pass: self.broker.open(&widget, at),
+            can: self.can(&widget, at).await,
+            archived,
             widget,
         })
     }
 
-    /// The widget a pass is for, while it is the version there is.
-    pub async fn behind(&self, pass: &str) -> Res<Result<Widget, No>> {
-        let Some(Opened { widget_id, version }) = self.broker.known(pass) else {
+    /// The widget a pass is for and where it is drawn, while it is the version
+    /// there is.
+    pub async fn behind(&self, pass: &str) -> Res<Result<(Widget, At), No>> {
+        let Some(opened) = self.broker.known(pass) else {
             return Ok(Err(pass_gone()));
         };
+        let Opened {
+            widget_id,
+            version,
+            at,
+        } = opened;
         let widget = match self.get(&widget_id).await {
             Err(refusal) if refusal.code == codes::NOT_FOUND => {
                 return Ok(Err(no(codes::NOT_FOUND, refusal.message)));
@@ -350,7 +422,7 @@ what the person needs to know."
             widget => widget?,
         };
         Ok(match widget.version() == version {
-            true => Ok(widget),
+            true => Ok((widget, at)),
             false => Err(no(
                 why::OLD_VERSION,
                 "A newer version of this widget was written: open it again.",
@@ -359,12 +431,12 @@ what the person needs to know."
     }
 
     pub async fn call(&self, asked: Asked) -> Res<Called> {
-        let widget = match self.behind(&asked.pass).await? {
-            Ok(widget) => widget,
+        let (widget, at) = match self.behind(&asked.pass).await? {
+            Ok(there) => there,
             Err(refused) => return Ok(refused.into()),
         };
         let function_id = asked.function_id.clone();
-        let called = self.broker.call(&widget, asked).await;
+        let called = self.broker.call(&widget, at, asked).await;
         if called.code.as_deref() == Some(why::NOT_LISTED) {
             let id: String = function_id.chars().take(80).collect();
             let error = format!("It called {id:?}, which isn't in its `calls`, and was refused.");
@@ -392,7 +464,7 @@ what the person needs to know."
         let talk = self.others.talk(&widget.session_id).await?;
         // Saying something to an agent that rests starts its turn: the person's
         // to ask for.
-        let listens = talk.is_some_and(|talk| !talk.archived && (talk.busy || tell));
+        let listens = talk.is_some_and(|talk| talk.archived.is_none() && (talk.busy || tell));
         if !listens {
             return Ok(false);
         }
@@ -413,7 +485,98 @@ what the person needs to know."
     pub async fn remove(&self, id: String) -> Res<()> {
         let widget = self.shelf(move |shelf| shelf.remove(&id)).await?;
         self.went(&[widget]);
+        self.clear_dashboard().await;
         Ok(())
+    }
+
+    /// Reads from `home` what the person keeps on the Dashboard, which nobody else
+    /// says, and takes off it the views of the widgets that are gone. Refused while
+    /// `home` can't say: what was known until then holds.
+    pub async fn learn(&self) -> Res<()> {
+        let _one = self.learning.lock().await;
+        let kept = self.others.kept().await?;
+        let mut dashboard: HashMap<String, Saw> = HashMap::new();
+        for Kept { widget_id, saw, .. } in &kept {
+            // In two views it is one widget, and a yes in either is one.
+            let known = dashboard.entry(widget_id.clone()).or_default();
+            known.calls.extend(saw.calls.iter().cloned());
+            known.observes.extend(saw.observes.iter().cloned());
+        }
+        let left = self.shelf(move |shelf| {
+            shelf.keep(&dashboard)?;
+            Ok(shelf.left())
+        });
+        let mut left = left.await?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        for Kept {
+            view, widget_id, ..
+        } in kept
+        {
+            if !left.contains(&widget_id) {
+                continue;
+            }
+            // Home keeps its last view: that one goes when there is another.
+            if let Err(refusal) = self.others.take_off(&view).await {
+                tracing::info!(widget = %widget_id, "its view stays on the Dashboard for now: {refusal}");
+                left.remove(&widget_id);
+            }
+        }
+        self.shelf(move |shelf| shelf.taken_off(&left)).await
+    }
+
+    /// The Dashboard changed, or can be read again. From any thread.
+    pub fn dashboard_changed(&self) {
+        self.to_learn.notify_one();
+    }
+
+    /// Reads the Dashboard each time it changed, for as long as the worker runs.
+    /// Changes that come while it reads are one more reading.
+    pub async fn follow_dashboard(&self) {
+        loop {
+            self.to_learn.notified().await;
+            if let Err(refusal) = self.learn().await {
+                tracing::info!("what is on the Dashboard isn't known now: {refusal}");
+            }
+        }
+    }
+
+    /// The widgets on the Dashboard that go with `these` conversations.
+    pub async fn on_dashboard(&self, these: These) -> Res<Vec<Widget>> {
+        if let Err(refusal) = self.learn().await {
+            tracing::info!("the Dashboard as it was known: {refusal}");
+        }
+        let mut all = self.shelf(|shelf| Ok(shelf.list(None))).await?;
+        all.retain(|widget| widget.dashboard.is_some());
+        let mut go = Vec::new();
+        for widget in all {
+            let id = &widget.session_id;
+            // While nobody can say where it was started from, by itself alone.
+            let talk = self.others.talk(id).await.ok().flatten();
+            let goes = match &these {
+                These::Named(ids) => {
+                    let above = talk.iter().flat_map(|talk| &talk.above);
+                    above.chain([id]).any(|id| ids.contains(id))
+                }
+                These::Archived => talk.is_some_and(|talk| talk.archived.is_some()),
+            };
+            if goes {
+                go.push(widget);
+            }
+        }
+        Ok(go)
+    }
+
+    /// Takes the views of what just went off the Dashboard, or later, when `home`
+    /// can.
+    async fn clear_dashboard(&self) {
+        let left = self.shelf(|shelf| Ok(!shelf.left().is_empty())).await;
+        if left == Ok(true)
+            && let Err(refusal) = self.learn().await
+        {
+            tracing::info!("the Dashboard is cleared later: {refusal}");
+        }
     }
 
     fn went(&self, widgets: &[Widget]) {
@@ -423,12 +586,22 @@ what the person needs to know."
         }
     }
 
-    /// The conversation was deleted, and its widgets go with it.
+    /// The conversation was deleted, and its widgets go with it, also from the
+    /// Dashboard.
     pub async fn forget(&self, session_id: String) -> Res<()> {
+        let of = session_id.clone();
+        let some = self.shelf(move |shelf| Ok(!shelf.list(Some(&of)).is_empty()));
+        // One may have been put there a moment ago.
+        if some.await?
+            && let Err(refusal) = self.learn().await
+        {
+            tracing::info!("the Dashboard as it was known: {refusal}");
+        }
         let gone = self
             .shelf(move |shelf| Ok(shelf.forget(&session_id)))
             .await?;
         self.went(&gone);
+        self.clear_dashboard().await;
         Ok(())
     }
 

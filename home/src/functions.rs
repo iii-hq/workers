@@ -21,7 +21,7 @@ use crate::chat::{self, Chat, Chats};
 use crate::context::{self, Contexts};
 use crate::keeper::{Asked, Keeper, Stored, now_ms, print};
 use crate::look;
-use crate::model::{Board, By, DeviceName, View, Who};
+use crate::model::{Board, By, DeviceName, PAGE, View, Who};
 use crate::now;
 use crate::ops::Op;
 use crate::presence::{Device, Looking, Presence, Said};
@@ -92,6 +92,50 @@ const MAX_DEVICE: usize = 64;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetRequest {}
+
+/// What an app may put on Home beside widgets. An app skips a word that it
+/// doesn't know; without a word, this worker would keep the key and do nothing
+/// with it.
+const TAKES: [&str; 1] = [PAGE];
+
+/// The worker that has the pages of agents.
+const PAGES: &str = "widgets";
+
+/// What [`PAGES`] may change here: it takes off the view of a page of its own,
+/// when the page went with its conversation.
+fn only_its_pages(ops: &[Value], board: &Board) -> Result<(), Refusal> {
+    let its = |view: &View| {
+        let page = view.page().and_then(|page| page.split_once('/'));
+        page.is_some_and(|(worker, _)| worker == PAGES)
+    };
+    for op in ops {
+        let named = op["view"].as_str().unwrap_or_default();
+        let fine = op["op"] == "remove_view" && its(&board.views[find_view(board, named)?]);
+        if !fine {
+            let message = format!("{PAGES} only takes off the views of its own pages");
+            return Err(Refusal::new(PERSON_ONLY, message));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GetAnswer {
+    #[serde(flatten)]
+    board: Board,
+    /// For the iii app: what a view takes beside widgets. `page`: a page that an
+    /// agent made.
+    takes: Vec<String>,
+}
+
+impl GetAnswer {
+    fn of(board: Board) -> Self {
+        Self {
+            board,
+            takes: TAKES.map(str::to_string).to_vec(),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct LookRequest {
@@ -223,7 +267,8 @@ pub struct ImportAnswer {
     rev: u64,
     /// The id of the view this device opens.
     view: String,
-    board: Board,
+    /// As `home::get` answers.
+    board: GetAnswer,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -284,8 +329,8 @@ impl Home {
         })
     }
 
-    async fn get(&self) -> Result<Board, Refusal> {
-        Ok(self.keeper.stored().await?.board.clone())
+    async fn get(&self) -> Result<GetAnswer, Refusal> {
+        Ok(GetAnswer::of(self.keeper.stored().await?.board.clone()))
     }
 
     async fn look(&self, request: LookRequest) -> Result<LookAnswer, Refusal> {
@@ -346,7 +391,9 @@ impl Home {
             Some(named) => {
                 let stored = self.keeper.stored().await?;
                 let view = &stored.board.views[find_view(&stored.board, named)?];
-                Some(self.catalog.fits(view))
+                // Nothing goes beside a page.
+                let fits = view.page().is_none().then(|| self.catalog.fits(view));
+                Some(fits.unwrap_or_default())
             }
             None => None,
         };
@@ -395,6 +442,9 @@ impl Home {
             }
         }
         let device = known.of(&caller, request.device)?;
+        if caller.worker.as_deref() == Some(PAGES) {
+            only_its_pages(&request.ops, &stored.board)?;
+        }
         let strict = request.strict.unwrap_or(true);
         // A person's app knows its own id better than this worker does, which
         // may not have heard of it since it started.
@@ -515,7 +565,7 @@ impl Home {
         Ok(ImportAnswer {
             rev: board.rev,
             view,
-            board,
+            board: GetAnswer::of(board),
         })
     }
 

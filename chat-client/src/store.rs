@@ -120,6 +120,13 @@ CREATE TABLE given (
     "
 CREATE TABLE agreed (service TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
 ",
+    // What private channels are called, which their server does not know, and the number of what said it last: none when
+    // it is only what the channel begins with here. `entry` is what that goes out as, until it did.
+    "
+CREATE TABLE called (
+  conversation TEXT PRIMARY KEY, name TEXT, name_seq INTEGER NOT NULL DEFAULT 0, topic TEXT,
+  topic_seq INTEGER NOT NULL DEFAULT 0, entry TEXT) WITHOUT ROWID;
+",
 ];
 
 /// Everything here but whose keys are known: what goes when this machine goes ([`Store::wipe`]).
@@ -134,6 +141,7 @@ const PRIVATE: &[&str] = &[
     "reaction_times",
     "pinned",
     "bookmarks",
+    "called",
     "emoji",
     "personal",
     "superseded",
@@ -566,7 +574,8 @@ impl Store {
 
     pub fn talks(&self) -> Res<Vec<Talk>> {
         self.rows(
-            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations",
+            "SELECT id, state, trust, cursor, seen, muted, gone, name, topic
+             FROM conversations LEFT JOIN called ON conversation = id",
             [],
             talk,
         )
@@ -574,7 +583,8 @@ impl Store {
 
     pub fn talk(&self, id: &str) -> Res<Option<Talk>> {
         self.row(
-            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations WHERE id = ?1",
+            "SELECT id, state, trust, cursor, seen, muted, gone, name, topic
+             FROM conversations LEFT JOIN called ON conversation = id WHERE id = ?1",
             [id],
             talk,
         )
@@ -979,6 +989,103 @@ impl Store {
         .map(|n| n > 0)
     }
 
+    /// What its people call a private channel. Answers whether anything is another.
+    pub fn set_called(
+        &self,
+        conversation: &str,
+        name: Option<&str>,
+        topic: Option<&str>,
+        seq: u64,
+    ) -> Res<bool> {
+        self.run(
+            "INSERT OR IGNORE INTO called (conversation) VALUES (?1)",
+            [conversation],
+        )?;
+        let mut changed = 0;
+        for (column, value) in [("name", name), ("topic", topic)] {
+            if value.is_some() {
+                changed += self.run(
+                    &format!(
+                        "UPDATE called SET {column} = ?2, {column}_seq = ?3
+                         WHERE conversation = ?1 AND {column}_seq < ?3"
+                    ),
+                    params![conversation, value, seq],
+                )?;
+            }
+        }
+        Ok(changed > 0)
+    }
+
+    /// The numbers of what said last what a private channel is called and what it is for; 0 when nobody did yet.
+    pub fn called_at(&self, conversation: &str) -> Res<(u64, u64)> {
+        let found = self.row(
+            "SELECT name_seq, topic_seq FROM called WHERE conversation = ?1",
+            [conversation],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// The name that stands in a channel's creation.
+    pub fn made_as(&self, conversation: &str) -> Res<Option<String>> {
+        self.row(
+            "SELECT json_extract(change, '$.name') FROM messages
+             WHERE conversation = ?1 AND json_extract(change, '$.op') = 'create' ORDER BY seq LIMIT 1",
+            [conversation],
+            |r| r.get(0),
+        )
+    }
+
+    /// Writes down what a private channel begins with, to go out as `entry`.
+    pub fn call_first(&self, conversation: &str, entry: &str, name: &str, topic: &str) -> Res<()> {
+        self.run(
+            "INSERT OR REPLACE INTO called (conversation, name, topic, entry) VALUES (?1, ?2, ?3, ?4)",
+            [conversation, name, topic, entry],
+        )
+        .map(drop)
+    }
+
+    /// It went out.
+    pub fn called_first(&self, conversation: &str, entry: &str) -> Res<()> {
+        self.run(
+            "UPDATE called SET entry = NULL WHERE conversation = ?1 AND entry = ?2",
+            [conversation, entry],
+        )
+        .map(drop)
+    }
+
+    /// The channel was not made.
+    pub fn call_nothing(&self, conversation: &str) -> Res<()> {
+        self.run("DELETE FROM called WHERE conversation = ?1", [conversation])
+            .map(drop)
+    }
+
+    /// What private channels begin with that did not go out yet: the channel, the id of the entry, and what it says.
+    /// One that is not known here may come: the server may have made it without this machine hearing the answer.
+    pub fn to_be_called(&self) -> Res<Vec<(String, String, Content)>> {
+        self.rows(
+            "SELECT conversation, entry, name, topic FROM called JOIN conversations ON id = conversation
+             WHERE NOT gone AND entry IS NOT NULL",
+            [],
+            |r| {
+                let (name, topic) = (r.get(2)?, r.get(3)?);
+                Ok((r.get(0)?, r.get(1)?, Content::Called { name, topic }))
+            },
+        )
+    }
+
+    /// Whether a later change of this kind, `rename` or `topic`, is among the messages. One of the version before this
+    /// is only there.
+    pub fn changed_later(&self, conversation: &str, op: &str, seq: u64) -> Res<bool> {
+        let found = self.row(
+            "SELECT 1 FROM messages
+             WHERE conversation = ?1 AND seq > ?2 AND json_extract(change, '$.op') = ?3 LIMIT 1",
+            params![conversation, seq, op],
+            |_| Ok(()),
+        )?;
+        Ok(found.is_some())
+    }
+
     pub fn bookmarks(&self, conversation: &str) -> Res<Vec<Bookmark>> {
         Ok(self
             .row(
@@ -1310,9 +1417,15 @@ impl Store {
 }
 
 fn talk(r: &Row<'_>) -> rusqlite::Result<Talk> {
+    let mut conversation: Option<Conversation> = maybe(r, 1)?;
+    if let Some(known) = &mut conversation {
+        let (name, topic): (Option<String>, Option<String>) = (r.get(7)?, r.get(8)?);
+        known.name = name.unwrap_or(std::mem::take(&mut known.name));
+        known.topic = topic.unwrap_or(std::mem::take(&mut known.topic));
+    }
     Ok(Talk {
         id: r.get(0)?,
-        conversation: maybe(r, 1)?,
+        conversation,
         trust: maybe(r, 2)?.unwrap_or_default(),
         cursor: r.get(3)?,
         seen: r.get(4)?,

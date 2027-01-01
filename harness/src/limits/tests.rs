@@ -2159,7 +2159,7 @@ async fn no_widget_rides_another_call() {
     assert_eq!(persons_only("widgets::write", &write), None);
     for id in [
         "widgets::open",
-        "widgets::keep",
+        "widgets::kept",
         "widgets::report",
         "widgets::on-event",
         "widgets::on-conversation-deleted",
