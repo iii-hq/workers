@@ -306,7 +306,7 @@ pub(crate) mod demo {
     const WRITTEN: NaiveDate = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
 
     /// A moment of the day.
-    fn at(time: &str) -> String {
+    pub(crate) fn at(time: &str) -> String {
         format!("{}T{time}Z", *YESTERDAY)
     }
 

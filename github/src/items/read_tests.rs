@@ -11,7 +11,7 @@ use super::read::{ReadResponse, Relation, read};
 use super::talk::TalkKind;
 use super::tests::{later, reset, spent};
 use crate::functions::pr;
-use crate::reads::demo::{Day, asked};
+use crate::reads::demo::{Day, asked, at};
 use crate::reads::item;
 
 pub(super) const PULL: &str = "pull_request:github.com/acme/shop#482";
@@ -209,7 +209,7 @@ async fn one_whose_checks_run_is_read_every_minute() {
     let day = Day::new().await;
     opened(&day, json!({ "id": PULL })).await.unwrap();
     // Two minutes after they started.
-    day.change(|state| state["now"] = json!("2026-12-18T16:50:00Z"));
+    day.change(|state| state["now"] = json!(at("16:50:00")));
     later(MINUTE).await;
     let got = opened(&day, json!({ "id": PULL })).await.unwrap();
     assert!(got.item.checks.as_ref().unwrap().running > 0);
