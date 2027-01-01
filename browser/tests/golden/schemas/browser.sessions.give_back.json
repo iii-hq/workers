@@ -117,6 +117,17 @@
             "type": "integer",
             "format": "int64"
           },
+          "step": {
+            "description": "`agent`: the newest of its steps. `browser::on-step` tells the next ones, and `browser::on-session-updated` has none.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Step"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "viewer_id": {
             "description": "`person`: the screen the page was taken on.",
             "type": [
@@ -147,6 +158,123 @@
             "type": "string",
             "enum": [
               "person"
+            ]
+          }
+        ]
+      },
+      "Step": {
+        "description": "One step of an agent. Two like it in a row are one, with the same `id`.",
+        "type": "object",
+        "required": [
+          "began",
+          "id",
+          "kind",
+          "rev",
+          "text"
+        ],
+        "properties": {
+          "began": {
+            "description": "In ms.",
+            "type": "integer",
+            "format": "int64"
+          },
+          "ended": {
+            "description": "In ms. Null: it is under way.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "description": "Rises from step to step.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "kind": {
+            "$ref": "#/definitions/StepKind"
+          },
+          "ok": {
+            "description": "Null: it is under way.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "rev": {
+            "description": "Rises with each change. Of two with one `id` the higher is so, also after its end: an event may come late, and a step may go on.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "text": {
+            "description": "In English, for the person who watches: `Writing in “Postcode”` while it is under way, then `Wrote in “Postcode”` or `Couldn't write in “Postcode”`.",
+            "type": "string"
+          }
+        }
+      },
+      "StepKind": {
+        "description": "What a step is, for a screen that draws it.",
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "click",
+              "hover",
+              "drag",
+              "upload",
+              "scroll",
+              "wait"
+            ]
+          },
+          {
+            "description": "Something was typed. What is nowhere here.",
+            "type": "string",
+            "enum": [
+              "write"
+            ]
+          },
+          {
+            "description": "An option of a list was chosen.",
+            "type": "string",
+            "enum": [
+              "choose"
+            ]
+          },
+          {
+            "description": "Another address.",
+            "type": "string",
+            "enum": [
+              "navigate"
+            ]
+          },
+          {
+            "description": "Back, forward, or the same page again.",
+            "type": "string",
+            "enum": [
+              "history"
+            ]
+          },
+          {
+            "description": "A key that writes nothing.",
+            "type": "string",
+            "enum": [
+              "key"
+            ]
+          },
+          {
+            "description": "The page was read: a snapshot, a screenshot, its console.",
+            "type": "string",
+            "enum": [
+              "look"
+            ]
+          },
+          {
+            "description": "A script ran on the page.",
+            "type": "string",
+            "enum": [
+              "script"
             ]
           }
         ]

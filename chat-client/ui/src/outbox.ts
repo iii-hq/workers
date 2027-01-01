@@ -12,6 +12,8 @@ export interface Outbound {
   as: string
   conversation: string
   thread: string | null
+  /** With a thread: it stands in the conversation, too. */
+  also?: boolean
   text: string
   files: FileInfo[]
   at: number
@@ -88,6 +90,14 @@ export function asMessage(out: Outbound, me: PersonRef): Message {
     error: out.error ?? null,
     outbox_id: out.id,
     doubt: null,
+    also: out.also === true,
+    me: false,
+    previews: [],
+    forward: null,
+    app: null,
+    pinned: null,
+    saved: false,
+    reminder: null,
   }
 }
 
