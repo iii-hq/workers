@@ -416,10 +416,10 @@ harness::projects::delete  never
 harness::projects::list  read
 harness::projects::update  never
 harness::projects::upsert  never
+harness::regenerate-title  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks
-harness::set-description  asks
 harness::side-chat::close  never
 harness::side-chat::consult  never
 harness::side-chat::digest  never

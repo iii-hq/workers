@@ -592,6 +592,12 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
+    // A program that asks for structured output isn't holding a conversation.
+    let named_after_send = !req
+        .options
+        .as_ref()
+        .and_then(|options| options.output.as_ref())
+        .is_some_and(OutputContract::is_json);
     // A worker's message, or a script's, can quote what no conversation may
     // hold. What a person wrote is theirs, and what the agent wrote it knew.
     let a_workers = channel == DeliveryChannel::Direct
@@ -651,10 +657,13 @@ async fn handle_with_delivery_lock(
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        return boxed(|| {
-            super::ext_turn::send(deps, req, target, stored, person, asked_by, sender)
-        })
-        .await;
+        let sent =
+            boxed(|| super::ext_turn::send(deps, req, target, stored, person, asked_by, sender))
+                .await?;
+        if named_after_send {
+            crate::titles::after_send(deps, &sent.session_id);
+        }
+        return Ok(sent);
     }
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
@@ -671,6 +680,9 @@ async fn handle_with_delivery_lock(
         )
     })
     .await?;
+    if named_after_send {
+        crate::titles::after_send(deps, &out.session_id);
+    }
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,

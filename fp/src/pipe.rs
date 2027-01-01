@@ -2056,6 +2056,7 @@ pub(crate) mod tests {
             "secrets::import",
             "secrets::on-config-change",
             "secrets::on-changed",
+            "secrets::form::fill",
             "identity::team::setup",
             "identity::member::invite",
             "identity::member::remove",

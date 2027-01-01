@@ -83,6 +83,13 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- **A conversation's title can be written again.** `harness::regenerate-title
+  {session_id}`, internal, reads the whole conversation and answers `renamed`,
+  `unchanged` or `superseded`. `metadata.title_writing_at_ms` says while a
+  title is being written, a first one too, and a rename in between always wins.
+  Scripts can't call `harness::regenerate-title` either; it belongs to the person.
+- Scripts can't call or observe `harness::chat-key::*`, as agents can't. A test compares the
+  two lists from now on.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -336,6 +343,14 @@
   `harness::side-chat::take-back` can take the words back. When the harness restarted in between,
   nobody says any more that the phrase ended: a call that does more than read is refused after 20
   seconds, and the person says it again.
+- **Agents no longer write a conversation's one-line description.** The tool
+  `harness::set-description` is gone, and a call to it gets the ordinary answer
+  for an unknown function. The harness still names a new conversation, but writes
+  no description with the title and refreshes none later.
+  A sub-agent keeps the name its caller gave it. The setting
+  `descriptions.agent_writes` is gone too: a stored one is ignored,
+  `harness::chat-settings::get` always answers `false`, and `set` accepts it
+  and changes nothing. Descriptions already written stay in their conversations.
 
 ### Changed
 
@@ -442,6 +457,15 @@
   already has such messages is read anew once, on its first turn after the update: its cached
   prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
   reasoning.
+- **A small model names every conversation, once.** The title comes from the
+  person's first message, through the router's small model
+  (`router::title`), as soon as the message is sent; the conversation's own,
+  often expensive, model is no longer asked. This now covers conversations in
+  Claude Code, Codex and other agents: their agent's later names no longer
+  replace the title. With a router that doesn't have `router::title` yet a conversation keeps its
+  opening words, and the harness tries again at the next message. A
+  conversation from before that has a real title keeps it, also where an older
+  client left its provisional mark on it.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
