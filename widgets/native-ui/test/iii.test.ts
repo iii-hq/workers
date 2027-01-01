@@ -28,7 +28,7 @@ afterEach(() => host?.dispose())
 const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' } as const
 
 /** In a conversation, `w` wide. */
-async function shown(w = 340) {
+async function shown(w = 340, script = bundle) {
   answers = { 'orders::count': { outcome: 'done', value: { count: 12 } } }
   calls = []
   const broker = (asked: unknown) => {
@@ -36,7 +36,7 @@ async function shown(w = 340) {
     calls.push(asked)
     return answers[fn] ?? { outcome: 'refused', code: 'not_listed', message: 'It is not in its list.' }
   }
-  host = await createTestHost({ bundle, ns: 'widget', calls: { 'widget::call': broker } })
+  host = await createTestHost({ bundle: script, ns: 'widget', calls: { 'widget::call': broker } })
   message = await host.mountMessage('main', [CALL], { w })
 }
 
@@ -116,6 +116,24 @@ test('a read that was made meanwhile is not made once more', async () => {
   const before = calls.length
   await host.tick(20_000)
   expect(calls.length).toBe(before)
+})
+
+test('a read that comes too soon is not made again for a part that is gone', async () => {
+  const soon = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  const closes = await build(widgetOf('closes'))
+  for (const when of ['its answer is here', 'it is on its way']) {
+    await shown(340, closes)
+    const end = later()
+    await press('Read again')
+    if (when === 'its answer is here') await end(soon)
+    await press('Close')
+    await end(soon)
+    const before = calls.length
+    await host.tick(20_000)
+    expect(calls.length, when).toBe(before)
+    expect(host.errors).toEqual([])
+    host.dispose()
+  }
 })
 
 test('the answer to something else never stands for one that comes too soon', async () => {

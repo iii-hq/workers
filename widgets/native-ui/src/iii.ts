@@ -121,8 +121,12 @@ export function useCall<T>(
     return given === undefined ? undefined : { given }
   }
   let waits: ReturnType<typeof setTimeout> | undefined
-  onCleanup(() => clearTimeout(waits))
   let asked: { to: string } | undefined
+  onCleanup(() => {
+    clearTimeout(waits)
+    // One that is on its way then asks for no other.
+    asked = undefined
+  })
   // The newest value, and what it is of.
   let last: { to?: string; value: T } | undefined
   let puts = 0
