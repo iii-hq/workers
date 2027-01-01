@@ -4,7 +4,7 @@ import type { SettingsSearchField } from './settings-search'
  * What settings search knows about the General page. The anchors are the DOM
  * ids `ConsoleSettingsTab` puts on its sections and rows: a result scrolls to
  * its row, or to the row's section while the row is hidden (the allowlist
- * row only shows in Auto mode). Keep this list in step with that page.
+ * row only shows in Auto mode, the swipe's only on a touchscreen). Keep this list in step with that page.
  */
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',
@@ -12,6 +12,7 @@ export const GENERAL_ANCHOR = {
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   chatRows: 'settings-general-chat-rows',
+  rowSwipe: 'settings-general-row-swipe',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -77,6 +78,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'Choose what each chat in the sidebar shows, and where.',
     keywords: ['sidebar', 'layout', 'customize', 'project', 'harness', 'time'],
     anchor: A.chatRows,
+  },
+  {
+    key: 'row-swipe',
+    label: 'Swipe a chat',
+    trail: ['Appearance'],
+    description: 'What a swipe on a chat in the list does, on a touchscreen.',
+    keywords: ['gesture', 'touch', 'phone', 'archive', 'snooze', 'pin'],
+    anchor: A.rowSwipe,
+    fallbackAnchor: A.chatRows,
   },
   {
     key: 'notifications',

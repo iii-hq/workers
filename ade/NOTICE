@@ -81,6 +81,8 @@ chats are adapted from T3 Code too (commit
 - web/src/components/sidebar/RowSnooze.tsx, web/src/components/chat/
   SnoozeMenu.tsx and CustomSnoozeDialog.tsx, web/src/lib/snooze-times.ts and
   chat-snooze.ts: putting a chat to sleep, the times offered, and when it wakes.
+- web/src/components/sidebar/row-swipe/ and web/src/lib/row-swipes.ts: swiping a
+  chat's row, its buttons, and which they are (commit 12de944f25).
 - web/src/lib/working-chats.ts: which chats stand in the Working section.
 - web/src/lib/chat-selection.ts: picking several chats in the list.
 - web/src/components/sidebar/groups/ and web/src/lib/chat-groups.ts: groups of

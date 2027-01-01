@@ -206,6 +206,12 @@
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
+- **Swipe a chat in the list, on a phone or a tablet.** A long swipe to the left archives it, a short one
+  shows two buttons: Archive and Snooze, which asks how long. Archived and snoozed chats have the way
+  back there. Undo works as from the row's menu, and a chat that can't be archived or snoozed right now
+  doesn't have that button. Settings › Appearance chooses what the long swipe and the second button
+  do: archive, snooze or pin. It is kept per browser. Up and down still scrolls, and a mouse has
+  what it had.
 - **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
   own, whatever its project; a chat is in one group at most, and neither its folder nor its account
   changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take

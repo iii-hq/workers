@@ -12,6 +12,7 @@ import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import type { ReorderHandlers } from './ConversationSidebar'
 import type { ConversationRowView } from './conversation-thread'
+import { SwipeableRow } from './row-swipe/SwipeableRow'
 import type { SelectedAction } from './SelectedChatsMenu'
 
 /** What the list does for its rows: one object, whose functions stay the same. */
@@ -31,7 +32,8 @@ export type ConversationRowActions = {
   dropFiles: (id: string, files: File[]) => void
   toggleTree: (id: string) => void
   togglePin: (id: string) => void
-  toggleArchive: (id: string) => void
+  /** `to`: only if it isn't so already. */
+  toggleArchive: (id: string, to?: boolean) => void
   snooze: (id: string, to: { until?: number }, keyboard: boolean) => void
   wake: (id: string, keyboard: boolean) => void
   settle: (id: string, to: boolean, keyboard: boolean) => void
@@ -128,7 +130,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   const { id } = conversation
   const reorder = () =>
     reorderIn === undefined ? undefined : actions.reorder(reorderIn, id)
-  return (
+  const drawn = (
     <ConversationRow
       {...row}
       conversation={conversation}
@@ -210,5 +212,27 @@ export const ListedConversationRow = memo(function ListedConversationRow({
             }
       }
     />
+  )
+  if (!view?.touch) return drawn
+  const alone = depth === 0
+  return (
+    <SwipeableRow
+      title={conversation.title}
+      chat={{
+        archived: row.archived,
+        asleep,
+        pinned: row.pinned,
+        canArchive: alone && !row.archivedWith,
+        canSnooze: alone && can.snooze && !snoozeHold,
+        canWake: can.snooze && !snoozeHold,
+        canPin,
+      }}
+      onArchive={(archived) => actions.toggleArchive(id, archived)}
+      onTogglePin={() => actions.togglePin(id)}
+      onSnooze={(to, keyboard) => actions.snooze(id, to, keyboard)}
+      onWake={() => actions.wake(id, false)}
+    >
+      {drawn}
+    </SwipeableRow>
   )
 })
