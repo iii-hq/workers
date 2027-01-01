@@ -572,6 +572,13 @@ fn hourly_away_from_now() -> String {
     format!("0 {minute} * * * *")
 }
 
+/// Once a year, half a year from now: on the first of January the last one
+/// could be hours ago.
+fn yearly_away_from_now() -> String {
+    let month = (chrono::Datelike::month(&Utc::now()) + 5) % 12 + 1;
+    format!("0 0 0 1 {month} *")
+}
+
 /// Every day, at the time it was `ago`.
 fn daily_since(ago: TimeDelta) -> String {
     (Utc::now() - ago).format("%-S %-M %-H * * *").to_string()
@@ -581,7 +588,7 @@ fn daily_since(ago: TimeDelta) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_long_after_the_last_fire_starts_from_now() {
     let hours = |hours: i64| TimeDelta::hours(hours);
-    let yearly = || wanted("0 0 0 1 1 *");
+    let yearly = || wanted(&yearly_away_from_now());
     let hourly = || wanted(&hourly_away_from_now());
     let at = |expression: String| Wanted {
         expression: Some(expression),
