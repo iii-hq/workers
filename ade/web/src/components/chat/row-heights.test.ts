@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '@/types/chat'
-import { createRowHeights, guessTextHeight } from './row-heights'
+import { createRowHeights, guessTextHeight, type RowPlace } from './row-heights'
 import type { FlatTimelineRow } from './transcript-window'
 
 const WIDTH = 736
@@ -55,6 +55,25 @@ describe('first heights of rows', () => {
       createRowHeights().guess(asks('line\n'.repeat(count)))
     expect(lines(200)).toBe(lines(20))
     expect(lines(14)).toBeGreaterThan(lines(4))
+  })
+
+  it('guesses a reply by where it stands: no footer inside a turn, closer to its calls', () => {
+    const guess = (place?: RowPlace) =>
+      createRowHeights().guess(reply('a', 40), place)
+    const thought: FlatTimelineRow = {
+      kind: 'message',
+      key: 't',
+      message: {
+        id: 't',
+        role: 'thought',
+        content: 'x',
+        durationMs: 0,
+        createdAt: 0,
+      },
+      staggerIndex: 0,
+    }
+    expect(guess() - guess({ midTurn: true })).toBe(32)
+    expect(guess() - guess({ above: thought })).toBe(6)
   })
 
   it('guesses an answer of 200,000 characters far higher than a short one', () => {

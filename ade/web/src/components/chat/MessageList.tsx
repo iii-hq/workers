@@ -955,19 +955,28 @@ export function MessageList({
     (index: number) => rowKeys[index] ?? index,
     [rowKeys, landed],
   )
+  const rowPlace = (index: number) => {
+    const flat = flatRows[index]
+    return {
+      above: flatRows[index - 1],
+      midTurn: flat?.kind === 'message' && !lines.has(flat.message.id),
+    }
+  }
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: windowed,
     count: flatRows.length,
     getScrollElement: () => containerRef.current,
     getItemKey: getRowKey,
-    estimateSize: (index) => rowHeights.guess(flatRows[index]),
+    estimateSize: (index) => rowHeights.guess(flatRows[index], rowPlace(index)),
     overscan: WINDOW_OVERSCAN_ROWS,
     initialRect: { width: 0, height: windowed ? window.innerHeight : 0 },
     observeElementRect: observeNonEmptyRect,
     measureElement: (element, entry, instance) => {
       const slot = measureRowSlot(element, entry, instance)
-      const flat = flatRows[instance.indexFromElement(element)]
-      if (flat) rowHeights.learn(flat, slot, element.offsetWidth)
+      const index = instance.indexFromElement(element)
+      const flat = flatRows[index]
+      if (flat)
+        rowHeights.learn(flat, slot, element.offsetWidth, rowPlace(index))
       return slot
     },
     // Recorded so a correction is not read as the reader scrolling up.

@@ -1,4 +1,4 @@
-import type { FlatTimelineRow } from './transcript-window'
+import { type FlatTimelineRow, spaceAbove } from './transcript-window'
 
 /** The reading column, until a drawn row says how wide it really is. */
 const COLUMN_PX = 736
@@ -11,10 +11,15 @@ const CODE_LETTER_PX = 7.8
 const CODE_BLOCK_PX = 58
 /** What a block of code has beside its lines, left and right. */
 const CODE_SIDES_PX = 31
-/** The space over a reply's footer, and the footer. */
-const FOOTER_PX = 38
-/** One gap between two rows: every slot holds one. */
+/** What a turn's last reply has below its text. */
+const FOOTER_PX = 32
+/** A batch folded to its header and its last call. */
+const BATCH_PX = 97
+const THOUGHT_PX = 23
+/** The gap between two rows that `spaceAbove` has no other for: every slot
+ *  holds one. */
 const GAP_PX = 16
+const REM_PX = 16
 /** A long question shows this much of itself, and a button (`FoldedText`). */
 const FOLDED_PX = 176
 const FOLD_BUTTON_PX = 38
@@ -61,29 +66,52 @@ function rowKind(flat: FlatTimelineRow): string {
   return flat.message.role
 }
 
-function guessRow(flat: FlatTimelineRow, width: number): number {
-  // A batch is folded to its header and its last call.
-  if (flat.kind === 'activity-group') return GAP_PX + 86
+/** What a row's height depends on beside its own text. */
+export interface RowPlace {
+  above?: FlatTimelineRow
+  /** Its turn goes on below it, so it has no footer. */
+  midTurn?: boolean
+}
+
+function guessRow(
+  flat: FlatTimelineRow,
+  width: number,
+  { above, midTurn }: RowPlace,
+): number {
+  const space = spaceAbove(above, flat)
+  const gap = space === undefined ? GAP_PX : space * REM_PX
+  if (flat.kind === 'activity-group') return gap + BATCH_PX
   const { message } = flat
   switch (message.role) {
     case 'user': {
       const text = guessTextHeight(message.content, width * 0.75)
       const shown = text >= FOLDED_PX * 2 ? FOLDED_PX + FOLD_BUTTON_PX : text
-      return GAP_PX + 24 + shown
+      return gap + 24 + shown
     }
     case 'assistant':
-      return GAP_PX + FOOTER_PX + guessTextHeight(message.content, width)
+      return (
+        gap +
+        (midTurn ? 0 : FOOTER_PX) +
+        guessTextHeight(message.content, width)
+      )
+    case 'thought':
+      return gap + THOUGHT_PX
     default:
-      return GAP_PX + 28
+      return gap + 28
   }
 }
 
 export interface RowHeights {
   /** What a row that was never drawn is taken for. The same answer until
    *  `forget`: a new one would move everything below it under the reader. */
-  guess: (flat: FlatTimelineRow) => number
+  guess: (flat: FlatTimelineRow, place?: RowPlace) => number
   /** A row's first real height corrects the guesses still to be made. */
-  learn: (flat: FlatTimelineRow, slot: number, width: number) => void
+  learn: (
+    flat: FlatTimelineRow,
+    slot: number,
+    width: number,
+    place?: RowPlace,
+  ) => void
   /** Guess every row anew, with what was learned. Only while nobody reads. */
   forget: () => void
 }
@@ -102,22 +130,23 @@ export function createRowHeights(): RowHeights {
   const learned = new Set<string>()
   const kinds = new Map<string, { real: number; guessed: number }>()
   return {
-    guess(flat) {
+    guess(flat, place = {}) {
       let guess = guesses.get(flat.key)
       if (guess === undefined) {
         const kind = kinds.get(rowKind(flat))
         guess = Math.round(
-          guessRow(flat, column) * (kind ? kind.real / kind.guessed : 1),
+          guessRow(flat, column, place) *
+            (kind ? kind.real / kind.guessed : 1),
         )
         guesses.set(flat.key, guess)
       }
       return guess
     },
-    learn(flat, slot, width) {
+    learn(flat, slot, width, place = {}) {
       if (slot <= 0 || width <= 0 || learned.has(flat.key)) return
       learned.add(flat.key)
       column = width
-      const guessed = guessRow(flat, width)
+      const guessed = guessRow(flat, width, place)
       if (slot > guessed * MOST_OFF || slot * MOST_OFF < guessed) return
       const kind = kinds.get(rowKind(flat)) ?? { real: 0, guessed: 0 }
       const weight = Math.min(1, MOST_WEIGHT_PX / guessed)
