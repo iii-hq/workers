@@ -269,10 +269,14 @@ fn received(last: &str, sent: &[String]) -> bool {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             return false;
         };
-        entry["type"] == "user"
-            && entry["uuid"]
-                .as_str()
-                .is_some_and(|id| sent.iter().any(|own| own == id))
+        // One it read in the middle of a turn stands there as an attachment.
+        let id = match entry["type"].as_str() {
+            Some("user") => &entry["uuid"],
+            Some("attachment") => &entry["attachment"]["source_uuid"],
+            _ => return false,
+        };
+        id.as_str()
+            .is_some_and(|id| sent.iter().any(|own| own == id))
     })
 }
 
@@ -299,6 +303,28 @@ fn answered(last: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a message sent twice that Claude Code had read in the middle of
+    // a turn, and one lost that only waited in its queue.
+    #[test]
+    fn a_message_arrived_as_a_prompt_or_in_the_middle_of_a_turn() {
+        let sent = ["m1".to_string()];
+        for (line, arrived) in [
+            (json!({ "type": "user", "uuid": "m1" }), true),
+            (
+                json!({ "type": "attachment", "uuid": "a1",
+                    "attachment": { "type": "queued_command", "source_uuid": "m1" } }),
+                true,
+            ),
+            (json!({ "type": "user", "uuid": "m2" }), false),
+            (
+                json!({ "type": "queue-operation", "operation": "remove", "commandUuid": "m1" }),
+                false,
+            ),
+        ] {
+            assert_eq!(received(&format!("{line}\n"), &sent), arrived, "{line}");
+        }
+    }
 
     #[test]
     fn only_a_whole_answer_ends_a_turn() {
