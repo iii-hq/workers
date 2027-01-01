@@ -14,6 +14,7 @@ use serde_json::json;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -695,7 +696,7 @@ pub(crate) async fn stop_one_at(
                         turn_id: Some(next.turn_id),
                         ..req
                     };
-                    return Box::pin(stop_one_at(deps, req, asked_at)).await;
+                    return boxed(|| stop_one_at(deps, req, asked_at)).await;
                 }
                 _ => {}
             }

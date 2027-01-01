@@ -1,12 +1,12 @@
-/* The Commit panel's change tree as flat rows: the Changes and Unversioned
-   files groups, their folders (a chain of single-child folders folds into one
-   row, `tech-specs/2026-06-agentic`) and the files.
+/* The Commit panel's change tree as flat rows: the Conflicts, Changes and
+   Unversioned files groups, their folders (a chain of single-child folders
+   folds into one row, `tech-specs/2026-06-agentic`) and the files.
    Pure, so the view only renders rows and the tests read them. */
 
 import type { GitComparisonEntry } from './git'
 import { buildChangeTree, type ChangeDirectory } from './scm-view'
 
-export type ChangeGroupId = 'changes' | 'unversioned'
+export type ChangeGroupId = 'conflicts' | 'changes' | 'unversioned'
 
 /** What a row needs of a change: the Commit panel's entries, or a
     comparison's files (Show Diff with Working Tree). */
@@ -36,10 +36,10 @@ export interface ChangeRowOptions {
   isOpen(key: string, fallback: boolean): boolean
 }
 
-/** Group rows stay open; a folder opens by default only among the changes,
-    so a few hundred unversioned files arrive folded. */
+/** Group rows stay open; a folder opens by default except among the
+    unversioned files, so a few hundred of them arrive folded. */
 export function defaultOpen(kind: 'group' | 'folder', group: ChangeGroupId): boolean {
-  return kind === 'group' || group === 'changes'
+  return kind === 'group' || group !== 'unversioned'
 }
 
 export function rowKey(group: ChangeGroupId, path = ''): string {
