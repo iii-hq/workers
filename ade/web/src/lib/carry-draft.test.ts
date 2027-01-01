@@ -263,6 +263,8 @@ describe('taking a draft along', () => {
     expect(carry.changed()).toBe(false)
     now = { ...now, attachments: [file('a.txt'), file('b.txt')] }
     expect(carry.changed()).toBe(true)
+    carry.left()
+    expect(left).not.toHaveBeenCalled()
     now = { ...now, text: 'more words' }
     await carry.write(there.call)
     expect(carry.changed()).toBe(false)

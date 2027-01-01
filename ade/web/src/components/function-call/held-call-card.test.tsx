@@ -401,3 +401,73 @@ describe('approve always', () => {
     expect(actions()).not.toContain('Approve always')
   })
 })
+
+describe('a call held again on the same card', () => {
+  type CardProps = Parameters<typeof FunctionCallCard>[0]
+  /** The same card, not a new one. */
+  const hold = (
+    extra: Partial<FunctionCallMessage>,
+    handlers: Partial<CardProps>,
+  ) =>
+    act(async () =>
+      root.render(
+        <TooltipProvider>
+          <FunctionCallCard
+            message={{
+              id: 'm1',
+              role: 'function-call',
+              functionId: 'state::set',
+              input: { path: 'a' },
+              pendingApproval: true,
+              createdAt: 0,
+              ...extra,
+            }}
+            {...handlers}
+          />
+        </TooltipProvider>,
+      ),
+    )
+  const press = (text: string) =>
+    act(async () =>
+      [...host.querySelectorAll('button')]
+        .find((button) => button.textContent?.startsWith(text))
+        ?.click(),
+    )
+  const approve = () =>
+    host.querySelector<HTMLButtonElement>('[data-message-action="approve"]')
+
+  it.each([
+    ['approve always', {}],
+    ['always allow', { filesystemAccess: { requestedRoot: '/data' } }],
+  ])('closes the open confirmation of “%s”', async (label, extra) => {
+    const handlers = { onAlwaysAllow() {}, onResolveFilesystemAccess() {} }
+    const confirmation = () => document.querySelector('[role$="dialog"]')
+    await hold({ ...extra, pendingAt: 1 }, handlers)
+    await press(label)
+    expect(confirmation()).not.toBeNull()
+    await hold({ ...extra, pendingAt: 2 }, handlers)
+    expect(confirmation()).toBeNull()
+  })
+
+  it('has live buttons, which a late answer to the hold before leaves alone', async () => {
+    const failures: ((reason: Error) => void)[] = []
+    const handlers = {
+      onApprove: () =>
+        new Promise<void>((_, reject) => void failures.push(reject)),
+    }
+    await hold({ pendingAt: 1 }, handlers)
+    await press('approve')
+    expect(approve()?.textContent).toBe('approving…')
+
+    await hold({ pendingAt: 2 }, handlers)
+    expect(approve()?.textContent).toBe('approve')
+    expect(approve()?.disabled).toBe(false)
+
+    await press('approve')
+    await act(async () => failures[0](new Error('too late')))
+    expect(approve()?.textContent).toBe('approving…')
+    expect(host.textContent).not.toContain('too late')
+    await act(async () => failures[1](new Error('not waiting')))
+    expect(host.textContent).toContain('not waiting')
+  })
+})

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use acp_client::agent_path::PathSources;
 use acp_client::builtin::Builtin;
+use acp_client::config::RawConfig;
 use acp_client::manager::ManagerOptions;
 use acp_client::options::SCOPE;
 use acp_client::runtime::RunTimings;
@@ -454,6 +455,34 @@ async fn limits_run_in_a_mode_that_holds_them() {
         );
         let why = "This conversation's limits need that mode.";
         assert!(lab.transcript().contains(why), "{}", lab.transcript());
+    }
+}
+
+// Prevents: a chat on Full, where nothing is asked, that goes past what its
+// client limited.
+#[tokio::test]
+async fn limits_hold_in_a_chat_on_full() {
+    for table in [V1, V2] {
+        let requests = vec![wants("iii call shop::ship id=7"), wants("make")];
+        let lab = lab(table, requests, fast_run()).await;
+        // No `auto_allow`, as a new install has it: the chat's mode counts.
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let full = json!({"settings": {"mode": "full", "always_allow": [], "approved_always": [],
+            "mode_set_at": 1}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", full);
+        lab.says(|command| match command {
+            "make" => Ok(json!({"calls_iii": false})),
+            other => asks(other),
+        });
+        lab.turn("t1", true).await;
+        for n in [1, 2] {
+            lab.card(n).await;
+            lab.pick(n, "Yes, proceed").await;
+            assert_eq!(lab.got(n).await, "allow_once");
+        }
+        assert_eq!(lab.ends("t1").await, "completed");
+        assert_eq!(lab.modes(), ["workspace-write"]);
     }
 }
 

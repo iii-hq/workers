@@ -14,7 +14,6 @@ const META = {
   name: 'ANTHROPIC_API_KEY',
   ref: 'secret://ANTHROPIC_API_KEY',
   hint: 'sk-ant…9f2c',
-  fingerprint: 'abc',
   consumers: ['llm-router'],
   created_at: new Date().toISOString(),
   updated_at: new Date().toISOString(),
@@ -40,7 +39,6 @@ const ENV_META = {
   ...META,
   ref: 'env://ANTHROPIC_API_KEY',
   store: 'env',
-  fingerprint: undefined,
   location: '/p/.env',
 }
 

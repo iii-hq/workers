@@ -1,6 +1,6 @@
 /** Everything before the chat can be used on this machine, one question at a time. */
 
-import { Button, Card, Checkbox, Input, Skeleton, StatusPanel } from '@iii-dev/console-ui'
+import { Button, Card, Checkbox, Input, ListItem, Skeleton, StatusPanel } from '@iii-dev/console-ui'
 import { copyText } from '@iii-dev/console-ui/format'
 import {
   Check,
@@ -17,10 +17,10 @@ import {
   TriangleAlert,
   Users,
 } from '@iii-workers/icons'
-import { type FormEvent, type ReactNode, useState } from 'react'
-import type { Status } from './api'
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import type { Found, FoundTeam, Status } from './api'
 import { ActButton, Tile } from './bits'
-import { Field } from './dialogs'
+import { Field } from './form'
 import { ADDRESS, Server } from './invites'
 import type { ChatModel } from './model'
 import { needsSignIn, say } from './say'
@@ -114,7 +114,22 @@ export function RecoveryCode({ code, onDone, onLater }: { code: string; onDone: 
   )
 }
 
-export function Setup({ model, status, recovery }: { model: ChatModel; status: Status; recovery: string | null }) {
+export function Setup({
+  model,
+  status,
+  recovery,
+  visible,
+  onSignIn,
+  onBack,
+}: {
+  model: ChatModel
+  status: Status
+  recovery: string | null
+  visible: boolean
+  onSignIn: () => void
+  /** To the open channels, which this machine may read before it is let in. */
+  onBack?: () => void
+}) {
   const { busy, run, problem } = useRun()
   if (recovery) {
     return (
@@ -136,7 +151,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
   const team = status.team?.host ? `${status.team.host}'s team` : 'your team'
   switch (status.stage) {
     case 'no_team':
-      return <Join model={model} />
+      return <Join model={model} onSignIn={onSignIn} visible={visible} />
     case 'choose_team':
       return (
         <Step icon={Users} title="Which team?">
@@ -180,7 +195,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
         </Step>
       )
     case 'new_machine':
-      return <NewMachine model={model} status={status} />
+      return <NewMachine model={model} onBack={onBack} status={status} />
     case 'refused':
       return (
         <Step icon={ShieldOff} title="This machine was turned away">
@@ -189,8 +204,9 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
             This one cannot open that person's chat, nor start over in their name.
           </p>
           <p>
-            If that was a mistake, leave here, make a new invite on the other machine under Your machines, and paste it
-            here.
+            If that was a mistake, leave here and join again. If you came with an account, sign out of it on this
+            machine and sign in again first. If you came with an invite, make a new one on the other machine, under Your
+            machines.
           </p>
           <ActButton onAct={() => run('leave', () => model.call('team::leave'))} variant="primary">
             Leave the team on this machine
@@ -245,7 +261,10 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
       return <Blocked model={model} status={status} />
     default:
       return (
-        <Step icon={MessagesSquare} title={status.stage === 'connecting' ? `Connecting to ${team}…` : 'Opening the chat…'}>
+        <Step
+          icon={MessagesSquare}
+          title={status.stage === 'connecting' ? `Connecting to ${team}…` : 'Opening the chat…'}
+        >
           <Skeleton className="tc-step__skeleton" />
           {status.error ? <p>{status.error.message}</p> : null}
         </Step>
@@ -283,9 +302,11 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
     void run('join', async () => {
       const cut = whatIsWrong(line)
       if (cut) throw new Error(cut)
-      await model.call('team::join', named ? { invite: line, name: name.trim() } : { invite: line }).catch((error: unknown) => {
-        throw whyRefused(line, error)
-      })
+      await model
+        .call('team::join', named ? { invite: line, name: name.trim() } : { invite: line })
+        .catch((error: unknown) => {
+          throw whyRefused(line, error)
+        })
     })
   }
   return (
@@ -310,11 +331,7 @@ function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
         </Field>
       ) : null}
       {problem}
-      <Button
-        disabled={busy !== null || !invite.trim() || (named && !name.trim())}
-        type="submit"
-        variant="primary"
-      >
+      <Button disabled={busy !== null || !invite.trim() || (named && !name.trim())} type="submit" variant="primary">
         {busy ? 'Joining…' : 'Join'}
       </Button>
     </form>
@@ -381,14 +398,118 @@ export function JoinByLink({
   )
 }
 
-function Join({ model }: { model: ChatModel }) {
+/** The teams this person's account leads to. Those they are on from another machine open by themselves. */
+function useFound(model: ChatModel, visible: boolean) {
+  const [found, setFound] = useState<Found | null>(null)
+  const [looking, setLooking] = useState(true)
+  const [failed, setFailed] = useState<string | null>(null)
+  const busy = useRef(false)
+  const look = useCallback(async () => {
+    if (busy.current) return
+    busy.current = true
+    setLooking(true)
+    try {
+      setFound(await model.call<Found>('team::find'))
+      setFailed(null)
+    } catch (error) {
+      // What was found stays, and an invite leads there, too. Whether they are signed in is not known now.
+      setFound((before) => ({ teams: before?.teams ?? [], opened: 0, sign_in: false }))
+      setFailed(say(error))
+    } finally {
+      busy.current = false
+      setLooking(false)
+    }
+  }, [model])
+  // Signing in, or being given access, happens elsewhere, and whoever did it comes back here.
+  useEffect(() => {
+    if (!visible) return
+    void look()
+    window.addEventListener('focus', look)
+    return () => window.removeEventListener('focus', look)
+  }, [visible, look])
+  return { found, looking, failed, look }
+}
+
+function Join({ model, visible, onSignIn }: { model: ChatModel; visible: boolean; onSignIn: () => void }) {
+  const { found, looking, failed, look } = useFound(model, visible)
+  const [invited, setInvited] = useState(false)
+  const { busy, run, problem } = useRun()
+  const teams = found?.teams ?? []
+  const opening = !!found?.opened
+  const nothing = !!found && !found.sign_in && !opening && teams.length === 0
+  const join = (team: FoundTeam) => void run(team.id, () => model.call('team::join', { invite: team.address }))
   return (
     <Step icon={MessagesSquare} title="Join your team's chat">
       <p>Channels, direct messages and files, only for your team, on a server that is yours.</p>
-      <InviteForm
-        hint="Whoever set the team up, or an admin, sends you one. Paste the whole line you got."
-        model={model}
-      />
+      {opening || (looking && teams.length === 0) ? (
+        <div className="tc-looking" role="status">
+          <Skeleton className="tc-step__skeleton" />
+          <p className="tc-panel__faint">
+            {opening ? 'You are on it already. Opening your chat…' : 'Looking for your team…'}
+          </p>
+        </div>
+      ) : null}
+      {teams.length > 0 ? (
+        <>
+          <div className="tc-step__choices">
+            {teams.map((team) => (
+              <Card className="tc-found" key={team.id}>
+                <ListItem
+                  as="div"
+                  className="tc-person"
+                  description={team.name ? `You are @${team.name} there` : team.id}
+                  label={team.computer}
+                  leading={
+                    <Tile>
+                      <Users size={16} />
+                    </Tile>
+                  }
+                />
+                <Button disabled={busy !== null} onClick={() => join(team)} size="sm" variant="primary">
+                  {busy === team.id ? 'Joining…' : team.name ? 'Open' : 'Join'}
+                </Button>
+              </Card>
+            ))}
+          </div>
+          {teams.some((team) => !team.name) ? (
+            <p className="tc-panel__faint">
+              Your account opens {teams.length === 1 ? 'this computer' : 'these computers'}. On the team, its people see
+              your name and picture.
+            </p>
+          ) : null}
+        </>
+      ) : null}
+      {found?.sign_in && !looking ? (
+        <>
+          <p>Sign in to iii cloud, and your team shows up here. If you are on it already, your chat opens by itself.</p>
+          <div className="tc-panel__actions">
+            <Button onClick={onSignIn} variant="primary">
+              Sign in to iii cloud
+            </Button>
+          </div>
+        </>
+      ) : null}
+      {(nothing || failed) && !looking ? (
+        <p className="tc-panel__faint">
+          {failed
+            ? `Your team could not be looked up now. ${failed}`
+            : "No team found by your account. Whoever runs your team's computer can give your iii cloud account access to it, or send you an invite."}{' '}
+          <button className="tc-link" onClick={() => void look()} type="button">
+            Look again
+          </button>
+        </p>
+      ) : null}
+      {problem}
+      {nothing || invited ? (
+        <InviteForm
+          hint="Whoever set the team up, or an admin, sends you one. Paste the whole line you got."
+          model={model}
+        />
+      ) : opening ? null : (
+        <button className="tc-link" onClick={() => setInvited(true)} type="button">
+          I have an invite
+        </button>
+      )}
       <p className="tc-panel__faint">
         Is this the machine the team's chat should live on? Install the <code>chat-server</code> worker here, and this
         page sets the team up.
@@ -397,7 +518,7 @@ function Join({ model }: { model: ChatModel }) {
   )
 }
 
-function NewMachine({ model, status }: { model: ChatModel; status: Status }) {
+function NewMachine({ model, status, onBack }: { model: ChatModel; status: Status; onBack?: () => void }) {
   const [way, setWay] = useState<'machine' | 'code' | 'over'>('machine')
   const [code, setCode] = useState('')
   const [sure, setSure] = useState(false)
@@ -488,6 +609,11 @@ function NewMachine({ model, status }: { model: ChatModel; status: Status }) {
       </p>
       {problem}
       <div className="tc-panel__actions">
+        {onBack ? (
+          <Button onClick={onBack} size="sm" variant="primary">
+            Back to the channels
+          </Button>
+        ) : null}
         <Button onClick={() => setWay('code')} size="sm" variant="secondary">
           Use my recovery code instead
         </Button>
@@ -519,9 +645,7 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
   if (error?.code === 'HOST_IS_OFF') {
     return (
       <Step icon={ServerIcon} title="The team's chat lives on this machine">
-        <p>
-          People join from their own machines. Nobody chats from this one, and it cannot read private messages.
-        </p>
+        <p>People join from their own machines. Nobody chats from this one, and it cannot read private messages.</p>
         <Server model={model} />
         <p className="tc-panel__faint">
           To chat from this machine, too, turn on “Chat from this computer” in Settings, under Chat server.

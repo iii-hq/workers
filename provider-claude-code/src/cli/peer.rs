@@ -117,7 +117,7 @@ pub(crate) fn started(pid: u32) -> Option<String> {
 
 /// Whether the process `pid` runs, the one that started at `at` (None where
 /// that is not known).
-fn runs(pid: u32, at: Option<&str>) -> bool {
+pub(crate) fn runs(pid: u32, at: Option<&str>) -> bool {
     match started(pid) {
         Some(started) => at.is_none_or(|at| at == started),
         None => {
@@ -129,7 +129,7 @@ fn runs(pid: u32, at: Option<&str>) -> bool {
 }
 
 /// What the session file `file` says; None for a link, or one too large.
-fn session_file(file: &Path) -> Option<Value> {
+pub(crate) fn session_file(file: &Path) -> Option<Value> {
     let meta = std::fs::symlink_metadata(file).ok()?;
     if !meta.is_file() || meta.len() > SESSION_FILE_BYTES {
         return None;
@@ -138,7 +138,7 @@ fn session_file(file: &Path) -> Option<Value> {
 }
 
 /// The session `said`, a session file, names.
-fn session_id(said: &Value) -> Option<uuid::Uuid> {
+pub(crate) fn session_id(said: &Value) -> Option<uuid::Uuid> {
     uuid::Uuid::try_parse(said["sessionId"].as_str()?).ok()
 }
 

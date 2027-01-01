@@ -151,6 +151,10 @@ export function carryChat(
   const stored = new Set<string>()
   const names = (draft: typeof written) =>
     draft.attachments.map((file) => file.id).join(' ')
+  const changed = () => {
+    const now = read()
+    return now.text !== written.text || names(now) !== names(written)
+  }
   return {
     write: (call) => {
       written = read()
@@ -158,12 +162,12 @@ export function carryChat(
       return carryDraft({ ...written, sessionId }, call, (id) => stored.add(id))
     },
     undo: (call) => dropCarried(sessionId, texts, stored, call),
-    changed: () => {
-      const now = read()
-      return now.text !== written.text || names(now) !== names(written)
-    },
+    changed,
     hash: `${CARRIED_HASH}${sessionId}`,
-    left: () => left(written.text),
+    left: () => {
+      // The page may have waited for a reload since the last check.
+      if (!changed()) left(written.text)
+    },
   }
 }
 

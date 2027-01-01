@@ -2,6 +2,7 @@
 
 import { Search, X } from '@iii-workers/icons'
 import { type ReactNode, useDeferredValue, useState } from 'react'
+import type { Hue } from '@/lib/hues'
 
 export interface CatalogItem {
   name: string
@@ -13,6 +14,10 @@ export interface CatalogItem {
 export interface CatalogGroup {
   id: string
   title: string
+  hue: Hue
+  icon: ReactNode
+  /** What the group is for, in a few words. */
+  verb: string
   items: CatalogItem[]
 }
 
@@ -54,7 +59,13 @@ export function CatalogBrowser({ groups }: { groups: CatalogGroup[] }) {
             All
           </button>
           {groups.map((g) => (
-            <button key={g.id} type="button" aria-pressed={group === g.id} onClick={() => setGroup(g.id)}>
+            <button
+              key={g.id}
+              type="button"
+              className={`h-${g.hue}`}
+              aria-pressed={group === g.id}
+              onClick={() => setGroup(g.id)}
+            >
               {g.title}
             </button>
           ))}
@@ -69,14 +80,16 @@ export function CatalogBrowser({ groups }: { groups: CatalogGroup[] }) {
         return (
           <section
             key={g.id}
-            className="catalog-group"
+            className={`catalog-group h-${g.hue}`}
             aria-labelledby={`group-${g.id}`}
             hidden={!visible || count === 0}
           >
             <h2 id={`group-${g.id}`} className="catalog-group-title">
+              {g.icon}
               {g.title}
               <span className="catalog-group-count">{count}</span>
             </h2>
+            <p className="catalog-group-verb">{g.verb}</p>
             <ul className="spec-grid">
               {g.items.map((item) => (
                 <li key={item.name} hidden={!matches(item)}>

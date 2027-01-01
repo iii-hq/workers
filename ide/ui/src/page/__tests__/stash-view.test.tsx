@@ -4,6 +4,7 @@ import type { ContextMenuItem } from '../ContextMenu'
 import { gitStashApply, gitStashBranch, gitStashClear } from '../git-actions'
 import { type GitStash, stashFileSource } from '../git-log'
 import { StashView } from '../StashView'
+import { refuseUnderAgents } from '../working-chats'
 import { mount } from './bare-hooks'
 
 vi.mock('react', async (original) => ({
@@ -50,6 +51,8 @@ vi.mock('../git-log', async (original) => ({
     { path: 'b.ts', status: 'modified' },
   ]),
 }))
+// No chat is at work in this folder; that question has its own tests.
+vi.mock('../working-chats', () => ({ refuseUnderAgents: vi.fn(async () => {}) }))
 vi.mock('../git-actions', async (original) => ({
   ...(await original<typeof import('../git-actions')>()),
   gitStashApply: vi.fn(async () => {}),
@@ -143,6 +146,7 @@ describe("a stash's menu", () => {
     vi.mocked(gitStashApply).mockClear()
     unstash().onConfirm('feat/x')
     await settle()
+    expect(refuseUnderAgents).toHaveBeenCalledWith(host, '/repo')
     expect(gitStashBranch).toHaveBeenCalledWith(host, '/repo', 'feat/x', 'stash@{0}')
     expect(gitStashApply).not.toHaveBeenCalled()
   })

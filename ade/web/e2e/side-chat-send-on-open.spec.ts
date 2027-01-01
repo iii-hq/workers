@@ -12,8 +12,9 @@ import { expect, openSession, test } from './harness-stack'
  * view under it reading "New session / Connect a model". The window is a few
  * tens of milliseconds, so the race showed in about one run in five. Here
  * the Console's engine socket goes through a proxy that holds every side
- * chat's transcript read back, so each iteration types and sends while the
- * side chat is still loading. Each round is one UI-007 stack (its scenario
+ * chat's transcript read back until the test lets it go, so each iteration
+ * types and sends while the side chat is still loading, however slow the
+ * machine is. Each round is one UI-007 stack (its scenario
  * scripts one side-chat reply): the round's first side chat
  * is answered, and every later send must still go out, be accepted and
  * show as sent. Leaving one at once, still unread and empty, discards it
@@ -24,8 +25,6 @@ const REPLY = "Five attempts cover the provider's usual outage window."
 const SIDE_REPLY = "Eight would outlast the delivery receipt's expiry."
 const ROUNDS = 3
 const PER_ROUND = 4
-/** How long a side chat's transcript read is held back. */
-const READ_DELAY_MS = 1200
 const TRANSCRIPT_READS = new Set([
   'session::messages-tail',
   'session::messages',
@@ -61,13 +60,15 @@ function parse(message: string | Buffer): Frame | null {
 
 /**
  * Proxy the Console's engine socket: record the side-chat opens and sends
- * with their answers, and hold back the transcript reads of every session
- * but the conversation's.
+ * with their answers, and from `hold()` to `release()` hold back the
+ * transcript reads of every session but the conversation's.
  */
 async function proxyEngine(page: Page, conversationId: string) {
   const sent: Invocation[] = []
   const results = new Map<string, Record<string, unknown>>()
-  const heldReads = new Set<string>()
+  const reads = new Set<string>()
+  /** The answers that wait; null while none is held back. */
+  let held: (() => void)[] | null = null
   await page.routeWebSocket(/.*/, (ws) => {
     const server = ws.connectToServer()
     ws.onMessage((message) => {
@@ -81,7 +82,7 @@ async function proxyEngine(page: Page, conversationId: string) {
           TRANSCRIPT_READS.has(frame.function_id) &&
           frame.data?.session_id !== conversationId
         ) {
-          heldReads.add(frame.invocation_id)
+          reads.add(frame.invocation_id)
         }
         if (RECORDED.has(frame.function_id)) {
           sent.push({
@@ -97,8 +98,8 @@ async function proxyEngine(page: Page, conversationId: string) {
       const frame = parse(message)
       if (frame?.type === 'invocationresult' && frame.invocation_id) {
         results.set(frame.invocation_id, frame.result ?? {})
-        if (heldReads.delete(frame.invocation_id)) {
-          setTimeout(() => ws.send(message), READ_DELAY_MS)
+        if (reads.delete(frame.invocation_id) && held) {
+          held.push(() => ws.send(message))
           return
         }
       }
@@ -106,6 +107,14 @@ async function proxyEngine(page: Page, conversationId: string) {
     })
   })
   return {
+    hold: () => {
+      held ??= []
+    },
+    release: () => {
+      const waiting = held ?? []
+      held = null
+      for (const answer of waiting) answer()
+    },
     lastOpen: () =>
       sent.filter((f) => f.fn === 'harness::side-chat::open').at(-1),
     sendOf: (message: string) =>
@@ -151,6 +160,7 @@ test.describe('a side chat sent in as it opens', () => {
 
       for (let i = 1; i <= PER_ROUND; i += 1) {
         const message = `Why five attempts and not eight? (${round}.${i})`
+        engine.hold()
         await reply.hover()
         await reply.locator('[data-message-action="side-chat"]').click()
         await input.click()
@@ -168,6 +178,7 @@ test.describe('a side chat sent in as it opens', () => {
         expect(opened?.session_id).toMatch(/^s_/)
         const sideId = opened.session_id as string
         await expect(sideChat).toHaveAttribute('data-chat-session-id', sideId)
+        engine.release()
         // Held, not dropped: it goes once the side chat is ready, to it.
         await expect
           .poll(() => engine.sendOf(message)?.data.session_id)
@@ -220,6 +231,7 @@ test.describe('a side chat sent in as it opens', () => {
       }
 
       // Left at once, unread and empty: discarded all the same.
+      engine.hold()
       await reply.hover()
       await reply.locator('[data-message-action="side-chat"]').click()
       await expect(sideChat).toHaveAttribute(

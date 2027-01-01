@@ -44,11 +44,12 @@ import { ChatContextPanel } from './ChatContextPanel'
 const GIT: Record<string, string> = {
   status: '## feat/x...origin/feat/x [ahead 2]\n M a.ts\n?? b.ts\n',
   diff: '5\t1\ta.ts\n',
-  remote: 'git@github.com:o/r.git\n',
 }
 
 function respond(fn: string, payload: Record<string, unknown> = {}) {
   if (fn === 'ade::context::list') return Promise.resolve({ items: [] })
+  if (fn === 'shell::scm::repository')
+    return Promise.resolve({ repository: 'o/r', host: 'github.com' })
   if (fn === 'shell::exec') {
     const args = payload.args as string[]
     const verb = args.find((arg) => arg in GIT) ?? ''

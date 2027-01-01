@@ -562,8 +562,9 @@ is known by their iii cloud account.
 
 1. On the computer, set `provider: iii-cloud` in the settings of `identity`, and
    `identity::team::setup {name, url: "wss://<address>.iii.cloud/_iii/ws"}`. Nobody signs in to iii cloud there.
-2. On your machine, sign in to iii cloud with the browser, then `identity::join {url}` with the same address. For the
-   chat and the board, a team link does that, one for everybody: Team chat and **Team…** in Kanban have it.
+2. On your machine, sign in to iii cloud with the browser and open Team chat: it finds the team, and you press
+   **Join**. On your next machine you are in as soon as you open it. `identity::join {url}` with the same address does
+   it by hand, and so does the team link, one for everybody: Team chat and **Team…** in Kanban have it.
 
 Whoever may open the computer gets in: share it with the team for that. Who can't open it (a Viewer, somebody of
 another team) cannot come in by that address, not even with an invite: iii cloud itself turns them away there. An
@@ -574,7 +575,9 @@ invite needs an address of its own, the
   your GitHub login (or your name), your name and picture, and whether you run the computer. Not your email.
 - Whoever may open a computer also has its terminal. Who should reach only the board needs an invite, and that other
   address.
-- `identity-iii-cloud::token` and `identity-iii-cloud::verify` answer the `identity` worker and nobody else. An API key
+- To find a team, your machine asks each running computer that you may open whether it has one. Each gets such a token
+  and learns who asked; nobody is put on a team by it.
+- `identity-iii-cloud::token`, `identity-iii-cloud::verify` and `identity-iii-cloud::servers` answer the `identity` worker and nobody else. An API key
   is of an environment, not of a person, so with one connected here `identity::join` says `SIGN_IN_REQUIRED`.
 
 ## Configuration
