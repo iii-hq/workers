@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   settings: {} as object | null,
   projects: [] as object[],
+  revision: 1,
   isListed: true,
+  listError: null as string | null,
   caps: {} as object,
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -29,186 +31,173 @@ vi.mock('./use-chat-settings', () => ({
 vi.mock('./use-chat-projects', () => ({
   useChatProjects: () => ({
     projects: mocks.projects,
+    revision: mocks.revision,
     loaded: mocks.isListed,
+    error: mocks.listError,
   }),
 }))
 
-interface Command {
-  cwd?: string
-  path?: string
-}
+const all = { merge_method: 'merge', remove_agent_credits: true }
+const own = { merge_method: 'rebase', remove_agent_credits: false }
+const project = { id: 'p1', folders: ['/work'], repositories: own }
 
 let root: Root
 let queries: QueryClient
 let choice: RepositoryChoice
-function Shown({ scope }: { scope: string }) {
-  choice = useRepositorySettings('github.com', scope)
+function Shown({ host, scope }: { host: string; scope: string }) {
+  choice = useRepositorySettings(host, scope)
   return null
 }
-const show = async (scope: string) => {
+
+async function render(scope = 'quay/ferry', host = 'github.com') {
   await act(async () =>
     root.render(
       <QueryClientProvider client={queries}>
-        <Shown scope={scope} />
+        <Shown host={host} scope={scope} />
       </QueryClientProvider>,
     ),
   )
+}
+
+async function show(scope?: string, host?: string) {
+  await render(scope, host)
   await settled(queries)
 }
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  mocks.settings = { repositories: { merge_method: 'merge' } }
-  mocks.projects = [{ id: 'p1', folders: ['/ferry'] }]
+  mocks.settings = { repositories: all }
+  mocks.projects = [project]
+  mocks.revision = 1
   mocks.isListed = true
+  mocks.listError = null
   mocks.caps = { loaded: true, chatSettings: true, projects: true }
-  mocks.call
-    .mockReset()
-    .mockImplementation(async (name: string, { cwd, path }: Command) => {
-      const folder = cwd ?? path ?? ''
-      if (folder === '/away') throw new Error('Nobody runs commands here.')
-      if (name === 'shell::exec') {
-        if (folder === '/gone')
-          throw new Error(
-            'S211: cwd not found: /gone: No such file or directory (os error 2)',
-          )
-        const below: Record<string, string> = {
-          '/work': './api/.git\n./web/.git\n',
-          '/alone': './.git\n./vendor/ferry/.git\n',
-        }
-        return { exit_code: 0, stdout: below[folder] ?? '' }
-      }
-      if (folder === '/gone')
-        throw new Error('S211: /gone: not found or not accessible')
-      if (folder === '/work' || folder === '/alone')
-        return { repository: null, host: null, remotes: [] }
-      const repository = `Quay/${folder.split('/').at(-1)}`
-      const origin = { repository, host: 'github.com' }
-      if (folder === '/old/tides') return origin
-      const upstream = { repository: 'Quay/Ferry', host: 'github.com' }
-      const own = { repository: 'mira/ferry', host: 'github.com' }
-      if (folder === '/fork') return { ...own, remotes: [own, upstream] }
-      return { ...origin, remotes: [origin] }
-    })
+  mocks.call.mockReset().mockResolvedValue(own)
   queries = new QueryClient()
   root = createRoot(document.createElement('div'))
 })
 afterEach(async () => {
   await act(async () => root.unmount())
   queries.clear()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
-it('is the setting for all, and looks into no folder, while no project differs', async () => {
-  await show('quay/ferry')
-  expect(choice.settings?.merge_method).toBe('merge')
+it('uses Chat immediately when no project has its own settings', async () => {
+  mocks.projects = [{ ...project, repositories: { merge_method: null } }]
+  await render()
+  expect(choice).toEqual({ settings: all, isReading: false, isUnsure: false })
   expect(mocks.call).not.toHaveBeenCalled()
 })
 
-const squash = { repositories: { merge_method: 'squash' } }
-const rebase = { repositories: { merge_method: 'rebase' } }
-
-it('is the choice of the project that has a checkout of it', async () => {
-  mocks.projects = [
-    { id: 'p1', folders: ['/other'] },
-    { id: 'p2', folders: ['/gone', '/ferry'], ...rebase },
-  ]
-  await show('quay/ferry')
-  expect(choice.settings?.merge_method).toBe('rebase')
-  await show('quay/tides')
-  expect(choice.settings?.merge_method).toBe('merge')
-  // Only where a project says something of its own.
-  expect(mocks.call.mock.calls.map(([, { path }]) => path)).not.toContain(
-    '/other',
+it('uses the harness answer for the full host and repository', async () => {
+  const answer = { merge_method: null, remove_agent_credits: false }
+  mocks.call.mockResolvedValue({
+    ...answer,
+    project: { id: 'p1', name: 'App' },
+  })
+  await show('team/sub/engine', 'git.example.com:8443')
+  expect(choice).toEqual({
+    settings: answer,
+    isReading: false,
+    isUnsure: false,
+  })
+  expect(mocks.call).toHaveBeenCalledWith(
+    'harness::repositories::settings',
+    { host: 'git.example.com:8443', repository: 'team/sub/engine' },
+    { timeoutMs: 5_000 },
   )
 })
 
-it('finds the checkouts below a folder that is none', async () => {
-  mocks.projects = [{ id: 'p1', folders: ['/work'], ...rebase }]
-  await show('quay/web')
-  expect(choice.settings?.merge_method).toBe('rebase')
-})
-
-it('knows a fork by the repository it comes from, and asks for no address', async () => {
-  mocks.projects = [{ id: 'p1', folders: ['/fork'], ...rebase }]
-  await show('quay/ferry')
-  expect(choice.settings?.merge_method).toBe('rebase')
-  await show('mira/ferry')
-  expect(choice.settings?.merge_method).toBe('rebase')
-  expect(mocks.call.mock.calls.map(([name]) => name)).toEqual([
-    'shell::scm::repository',
-  ])
-})
-
-it('goes by origin where the worker doesn’t tell the others', async () => {
-  mocks.projects = [{ id: 'p1', folders: ['/old/tides'], ...rebase }]
+it('keeps the answer for each repository and host separate', async () => {
+  await show()
+  expect(choice.settings).toEqual(own)
+  mocks.call.mockResolvedValue(all)
   await show('quay/tides')
-  expect(choice.settings?.merge_method).toBe('rebase')
+  expect(choice.settings).toEqual(all)
+  await show('quay/ferry', 'gitlab.com')
+  expect(choice.settings).toEqual(all)
 })
 
-it('takes nothing inside of a repository for the project’s own', async () => {
-  mocks.projects = [{ id: 'p1', folders: ['/alone'], ...rebase }]
-  await show('quay/ferry')
-  expect(choice.settings?.merge_method).toBe('merge')
-  expect(choice.isUnsure).toBe(false)
-})
+it('reads again when folders, overrides or Chat settings change', async () => {
+  await show()
+  expect(choice.settings).toEqual(own)
+  mocks.projects = [{ ...project, folders: ['/other'] }]
+  mocks.revision++
+  mocks.call.mockResolvedValue(all)
+  await show()
+  expect(choice.settings).toEqual(all)
 
-it('is the setting for all where two projects don’t agree', async () => {
+  const squash = { ...all, merge_method: 'squash' }
   mocks.projects = [
-    { id: 'p1', folders: ['/a/ferry'], ...rebase },
-    { id: 'p2', folders: ['/b/ferry'], ...squash },
+    { ...mocks.projects[0], repositories: { merge_method: 'squash' } },
   ]
-  await show('quay/ferry')
-  expect(choice.settings?.merge_method).toBe('merge')
+  mocks.revision++
+  mocks.call.mockResolvedValue(squash)
+  await show()
+  expect(choice.settings).toEqual(squash)
+
+  const keep = { ...all, remove_agent_credits: false }
+  mocks.settings = { repositories: keep }
+  mocks.call.mockResolvedValue({ ...squash, remove_agent_credits: false })
+  await show()
+  expect(choice.settings?.remove_agent_credits).toBe(false)
+
+  mocks.projects = []
+  await render()
+  expect(choice).toEqual({ settings: keep, isReading: false, isUnsure: false })
 })
 
-it('says that it isn’t sure when nobody could look, and asks again', async () => {
-  mocks.projects = [{ id: 'p1', folders: ['/away'], ...rebase }]
-  await show('quay/ferry')
-  expect(choice).toEqual({
-    settings: { merge_method: 'merge', remove_agent_credits: true },
-    isReading: false,
-    isUnsure: true,
-  })
-  mocks.projects = [{ id: 'p1', folders: ['/away', '/tides'], ...rebase }]
-  await show('quay/ferry')
-  expect(choice.isUnsure).toBe(true)
-  await show('quay/tides')
-  expect(choice.isUnsure).toBe(false)
-  expect(choice.settings?.merge_method).toBe('rebase')
-  // A folder that is gone is no reason to doubt.
-  mocks.projects = [{ id: 'p1', folders: ['/gone'], ...rebase }]
-  await show('quay/ferry')
-  expect(choice.isUnsure).toBe(false)
+it.each([
+  'repository_settings_unavailable',
+  'function_not_found',
+  'connection lost',
+])('falls back to Chat with a warning on %s', async (problem) => {
+  mocks.call.mockRejectedValue(new Error(problem))
+  await show()
+  expect(choice).toEqual({ settings: all, isReading: false, isUnsure: true })
+})
+
+it('does not take a partial answer for the merge settings', async () => {
+  mocks.call.mockResolvedValue({ merge_method: 'squash' })
+  await show()
+  expect(choice).toEqual({ settings: all, isReading: false, isUnsure: true })
+})
+
+it('warns when the project list could not be read', async () => {
+  mocks.projects = []
+  mocks.listError = 'offline'
+  await show()
+  expect(choice).toEqual({ settings: all, isReading: false, isUnsure: true })
 })
 
 it('knows nothing on a harness without these settings', async () => {
   mocks.settings = {}
-  await show('quay/ferry')
+  await show()
   const none = { settings: null, isReading: false, isUnsure: false }
   expect(choice).toEqual(none)
   mocks.settings = null
   mocks.caps = { loaded: true, chatSettings: false, projects: false }
-  await show('quay/ferry')
+  await show()
   expect(choice).toEqual(none)
+  expect(mocks.call).not.toHaveBeenCalled()
 })
 
 it.each([
   ['the engine', () => (mocks.caps = { loaded: false })],
   ['the settings', () => (mocks.settings = null)],
   ['the projects', () => (mocks.isListed = false)],
-])('waits for %s, but not for good', async (_, away) => {
+  ['the harness', () => mocks.call.mockReturnValue(new Promise(() => {}))],
+])('waits five seconds for %s', async (_, away) => {
   vi.useFakeTimers()
   away()
-  await act(async () =>
-    root.render(
-      <QueryClientProvider client={queries}>
-        <Shown scope="quay/ferry" />
-      </QueryClientProvider>,
-    ),
-  )
+  await render()
+  await act(() => vi.advanceTimersByTimeAsync(4_999))
   expect(choice).toMatchObject({ isReading: true, isUnsure: false })
-  await act(() => vi.advanceTimersByTimeAsync(5_000))
-  expect(choice).toMatchObject({ isReading: false, isUnsure: true })
-  vi.useRealTimers()
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  expect(choice).toEqual({
+    settings: mocks.settings ? all : null,
+    isReading: false,
+    isUnsure: true,
+  })
 })
