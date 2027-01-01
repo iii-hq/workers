@@ -838,7 +838,7 @@ mod tests {
             ("stock::@all", false),
             ("email:signup::observer:iii-telemetry::watch", true),
         ] {
-            store.enqueue(queue, json!(1)).await.unwrap();
+            store.enqueue(queue, json!(1), None).await.unwrap();
             if dead {
                 let job = store.dequeue(queue).await.unwrap().unwrap();
                 store.nack(queue, job, 1, 1).await.unwrap();
@@ -900,6 +900,7 @@ mod tests {
                 "m1",
                 4,
                 1,
+                None,
                 None,
                 None,
                 None,
