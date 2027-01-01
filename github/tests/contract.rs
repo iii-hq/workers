@@ -98,11 +98,11 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 32 curated functions + exec + api + info + 8 watching operations + 6 writes and 10 reads of the native UI + a branch and a commit + 6 to work on one pull request + 5 for comments + 1 for templates + 2 for the code + 6 for the pages of items. The exact ids and order are pinned in
+/// 42 curated functions + exec + api + info + 8 watching operations + 6 writes and 10 reads of the native UI + a branch and a commit + 6 to work on one pull request + 5 for comments + 1 for templates + 2 for the code + 6 for the pages of items. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 82);
+    assert_eq!(catalog().len(), 92);
 }
 
 /// Every deny goes into the policy of each chat too, and one that denies an

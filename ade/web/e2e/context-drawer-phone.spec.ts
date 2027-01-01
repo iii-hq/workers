@@ -11,7 +11,7 @@ import { expect, openSession, test } from './harness-stack'
  *   pressed one), one button per non-empty section, [data-context-chip="all"
  *   | subagents | prs | links | attachments | images] with aria-pressed (a
  *   section's own header reads the same "Links 2", so match chips by id);
- * - the sections: regions named by their label ("Pull requests", "Links").
+ * - the sections: regions named by their label ("Pull requests and issues", "Links").
  *
  * The conversation is the playground scenario's session, given a first
  * message that names a PR and a page, then enough messages to push it out
@@ -65,7 +65,10 @@ test.describe('the context drawer on a phone', () => {
     const chip = (id: string) => chips.locator(`[data-context-chip="${id}"]`)
     const region = (name: string): Locator =>
       drawer.getByRole('region', { name, exact: true })
-    const sections = { prs: 'Pull requests', links: 'Links' } as const
+    const sections = {
+      prs: 'Pull requests and issues',
+      links: 'Links',
+    } as const
 
     // All: every non-empty section, All pressed.
     await expect(chips).toHaveAttribute('data-context-filter', 'all')
@@ -93,7 +96,7 @@ test.describe('the context drawer on a phone', () => {
 
     // Show in conversation from the PR's ⋮: the drawer closes, then lands.
     const target = page.locator('[data-message-row]', { hasText: PR })
-    await region('Pull requests')
+    await region('Pull requests and issues')
       .getByRole('button', { name: 'Actions for acme/web#7' })
       .click()
     await sampleUntilLanded(page, async () => {

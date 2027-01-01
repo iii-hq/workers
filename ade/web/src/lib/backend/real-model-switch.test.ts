@@ -125,16 +125,20 @@ describe('read-only model switch preview', () => {
     )
     expect((await preview('s', 'openai::small')).needsCompaction).toBe(false)
   })
-  it('does not silently use fallback model limits', async () => {
-    call.mockImplementation((id, _payload) =>
-      id === 'context::assemble'
-        ? { token_count: 9000, usable: 10000, model_resolved: 'fallback' }
-        : defaultImplementation(id),
-    )
-    await expect(preview('s', 'openai::small')).rejects.toThrow(
-      'context budget',
-    )
-  })
+  // 'remembered': a model that was removed from the catalog still has limits.
+  it.each(['fallback', 'remembered'])(
+    'refuses a model whose limits are %s',
+    async (model_resolved) => {
+      call.mockImplementation((id, _payload) =>
+        id === 'context::assemble'
+          ? { token_count: 9000, usable: 10000, model_resolved }
+          : defaultImplementation(id),
+      )
+      await expect(preview('s', 'openai::small')).rejects.toThrow(
+        'context budget',
+      )
+    },
+  )
   it('refuses a live turn before reading or mutating history', async () => {
     call.mockResolvedValue({ status: 'running' })
     await expect(preview('s', 'openai::small')).rejects.toThrow('current turn')

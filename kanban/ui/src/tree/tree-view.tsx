@@ -69,7 +69,7 @@ import {
   type ProjectView,
   type TicketSummary,
 } from '../shared'
-import { assigneeName } from '../ui/avatar'
+import { assigneeName, signedName } from '../ui/avatar'
 import { Empty, Notice } from '../ui/feedback'
 import { ColumnStatusIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
@@ -1193,7 +1193,7 @@ function TicketCard({
       live={live}
       name={ticket.key}
       open={open}
-      sub={assigneeName(ticket.assignee, agents)}
+      sub={signedName(ticket.assignee, ticket.assignee_owner, agents)}
       tile={
         <ColumnStatusIcon
           canceledStatus={data.canceled_status}

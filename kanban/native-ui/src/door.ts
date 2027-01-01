@@ -4,7 +4,7 @@ import { batch, createEffect, createSignal, type JsonObject } from '@iii-dev/nat
 import { showProject } from './actions'
 import { setView, VIEWS, type View, view } from './choices'
 import { arrived, missing, pickMilestone, readsBegun, subject, watching } from './pulse'
-import { filters } from './state'
+import { filters, switchBoard } from './state'
 
 const text = (value: unknown) => (typeof value === 'string' && value ? value : null)
 
@@ -16,10 +16,14 @@ const [lost, setLost] = createSignal<{ what: 'project' | 'milestone'; view: View
 export { lost }
 export const forgetLost = () => setLost(null)
 
-/** Goes where the widget says, as if the person had chosen it there. Without params the app opens as it was. */
-export function goThere(to: JsonObject): void {
+/**
+ * Goes where the widget says, as if the person had chosen it there: on this machine's board, which is what the widgets
+ * are about. Without params the app opens as it was.
+ */
+export async function goThere(to: JsonObject): Promise<void> {
   const chosen = VIEWS.find((v) => v.id === to.view)
   if (!chosen) return
+  await switchBoard('local')
   const [project, milestone] = [text(to.project), text(to.milestone)]
   batch(() => {
     setLost(null)

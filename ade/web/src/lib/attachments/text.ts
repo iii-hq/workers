@@ -14,9 +14,9 @@
 
 import type { Attachment } from '@/types/chat'
 import {
-  ATTACHED_FILE_PREFIX,
   type AttachmentFailure,
   type AttachmentReadSummary,
+  attachedFileBlock,
   escapeAttr,
   extensionOf,
   failureBlock,
@@ -147,12 +147,10 @@ export async function expandTextAttachments(
         attrs.push('truncated="true"')
         attrs.push(`total-chars="${full.length}"`)
       }
-      const preamble = truncated
-        ? `This is the first ${MAX_TEXT_CHARS} of ${full.length} characters.\n\n`
-        : ''
-      blocks.push(
-        `${ATTACHED_FILE_PREFIX}${attrs.join(' ')}>\n${preamble}${text}\n</attached-file>`,
-      )
+      const notes = truncated
+        ? [`This is the first ${MAX_TEXT_CHARS} of ${full.length} characters.`]
+        : []
+      blocks.push(attachedFileBlock(attrs, notes, text))
       read.push({
         id: attachment.id,
         label: `${attachment.name} · ${full.length.toLocaleString('en-US')}${truncated ? '+' : ''} chars`,

@@ -39,6 +39,8 @@ import { Pressable } from '@/components/ui/Pressable'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { markChips } from '@/lib/attachments/chip-marks'
+import { isOffset } from '@/lib/attachments/placement'
 import {
   AskInSideChatContext,
   isSummaryPrompt,
@@ -49,7 +51,7 @@ import {
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
-import { Markdown } from '@/lib/markdown'
+import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
@@ -72,12 +74,13 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
-import { MemoryChip } from './MemoryChip'
+import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { formatModelLabel, providerName } from './model-picker-presentation'
+import { PlacedChipsContext } from './PlacedChips'
 import { ReplyHarnessContext } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
@@ -107,18 +110,21 @@ interface MessageProps {
     functionCallId: string,
     decision: 'allow' | 'deny',
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
     functionCallId: string,
     functionId: string,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onResolveFilesystemAccess?: (
     sessionId: string,
     functionCallId: string,
     action: FilesystemAccessAction,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onManageFilesystemAccess?: () => void
   workingDir?: string | null
@@ -251,6 +257,7 @@ function MessageBody({
             functionCallId,
             'allow',
             message.namespace,
+            message.pendingAt,
           )
         onDeny = () =>
           onResolveApproval(
@@ -258,6 +265,7 @@ function MessageBody({
             functionCallId,
             'deny',
             message.namespace,
+            message.pendingAt,
           )
       }
       if (onAlwaysAllow && sessionId && functionCallId) {
@@ -267,6 +275,7 @@ function MessageBody({
             functionCallId,
             message.functionId,
             message.namespace,
+            message.pendingAt,
           )
       }
       if (onResolveFilesystemAccess && sessionId && functionCallId) {
@@ -276,6 +285,7 @@ function MessageBody({
             functionCallId,
             action,
             message.namespace,
+            message.pendingAt,
           )
       }
       return (
@@ -601,6 +611,8 @@ function useComposerHandoff(
       bubble.setAttribute('data-landing', '')
     })
     const done = () => {
+      // Torn down before its first frame, the bubble would stay without a fill.
+      bubble.removeAttribute('data-forming')
       bubble.removeAttribute('data-landing')
       bubble.style.removeProperty('--chat-handoff-x')
       bubble.style.removeProperty('--chat-handoff-y')
@@ -621,31 +633,56 @@ function UserMessage({
   message: UserMessageType
   sessionId?: string
 }) {
-  const attachments = message.attachments ?? []
   /* A skill invocation already renders as a command pill inside the prose
      (the markdown turns `/skill:<id>` into one wherever it sits), so its
  expansion chip would only repeat the same name one row below the
  bubble. A chip whose command is not in the text (shouldn't happen)
  keeps the strip as a fallback. */
-  const inline = new Set(
-    parseSlashInvocations(message.content).map(invocationCommand),
-  )
-  const chips = attachments.filter(
-    (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
-  )
+  const chips = useMemo(() => {
+    const inline = new Set(
+      parseSlashInvocations(message.content).map(invocationCommand),
+    )
+    return (message.attachments ?? []).filter(
+      (a) => !(a.type === 'text/x-skill' && inline.has(a.name)),
+    )
+  }, [message.content, message.attachments])
   // In a side chat, a question asked about a quote opens with that quote.
   const sideQuotes = useContext(SideChatQuotesContext)
   const sideReplies = useContext(SideChatRepliesContext)
   const quoted = sideQuotes
     ? splitQuotedMessage(message.content, sideQuotes.quotes)
     : null
-  const text = quoted ? quoted.rest : message.content
+  const said = quoted ? quoted.rest : message.content
+  const quote = message.content.length - said.length
+  // A chip whose place in the words is known stands there.
+  const text = useMemo(
+    () =>
+      chips.length > 0 && said.trim()
+        ? markChips(
+            said,
+            chips.flatMap(({ offset, trailing }, index) =>
+              isOffset(offset) && !trailing
+                ? [{ index, offset: Math.max(0, offset - quote) }]
+                : [],
+            ),
+          )
+        : said,
+    [said, quote, chips],
+  )
   // Blocks a worker wrote into the message (a workflow node's input) are
   // nobody's words: the bubble keeps the prose, its renderer draws each one.
   const blockRenderers = useExtMessageBlockRenderers()
   const { prose, blocks } = useMemo(
     () => splitMessageBlocks(text, blockRenderers),
     [text, blockRenderers],
+  )
+  // Any other stands above them, also one the words had no room for.
+  const inWords = useMemo(() => chipsDrawnIn(prose), [prose])
+  const above = chips.filter((_, index) => !inWords.has(index))
+  const pendingIds = message.upload?.pendingIds
+  const placedChips = useMemo(
+    () => ({ chips, sessionId, pendingIds }),
+    [chips, sessionId, pendingIds],
   )
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
@@ -691,14 +728,15 @@ function UserMessage({
               ref={bubbleRef}
               className="chat-user-bubble chat-prose break-words"
             >
-              {/* What the person attached rides in their message, above
-                  its words, not on a line of its own under the bubble. */}
-              {chips.length > 0 ? (
+              {/* What the person attached rides in their message, at its
+                  place in the words or above them, not on a line of its own
+                  under the bubble. */}
+              {above.length > 0 ? (
                 <div
                   data-user-attachments=""
                   className={cn('flex flex-wrap gap-2', prose.trim() && 'mb-2')}
                 >
-                  {chips.map((a) => (
+                  {above.map((a) => (
                     <AttachmentChip
                       key={a.id}
                       attachment={a}
@@ -710,9 +748,11 @@ function UserMessage({
                 </div>
               ) : null}
               {prose.trim() ? (
-                <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
-                  {prose}
-                </Markdown>
+                <PlacedChipsContext.Provider value={placedChips}>
+                  <Markdown className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base">
+                    {prose}
+                  </Markdown>
+                </PlacedChipsContext.Provider>
               ) : null}
             </div>
             {/* The copy affordance rides the bubble's top-right edge and
@@ -833,7 +873,7 @@ function AssistantMessage({
       data-message-role="assistant"
       data-continuation={showHeader ? undefined : ''}
     >
-      {showHeader || message.memory || quoted ? (
+      {showHeader || hasMemoryChip(message.memory) || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>

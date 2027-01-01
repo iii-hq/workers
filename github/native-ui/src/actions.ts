@@ -56,6 +56,15 @@ async function act(what: string, fn: string, payload: JsonObject, repo: string, 
   return null
 }
 
+/** Reads it again before something hard to take back, past what the worker kept; false when it couldn’t, and says why. */
+export async function lookAgain(r: Ref): Promise<boolean> {
+  const slot = itemSlot(r)
+  await slot.load(true)
+  const failed = slot.error()
+  if (failed) notDone(`look at #${r.number} again`, failed)
+  return !failed
+}
+
 /** Says it. Its button stays busy until this ends, once GitHub was read again: a second tap finds it done. */
 async function told(r: Ref, text: string): Promise<true> {
   toast(text, 'success')

@@ -1377,3 +1377,274 @@
 [data-iii-ui="kanban"] .kb > header button[aria-label="More actions"] svg {
   rotate: 90deg;
 }
+
+/* Under the page header, only on a team board: whose board it is, or why it cannot be used. */
+[data-iii-ui="kanban"] .kb-team {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--color-edge);
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-iii-ui="kanban"] .kb-team[data-down] {
+  color: var(--color-ink);
+}
+[data-iii-ui="kanban"] .kb-team__text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="kanban"] .kb-hub-title {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* The team dialog and the one that moves things there: sections, forms of one line, rows of people. */
+[data-iii-ui="kanban"] .kb-team-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 520px;
+  max-width: calc(100vw - 24px);
+  max-height: min(720px, calc(100dvh - 48px));
+  padding: 20px;
+  overflow-y: auto;
+  font-size: 14px;
+}
+[data-iii-ui="kanban"] .kb-team-dialog__sk {
+  height: 96px;
+}
+[data-iii-ui="kanban"] .kb-team-part {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+[data-iii-ui="kanban"] .kb-team-part > button {
+  align-self: flex-start;
+}
+[data-iii-ui="kanban"] .kb-team-part__title {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="kanban"] .kb-team-part__text {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 19px;
+}
+[data-iii-ui="kanban"] .kb-team-ask {
+  outline: none;
+}
+[data-iii-ui="kanban"] .kb-team-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+[data-iii-ui="kanban"] .kb-team-form > .kb-field {
+  width: 100%;
+}
+[data-iii-ui="kanban"] .kb-team-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+[data-iii-ui="kanban"] .kb-team-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui="kanban"] .kb-team-list--scroll {
+  max-height: 280px;
+  overflow-y: auto;
+}
+[data-iii-ui="kanban"] .kb-team-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+}
+[data-iii-ui="kanban"] .kb-team-row[data-gone] .kb-team-row__name {
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="kanban"] .kb-team-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="kanban"] .kb-team-row__key {
+  flex: none;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="kanban"] .kb-team-row__hint {
+  color: var(--color-ink-faint);
+  font-size: 13px;
+}
+[data-iii-ui="kanban"] .kb-team-made {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-lg);
+}
+[data-iii-ui="kanban"] .kb-team-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+[data-iii-ui="kanban"] .kb-copy-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+[data-iii-ui="kanban"] .kb-copy-line__text {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+[data-iii-ui="kanban"] .kb-copy-line__text[data-wrap] {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* What waits for you. */
+[data-iii-ui="kanban"] .kb-inbox-trigger {
+  position: relative;
+}
+[data-iii-ui="kanban"] .kb-inbox-trigger__count {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-lg);
+  color: var(--color-accent-fg);
+  background: var(--color-accent);
+  font-size: 11px;
+  font-weight: var(--font-weight-medium);
+  line-height: 16px;
+  text-align: center;
+}
+[data-iii-ui="kanban"] .kb-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  max-height: min(560px, calc(100dvh - 96px));
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+[data-iii-ui="kanban"] .kb-inbox__head,
+[data-iii-ui="kanban"] .kb-inbox__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+}
+[data-iii-ui="kanban"] .kb-inbox__foot {
+  margin: 0;
+  border-top: 1px solid var(--color-edge);
+}
+[data-iii-ui="kanban"] .kb-inbox__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="kanban"] .kb-inbox__note {
+  margin: 0;
+  padding: 0 14px 14px;
+  color: var(--color-ink-faint);
+  line-height: 19px;
+}
+[data-iii-ui="kanban"] .kb-inbox__list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+[data-iii-ui="kanban"] .kb-inbox__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+  color: var(--color-ink-faint);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+[data-iii-ui="kanban"] .kb-inbox__row:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui="kanban"] .kb-inbox__row:focus-visible {
+  outline: 2px solid var(--color-ink-ghost);
+  outline-offset: -2px;
+}
+[data-iii-ui="kanban"] .kb-inbox__row[data-unread] .kb-inbox__who {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="kanban"] .kb-inbox__line {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+[data-iii-ui="kanban"] .kb-inbox__line time {
+  flex: none;
+  font-size: 12px;
+}
+[data-iii-ui="kanban"] .kb-inbox__ticket,
+[data-iii-ui="kanban"] .kb-inbox__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui="kanban"] .kb-inbox__ticket {
+  color: var(--color-ink);
+}
+
+/* Somebody changed the text that is being edited: their version, to copy from. */
+[data-iii-ui="kanban"] .kb-conflict {
+  margin-bottom: 12px;
+}
+[data-iii-ui="kanban"] .kb-conflict__theirs {
+  max-height: 180px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background: var(--color-panel);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

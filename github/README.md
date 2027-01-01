@@ -39,7 +39,7 @@ para o log.
 
 GitHub as iii functions, powered by the GitHub CLI. Typed `github::*`
 functions cover pull requests, issues, repos, Actions runs and workflows,
-releases, and search; `github::exec` runs any other gh command and
+releases, search, and gists; `github::exec` runs any other gh command and
 `github::api` reaches any GitHub REST endpoint. Agents get
 schema-discoverable GitHub operations with read-vs-mutate permission gating
 instead of raw shell.
@@ -429,6 +429,71 @@ refuses fine-grained tokens and those of a GitHub App. `notifications` in
 | `retrying` | It hears nothing for now; `problem` says why |
 | `refused` | This token may not; `problem` says what to do. The worker asks again when the token changes, and once an hour |
 
+## Gists
+
+`github::gist::*` reads and changes gists through GitHub's REST API
+(`gh api gists/…`). Writing gists, and listing your own secret ones, needs
+the `gist` scope, which `gh auth login` grants. A fine-grained token needs
+the Gists permission (write) for the writes; GitHub documents none for the
+reads.
+
+- `github::gist::list`: the authenticated user's gists, secret ones included,
+  with each file's name, size, language and raw_url.
+- `github::gist::view`: one gist with its files' contents, or without them
+  when `include_content` is false. It takes any gist id the token can read,
+  other people's public gists included, as do `revisions`, `comments` and
+  `comment`.
+- `github::gist::create`, `edit`, `delete`: write a gist the user owns.
+- `github::gist::revisions`: a gist's revisions, newest first.
+- `github::gist::comments`: a gist's comments, oldest first, so the default
+  `limit` of 30 returns the 30 oldest.
+- `github::gist::comment`, `comment::edit`, `comment::delete`: write a
+  comment.
+
+Worth knowing:
+
+- `id` is the gist's hex id; anything else is refused before gh runs.
+- A gist is secret unless `public` is true. GitHub's API cannot change a gist's
+  visibility afterwards, so `edit` refuses `public`; a secret gist can be made
+  public on the web, never the reverse.
+- `create` and `edit` take each file's content as JSON text, so a binary file
+  cannot be sent through them. GitHub rejects an empty file on create; `edit`
+  refuses one because GitHub doesn't document what PATCH does with it (`null`
+  deletes a file). A gist can still hold binary files pushed with git: `view`
+  returns those in base64 in 60-column lines, as GitHub sends it, with
+  `encoding: "base64"`.
+- Contents and comment bodies go to gh on stdin, never on its command line.
+- Lists read a page of up to 100 at a time and stop at `limit` (1 to 1000,
+  default 30). All pages of one call share one `default_timeout_ms`, and the
+  rows kept one `max_output_bytes`; each page has to fit in that by itself
+  too. A smaller `limit` helps with both.
+- GitHub's API returns about 900 KB of content per `view` response. The file it
+  cuts and every file after it come back with `truncated: true`, the later
+  ones with empty content whatever their size; their `encoding` then
+  means nothing, and their `language` is null (in lists too). `raw_url`
+  serves a whole file up to 10 MB; a larger file, or a gist of more than
+  300 files (the gist's `truncated`), needs a clone of `git_pull_url`.
+- A `view` whose contents exceed `max_output_bytes` comes back without them,
+  as with `include_content: false`: the metadata, links and per-file flags,
+  with `content_omitted` saying why (`too_large` or `not_requested`). At the
+  default 1 MiB, a gist GitHub cuts usually comes back with its partial
+  content if it is text (about 0.9 MB) and `too_large` if it is binary
+  (base64 inflates it to about 1.3 MB). Check each file's `truncated` either
+  way. The view and this fallback share one `default_timeout_ms`.
+- Comments carry no `html_url`; link to the gist's.
+- The `github::on-called` events of `github::gist::*` functions leave out
+  files' contents and, unless the gist is known to be public, its id and
+  links: a secret gist opens without a login for whoever has either.
+  `args_summary` says `gists/…`, and a failed call's event doesn't say why; the
+  caller gets the error. Observers still see descriptions, file names and
+  comment text as they were written, a secret gist's included. The events of
+  `github::api` and `github::exec` show a gist call as any other: with its id
+  and what came back.
+
+`revisions` and `comments` are allowed without approval. The writes need it,
+and so do `list` and `view`: `list` returns the links of secret gists, which
+open without a login, and `view` their contents.
+
 ## Observable functions
 
 | Function | Args | Delivery | Event |
@@ -593,6 +658,10 @@ older worker has no such function and passes any host on.
 
 `github::exec` and `github::api` are outside it: they run what they are given,
 so they can reach any host. That is one reason they wait for an approval.
+
+The `jq` of `github::api` works on GitHub's answer alone. A program with the
+word `env` or `ENV`, also in a string or a comment, is refused before gh starts;
+a field of that name is `.env`.
 
 ### The token
 
@@ -1124,6 +1193,14 @@ needs a newer one.
   one, the newest artifact, the repositories, the next release, what the
   agents have open. None of them approves or merges: they open the page that
   does.
+- **In the Chat**: where an agent opened a pull request, took it out of draft or
+  merged it (`github::pr::create`, `ready`, `merge`; also `iii call` in a shell),
+  the Chat shows it instead of the call: its title, who approved it, how many
+  lines it changes, an i for each check, and how it stands. It is read again
+  while a check runs. Merge is there when nothing holds it; it asks once more
+  where it was pressed, names the way and the branch, and merges only the commit
+  that was on screen. Several of one answer are a list, for which GitHub isn't
+  asked. The Chat shows it in an app with catalogue 10.
 
 The device keeps the first page of what waits, for the person who was signed in:
 the app opens with it, says from when it is, and reads GitHub behind it. Nothing
@@ -1177,3 +1254,15 @@ with `III_GITHUB_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir github/native-ui
 test`) run the bundle against a fake worker, over answers this worker's own
 tests recorded (`native-ui/test/day.json`). How a worker ships such a UI is in
 [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
+## Testing
+
+```bash
+cargo test
+```
+
+The tests run offline. Most replace gh with the fixtures in `tests/fixtures/`;
+`tests/repo_host.rs` also runs the real gh, when there is one, against a
+local socket.
+The `github::gist::*` tests need `jq` on PATH, which runs each `--jq` program
+the way gh runs it.

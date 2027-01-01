@@ -359,6 +359,13 @@
   white-space: nowrap;
 }
 
+/* A person decides on this id: all of it shows, at any width. */
+.chat-tool-row[data-function-status="pending"] .chat-tool-row__fn {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .chat-tool-row__fn-copy {
   opacity: 0;
   transition: opacity var(--motion-duration-control) var(--motion-ease-standard);

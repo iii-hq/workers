@@ -12,6 +12,7 @@ use crate::argv::{Part, Takes, of_api, parts};
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh;
+use crate::repo::Program;
 use crate::titles;
 
 pub const EXEC_ID: &str = "github::exec";
@@ -43,8 +44,9 @@ pub struct ApiRequest {
     /// with fields (gh rejects the combination).
     pub body: Option<Value>,
     /// jq expression gh applies to the response (`--jq`); keeps large
-    /// responses small.
-    pub jq: Option<String>,
+    /// responses small. It works on the response alone: the words `env` and
+    /// `$ENV` are refused, also in a string, and a field of that name is `.env`.
+    pub jq: Option<Program>,
     /// Follow pagination to the end (`--paginate`); combine with jq.
     pub paginate: Option<bool>,
     /// Per-call timeout in ms, clamped to the configured max_timeout_ms.
@@ -64,7 +66,7 @@ pub fn api_args(r: &ApiRequest) -> Vec<String> {
         a.push("--input".to_string());
         a.push("-".to_string());
     }
-    push_opt(&mut a, "--jq", r.jq.as_deref());
+    push_opt(&mut a, "--jq", r.jq.as_ref().map(Program::as_str));
     if r.paginate == Some(true) {
         a.push("--paginate".to_string());
     }
@@ -347,6 +349,16 @@ mod tests {
             "deploy list",
         ] {
             assert!(told(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn api_refuses_a_program_that_reads_the_environment() {
+        for jq in ["env.X", "$ENV.X"] {
+            let refusal =
+                serde_json::from_value::<ApiRequest>(json!({ "path": "rate_limit", "jq": jq }))
+                    .unwrap_err();
+            assert!(refusal.to_string().contains(".env"), "{jq}");
         }
     }
 

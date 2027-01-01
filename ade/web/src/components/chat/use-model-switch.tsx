@@ -18,6 +18,8 @@ interface Options {
   revision: number
   transcript: Message[]
   onSwitch: (model: ModelId) => void
+  /** A switch was tried, and the model stays what it was. */
+  onStayed: () => void
   onCompacted: (switchApplied: boolean) => void
 }
 
@@ -85,6 +87,7 @@ export function useModelSwitch(options: Options) {
       !current.current.disabled
     setError(null)
     setPhase('checking')
+    let switched = false
     try {
       // Another harness's agent owns its context: iii's check does not apply.
       const checked =
@@ -190,6 +193,7 @@ export function useModelSwitch(options: Options) {
         )
       // Apply the destination exactly once for both fitting and compacted paths.
       start.onSwitch(model)
+      switched = true
       return true
     } catch (cause) {
       if (active.current === token) {
@@ -203,6 +207,7 @@ export function useModelSwitch(options: Options) {
     } finally {
       if (active.current === token) {
         active.current = null
+        if (!switched) current.current.onStayed()
         setPhase(null)
       }
     }

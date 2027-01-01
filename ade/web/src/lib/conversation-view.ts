@@ -23,6 +23,7 @@ import {
   isConversationGrouping,
 } from './conversation-groups'
 import type { ConvNode } from './conversation-tree'
+import { isScheduleChat } from './started-by'
 
 export type ConversationSort = 'activity' | 'created' | 'title'
 
@@ -161,15 +162,14 @@ export function describeConversationListView(
 }
 
 /**
- * The kind a row is listed under: its root's. Walks `parentId` through
- * `byId`; a parent that is not loaded ends the walk (the child is then a
- * root of its own, as the tree builder treats it), and a cycle stops at the
- * first repeat.
+ * The root a row is listed with. Walks `parentId` through `byId`; a parent
+ * that is not loaded ends the walk (the child is then a root of its own, as
+ * the tree builder treats it), and a cycle stops at the first repeat.
  */
-export function effectiveConversationKind(
+function rootConversation(
   conversation: Conversation,
   byId: ReadonlyMap<string, Conversation>,
-): ConversationKind {
+): Conversation {
   const seen = new Set<string>([conversation.id])
   let current = conversation
   for (;;) {
@@ -178,6 +178,15 @@ export function effectiveConversationKind(
     seen.add(parent.id)
     current = parent
   }
+  return current
+}
+
+/** The kind a row is listed under: its root's. */
+export function effectiveConversationKind(
+  conversation: Conversation,
+  byId: ReadonlyMap<string, Conversation>,
+): ConversationKind {
+  const current = rootConversation(conversation, byId)
   if (
     typeof current.sessionMetadata?.side_chat_question === 'string' &&
     current.sessionMetadata.side_chat_keep === true
@@ -186,15 +195,22 @@ export function effectiveConversationKind(
   return isConversationKind(current.kind) ? current.kind : 'user'
 }
 
-/** The conversations whose root's kind is one of `kinds`; order preserved. */
+/**
+ * The conversations whose root's kind is one of `kinds`; order preserved. A
+ * saved schedule's own chat is listed with the person's too: a person made
+ * the schedule, and what it did, or asks, would otherwise stay out of sight.
+ */
 export function filterConversationsByKind(
   conversations: Conversation[],
   kinds: readonly ConversationKind[],
 ): Conversation[] {
   if (kinds.length === CONVERSATION_KINDS.length) return conversations
   const byId = new Map(conversations.map((c) => [c.id, c]))
-  return conversations.filter((c) =>
-    kinds.includes(effectiveConversationKind(c, byId)),
+  return conversations.filter(
+    (c) =>
+      kinds.includes(effectiveConversationKind(c, byId)) ||
+      (kinds.includes('user') &&
+        isScheduleChat(rootConversation(c, byId).sessionMetadata)),
   )
 }
 
