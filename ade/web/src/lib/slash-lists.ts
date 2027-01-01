@@ -204,8 +204,11 @@ function followSkills() {
         `${SKILLS_CHANGED}::${client.browserId}`,
       )
     })
-    // Without it, a menu that opens still reads a list that is old.
-    .catch(() => {})
+    // Without it, a menu that opens still reads a list that is old, and the
+    // next one tries to follow again.
+    .catch(() => {
+      following = false
+    })
 }
 
 /** `source` holds entries of this kind only: each is filled by one reader. */
