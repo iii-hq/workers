@@ -55,6 +55,8 @@ export function useFolder(bucket: string, prefix: string) {
   const [slow, setSlow] = createSignal(false)
   let folders: string[] = []
   let entries: Entry[] = []
+  /** Tells that `entries` changed, or their order. */
+  const [listed, setListed] = createSignal(0)
   /** By their keys; a signal, so that what shows one of them hears that it is gone. */
   const [files, setFiles] = createSignal<ReadonlyMap<string, Stored>>(new Map())
   let turn = 0
@@ -70,6 +72,7 @@ export function useFolder(bucket: string, prefix: string) {
   const show = () => {
     const now = selected()
     entries.sort(by[order()])
+    setListed((n) => n + 1)
     rows.set([
       ...folders.map((p) => ({
         key: p,
@@ -168,8 +171,11 @@ export function useFolder(bucket: string, prefix: string) {
     selected,
     read,
     file: (key: string) => files().get(key),
-    /** Its files as they are in the list. */
-    files: () => entries.map((e) => e.file),
+    /** Its files as they are in the list; what reads them hears of a change. */
+    files: () => {
+      listed()
+      return entries.map((e) => e.file)
+    },
     taken: (name: string) => files().has(prefix + name) || folders.includes(`${prefix}${name}/`),
     sort(next: Order) {
       setOrder(next)

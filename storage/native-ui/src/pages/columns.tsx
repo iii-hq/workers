@@ -156,9 +156,9 @@ export function ColumnsView(props: {
               const folder = folderOfFile()
               if (folder) openFile(it, around(folder))
             }}
-            onMenu={(anchor) => {
+            onMenu={(anchor, it) => {
               const folder = folderOfFile()
-              if (folder) void fileMenu(anchor, f(), around(folder))
+              if (folder) void fileMenu(anchor, it, around(folder))
             }}
           />
         )}

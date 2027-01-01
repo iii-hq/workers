@@ -151,7 +151,7 @@ function ListView(props: { bucket: string; prefix: string; order: Order; onHere(
                 <Beside
                   file={f()}
                   onOpen={(it) => openFile(it, around)}
-                  onMenu={(at) => void fileMenu(at, f(), around)}
+                  onMenu={(at, it) => void fileMenu(at, it, around)}
                 />
               )}
             </Show>
