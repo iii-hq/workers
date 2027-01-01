@@ -262,7 +262,7 @@ async fn only_a_person_or_a_schedule_starts_another_harness() {
         let error = sent.map(|_| ()).unwrap_err().to_string();
         assert!(error.contains("`model`"), "{error}");
     };
-    refused(handle_from_invoke(&stack.deps, send(), "caller", false).await);
+    refused(handle_from_invoke(&stack.deps, send(), "caller", false, None).await);
     refused(handle(&stack.deps, send()).await);
     for ctx in [
         from("mcp-server", false, false),
