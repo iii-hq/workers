@@ -421,7 +421,9 @@ mod tests {
         let path = std::env::var("PATH").ok();
         let (timings, mut cache) = (ProbeTimings::default(), AgentCache::new(""));
         let (path, cwd) = (path.as_deref(), at("tmp"));
-        let (status, detail) = run(&entry, None, &[], path, &timings, &cwd, &mut cache).await;
+        let route = Route::default();
+        let (status, detail) =
+            run(&entry, route, None, &[], path, &timings, &cwd, &mut cache).await;
         assert_eq!(status, ProbeStatus::Failed);
         let detail = detail.unwrap();
         assert!(detail.contains("2.18.0"), "{detail}");

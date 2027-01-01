@@ -2365,14 +2365,25 @@ impl App {
             // A skill the person named but that did not load would make it a
             // different message: nothing is written or sent then.
             if !fresh {
-                let prepared = browse::prepare_existing(&engine, &session_id, known_meta, &mut request).await;
+                let prepared =
+                    browse::prepare_existing(&engine, &session_id, known_meta, &mut request).await;
                 if let Err(error) = prepared {
-                    return Reply::Prepared { session_id, message_id, text, request, needs_mode, result: Err(err(error)) };
+                    return Reply::Prepared {
+                        session_id,
+                        message_id,
+                        text,
+                        request,
+                        needs_mode,
+                        result: Err(err(error)),
+                    };
                 }
             }
             let mut skill_blocks = Vec::new();
             for id in skill_ids {
-                let skill = match engine.call("directory::skills::get", json!({ "id": id })).await {
+                let skill = match engine
+                    .call("directory::skills::get", json!({ "id": id }))
+                    .await
+                {
                     Ok(skill) => skill,
                     Err(e) => {
                         return Reply::Prepared {

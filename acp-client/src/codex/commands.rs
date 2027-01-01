@@ -274,7 +274,8 @@ mod tests {
             {"name": "review", "path": "/own", "description": "Mine.", "enabled": true},
             {"name": "review", "path": "/copy", "description": "Other.", "enabled": true}
         ]}]});
-        let off = json!([{"name": "deploy", "enabled": false}, {"path": "/copy", "enabled": false}]);
+        let off =
+            json!([{"name": "deploy", "enabled": false}, {"path": "/copy", "enabled": false}]);
         assert_eq!(skills(&answer, Some(&off)), "- **review**: Mine.");
     }
 
