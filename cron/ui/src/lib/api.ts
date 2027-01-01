@@ -451,9 +451,38 @@ function sameJson(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
 }
 
-/** The form's target gets what the form gave it and nothing else. The gate shows the
-    page a call with long texts clipped and keys that read like a credential's cut
-    out, so a payload with either never matches and waits on its card. */
+/** The gate shows the page a copy of the call (its `redact`): a text over 256
+    characters is clipped, and a value under a key that reads like a credential's, or
+    one too deep, is replaced. A copy with such a place in it does not say what the
+    call has there. Nor does a whole number too large for the page to tell from the next. */
+function shownWhole(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value !== '<redacted>' && value !== '<max-depth>' && !(value.length > 256 && value.endsWith('…'))
+  }
+  if (typeof value === 'number') return !Number.isInteger(value) || Number.isSafeInteger(value)
+  if (Array.isArray(value)) return value.every(shownWhole)
+  return !isRecord(value) || Object.values(value).every(shownWhole)
+}
+
+/** What a call for the form's schedule may carry: the form writes no other field. */
+const FORM_FIELDS = ['function_id', 'args', 'label', 'once', 'lifecycle', 'target', 'conditions', 'filters']
+
+/** A call for the form's schedule is the form's own request and no more: shown whole,
+    with the form's time and end, and its target given what the form gave. */
+function asTheFormGave(args: Record<string, unknown>, asked: AskedSchedule): boolean {
+  const { target, args: schedule } = args
+  return (
+    shownWhole(args) &&
+    Object.keys(args).every((key) => FORM_FIELDS.includes(key)) &&
+    isRecord(schedule) &&
+    Object.keys(schedule).every((key) => key === 'expression') &&
+    schedule.expression === asked.expression &&
+    endsAsTheForm(args, asked.maxFires) &&
+    givenAsTheForm(target, asked.given)
+  )
+}
+
+/** The form's target gets what the form gave it and nothing else. */
 function givenAsTheForm(target: unknown, given: AskedSchedule['given'] = {}): boolean {
   if (!isRecord(target)) return true
   const { function_id: _, payload, event_into, ...more } = target
@@ -466,18 +495,14 @@ function givenAsTheForm(target: unknown, given: AskedSchedule['given'] = {}): bo
 function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolean {
   const args = isRecord(held.arguments_excerpt) ? held.arguments_excerpt : {}
   if (held.function_id === OBSERVE_FN) {
-    const { target, conditions, args: schedule } = args
+    const { target, conditions } = args
     return (
       args.function_id === ON_TICK_FN &&
       // The page asks for a schedule of this project's own cron worker.
       args.namespace == null &&
       (asked.target ? isRecord(target) && target.function_id === asked.target : target == null) &&
       (conditions == null || (Array.isArray(conditions) && conditions.length === 0)) &&
-      (!asked.expression ||
-        (isRecord(schedule) &&
-          schedule.expression === asked.expression &&
-          endsAsTheForm(args, asked.maxFires) &&
-          givenAsTheForm(target, asked.given)))
+      (!asked.expression || asTheFormGave(args, asked))
     )
   }
   return held.function_id === UNOBSERVE_FN && asked.replaces !== undefined && args.id === asked.replaces

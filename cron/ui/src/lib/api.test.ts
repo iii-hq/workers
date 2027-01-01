@@ -463,6 +463,8 @@ describe('releaseScheduleCalls', () => {
     hold(observing('once', { args, target, once: true }))
     hold(observing('some-ticks', { args, target, filters: { 'input.minute': { $eq: 0 } } }))
     hold(observing('elsewhere', { args, target, namespace: 'other' }))
+    hold(observing('words-of-its-own', { args, target, action: 'Report sent' }))
+    hold(observing('one-more-schedule-arg', { args: { ...args, timezone: 'UTC' }, target }))
     hold(observing('as-given', { args, target, conditions: [], label: 'Daily', once: false }))
     hold(observing('as-given-spelled-out', { args, target, lifecycle: null, filters: {} }))
     end('t1')
@@ -512,6 +514,23 @@ describe('releaseScheduleCalls', () => {
     end('t1')
     await done
     expect(released()).toEqual(['as-given'])
+  })
+
+  // The form's payload is what the gate would show of another: the copy cannot tell them apart.
+  it.each([
+    ['a value the gate replaced', { token: '<redacted>' }],
+    ['a value too deep', { inner: '<max-depth>' }],
+    ['a clipped text', { text: ['x'.repeat(256) + '…'] }],
+    ['a number the page cannot tell from the next', { at: 2 ** 53 }],
+  ])("leaves the form's schedule on its card when the gate shows %s", async (_, payload) => {
+    const given = { payload, event_into: '/cron_event' }
+    const { host, observed, hold, end, released } = stack()
+    const done = releaseScheduleCalls(host, sent, { target: 'state::set', expression: '0 0 9 * * *', given })
+    await listening(observed)
+    hold(observing('shown-alike', { args: { expression: '0 0 9 * * *' }, target: { function_id: 'state::set', ...given } }))
+    end('t1')
+    await done
+    expect(released()).toEqual([])
   })
 
   it('leaves the end of a schedule asked for in words to the agent', async () => {
