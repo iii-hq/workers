@@ -42,7 +42,12 @@ export function rowStatus(row: ItemRow): RowStatus | null {
         Icon: TriangleAlert,
       }
     case 'failed_checks':
-      return { label: 'Checks failing', tone: 'text-alert', Icon: CircleX, more }
+      return {
+        label: 'Checks failing',
+        tone: 'text-alert',
+        Icon: CircleX,
+        more,
+      }
     case 'changes_requested':
       return reviewLook('changes_requested')
     case 'draft':
