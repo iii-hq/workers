@@ -29,11 +29,15 @@ vi.mock('../RollbackDialog', () => ({ RollbackDialog: () => null }))
 vi.mock('../TextDialog', () => ({ TextDialog: () => null }))
 vi.mock('../RepoSetup', () => ({ RepoSetup: ({ start }: { start: string }) => <p>setup:{start}</p> }))
 
-function render(phase: SourceControlPhase, unversioned: { path: string; status: 'untracked' }[] = []) {
+function render(
+  phase: SourceControlPhase,
+  unversioned: { path: string; status: 'untracked' }[] = [],
+  changes: { path: string; status: 'modified'; x: string; y: string }[] = [],
+) {
   const scm = {
     phase,
     branch: 'main',
-    changes: [],
+    changes,
     unversioned,
     included: [],
     isIncluded: () => true,
@@ -70,6 +74,15 @@ describe('the Commit tab', () => {
   it('offers the repository setup in a folder without a repository', () => {
     expect(render('not-a-repo')).toContain('setup:init')
     expect(render('ready')).not.toContain('setup:')
+  })
+
+  it('lists files in conflict on top, in a group of their own', () => {
+    const file = (path: string, x: string, y: string) => ({ path, status: 'modified' as const, x, y })
+    const html = render('ready', [], [file('a.ts', ' ', 'M'), file('b.ts', 'U', 'U')])
+    const order = ['Conflicts', 'b.ts', 'Changes', 'a.ts'].map((text) => html.indexOf(`>${text}<`))
+    expect(order).toEqual([...order].sort((one, other) => one - other))
+    expect(order[0]).toBeGreaterThan(-1)
+    expect(render('ready', [], [file('a.ts', ' ', 'M')])).not.toContain('Conflicts')
   })
 
   it('mounts only the rows in view, however many files changed', () => {

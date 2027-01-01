@@ -9,6 +9,8 @@ use tokio::sync::{RwLock, mpsc, oneshot};
 
 mod agent_validator;
 mod gate_away;
+mod outside;
+mod outside_feed;
 
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
@@ -22,6 +24,67 @@ fn completion_future_keeps_finalization_out_of_its_inline_state() {
         bytes <= 8 * 1024,
         "completion future is {bytes} bytes; keep finalization futures boxed"
     );
+}
+
+/// What a turn takes of its thread's stack in a debug build. Every change to the
+/// loop takes a little more, and at the 2 MiB of a test thread whoever comes
+/// last sees some other test end the program: this one says so at half of it.
+#[test]
+fn a_step_of_a_turn_fits_half_a_default_stack() {
+    let call = |id: &str, function: &str, payload: Value| {
+        json!({"type": "function_call", "id": id, "function_id": "agent_call",
+            "arguments": {"function": function, "payload": payload}})
+    };
+    // A dispatched call, then a deep one: a send to its own session runs inside
+    // the step that made it.
+    let mut reply = worktree_reply(false);
+    reply["content"] = json!([
+        call("call_exec", "shell::exec", json!({})),
+        call(
+            "call_send",
+            "harness::send",
+            json!({"session_id": "s", "message": "hi"})
+        ),
+    ]);
+    let hooks =
+        json!({"session::ensure": {"created": false, "meta": {"session_id": "s", "metadata": {}}}});
+    let (result, calls, _) = on_a_stack_of(1024, || generate_observed(reply, hooks));
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(calls.iter().any(|(f, _)| f == "shell::exec"), "{calls:?}");
+    let queued = |(f, data): &(String, Value)| {
+        f == "state::set" && data["scope"] == crate::state::QUEUE_SCOPE
+    };
+    assert!(
+        calls.iter().any(queued),
+        "the send ran in the step: {calls:?}"
+    );
+
+    let (result, _, _) = on_a_stack_of(1024, || generate(text_reply(0.1)["message"].clone()));
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+}
+
+/// Runs `make`'s future on a thread with `kib` of stack. When that is not
+/// enough, the program ends with the thread's name.
+fn on_a_stack_of<F: Future>(kib: usize, make: impl FnOnce() -> F + Send) -> F::Output
+where
+    F::Output: Send,
+{
+    let name = format!("over {kib} KiB of stack, see src/stack.rs");
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name(name)
+            .stack_size(kib * 1024)
+            .spawn_scoped(scope, || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(boxed(make))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1513,6 +1576,24 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
             "waiting for pending calls"
         ]
     );
+}
+
+/// Nobody is asked about a call that would be refused after their yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_queues_what_is_refused_is_held_by_no_hook() {
+    const HOOK: &str = "harness::hook::on-pre-call";
+    for (function, waits) in [("shop::refund", false), ("shop::ship", true)] {
+        let mut reply = hold_reply()["message"].clone();
+        reply["content"][0]["arguments"] = json!({"function": "queue::enqueue",
+            "payload": {"queue": "later", "function_id": function, "data": {}}});
+        let hooks = json!({HOOK: {"decision": "hold", "held_by": "test::gate"},
+            "approval::evaluate": {"verdict": "needs_approval"},
+            "turn_functions": {"allow": ["*"], "deny": ["shop::refund"]}});
+        let (result, calls, _) = generate_observed(reply, hooks).await;
+        let parked = result.unwrap().status == TurnStatus::AwaitingFunctions;
+        let asked = calls.iter().any(|(called, _)| called == HOOK);
+        assert_eq!((asked, parked), (waits, waits), "{function}: {calls:?}");
+    }
 }
 
 /// A conversation's limits judge what the hooks let through: what a hook
@@ -5071,6 +5152,27 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 continue;
             }
+            // `observes`: the state of what is observed (`true`: active), at once. It is
+            // recorded with what is said of an observer.
+            let kind = message["type"].as_str().unwrap_or_default().to_string();
+            if !hooks["observes"].is_null()
+                && matches!(kind.as_str(), "observe" | "unobserve" | "observerack")
+            {
+                let state = match kind.as_str() {
+                    "observe" => json!({"type": "observeresult", "id": message["id"],
+                        "state": hooks["observes"].as_str().unwrap_or("active")}),
+                    "unobserve" => json!({"type": "observerstatechanged", "id": message["id"],
+                        "state": "disposed", "fires": 0}),
+                    _ => Value::Null,
+                };
+                observed.lock().unwrap().push((kind, message));
+                if !state.is_null() {
+                    let frame =
+                        tokio_tungstenite::tungstenite::Message::Text(state.to_string().into());
+                    socket.send(frame).await.unwrap();
+                }
+                continue;
+            }
             if message["type"] != "invokefunction" {
                 continue;
             }
@@ -5113,7 +5215,12 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
             if hooks["never_answers"] == function {
                 continue;
             }
-            Box::pin(send_frames(&mut socket, &hooks["frames_before"][&function])).await;
+            // A test calls `test::frames` for what the engine sends now.
+            let frames = match function.as_str() {
+                "test::frames" => &data["frames"],
+                function => &hooks["frames_before"][function],
+            };
+            Box::pin(send_frames(&mut socket, frames)).await;
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();

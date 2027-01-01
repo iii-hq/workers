@@ -1,0 +1,356 @@
+//! `widget::call`: what runs, for whom, and what is refused.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_widgets::broker::Asked;
+use iii_widgets::others::{Called, Outcome};
+use iii_widgets::worker::Worker;
+use serde_json::{Value, json};
+use support::{Bench, TALK, bench, done, payload, writing};
+
+const READS: &str = "orders::by-day";
+const CHANGES: &str = "photos::pause";
+
+/// A widget on a screen, with what its app calls for it.
+struct Screen {
+    bench: Bench,
+    id: String,
+    pass: String,
+}
+
+async fn screen(calls: &[&str]) -> Screen {
+    let bench = bench();
+    let written = bench.worker.write(writing(calls)).await;
+    let written = written.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let id = written.widget.id;
+    let pass = bench.worker.open(id.clone()).await.unwrap().pass;
+    // From here on, time goes on when a test says so.
+    tokio::time::pause();
+    Screen { bench, id, pass }
+}
+
+impl Screen {
+    fn asked(&self, function_id: &str, tap: Option<&str>) -> Asked {
+        Asked {
+            pass: self.pass.clone(),
+            function_id: function_id.to_string(),
+            payload: payload(),
+            tap: tap.map(str::to_string),
+            yes: None,
+        }
+    }
+
+    async fn call(&self, function_id: &str, tap: Option<&str>) -> Called {
+        call(&self.bench.worker, self.asked(function_id, tap)).await
+    }
+
+    fn made(&self) -> usize {
+        self.bench.fake.made().len()
+    }
+}
+
+async fn call(worker: &Worker, asked: Asked) -> Called {
+    let called = worker.call(asked).await;
+    called.unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+#[track_caller]
+fn refused(called: &Called, code: &str) {
+    assert_eq!(called.outcome, Outcome::Refused, "{called:?}");
+    assert_eq!(called.code.as_deref(), Some(code), "{called:?}");
+}
+
+#[tokio::test]
+async fn it_reads_by_itself_and_changes_at_a_touch() {
+    let screen = screen(&[READS, CHANGES]).await;
+    assert_eq!(screen.call(READS, None).await, done(payload()));
+    refused(&screen.call(CHANGES, None).await, "needs_a_tap");
+    assert_eq!(screen.made(), 1);
+    assert_eq!(
+        screen.call(CHANGES, Some("tap-1")).await.outcome,
+        Outcome::Done
+    );
+
+    let made = screen.bench.fake.made();
+    // Who called, for the trace and for the harness's question.
+    assert_eq!(made[1].by, format!("widget:{}@1", screen.id));
+    assert_eq!(made[1].session_id, TALK);
+    assert_eq!(made[1].arguments, payload());
+    assert!(!made[0].may_ask && made[1].may_ask);
+}
+
+/// By the table (GitHub's `fresh` takes from what the person may ask in an hour) and
+/// by the word of the function's own worker.
+#[tokio::test]
+async fn a_read_that_is_given_more_to_do_needs_a_touch() {
+    const LIST: &str = "orders::list";
+    const PENDING: &str = "github::pending";
+    let screen = screen(&[LIST, PENDING]).await;
+    let asked = |id: &str, payload: Value, tap| Asked {
+        payload,
+        ..screen.asked(id, tap)
+    };
+    let worker = &screen.bench.worker;
+    for (id, given) in [
+        (PENDING, json!({ "fresh": true })),
+        (PENDING, json!({ "fresh": "true" })),
+        (PENDING, json!({ "Fresh": true })),
+        (PENDING, json!({ "options": [{ "fresh": true }] })),
+        (LIST, json!({ "noCache": 1 })),
+    ] {
+        let called = call(worker, asked(id, given.clone(), None)).await;
+        refused(&called, "needs_a_tap");
+        let why = called.message.unwrap();
+        assert!(why.contains(id) && why.contains("does more"), "{why}");
+        assert_eq!(screen.made(), 0, "{given}");
+    }
+    for (id, given) in [
+        (PENDING, json!({ "fresh": false })),
+        (LIST, json!({ "fresh": true })),
+    ] {
+        let called = call(worker, asked(id, given, None)).await;
+        assert_eq!(called.outcome, Outcome::Done);
+    }
+    let called = call(
+        worker,
+        asked(PENDING, json!({ "fresh": true }), Some("tap-1")),
+    )
+    .await;
+    assert_eq!(called.outcome, Outcome::Done);
+    assert!(screen.bench.fake.made()[2].may_ask);
+}
+
+#[tokio::test]
+async fn it_reaches_only_what_is_in_its_list() {
+    let screen = screen(&[READS]).await;
+    refused(&screen.call(CHANGES, Some("tap-1")).await, "not_listed");
+    refused(&screen.call("", Some("tap-1")).await, "not_listed");
+    // As its worker writes ids, and in no other way.
+    refused(
+        &screen.call("Orders::by-day", Some("tap-1")).await,
+        "not_listed",
+    );
+    assert_eq!(screen.made(), 0);
+    // And its agent, which is at work, hears of it once.
+    let told = screen.bench.fake.say(|said| said.told.clone());
+    assert_eq!(told.len(), 1);
+    assert!(told[0].1.contains("photos::pause"), "{}", told[0].1);
+}
+
+/// A list that was written before this worker knew a function, or by hand.
+#[tokio::test]
+async fn a_list_gives_nothing_that_no_widget_has() {
+    let screen = screen(&[CHANGES]).await;
+    let about = screen.bench.about(&screen.id);
+    let written = std::fs::read_to_string(&about).unwrap();
+    for id in ["session::get", "harness::outside::answer", "fp::pipe"] {
+        std::fs::write(&about, written.replace(CHANGES, id)).unwrap();
+        let worker = screen.bench.again();
+        let pass = worker.open(screen.id.clone()).await.unwrap().pass;
+        let asked = Asked {
+            pass,
+            ..screen.asked(id, Some("tap-1"))
+        };
+        refused(&call(&worker, asked).await, "not_allowed");
+    }
+    assert_eq!(screen.made(), 0);
+}
+
+#[tokio::test]
+async fn a_function_that_says_nothing_of_itself_needs_a_touch() {
+    let screen = screen(&["photos::somewhere-else"]).await;
+    // Its worker isn't here, so nobody says that it reads.
+    let called = screen.call("photos::somewhere-else", None).await;
+    refused(&called, "needs_a_tap");
+}
+
+#[tokio::test]
+async fn a_pass_is_of_one_widget_at_one_version() {
+    let screen = screen(&[READS]).await;
+    let worker = &screen.bench.worker;
+    let guessed = Asked {
+        pass: "wp_guessed".to_string(),
+        ..screen.asked(READS, None)
+    };
+    refused(&call(worker, guessed).await, "pass_gone");
+
+    let again = iii_widgets::worker::Writing {
+        widget_id: Some(screen.id.clone()),
+        version: Some(1),
+        ..writing(&[READS])
+    };
+    tokio::time::resume();
+    assert!(worker.write(again).await.is_ok());
+    refused(&screen.call(READS, None).await, "old_version");
+    let pass = worker.open(screen.id.clone()).await.unwrap().pass;
+    let now = Asked {
+        pass,
+        ..screen.asked(READS, None)
+    };
+    assert_eq!(call(worker, now.clone()).await.outcome, Outcome::Done);
+
+    worker.remove(screen.id.clone()).await.unwrap();
+    refused(&call(worker, now).await, "pass_gone");
+}
+
+#[tokio::test]
+async fn a_pass_nobody_uses_is_forgotten() {
+    let screen = screen(&[READS]).await;
+    tokio::time::advance(Duration::from_secs(11 * 60 * 60)).await;
+    assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+    tokio::time::advance(Duration::from_secs(11 * 60 * 60)).await;
+    assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+    tokio::time::advance(Duration::from_secs(12 * 60 * 60)).await;
+    refused(&screen.call(READS, None).await, "pass_gone");
+}
+
+#[tokio::test]
+async fn a_touch_told_twice_runs_once() {
+    let screen = Arc::new(screen(&[CHANGES]).await);
+    let one = screen.call(CHANGES, Some("tap-1")).await;
+    let two = screen.call(CHANGES, Some("tap-1")).await;
+    assert_eq!((one.outcome, screen.made()), (Outcome::Done, 1));
+    assert_eq!(one, two);
+    // Another touch is another call, and so is another payload.
+    screen.call(CHANGES, Some("tap-2")).await;
+    let other = Asked {
+        payload: json!({ "weeks": 1 }),
+        ..screen.asked(CHANGES, Some("tap-2"))
+    };
+    call(&screen.bench.worker, other).await;
+    assert_eq!(screen.made(), 3);
+}
+
+#[tokio::test]
+async fn a_touch_told_again_while_the_first_runs_waits_for_its_answer() {
+    let screen = Arc::new(screen(&[CHANGES]).await);
+    let fake = screen.bench.fake.clone();
+    fake.gate
+        .forget_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    let begin = |tap: &'static str| {
+        let screen = screen.clone();
+        tokio::spawn(async move { screen.call(CHANGES, Some(tap)).await })
+    };
+    let one = begin("tap-1");
+    while screen.made() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let two = begin("tap-1");
+    // The same button, touched again before it answered.
+    refused(&begin("tap-2").await.unwrap(), "still_running");
+    fake.gate.add_permits(1);
+    assert_eq!(one.await.unwrap(), done(payload()));
+    assert_eq!(two.await.unwrap(), done(payload()));
+    assert_eq!(screen.made(), 1);
+    // It answered, so the button works again.
+    fake.gate.add_permits(1);
+    assert_eq!(begin("tap-3").await.unwrap().outcome, Outcome::Done);
+}
+
+#[tokio::test]
+async fn a_long_answer_is_told_once() {
+    let screen = screen(&[CHANGES]).await;
+    let long = json!("x".repeat(70 << 10));
+    screen.bench.fake.answer(CHANGES, done(long.clone()));
+    assert_eq!(screen.call(CHANGES, Some("tap-1")).await.value, Some(long));
+    let again = screen.call(CHANGES, Some("tap-1")).await;
+    assert_eq!(again.outcome, Outcome::Failed);
+    assert_eq!(again.code.as_deref(), Some("too_big"));
+    assert_eq!(screen.made(), 1);
+}
+
+#[tokio::test]
+async fn a_touch_is_short_and_does_a_few_things() {
+    let screen = screen(&[CHANGES]).await;
+    for at in 0..8 {
+        let asked = Asked {
+            payload: json!(at),
+            ..screen.asked(CHANGES, Some("tap-1"))
+        };
+        let called = call(&screen.bench.worker, asked).await;
+        assert_eq!(called.outcome, Outcome::Done);
+    }
+    refused(&screen.call(CHANGES, Some("tap-1")).await, "too_often");
+    assert_eq!(
+        screen.call(CHANGES, Some("tap-2")).await.outcome,
+        Outcome::Done
+    );
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let late = Asked {
+        payload: Value::Null,
+        ..screen.asked(CHANGES, Some("tap-2"))
+    };
+    refused(&call(&screen.bench.worker, late).await, "needs_a_tap");
+}
+
+#[tokio::test]
+async fn it_reads_about_once_a_second() {
+    let screen = screen(&[READS]).await;
+    for _ in 0..8 {
+        assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+    }
+    refused(&screen.call(READS, None).await, "too_often");
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(screen.call(READS, None).await.outcome, Outcome::Done);
+}
+
+#[tokio::test]
+async fn the_person_is_asked_and_the_call_goes_again_with_their_yes() {
+    let screen = screen(&[READS, CHANGES]).await;
+    let fake = &screen.bench.fake;
+    let asks = Called {
+        outcome: Outcome::Asks,
+        value: None,
+        ask_id: Some("ask-1".to_string()),
+        expires_ms: Some(1),
+        ..done(Value::Null)
+    };
+    fake.answer(CHANGES, asks.clone());
+    assert_eq!(screen.call(CHANGES, Some("tap-1")).await, asks);
+    // Minutes later: the touch is old, and it is the same one.
+    tokio::time::advance(Duration::from_secs(120)).await;
+    fake.answer(CHANGES, done(json!("paused")));
+    let yes = Asked {
+        yes: Some("ask-1".to_string()),
+        ..screen.asked(CHANGES, Some("tap-1"))
+    };
+    let called = call(&screen.bench.worker, yes).await;
+    assert_eq!(called, done(json!("paused")));
+    assert_eq!(fake.made()[1].yes.as_deref(), Some("ask-1"));
+
+    // Nobody is there to ask when it reads by itself.
+    fake.answer(READS, Called::refused("would_ask", "it would ask"));
+    refused(&screen.call(READS, None).await, "needs_a_tap");
+}
+
+#[tokio::test]
+async fn nothing_runs_when_nobody_can_say_that_it_may() {
+    let screen = screen(&[READS, CHANGES]).await;
+    let fake = &screen.bench.fake;
+    fake.talk(false, true);
+    refused(&screen.call(CHANGES, Some("tap-1")).await, "archived");
+    refused(&screen.call(READS, None).await, "archived");
+    assert_eq!(screen.made(), 0);
+
+    fake.say(|said| said.talks = Some(std::collections::HashMap::new()));
+    refused(
+        &screen.call(CHANGES, Some("tap-2")).await,
+        "no_conversation",
+    );
+    fake.say(|said| said.talks = None);
+    refused(&screen.call(CHANGES, Some("tap-3")).await, "gate_away");
+    refused(&screen.call(READS, None).await, "gate_away");
+    assert_eq!(screen.made(), 0);
+
+    fake.talk(true, false);
+    fake.say(|said| said.harness_away = true);
+    refused(&screen.call(CHANGES, Some("tap-4")).await, "gate_away");
+    refused(&screen.call(READS, None).await, "gate_away");
+    // What didn't run is asked again, by the same touch too.
+    fake.say(|said| said.harness_away = false);
+    let called = screen.call(CHANGES, Some("tap-4")).await;
+    assert_eq!(called.outcome, Outcome::Done);
+}

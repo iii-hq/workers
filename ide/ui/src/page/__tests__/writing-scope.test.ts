@@ -71,6 +71,10 @@ function engine({
 describe('the scope of a text', () => {
   const scope = (answers: Parameters<typeof engine>[0], root = '/trees/fix') => writingScope(engine(answers).host, root)
 
+  it('spells a repository in one way, however its address was typed', async () => {
+    expect(await scope({ projects: missing, repository: 'Ada/App' })).toEqual(['repo:ada/app'])
+  })
+
   it('goes from the project to the repository, in a worktree too', async () => {
     expect(await scope({})).toEqual(['project:prj_app', 'repo:ada/app'])
   })

@@ -42,7 +42,7 @@ const MODELS: [Model; 6] = [
 
 /// The efforts `claude --effort` takes that the Chat's thinking levels can name (`max` has no level).
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-const WINDOW: u64 = 1_000_000;
+pub const WINDOW: u64 = 1_000_000;
 
 fn read_json(file: &Path) -> Option<Value> {
     let bytes = fs::read(file).ok()?;
@@ -80,13 +80,13 @@ pub fn model_name(id: &str) -> String {
 
 /// The smallest auto-compact window Claude Code takes: a smaller setting is
 /// ignored, a smaller `CLAUDE_CODE_AUTO_COMPACT_WINDOW` reads as this.
-const MIN_WINDOW: u64 = 100_000;
+pub const MIN_WINDOW: u64 = 100_000;
 /// The variable that overrides every auto-compact setting.
-const WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+pub const WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 /// An `autoCompactWindow` setting: an integer of at least 100k. `"auto"`,
 /// a number in a string, a fraction and anything smaller are not sizes.
-fn setting_size(value: &Value) -> Option<u64> {
+pub fn setting_size(value: &Value) -> Option<u64> {
     let n = value.as_f64()?;
     (n.is_finite() && n.fract() == 0.0 && n >= MIN_WINDOW as f64).then_some(n as u64)
 }
@@ -95,7 +95,7 @@ fn setting_size(value: &Value) -> Option<u64> {
 /// `k` or `m` after them, commas and decimals allowed (`200k`, `0.3m`,
 /// `300,000`, `1e6`); below 100k it is 100k; zero, negative or not a number,
 /// it is ignored.
-fn var_size(value: &Value) -> Option<u64> {
+pub fn var_size(value: &Value) -> Option<u64> {
     let text = match value {
         Value::String(s) => s.replace(',', ""),
         Value::Number(n) => n.to_string(),
@@ -117,7 +117,7 @@ fn var_size(value: &Value) -> Option<u64> {
 /// model's own window), `Some(Some(n))` for a size, `None` when no entry for
 /// the model names one. An entry's key is the model id, its alias or either
 /// with `[1m]`; the id's own entry is read first.
-fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
+pub fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
     let entries = settings.get("modelSettings")?.as_object()?;
     let exact = entries.get(id).into_iter();
     let others = entries
@@ -141,7 +141,7 @@ fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
 /// else the model's window; never more than the model's window. Haiku 5.5,
 /// Sonnet 5.5 and 5.6, Opus 5.5 and 5.6 and Fable 5.2 all have a 1M window, which `"auto"`
 /// picks too.
-fn window_in(settings: &Value, id: &str) -> u64 {
+pub fn window_in(settings: &Value, id: &str) -> u64 {
     let var = settings
         .get("env")
         .and_then(|env| env.get(WINDOW_VAR))
@@ -158,6 +158,11 @@ fn window_in(settings: &Value, id: &str) -> u64 {
 /// The context window the Chat's meter shows for `id`: where Claude Code auto-compacts it ([`window_in`]).
 pub fn context_window(config_dir: &Path, id: &str) -> u64 {
     window_in(&settings(config_dir), id)
+}
+
+/// The models Claude Code offers, all with a 1M window.
+pub fn model_ids() -> impl Iterator<Item = &'static str> {
+    MODELS.iter().map(|model| model.id)
 }
 
 /// `<ns>::harness::models`: Claude Code's models, the person's default first in the provider row.
