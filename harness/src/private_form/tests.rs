@@ -1835,19 +1835,22 @@ async fn nothing_is_stored() -> crate::side_chat::tests::Fake {
     fake
 }
 
-/// An answer with the value in it, after `secrets` was asked about it.
-async fn checked(fake: &crate::side_chat::tests::Fake) -> Result<Value, Held> {
-    let said = json!(format!("Paid with {KEY}."));
-    clean_value(
-        &fake.deps,
-        Reader::agent(crate::side_chat::tests::MAIN),
-        said,
-    )
-    .await
+/// What becomes of an answer that has to be cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Became {
+    Cut,
+    Held,
+    AsItWas,
 }
 
-fn is_cut() -> Result<Value, Held> {
-    Ok(json!("Paid with [private]."))
+async fn checked(fake: &crate::side_chat::tests::Fake) -> Became {
+    let reader = Reader::agent(crate::side_chat::tests::MAIN);
+    let said = json!(format!("Paid with {KEY}."));
+    match clean_value(&fake.deps, reader, said).await {
+        Ok(read) if read == "Paid with [private]." => Became::Cut,
+        Ok(_) => Became::AsItWas,
+        Err(_) => Became::Held,
+    }
 }
 
 /// An older "nothing stored" replaces no newer answer, whichever way the newer
@@ -1878,7 +1881,7 @@ async fn an_older_nothing_stored_replaces_no_newer_answer() {
             _ = fake.deps.iii.call(lets_go).await;
         };
         tokio::join!(asks, filled);
-        assert_eq!(checked(&fake).await, is_cut());
+        assert_eq!(checked(&fake).await, Became::Cut);
     }
 }
 
@@ -1897,7 +1900,7 @@ async fn a_secrets_that_started_again_is_asked_again() {
     }
     reads(&fake).await;
     until(|| !fake.deps.private_forms.with(|inner| inner.known.none())).await;
-    assert_eq!(checked(&fake).await, is_cut());
+    assert_eq!(checked(&fake).await, Became::Cut);
 }
 
 /// After a new connection to the engine `secrets` is asked again.
@@ -1915,7 +1918,61 @@ async fn after_a_new_connection_secrets_is_asked_again() {
     _ = fake.deps.iii.call(restarts).await;
     fake.data.lock().unwrap().private = Some(KEY);
     until(|| !fake.deps.private_forms.with(|inner| inner.known.none())).await;
-    assert_eq!(checked(&fake).await, is_cut());
+    // Until `secrets` answers on the new connection it is held back.
+    let mut became = Became::Held;
+    for _ in 0..10 {
+        became = checked(&fake).await;
+        if became != Became::Held {
+            break;
+        }
+    }
+    assert_eq!(became, Became::Cut);
+}
+
+/// What was announced since `secrets` last answered is not taken for answered
+/// while it does not answer, and it is asked again as soon as it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_announced_waits_for_an_answer_of_secrets() {
+    let fake = nothing_is_stored().await;
+    let silent = |is: bool| {
+        let mut data = fake.data.lock().unwrap();
+        match is {
+            true => _ = data.silent.insert(SCRUB_ID.into()),
+            false => _ = data.silent.remove(SCRUB_ID),
+        }
+    };
+    fake.data.lock().unwrap().private = Some(KEY);
+    silent(true);
+    for _ in 0..2 {
+        scrub::changed(&fake.deps, false);
+        assert_eq!(checked(&fake).await, Became::Held);
+    }
+    silent(false);
+    scrub::changed(&fake.deps, false);
+    assert_eq!(checked(&fake).await, Became::Cut);
+}
+
+/// Where a form waits, an answer that `secrets` does not check is held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_a_form_waits_an_unchecked_answer_is_held_back() {
+    for absent in [false, true] {
+        let fake = nothing_is_stored().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.scrub_fails = Some(if absent {
+                "function_not_found"
+            } else {
+                "VAULT_ERROR"
+            });
+        }
+        let waits = |inner: &mut Inner| {
+            inner
+                .waiting
+                .insert("form_1".into(), crate::side_chat::tests::MAIN.into())
+        };
+        fake.deps.private_forms.with(waits);
+        assert_eq!(checked(&fake).await, Became::Held);
+    }
 }
 
 /// While a form waits `secrets` is asked about each answer, and without one what
@@ -1933,7 +1990,7 @@ async fn while_a_form_waits_secrets_is_asked_each_time() {
     _ = checked(&fake).await;
     assert_eq!(fake.calls_to(SCRUB_ID).len(), asked + 1);
     fake.data.lock().unwrap().private = Some(KEY);
-    assert_eq!(checked(&fake).await, is_cut());
+    assert_eq!(checked(&fake).await, Became::Cut);
 
     let fake = nothing_is_stored().await;
     let asked = fake.calls_to(SCRUB_ID).len();

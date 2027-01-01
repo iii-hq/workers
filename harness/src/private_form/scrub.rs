@@ -90,7 +90,7 @@ impl Known {
 }
 
 /// How much was announced when `secrets` was asked ([`Inner::announce`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Asked(u64);
 
 /// Before a question to `secrets`, for what [`learn`] makes of its answer.
@@ -100,9 +100,10 @@ pub(super) fn asked(deps: &Deps) -> Asked {
 
 impl Inner {
     /// What is stored may have changed: a "nothing stored" counts from the next
-    /// question to `secrets` on. `kept`: something is.
+    /// question to `secrets` on, and that one is not put off. `kept`: something is.
     pub(super) fn announce(&mut self, kept: bool) {
         self.announced.0 += 1;
+        self.silent_until = None;
         if kept {
             self.know(Known::Some);
         } else if !matches!(self.known, Known::Some) {
@@ -114,6 +115,12 @@ impl Inner {
     /// is asked each time.
     fn nothing_stored(&self) -> bool {
         self.known.none() && self.waiting.is_empty()
+    }
+
+    /// Something was announced that `secrets`, which answered before, was not
+    /// asked about yet.
+    fn outdated(&self) -> bool {
+        self.answered.is_some_and(|last| last < self.announced)
     }
 
     pub(super) fn know(&mut self, known: Known) {
@@ -388,7 +395,7 @@ async fn never_had_it(deps: &Deps) -> bool {
         waits => waits,
     };
     read && forms.with(|inner| {
-        let never = !matches!(inner.known, Known::Some);
+        let never = !matches!(inner.known, Known::Some) && inner.waiting.is_empty();
         // Else something was said of it meanwhile.
         if let Some(said) = said
             && never
@@ -413,6 +420,7 @@ pub(super) fn learn(deps: &Deps, answer: &Value, asked: Asked) -> bool {
         } else if inner.announced == asked {
             inner.know(Known::None { at: Instant::now() });
         }
+        inner.answered = inner.answered.max(Some(asked));
         inner.silent_until = None;
     });
     away::remember(deps);
@@ -435,9 +443,14 @@ async fn filled_in(deps: &Deps) -> Option<BTreeSet<String>> {
 /// sub-agent works for, or in the one whose agent opened it. When that cannot
 /// be told, yes.
 pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
-    let Some(filled) = filled_in(deps).await else {
+    let Some(mut filled) = filled_in(deps).await else {
         return true;
     };
+    // One that waits may be filled by now.
+    filled.extend(
+        deps.private_forms
+            .with(|inner| inner.waiting.values().cloned().collect::<Vec<_>>()),
+    );
     if filled.is_empty() {
         return false;
     }
@@ -574,8 +587,10 @@ async fn unanswered(deps: &Deps, reader: Reader<'_>, silent: bool) -> Option<Hel
             }
         },
     };
-    // Before a restart it may have said that it holds something.
-    let nobody_knows = !there && !away::read(deps).await;
+    // Before a restart it may have said that it holds something, and what it said
+    // before the last announcement is outdated.
+    let outdated = deps.private_forms.with(|inner| inner.outdated());
+    let nobody_knows = outdated || (!there && !away::read(deps).await);
     match (there, stored(deps) || nobody_knows) {
         (true, true) => Some(Held::Late),
         (true, false) => None,

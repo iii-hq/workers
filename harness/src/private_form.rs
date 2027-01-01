@@ -122,6 +122,8 @@ struct Inner {
     known: Known,
     /// How often something was said of it that `known` has to follow.
     announced: scrub::Asked,
+    /// How much of that `secrets` has answered since; `None`: it never did.
+    answered: Option<scrub::Asked>,
     /// Until when nobody waits for `secrets`, which did not answer.
     silent_until: Option<std::time::Instant>,
     /// By the conversation a person is in, and who reads there: the answers
