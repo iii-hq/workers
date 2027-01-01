@@ -139,3 +139,87 @@ async fn a_stop_after_the_answer_leaves_nothing_to_continue() {
     assert!(w.with("c1", |s| w.began_now(s)).flatten().is_none());
     w.stop();
 }
+
+// The model may ask to do the very same thing after "continue". That
+// request needs its own decision, even when the last one was "Allow once".
+#[tokio::test]
+async fn the_same_command_after_restart_gets_a_new_card_and_can_be_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = card(&root, true).await;
+    written(&w, "tool_result").await;
+    stopped(w).await;
+
+    std::fs::write(root.join("hangs"), "").unwrap();
+    let again = worker_again(&root).await;
+    still_runs(&again, "t1");
+    again.resume_turns().await;
+    again.mark_resumed();
+    written(&again, "continue").await;
+    let open = again.links.get("c1").unwrap();
+    let mut waiting = crate::cli::link::asked::Waiting::default();
+    again.ask_person(
+        "c1",
+        &open,
+        &mut waiting,
+        "r2".into(),
+        json!({
+            "subtype":"can_use_tool","tool_use_id":"call2","tool_name":"Bash",
+            "input":{"command":"touch rye"}
+        }),
+    );
+    end_of(&again, "t1").await;
+    let answers = || std::fs::read_to_string(root.join("replies")).unwrap();
+    assert_eq!(answers().lines().count(), 1);
+    assert!(
+        calls(&again)
+            .iter()
+            .any(|(name, payload)| name == "harness::ask::open"
+                && payload["question_id"] == "cc_p_call2")
+    );
+    let no = again
+        .on_answer(json!({
+            "session_id":"c1", "question_id":"cc_p_call2",
+            "answers":[{"header":"Permission","choice":"Deny"}]
+        }))
+        .await;
+    assert_eq!(no["delivered"], true);
+    for _ in 0..200 {
+        if answers().lines().count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let line: Value = serde_json::from_str(answers().lines().nth(1).unwrap()).unwrap();
+    assert_eq!(line["response"]["request_id"], "r2");
+    assert_eq!(line["response"]["response"]["behavior"], "deny");
+    again.stop();
+}
+
+#[tokio::test]
+async fn a_bypass_in_settings_stops_automatic_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = card(&root, true).await;
+    written(&w, "tool_result").await;
+    stopped(w).await;
+    std::fs::write(
+        root.join("slot/settings.json"),
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+    )
+    .unwrap();
+    let again = worker_again(&root).await;
+    still_runs(&again, "t1");
+    again.resume_turns().await;
+    again.mark_resumed();
+    let end = end_of(&again, "t1").await;
+    assert_eq!(end["status"], "failed");
+    assert!(
+        end["reason"]
+            .as_str()
+            .unwrap()
+            .contains("permission prompts skipped")
+    );
+    assert_eq!(starts(&root).len(), 1);
+    again.stop();
+}
