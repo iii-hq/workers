@@ -91,7 +91,14 @@ pub fn admits(deciders: &[String], caller: Option<&str>) -> Result<(), String> {
         );
     };
     if never_decides(name) {
-        return Err(format!("`{name}` never decides, whatever `deciders` says"));
+        let instead = if name.starts_with(PROXIED_PREFIX) {
+            "a client a person uses needs a fixed name, granted in the proxy's `worker_names`"
+        } else {
+            "a person decides, from a client of their own such as the console"
+        };
+        return Err(format!(
+            "`{name}` never decides, whatever `deciders` says; {instead}"
+        ));
     }
     let listed = deciders.iter().any(|entry| {
         if entry == ANY {
@@ -190,6 +197,18 @@ mod tests {
             assert!(check(&list(&[proxied])).is_err(), "{proxied}");
         }
         assert!(check(&list(&["rbac-proxy:"])).is_err());
+    }
+
+    #[test]
+    fn a_refusal_says_who_can_decide_instead() {
+        let refusal = |name| admits(&default_deciders(), Some(name)).unwrap_err();
+        assert!(refusal("rbac-proxy:mcp::telegram-bot").contains("`worker_names`"));
+        for name in NEVER_DECIDE {
+            let why = refusal(name);
+            assert!(why.contains("a person decides"), "{why}");
+            // An agent reads this one: it gets no command to decide with.
+            assert!(!why.contains("iii call"), "{why}");
+        }
     }
 
     #[test]
