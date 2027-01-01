@@ -533,8 +533,25 @@ async fn a_lower_price_or_another_source_gets_no_more_minutes() {
     allowed
         .run(Some(What::ExpoMinutes { minutes: 90 }))
         .unwrap();
-    open("expo").await.unwrap();
-    assert!(open("expo").await.is_err());
+    // Two at the same moment, with room for one: the other is refused before Expo
+    // is asked, at once or when it would start.
+    let third = open("expo").await.unwrap();
+    match open("expo").await {
+        Ok(fourth) => {
+            let both = || [&third, &fourth].map(|id| is_there(&devices, id));
+            until("one of the two", || both().contains(&true)).await;
+            let full = why(&devices).await;
+            assert!(full.contains("90 of them are used"), "{full}");
+            assert_ne!(both()[0], both()[1], "only one of them");
+        }
+        Err(full) => {
+            assert!(full.contains("90 of them are used"), "{full}");
+            until("the third", || is_there(&devices, &third)).await;
+        }
+    }
+    let full = open("expo").await.unwrap_err();
+    assert!(full.contains("90 of them are used"), "{full}");
+    assert_eq!(server.created(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
