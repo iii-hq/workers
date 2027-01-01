@@ -127,11 +127,13 @@ fn not_worker_created(record: Option<&SecretRecord>) -> Result<(), SecretsError>
     }
 }
 
-/// Register `secrets::on-changed` and every function.
-pub fn register(ctx: &Arc<Ctx>) {
+/// Register the events and every function. Values go out by `RESOLVE`, by the
+/// form's check (`secrets::form::fill`) and, where another worker keeps the vault,
+/// by `SET`, `COMPARE_AND_SET` and `IMPORT`: all of them come after
+/// [`announce`](crate::form::handlers::announce).
+pub async fn register(ctx: &Arc<Ctx>) {
     events::register(&ctx.iii);
-    // Ahead of `RESOLVE`: by `secrets::form::on-changed`, the first of these, the
-    // harness hears that this worker came, before anybody can have a value from it.
+    crate::form::handlers::announce(ctx).await;
     crate::form::handlers::register(ctx);
     register_fn::<SetRequest, SecretMeta, _, _>(
         ctx,

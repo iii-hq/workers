@@ -90,7 +90,7 @@ async fn console_stores_router_resolves_others_are_refused() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     let router = connect(&engine.url, "llm-router").await;
@@ -484,7 +484,7 @@ async fn env_variables_are_shared_written_and_followed() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     assert!(secrets::envwatch::follow(&ctx).await, "the OS watches .env");
 
     let console = connect(&engine.url, "ade").await;
@@ -721,7 +721,7 @@ async fn status_key_and_the_reason_reach_the_console() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     wait_for(&console, ids::STATUS).await;
@@ -826,7 +826,7 @@ async fn a_value_another_worker_keeps_resolves_through_the_same_functions() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
 
     let console = connect(&engine.url, "ade").await;
     let router = connect(&engine.url, "llm-router").await;
@@ -1056,7 +1056,7 @@ async fn a_nameless_connection_serving_the_backend_gets_nothing() {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     let console = connect(&engine.url, "ade").await;
     for id in ids::ALL_FUNCTIONS {
         wait_for(&console, id).await;

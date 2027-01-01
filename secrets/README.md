@@ -269,6 +269,14 @@ first field's) and `fields` has them all by id. The forms and the sealed
 values are in `forms.json`, beside the vault and under its key; they are not
 in `secrets::list`. A value of kind `secret` has at least 4 characters.
 
+This worker registers `secrets::form::on-changed` first, and its other functions
+when the engine says that those who observe it are active. By that the harness
+hears that this worker is there before anybody has a value from it: by
+`secrets::resolve`, by the check of a form that is filled, or, when another worker
+keeps the vault, by `secrets::set`, `compare-and-set` and `import`. An observer that
+waits for something else (its target, or whoever placed it) is not waited for. After
+two seconds the functions are registered all the same, with a warning in the log.
+
 ### A worker that reads private values
 
 A person can only be asked for a value for a worker that says it reads them.

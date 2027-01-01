@@ -6,9 +6,11 @@
 //! and `forget` are the harness's: it knows which conversation it is in,
 //! and an answer to "is this text private?" would let anybody else guess.
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use serde_json::{Value, json};
 
 use super::forms::{Added, Notice};
 use super::readers::ReadersResponse;
@@ -17,19 +19,69 @@ use super::{
     FormChanged, FormRequest, FormView, HARNESS, ListRequest, ListResponse, NotNowRequest,
     RemoveResponse, ScrubRequest, ScrubResponse, form_codes, ids,
 };
+use crate::access::own_namespace;
 use crate::api::{EmptyRequest, ResolveResponse};
 use crate::error::{SecretsError, codes};
 use crate::functions::{Ctx, register_fn};
 
 pub const ON_CHANGED_DESCRIPTION: &str = "Called after a private form is asked, filled, put off, taken back, used or erased; returns the event: form_id, session_id, name, state and kept, never what was typed. Observe it with filters on input.form_id or input.session_id. Only the secrets worker calls it.";
 
-pub fn register(ctx: &Arc<Ctx>) {
+/// How long the functions of this worker wait for who observes its forms.
+const HEARD_WITHIN: Duration = Duration::from_secs(2);
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// Register `secrets::form::on-changed`, and go on when the engine has each of
+/// its observers `active`. The harness has one. By that it hears that this worker
+/// came, on the connection that the answers of the other workers come to it by:
+/// what is registered after this cannot give out a value that it does not look for.
+///
+/// The SDK takes an observer in on a task of its own, so nothing else says when.
+/// A worker that does not start is worse than one that is heard late: after
+/// [`HEARD_WITHIN`] this goes on all the same.
+pub async fn announce(ctx: &Ctx) {
     ctx.iii.register_function(
         ids::ON_CHANGED,
         RegisterFunction::new(|event: FormChanged| Ok::<_, Error>(event))
             .description(ON_CHANGED_DESCRIPTION)
             .private(),
     );
+    let heard = async {
+        while !all_taken_in(&ctx.iii).await {
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
+    };
+    if tokio::time::timeout(HEARD_WITHIN, heard).await.is_err() {
+        tracing::warn!(
+            "secrets::form::on-changed is not observed yet by all who wait for it: the harness may hear late that this worker is there"
+        );
+    }
+}
+
+/// Whether the engine says that no observer waits for this worker to take it in.
+/// One that does is `pending` without a reason, or with `OWNER_UNAVAILABLE` while
+/// the engine does not have the function yet. Any other reason, and any other
+/// state, is not for this worker to end.
+async fn all_taken_in(iii: &IIIClient) -> bool {
+    let observers = iii
+        .call(CallRequest {
+            function_id: "engine::observers::list".into(),
+            payload: json!({ "function_id": ids::ON_CHANGED, "namespace": own_namespace(iii) }),
+            action: None,
+            timeout_ms: Some(HEARD_WITHIN.as_millis() as u64),
+        })
+        .await;
+    let waits = |observer: &Value| {
+        let reason = observer["reason"]["code"].as_str();
+        observer["state"] == "pending" && matches!(reason, None | Some("OWNER_UNAVAILABLE"))
+    };
+    observers.is_ok_and(|list| {
+        let observers = list["observers"].as_array();
+        observers.is_some_and(|observers| !observers.iter().any(waits))
+    })
+}
+
+/// Everything but the event, which [`announce`] registers.
+pub fn register(ctx: &Arc<Ctx>) {
     register_fn::<AskRequest, AskResponse, _, _>(
         ctx,
         ids::ASK,

@@ -61,7 +61,7 @@ async fn secrets(engine: &Engine, root: &tempfile::TempDir) -> Arc<IIIClient> {
         },
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     worker
 }
 

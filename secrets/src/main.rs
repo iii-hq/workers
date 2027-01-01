@@ -103,7 +103,7 @@ async fn run(cli: Cli, env_key: EnvKey, env_token: Option<String>) -> anyhow::Re
         detector: Detector::from_env(),
         env_watch: Default::default(),
     });
-    secrets::register(&ctx);
+    secrets::register(&ctx).await;
     secrets::envwatch::follow(&ctx).await;
     configuration::bind_reload(&iii, ctx.clone()).run().await;
     let result = wait_for_shutdown().await;

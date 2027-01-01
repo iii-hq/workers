@@ -202,6 +202,7 @@ async fn check(signal: Option<&str>) {
                         {"id":INTRUDER,"name":"harness","namespace":"default"},
                         {"id":FOREIGN_ROUTER,"name":"llm-router","namespace":"someone-else"}
                     ]}),
+                    "engine::observers::list" => json!({"observers":[]}),
                     _ => json!({}),
                 };
                 replies.push(reply(&frame, result));
