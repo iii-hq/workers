@@ -410,9 +410,13 @@ harness::outside::call  asks
 harness::outside::feed  asks
 harness::outside::judge  asks
 harness::projects::assign  never
+harness::projects::clone  never
 harness::projects::create  never
+harness::projects::create-new  never
 harness::projects::delete  never
 harness::projects::list  read
+harness::projects::retry-clone  never
+harness::projects::stop-clone  never
 harness::projects::update  never
 harness::projects::upsert  never
 harness::retry  each time

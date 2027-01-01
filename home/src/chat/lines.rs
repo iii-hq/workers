@@ -377,6 +377,10 @@ const DENIED: &[&str] = &[
     "harness::projects::upsert",
     "harness::projects::delete",
     "harness::projects::assign",
+    "harness::projects::clone",
+    "harness::projects::create-new",
+    "harness::projects::retry-clone",
+    "harness::projects::stop-clone",
     // The harness refuses it to every agent: it queues a corrected message.
     "queue::replace",
     // The chats as they are written down, which the harness refuses to a chat
