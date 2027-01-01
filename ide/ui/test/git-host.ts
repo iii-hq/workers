@@ -62,7 +62,10 @@ export const host = {
         }
       }
       if (fn === 'shell::workspace::validate') {
-        if (!payload.path || !existsSync(payload.path)) throw new Error(`no such folder: ${payload.path}`)
+        // As the worker says it.
+        if (!payload.path || !existsSync(payload.path)) {
+          throw Object.assign(new Error(`not found or not accessible: ${payload.path}`), { code: 'S211' })
+        }
         return { path: realpathSync(payload.path) }
       }
       const args = payload.args ?? []

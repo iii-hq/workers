@@ -1492,6 +1492,29 @@ async fn a_sub_agent_and_a_side_chat_are_asked_about_without_a_change() {
     assert_eq!(chat_account(&fake.deps, "s_old").await, on("personal"));
     let lock = crate::side_chat::load_lock(&fake.deps, "s_old").await;
     assert!(lock.unwrap().is_none());
+
+    // One that consults: the model chosen for it, not the last reply's.
+    let claude = json!({ "model": "claude-code/claude-opus-4-8", "provider": "claude-code" });
+    for (side, chosen, expected) in [
+        ("s_consults", Value::Null, None),
+        ("s_consults_claude", claude, on("work")),
+    ] {
+        fake.session(side, json!({ "side_chat_of": S }));
+        let mut last = claude_turn();
+        last.session_id = side.into();
+        crate::state::put_turn(&fake.deps.iii, &last, TIMEOUT)
+            .await
+            .unwrap();
+        let record = json!({
+            "session_id": side, "conversation_id": S, "harness": "claude-code",
+            "name": "Claude Code", "model": chosen, "created_at_ms": 1
+        });
+        let scope = crate::side_chat::consult::SCOPE;
+        crate::state::state_set(&fake.deps.iii, scope, side, record, TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(chat_account(&fake.deps, side).await, expected, "{side}");
+    }
 }
 
 fn failed_turn(partial: bool) -> TurnRecord {

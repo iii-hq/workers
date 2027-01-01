@@ -132,6 +132,9 @@ async fn what_is_no_declaration_is_left_out_and_the_rest_is_not() {
         { "title": "No id", "sizes": ["S"] },
         { "id": "no-size", "title": "No size", "sizes": [] },
         "a text",
+        // Beside a conversation only, and there and on Home.
+        { "id": "beside", "title": "Beside", "sizes": ["M"], "places": ["context"] },
+        { "id": "both", "title": "Both", "sizes": ["M"], "places": ["dashboard", "context"] },
         // No blurb, and a default size it does not come in.
         { "id": "bare", "title": "Bare", "sizes": ["M", "L", "XL"], "size": "S" },
     ]);
@@ -139,10 +142,10 @@ async fn what_is_no_declaration_is_left_out_and_the_rest_is_not() {
     let there = catalog(json!([app("acme", odd), twice, app("none", json!(null))])).await;
     let acme: Vec<_> = there.found(Some("acme")).into_iter().collect();
     let kinds: Vec<_> = acme.iter().map(|widget| widget.kind.as_str()).collect();
-    assert_eq!(kinds, ["acme/orders", "acme/bare"]);
+    assert_eq!(kinds, ["acme/orders", "acme/both", "acme/bare"]);
     assert_eq!(acme[0].asks, ["me"]);
-    assert_eq!(acme[1].size, "M");
-    assert_eq!(acme[1].say, None);
+    assert_eq!(acme[2].size, "M");
+    assert_eq!(acme[2].say, None);
 }
 
 #[tokio::test]

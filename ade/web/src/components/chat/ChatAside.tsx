@@ -961,6 +961,8 @@ export function ChatAside({
   ) : null
 
   const [choosing, setChoosing] = useState<ChoosingSections | null>(null)
+  // The list goes with the phone's drawer: opened again, that has the panel.
+  if (choosing && phone && !sheetOpen) setChoosing(null)
   const [emptySections, setEmptySections] =
     useState<ReadonlySet<string>>(NO_SECTIONS)
   const sectionsMenu = (

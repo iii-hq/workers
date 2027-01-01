@@ -36,14 +36,17 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
     onArchived,
   }: {
     onRemove: (id: string) => void
-    onArchived: (id: string) => void
+    onArchived: (id: string, archived: boolean) => void
   }) => (
     <>
       <button type="button" onClick={() => onRemove(mocks.target)}>
         Request removal
       </button>
-      <button type="button" onClick={() => onArchived(mocks.target)}>
+      <button type="button" onClick={() => onArchived(mocks.target, true)}>
         Archive
+      </button>
+      <button type="button" onClick={() => onArchived(mocks.target, false)}>
+        Undo
       </button>
     </>
   ),
@@ -223,6 +226,25 @@ describe('servers a chat leaves behind', () => {
     await click('Stop')
     expect(stopped()).toEqual([{ id: 's-5173' }, { id: 's-5174' }])
     expect(text()).not.toContain('still run')
+  })
+
+  it('says nothing any more once the chat is out of the archive again', async () => {
+    await click('Archive')
+    expect(host.textContent).toContain('1 server still runs')
+    await click('Undo')
+    expect(host.textContent).not.toContain('still run')
+    // Also when the servers are known only after the undo.
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    await click('Archive')
+    await click('Undo')
+    await act(async () => answer())
+    expect(host.textContent).not.toContain('still run')
   })
 
   it('says nothing about a chat without servers', async () => {

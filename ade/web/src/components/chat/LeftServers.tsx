@@ -227,7 +227,8 @@ function names(servers: readonly RunningServer[]): string {
  * person was asked and left the tick.
  */
 export function useLeftServers(conversations: readonly Conversation[]): {
-  afterArchive: (chatId: string) => void
+  /** After it was archived, or taken out again: then the notice goes. */
+  afterArchive: (chatId: string, archived: boolean) => void
   /** Read them for the question before a delete; undefined: no question. */
   lookBeforeDelete: (chatId: string | undefined) => void
   /**
@@ -280,13 +281,24 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     ])
   }, [])
 
+  /** The last step of each chat: a look that comes later says nothing. */
+  const archiving = useRef(new Map<string, symbol>())
   const afterArchive = useCallback(
-    (chatId: string) => {
+    (chatId: string, archived: boolean) => {
+      const step = Symbol(chatId)
+      archiving.current.set(chatId, step)
+      if (!archived) {
+        setLeft((current) =>
+          current.filter((it) => it.chatId !== chatId || it.gone === 'deleted'),
+        )
+        return
+      }
       const { conversations: chats } = latest.current
       const chat = chats.find(({ id }) => id === chatId)?.title ?? ''
-      void serversOf(chatId, chats).then((found) =>
-        say({ chatId, chat, gone: 'archived', ...found }),
-      )
+      void serversOf(chatId, chats).then((found) => {
+        if (archiving.current.get(chatId) === step)
+          say({ chatId, chat, gone: 'archived', ...found })
+      })
     },
     [say],
   )
