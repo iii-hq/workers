@@ -2,7 +2,7 @@
 //! child and parks on nothing it observes itself; when the child ends, its final
 //! reply notifies the parent once, as `[notification] child <name> finished: …`,
 //! through one engine activation of the report observer on
-//! `harness::child-report`, stamped for the parent.
+//! `harness::child-report`, for the parent.
 //!
 //! The child is held at a gate until the parent parked, so the report always
 //! notifies a parked turn rather than being drained into a running one.
@@ -136,28 +136,43 @@ pub(super) fn scenario() -> ScenarioFixture {
         anyhow::ensure!(
             fired.len() == 1
                 && fired[0]["function_id"] == json!("harness::child-report")
+                && fired[0]["observer_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("cr_"))
+                && fired[0]["outcome"] == json!("delivered")
                 && fired[0]["retired"] == json!(true),
             "one retiring record of the report expected: {fired:?}"
         );
-        // The engine itself delivered the report: one observer activation of
-        // `harness::child-report`, stamped for the parent. The harness's
-        // catch-up calls the hop in-process and leaves no such span.
-        let activations: Vec<Value> = run
+        // The engine itself delivered the report: one observer activation under
+        // the execution of `harness::child-report` that named the parent. The
+        // harness's catch-up calls the hop in-process and leaves no such span.
+        let reports: Vec<_> = run
+            .spans_named("execute harness::child-report")
+            .into_iter()
+            .filter(|span| {
+                span.invocation_input()
+                    .is_some_and(|input| input["parent_session_id"] == json!(run.session_id))
+            })
+            .collect();
+        let activations: Vec<_> = run
             .spans_named("execute harness::observer::deliver")
             .into_iter()
-            .filter_map(|span| span.invocation_input())
-            .filter(|input| input["function_id"] == json!("harness::child-report"))
+            .filter(|hop| {
+                reports
+                    .iter()
+                    .any(|report| hop.parent_span_id.as_ref() == Some(&report.span_id))
+            })
             .collect();
         anyhow::ensure!(
-            activations.len() == 1
-                && activations[0]["observer_id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("cr_"))
-                && activations[0]["activation_id"].is_string()
-                && activations[0]["caller"]["worker_name"] == json!("harness")
-                && activations[0]["metadata"]["__harness_session"] == json!(run.session_id)
-                && activations[0]["input"]["parent_session_id"] == json!(run.session_id),
-            "one engine activation of the report observer, stamped for the parent: {activations:?}"
+            activations.len() == 1 && activations[0].status == "ok",
+            "one engine activation of the report observer, for the parent: {activations:?}"
+        );
+        // What it brings is what a worker answered, before any private value
+        // is cut out of it: the trace has the hop and not its payloads.
+        anyhow::ensure!(
+            activations[0].invocation_input().is_none()
+                && activations[0].invocation_output().is_none(),
+            "the hop's payloads must stay out of the trace: {activations:?}"
         );
         anyhow::ensure!(
             run.status.get("observing").and_then(Value::as_bool) == Some(false),
