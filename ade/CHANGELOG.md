@@ -125,8 +125,9 @@
   while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
   `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
   can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
-  words stay in the composer. So far only a chat that iii runs itself can have side chats; an agent
-  that has a `/side` or `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  words stay in the composer. `/side` works in a chat that iii runs itself, and in one of another
+  agent whose harness allows side chats, such as Claude Code's; an agent that has a `/side` or
+  `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
   as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
   own.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

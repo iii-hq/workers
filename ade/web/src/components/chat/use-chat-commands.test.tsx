@@ -65,6 +65,7 @@ async function chat(over: Partial<Host> = {}) {
     current = useChatCommands({
       conversationId: 'main',
       harness: undefined,
+      agentHasSideChats: false,
       enabled: true,
       loading: false,
       inSideChat: false,
@@ -176,9 +177,7 @@ describe('/side', () => {
       { hasReply: false },
       { inSideChat: true },
       { sideChats: false },
-      // The harness forks a turn of iii's own; it would say "send a message
-      // first" after any number of replies.
-      { harness: 'claude-code' },
+      { harness: 'acp-own' },
       { loading: true },
     ]
     for (const over of cases) {
@@ -191,6 +190,21 @@ describe('/side', () => {
     expect(host.giveBack).toHaveBeenCalledTimes(cases.length)
     expect(call).not.toHaveBeenCalled()
   })
+
+  // Prevents: `/side` refused where the button beside a reply opens one.
+  it.each(['/side', '/btw'])(
+    '%s asks in the chat of another agent that allows them',
+    async (word) => {
+      await chat({ harness: 'acp-codex', agentHasSideChats: true })
+      const entry = current.commands.find((c) => c.command === word)
+      expect(entry?.disabled).toBeUndefined()
+      expect(await run(`${word} why is it red?`)).toBe(true)
+      expect(call.mock.calls.map(([id]) => id)).toContain(
+        'harness::side-chat::open',
+      )
+      expect(claimDraftSend('side-1')).toBe('why is it red?')
+    },
+  )
 
   // Prevents: an agent's own command that nobody can reach any more.
   it('is left to an agent that has it itself', async () => {

@@ -345,6 +345,49 @@ describe("a send and the agent's options", () => {
     expect(stream).toHaveBeenCalledTimes(1)
   })
 
+  // Prevents: the first message of a new chat lost on a reload while it is looked
+  // up whether its first word is a command; and words kept that a command took.
+  it('a_first_message_is_kept_while_its_command_is_looked_up', async () => {
+    withPending(null)
+    const calls: string[] = []
+    let typedSince: string | undefined
+    Object.assign(ctx.value as object, {
+      beginFirstSend: () => calls.push('begin'),
+      endFirstSend: () => calls.push('end'),
+      getDraftText: () => typedSince,
+      setDraftText: (_id: string, text: string) => calls.push(`text:${text}`),
+      setDraftAttachments: (_id: string, files: unknown[]) =>
+        calls.push(`files:${files.length}`),
+    })
+    let answer!: (isCommand: boolean) => void
+    const look = () => {
+      lookup.pending = new Promise((resolve) => {
+        answer = resolve
+      })
+    }
+    const draft = { ...chat, started: false, draft: true, messages: [] }
+    const { onSubmit } = render(draft)
+    look()
+    let sending = onSubmit({ text: '/standup', attachments: [] })
+    expect(calls).toEqual(['begin'])
+    answer(true)
+    await sending
+    expect(calls).toEqual(['begin', 'end', 'text:', 'files:0'])
+    // Typed since: that stays.
+    look()
+    sending = onSubmit({ text: '/standup', attachments: [] })
+    typedSince = 'next'
+    answer(true)
+    await sending
+    expect(calls.slice(4)).toEqual(['begin', 'end', 'text:next', 'files:0'])
+    // Words after all: the send lets go of them.
+    look()
+    sending = onSubmit({ text: '/tmp is full', attachments: [] })
+    answer(false)
+    await sending
+    expect(calls.slice(8)).not.toContain('end')
+  })
+
   // Prevents: "/side /standup is late" runs a worker's command in the side chat.
   it('words_that_were_decided_to_be_sent_are_no_command', async () => {
     withPending(null)
