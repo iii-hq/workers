@@ -112,6 +112,8 @@ fn anything_more_or_else_is_asked_about() {
 fn what_the_note_teaches_goes_through() {
     let taught: Vec<&str> = (crate::cli::turns::III_NOTE.split('`'))
         .filter(|code| code.starts_with("iii call harness::"))
+        // Asked about as any other call is.
+        .filter(|code| !code.contains("::needs-person"))
         .collect();
     assert_eq!(taught.len(), 2, "{taught:?}");
     for command in taught {
