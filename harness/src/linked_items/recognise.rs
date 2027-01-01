@@ -37,7 +37,7 @@ pub fn recognise(page: &Url, provider: Option<&str>) -> Option<Recognised> {
     own.set_fragment(None);
     Some(Recognised {
         kind: found.kind.into(),
-        provider: found.provider,
+        provider: found.provider.into(),
         host,
         scope: found.scope,
         key: found.key,
@@ -48,7 +48,7 @@ pub fn recognise(page: &Url, provider: Option<&str>) -> Option<Recognised> {
 
 struct Found {
     kind: &'static str,
-    provider: String,
+    provider: &'static str,
     scope: String,
     key: String,
     label: String,
@@ -88,7 +88,7 @@ fn gitlab(path: &[&str]) -> Option<Found> {
     let scope = project.join("/");
     Some(Found {
         kind,
-        provider: "gitlab".into(),
+        provider: "gitlab",
         key: iid.to_string(),
         label: format!("{mark}{iid}"),
         path: format!("/{scope}/-/{page}/{iid}"),
@@ -104,7 +104,7 @@ fn linear(host: &str, path: &[&str]) -> Option<Found> {
     let key = ticket_key(key)?;
     Some(Found {
         kind: ISSUE,
-        provider: "linear".into(),
+        provider: "linear",
         scope: workspace.to_string(),
         label: key.clone(),
         path: format!("/{workspace}/issue/{key}"),
@@ -159,7 +159,7 @@ fn bitbucket_server(path: &[&str]) -> Option<Found> {
     let person = if *holder == "users" { "~" } else { "" };
     Some(Found {
         kind: PULL_REQUEST,
-        provider: "bitbucket".into(),
+        provider: "bitbucket",
         scope: format!("{mount}{person}{owner}/{name}"),
         key: n.to_string(),
         label: format!("#{n}"),
@@ -192,7 +192,7 @@ fn jira(host: &str, path: &[&str], page: &Url) -> Option<Found> {
     let mount = mount(base);
     Some(Found {
         kind: ISSUE,
-        provider: "jira".into(),
+        provider: "jira",
         scope: format!("{mount}{}", key.rsplit_once('-')?.0),
         label: key.clone(),
         path: format!("/{mount}browse/{key}"),
@@ -201,7 +201,6 @@ fn jira(host: &str, path: &[&str], page: &Url) -> Option<Found> {
 }
 
 /// `<owner>/<name>/<page>/7` on GitHub, Forgejo, Gitea and Bitbucket.
-/// Another service can name its own host for the shared issues path.
 fn forge(host: &str, path: &[&str], provider: Option<&str>) -> Option<Found> {
     let [owner, name, page, n, ..] = path else {
         return None;
@@ -222,15 +221,19 @@ fn forge(host: &str, path: &[&str], provider: Option<&str>) -> Option<Found> {
         "issues" => (
             ISSUE,
             match provider {
-                _ if named(host, "github") || host.ends_with(".ghe.com") => "github",
-                _ if named(host, "bitbucket") => "bitbucket",
-                _ if host == "codeberg.org" || named(host, "forgejo") => "forgejo",
-                _ if named(host, "gitea") => "gitea",
                 Some("github") => "github",
                 Some("bitbucket") => "bitbucket",
                 Some("forgejo" | "gitea") => forgejo,
-                Some(service) if host.split('.').next() == Some(service) => service,
-                _ => return None,
+                Some(_) => return None,
+                None if on_github => "github",
+                None if named(host, "bitbucket") => "bitbucket",
+                None if host == "codeberg.org"
+                    || named(host, "forgejo")
+                    || named(host, "gitea") =>
+                {
+                    forgejo
+                }
+                None => return None,
             },
         ),
         _ => return None,
@@ -238,7 +241,7 @@ fn forge(host: &str, path: &[&str], provider: Option<&str>) -> Option<Found> {
     let scope = format!("{owner}/{name}");
     Some(Found {
         kind,
-        provider: provider.into(),
+        provider,
         key: n.to_string(),
         label: format!("#{n}"),
         path: format!("/{scope}/{page}/{n}"),

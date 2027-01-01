@@ -716,16 +716,11 @@ fn declarations_name_only_the_functions_own_item() {
     assert_eq!(keys(&reverted), ["1"]);
     for (id, details) in [
         ("quill::open", json!({ "url": ONE })),
-        (
-            "quill::open",
-            json!({ "url": "https://other.example/a/b/issues/1" }),
-        ),
         ("github::pr::create", json!({ "url": issue })),
         ("bitbucket::file", json!({ "url": issue })),
         ("github::exec", json!({ "url": ONE })),
         (file, json!({ "url": issue, "unchanged": true })),
-        (file, json!({ "url": issue, "output": ONE })),
-        (file, json!({ "output": format!("{issue}\n{GITLAB_ONE}") })),
+        (file, json!({ "output": format!("{issue}\n{ONE}") })),
     ] {
         assert!(opened(id, details).is_empty(), "{id}");
     }
@@ -817,8 +812,8 @@ async fn a_new_worker_comes_and_goes_and_the_filter_and_links_follow() {
 
     let mut fixture = chats(&[]).await;
     let deps = Arc::new(fixture.deps.clone());
-    let id = "quill::file";
-    let returned = |n| said(id, &format!("https://quill.example/acme/shop/issues/{n}"));
+    let id = "linear::issue::create";
+    let returned = |n| said(id, &format!("https://linear.app/acme/issue/ENG-{n}"));
     let mut row = json!({ "function_id": id });
     apply_list(&deps.functions, parse_descriptor_list(&json!([row])), None).await;
     created::register(&deps).await;
@@ -836,8 +831,8 @@ async fn a_new_worker_comes_and_goes_and_the_filter_and_links_follow() {
     let removed = observation(&mut fixture, "unobserve").await;
     assert_eq!(removed["id"], before["id"]);
     fixture.ends("s", &returned(2)).await;
-    assert_eq!(fixture.sources(), [("2".to_string(), LinkSource::Created)]);
-    assert_eq!(fixture.items()[0].provider, "quill");
+    assert_eq!(fixture.sources(), [("ENG-2".to_string(), LinkSource::Created)]);
+    assert_eq!(fixture.items()[0].provider, "linear");
 
     apply_list(&deps.functions, Default::default(), None).await;
     let after = observation(&mut fixture, "observe").await;
@@ -845,7 +840,7 @@ async fn a_new_worker_comes_and_goes_and_the_filter_and_links_follow() {
     let removed = observation(&mut fixture, "unobserve").await;
     assert_eq!(removed["id"], during["id"]);
     fixture.ends("s", &returned(3)).await;
-    assert_eq!(fixture.sources(), [("2".to_string(), LinkSource::Created)]);
+    assert_eq!(fixture.sources(), [("ENG-2".to_string(), LinkSource::Created)]);
 }
 
 #[tokio::test]

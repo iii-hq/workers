@@ -1423,9 +1423,9 @@ The harness links the new item to the chat with `source: "created"`, also
 when a sub-agent made the call. Return one address on a line of its own in
 `url`, `output` or the result text. A failed call, `unchanged: true`, or
 addresses of different items link nothing. The provider is the first part of
-the function id. A function of `github` can only link a GitHub item this way.
-For the shared `/owner/repo/issues/7` path a new service can use a host
-starting with its name, as in `quill::file` and `quill.example`.
+the function id: one of `github` can only link a GitHub item this way, and
+`linear::issue::create` one of Linear. It has to be an address the harness
+recognises (see "Which items" above).
 
 The harness follows the engine's function list as it changes. Copies of an
 id in different namespaces must agree because a result names only the id.

@@ -19,7 +19,7 @@ use iii_sdk::RegisterFunction;
 use serde_json::{Value, json};
 
 use super::ended::{End, may_have_failed};
-use super::item::{LinkItemInput, LinkSource, LinkedItem, PULL_REQUEST};
+use super::item::{LinkedItem, PULL_REQUEST};
 use super::{change, refresh, shell};
 use crate::clients::session::{NEEDS_MERGE, SessionClient};
 use crate::deps::Deps;
@@ -170,39 +170,37 @@ fn opened(command: &str, end: End, output: &str, errors: &str) -> Vec<LinkedItem
     created
 }
 
-/// A function names one new item of its own service, on a line of its own.
+/// Forgejo and Gitea have the same addresses.
+fn same_service(one: &str, other: &str) -> bool {
+    let forge = |name: &str| matches!(name, "forgejo" | "gitea");
+    one == other || (forge(one) && forge(other))
+}
+
+/// The one item that the result of a function that creates one names, as its
+/// `url`, as its `output` or in its text; with several nobody knows which is
+/// new.
 fn opened_by(provider: &str, result: &Value) -> Option<LinkedItem> {
     let details = &result["details"];
     if details["unchanged"] == true {
         return None;
     }
-    let content = text_of(result);
-    let mut opened: Option<LinkedItem> = None;
-    let fields = [
-        details["url"].as_str(),
-        details["output"].as_str(),
-        Some(content.as_str()),
-    ];
-    for text in fields.into_iter().flatten() {
-        for line in text.lines().map(str::trim) {
-            if !(line.starts_with("https://") || line.starts_with("http://"))
-                || line.contains(char::is_whitespace)
-            {
-                continue;
-            }
-            let input = LinkItemInput {
-                url: Some(line.into()),
-                provider: Some(provider.into()),
-                ..Default::default()
-            };
-            let item = input.into_item(LinkSource::Created, 0).ok()?;
-            if item.provider != provider || opened.as_ref().is_some_and(|old| old.id != item.id) {
-                return None;
-            }
-            opened = Some(item);
-        }
-    }
-    opened
+    let said = [&details["url"], &details["output"]];
+    let text = match said.into_iter().find_map(Value::as_str) {
+        Some(said) => said.to_string(),
+        None => text_of(result),
+    };
+    let mut opened: Vec<LinkedItem> = text
+        .lines()
+        .filter_map(|line| shell::item(line, Some(provider)))
+        .filter(|item| item.provider == provider)
+        // A host that says whose it is goes over the function's word.
+        .filter(|item| {
+            let host = item.url.as_deref().and_then(|url| shell::item(url, None));
+            host.is_none_or(|by_host| same_service(&by_host.provider, provider))
+        })
+        .collect();
+    opened.dedup_by(|a, b| a.id == b.id);
+    opened.pop().filter(|_| opened.is_empty())
 }
 
 fn text_of(result: &Value) -> String {
