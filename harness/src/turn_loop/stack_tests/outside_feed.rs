@@ -205,8 +205,8 @@ async fn what_another_conversation_was_answered_never_leaves_the_harness() {
         let mut of_the_source = bare.clone();
         of_the_source["_caller_worker_id"] = json!("w9");
         for heard in [
-            // Anybody can call a function: through no observer, it is no event.
-            on_event(json!({ "observer_id": OURS, "function_id": SOURCE, "output": "forged" })),
+            // Anybody can call a function: through no observer, it is no event, though it reads as one.
+            on_event(event(json!("forged"))["data"].clone()),
             call_of(&harness, Some(own), json!("own")),
             call_of(&harness, Some(sub_agent), json!("its sub-agent's")),
             call_of(&harness, Some(another), json!("another's")),
