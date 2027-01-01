@@ -1,0 +1,72 @@
+{
+  "description": "Return the provider and optional model router::speak (tts) or router::transcribe (stt) would use. Calls no provider and reads no secret.",
+  "function_id": "router::speech::target",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SpeechModality": {
+        "description": "What a speech model does. Chat models carry no `speech` block.",
+        "oneOf": [
+          {
+            "description": "Speech to text, served through `router::transcribe`.",
+            "enum": [
+              "stt"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Text to speech, served through `router::speak`.",
+            "enum": [
+              "tts"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "modality": {
+        "$ref": "#/definitions/SpeechModality"
+      },
+      "model": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "modality"
+    ],
+    "title": "SpeechTargetRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "model": {
+        "description": "Omitted when the provider chooses its own default.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "provider"
+    ],
+    "title": "SpeechTarget",
+    "type": "object"
+  }
+}

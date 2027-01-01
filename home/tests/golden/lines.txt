@@ -665,6 +665,7 @@ router::provider::resolve  each time
 router::provider::update_credential  each time
 router::route  asks
 router::speak  each time
+router::speech::target  asks
 router::talk  each time
 router::talk::options  asks
 router::title  each time

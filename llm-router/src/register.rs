@@ -195,6 +195,15 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .metadata(internal_meta()),
     );
     iii.register_function(
+        surface::SPEECH_TARGET_ID,
+        RegisterFunction::new_async(crate::speech::make_speech_target(
+            registry.clone(),
+            catalog.clone(),
+        ))
+        .description(surface::SPEECH_TARGET_DESC)
+        .metadata(json!({ "internal": true, "title": "Show which provider would handle speech" })),
+    );
+    iii.register_function(
         surface::TRANSCRIBE_ID,
         RegisterFunction::new_async(crate::speech::make_transcribe(
             iii.clone(),

@@ -35,6 +35,9 @@
   chosen `max` without a warning, and with an older router the new provider
   sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
   are listed without `capabilities`.
+- **`router::speech::target` shows where a speech request would go.** It
+  picks the same provider and model as `router::speak` or `router::transcribe`
+  without calling a provider or reading a secret.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far

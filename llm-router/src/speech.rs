@@ -1,3 +1,4 @@
+//! `router::speech::target` reports where a speech request would go.
 //! `router::transcribe` and `router::speak` — the speech front doors, shaped
 //! like `router::embed`: the router resolves a provider, forwards to
 //! `provider::<id>::transcribe` or `provider::<id>::speak`, and stamps the
@@ -34,6 +35,23 @@ const SPEAK_TIMEOUT_MS: u64 = 120_000;
 /// Somebody talks for as long as this; the caller's own timeout is what ends
 /// a call sooner.
 pub const LIVE_TIMEOUT_MS: u64 = 1_800_000;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SpeechTargetRequest {
+    pub modality: SpeechModality,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SpeechTarget {
+    pub provider: String,
+    /// Omitted when the provider chooses its own default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RouterTranscribeRequest {
@@ -421,6 +439,33 @@ fn transcript(
     })
 }
 
+async fn speech_target(
+    registry: &RegistryStore,
+    catalog: &CatalogStore,
+    req: SpeechTargetRequest,
+) -> Result<SpeechTarget, Error> {
+    let registered = registry.ids().await;
+    let models = catalog.all().await;
+    let (provider, model) = resolve_speech_target(
+        req.modality,
+        req.model.as_deref(),
+        req.provider.as_deref(),
+        &registered,
+        &models,
+    )?;
+    Ok(SpeechTarget { provider, model })
+}
+
+pub fn make_speech_target(
+    registry: Arc<RegistryStore>,
+    catalog: Arc<CatalogStore>,
+) -> impl Fn(SpeechTargetRequest) -> BoxedTargetFuture + Send + Sync + 'static {
+    move |req| {
+        let (registry, catalog) = (registry.clone(), catalog.clone());
+        Box::pin(async move { speech_target(&registry, &catalog, req).await })
+    }
+}
+
 pub fn make_transcribe(
     iii: IIIClient,
     registry: Arc<RegistryStore>,
@@ -436,15 +481,16 @@ pub fn make_transcribe(
                 )
                 .into());
             }
-            let registered = registry.ids().await;
-            let models = catalog.all().await;
-            let (provider, model) = resolve_speech_target(
-                SpeechModality::Stt,
-                req.model.as_deref(),
-                req.provider.as_deref(),
-                &registered,
-                &models,
-            )?;
+            let SpeechTarget { provider, model } = speech_target(
+                &registry,
+                &catalog,
+                SpeechTargetRequest {
+                    modality: SpeechModality::Stt,
+                    model: req.model,
+                    provider: req.provider,
+                },
+            )
+            .await?;
             let reply = forward(
                 &iii,
                 &provider,
@@ -508,15 +554,16 @@ pub fn make_speak(
                     RouterError::new(RouterCode::InvalidRequest, "text must not be empty").into(),
                 );
             }
-            let registered = registry.ids().await;
-            let models = catalog.all().await;
-            let (provider, model) = resolve_speech_target(
-                SpeechModality::Tts,
-                req.model.as_deref(),
-                req.provider.as_deref(),
-                &registered,
-                &models,
-            )?;
+            let SpeechTarget { provider, model } = speech_target(
+                &registry,
+                &catalog,
+                SpeechTargetRequest {
+                    modality: SpeechModality::Tts,
+                    model: req.model,
+                    provider: req.provider,
+                },
+            )
+            .await?;
             let format = req.format.unwrap_or_else(|| "mp3".to_string());
             let mut payload = json!({
                 "model": model,
@@ -618,6 +665,8 @@ fn mime_for_format(format: &str) -> &'static str {
     }
 }
 
+type BoxedTargetFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<SpeechTarget, Error>> + Send>>;
 type BoxedTranscribeFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<RouterTranscribeResponse, Error>> + Send>>;
 type BoxedSpeakFuture =
@@ -846,6 +895,52 @@ mod tests {
 
     fn registered(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn speech_target_matches_the_speak_resolver() {
+        let registry = Arc::new(RegistryStore::in_memory());
+        let catalog = Arc::new(CatalogStore::in_memory());
+        let lookup = make_speech_target(registry.clone(), catalog.clone());
+        let modality = SpeechModality::Tts;
+        let check = async |model: Option<&str>, provider: Option<&str>| {
+            let registered = registry.ids().await;
+            let models = catalog.all().await;
+            let expected = resolve_speech_target(modality, model, provider, &registered, &models);
+            let actual = lookup(SpeechTargetRequest {
+                modality,
+                model: model.map(str::to_owned),
+                provider: provider.map(str::to_owned),
+            })
+            .await;
+            match (expected, actual) {
+                (Ok(pair), Ok(target)) => assert_eq!((target.provider, target.model), pair),
+                (Err(err), Err(Error::Remote { code, message, .. })) => {
+                    assert_eq!(code, err.code.as_str());
+                    assert_eq!(message, err.message);
+                }
+                other => panic!("speech target disagrees for {model:?}, {provider:?}: {other:?}"),
+            }
+        };
+        check(None, None).await;
+        for id in ["second", "first"] {
+            let declaration = serde_json::from_value(json!({ "id": id })).unwrap();
+            registry.upsert(declaration, None, None).await.unwrap();
+            let mut models = vec![speech("shared", id, modality)];
+            if id == "second" {
+                models.push(speech("read", id, modality));
+                models.push(speech("listen", id, SpeechModality::Stt));
+            }
+            catalog.set_slice(id, models).await.unwrap();
+        }
+        check(None, None).await;
+        check(None, Some("second")).await;
+        check(None, Some("missing")).await;
+        check(Some("second::shared"), None).await;
+        check(Some("read"), None).await;
+        check(Some("shared"), None).await;
+        check(Some("listen"), None).await;
+        check(Some("missing"), None).await;
     }
 
     #[test]

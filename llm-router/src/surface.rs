@@ -90,6 +90,8 @@ pub const EMBED_PROVIDERS_ID: &str = "router::embed::providers";
 pub const EMBED_PROVIDERS_DESC: &str = "List the providers with a live embed surface, where each one runs (local, remote or \
      unknown), and the one a router::embed call that names none reaches now. Calls no provider.";
 
+pub const SPEECH_TARGET_ID: &str = "router::speech::target";
+pub const SPEECH_TARGET_DESC: &str = "Return the provider and optional model router::speak (tts) or router::transcribe (stt) would use. Calls no provider and reads no secret.";
 pub const TRANSCRIBE_ID: &str = "router::transcribe";
 pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transcribe: {model?, provider?, audio_base64, \
      mime?, language?} to {provider, model, text, segments?}. Resolves the provider from the \
@@ -243,6 +245,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::embed::EmbedProvidersRequest, crate::embed::EmbedProvidersResponse>(
             EMBED_PROVIDERS_ID,
             EMBED_PROVIDERS_DESC,
+        ),
+        spec::<crate::speech::SpeechTargetRequest, crate::speech::SpeechTarget>(
+            SPEECH_TARGET_ID,
+            SPEECH_TARGET_DESC,
         ),
         spec::<crate::speech::RouterTranscribeRequest, crate::speech::RouterTranscribeResponse>(
             TRANSCRIBE_ID,

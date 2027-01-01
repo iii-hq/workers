@@ -81,6 +81,7 @@ same caller-supplied `request_id`.
 | `router::models::supports` | Check one capability flag for one model. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[], local_only?}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. `local_only` keeps the call on this machine (see [Where a provider runs](#where-a-provider-runs)). |
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
+| `router::speech::target` | Where `router::speak` (`tts`) or `router::transcribe` (`stt`) would send a request. `{modality, model?, provider?}` → `{provider, model?}`. An omitted model means the provider chooses its default. Calls no provider and reads no secret. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
 | `router::talk` | Somebody talks with a model that hears and speaks at once: `{provider, model?, voice?, instructions, history[{role, text}]?, sample_rate?, input, output}`, where `input` is a stream to read and `output` a stream to write → when it ends, `{provider, model, seconds, reason, confirmed}`. `provider` has no default. See [Talking](#talking). |
@@ -662,7 +663,7 @@ file. In-run agents may only **read** the catalog and provider list:
   provider/credential protocol (`router::provider::resolve` / `register` /
   `update_credential`, `router::models::reconcile`),
   `router::provider::check`, and direct `provider::*` calls.
-- **No rule there, so the person is asked:** `router::speak`,
+- **No rule there, so the person is asked:** `router::speech::target`, `router::speak`,
   `router::transcribe`, `router::transcribe_live`, `router::talk`,
   `router::talk::options`, `router::voices::list` and `router::kinds`.
 
