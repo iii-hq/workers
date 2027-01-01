@@ -36,6 +36,7 @@ struct Drawn {
     mini: Mini,
     bench: Bench,
     widget_id: String,
+    pass: String,
     _iii: Arc<IIIClient>,
 }
 
@@ -80,6 +81,7 @@ async fn observed_at(at: At, id: &str, more: Value, meanwhile: impl FnOnce(&Benc
         mini,
         bench,
         widget_id,
+        pass,
         _iii: iii,
     }
 }
@@ -225,6 +227,46 @@ async fn a_page_on_the_dashboard_hears_on_as_its_conversation_is_archived() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     drawn.happens(json!("after"));
     assert_eq!(drawn.passed_on().await, [json!("before"), json!("after")]);
+}
+
+/// Nobody touches it, and no event comes for longer than a pass that isn't used is
+/// known: by the morning it isn't, and the page hears what happens then.
+#[tokio::test]
+async fn a_quiet_night_ends_no_observer_of_the_dashboard() {
+    let drawn = on_the_dashboard(&[TELLS], false).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(12 * 60 * 60)).await;
+    tokio::time::resume();
+    // The passes that are too old go as the next widget is opened.
+    let worker = &drawn.bench.worker;
+    let other = worker.write(writing(&[])).await;
+    let other = other.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let opened = worker.open(other.widget.id, At::Chat).await;
+    opened.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let night = worker.behind(&drawn.pass).await.unwrap();
+    assert_eq!(night.unwrap_err().code, "pass_gone");
+
+    drawn.happens(json!("deployed"));
+    assert_eq!(drawn.passed_on().await, [json!("deployed")]);
+    assert_eq!(drawn.answered().await, Value::Null);
+}
+
+/// A new version has another pass, which the app gets as it opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_version_refuses_nobody_on_the_dashboard() {
+    let drawn = on_the_dashboard(&[TELLS], false).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    let again = Writing {
+        widget_id: Some(drawn.widget_id.clone()),
+        version: Some(1),
+        ..observing(&[TELLS])
+    };
+    let written = drawn.bench.worker.write(again).await;
+    written.unwrap_or_else(|refusal| panic!("{refusal}"));
+    drawn.happens(json!("one"));
+    assert_eq!(drawn.passed_on().await, [json!("one")]);
+    assert_eq!(drawn.answered().await, Value::Null);
 }
 
 /// Written when it was still so.

@@ -230,7 +230,7 @@ they asked for a page, write it again with `places: [\"message\"]`."
         done.unwrap_or_else(|error| Err(refuse(codes::DISK, error.to_string())))
     }
 
-    async fn get(&self, id: &str) -> Res<Widget> {
+    pub async fn get(&self, id: &str) -> Res<Widget> {
         let id = id.to_string();
         self.shelf(move |shelf| shelf.get(&id)).await
     }

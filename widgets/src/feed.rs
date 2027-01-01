@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::broker::{At, No, codes, not_put_away, seen};
+use crate::error::codes::NOT_FOUND;
 use crate::functions::{About, Spec};
 use crate::lists::{does_more, never, not_told};
 use crate::shelf::Widget;
@@ -117,11 +118,15 @@ pub fn specs() -> [Spec; 2] {
     ]
 }
 
-/// The conversation of a widget, when it was last known to be there and not
-/// archived, and how many had been archived by then.
-struct Talk {
-    session_id: String,
+/// Whose the events of one observer are. Not by the app's pass: one that nobody
+/// uses is forgotten, and a quiet night ends no observer.
+struct Theirs {
+    widget_id: String,
+    function: String,
     at: At,
+    session_id: String,
+    /// When the conversation was last known to be there and not archived, and how
+    /// many had been archived by then.
     known: Instant,
     archived: u64,
 }
@@ -287,13 +292,15 @@ impl Feeds {
         let options = ObserverOptions::default().id(format!("{OURS}{}", observer.id()));
         let handle = self.iii.observe_with(source, ON_EVENT, options);
         let (events, waiting) = mpsc::channel(WAITING);
-        let talk = Talk {
-            session_id: widget.session_id,
+        let theirs = Theirs {
+            widget_id: widget.id.clone(),
+            function: args.r#fn,
             at,
+            session_id: widget.session_id,
             known,
             archived,
         };
-        tokio::spawn(self.clone().pass_on(observer.clone(), talk, waiting));
+        tokio::spawn(self.clone().pass_on(observer.clone(), theirs, waiting));
         let feed = Feed {
             widget_id: widget.id,
             pass: args.pass,
@@ -369,37 +376,31 @@ impl Feeds {
         feed.is_some_and(|feed| feed.events.try_send(event).is_ok())
     }
 
-    /// Whether the person still has on the Dashboard the widget that `observer` is
-    /// for. It ends here when not.
-    async fn still_kept(&self, observer: &Observer, pass: &str, function: &str) -> bool {
-        let refused = match self.worker.behind(pass).await {
-            Ok(Ok((widget, at))) => seen(&widget, at, function, true).err(),
-            Ok(Err(refused)) => Some(refused),
+    /// Why the person doesn't have these events on the Dashboard any more.
+    async fn taken_off(&self, theirs: &Theirs) -> Option<ObserveRejection> {
+        match self.worker.get(&theirs.widget_id).await {
+            Ok(widget) => seen(&widget, theirs.at, &theirs.function, true)
+                .err()
+                .map(rejection),
+            Err(refusal) if refusal.code == NOT_FOUND => Some(no(NOT_FOUND, refusal.message)),
             Err(_) => None,
-        };
-        if let Some(refused) = &refused {
-            observer.reject(refused.code, refused.why.as_str());
         }
-        refused.is_none()
     }
 
     /// The events of one observer, in their order and not too close together.
-    async fn pass_on(self, observer: Observer, mut talk: Talk, mut events: mpsc::Receiver<Value>) {
-        let Ok(FeedArgs {
-            pass,
-            r#fn: function,
-            ..
-        }) = observer.args()
-        else {
-            return;
-        };
+    async fn pass_on(
+        self,
+        observer: Observer,
+        mut theirs: Theirs,
+        mut events: mpsc::Receiver<Value>,
+    ) {
         'events: while let Some(event) = events.recv().await {
-            let mut old = talk.known.elapsed() >= KNOWN;
-            while old || talk.archived != self.archived.load(Ordering::SeqCst) {
+            let mut old = theirs.known.elapsed() >= KNOWN;
+            while old || theirs.archived != self.archived.load(Ordering::SeqCst) {
                 let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
                 let others = self.worker.others().as_ref();
-                match not_put_away(others, &talk.session_id, talk.at, true).await {
-                    Ok(()) => (talk.known, talk.archived, old) = (known, archived, false),
+                match not_put_away(others, &theirs.session_id, theirs.at, true).await {
+                    Ok(()) => (theirs.known, theirs.archived, old) = (known, archived, false),
                     // It may be back for the next one.
                     Err(refused) if refused.code == codes::GATE_AWAY => continue 'events,
                     Err(refused) => {
@@ -408,7 +409,10 @@ impl Feeds {
                     }
                 }
             }
-            if talk.at == At::Dashboard && !self.still_kept(&observer, &pass, &function).await {
+            if theirs.at == At::Dashboard
+                && let Some(refused) = self.taken_off(&theirs).await
+            {
+                observer.reject(refused.code, refused.message);
                 return;
             }
             let feeding = Feeding {

@@ -364,16 +364,17 @@ the host's to deal with:
 | `refused` | `code`, `message` | Nothing ran |
 | `asks` | `ask_id`, `expires_ms` | The person has to allow this call |
 
-What the host does for each `code` of a refusal:
+What the host does for each `code` of a refusal, of a call or of
+[what is observed](#what-is-observed):
 
 | `code` | |
 |---|---|
-| `pass_gone` | Open the widget again, once, and send the call again with the new pass. The same `version`: the script stays as it is |
+| `pass_gone` | This worker knows the pass no more: nobody used it for 12 hours, a thousand newer ones came, or this worker started again. Open the widget again, once, and send the call again, or observe again, with the new pass. The same `version`: the script stays as it is |
 | `old_version` | Open the widget again and draw the new version |
 | `needs_a_tap` | For the script. It means a mistake of the widget |
 | `not_listed`, `not_allowed` | For the script |
 | `too_often`, `still_running` | For the script. A button waits by itself, see below |
-| `gate_away` | "This engine can't check what a widget may do now" |
+| `gate_away` | "This engine can't check what a widget may do now". Open the widget again when the harness or session-manager is back, and observe again what ended so |
 | `archived`, `no_conversation` | "Its conversation is archived" and "is gone" |
 | `not_kept` | On the Dashboard: the person took it off. Close it |
 | `not_seen` | On the Dashboard: the function is new there, and waits for the person |
@@ -414,12 +415,15 @@ puts `pass` in `args` and nothing else, and observes it on the engine with
 is. Refusals are the codes above, with `too_often` for a ninth observer. A refusal
 may also come later, to an observer that was taken: it ends in `error` with
 `not_allowed` when the rules were made tighter, `archived`, `no_conversation` or
-`not_kept`, with the next event. That one is over: don't observe again by
-yourself, and keep what is drawn.
+`not_kept`, with the next event. But for `pass_gone` and `gate_away` that one is
+over: don't observe again by yourself, and keep what is drawn.
 
 - Observe while the widget is on the screen, and end it when it isn't.
-- An observer ends by itself when the widget is written again, is removed, or
-  this worker starts again: open the widget, and observe with the new pass.
+- An observer ends by itself when the widget is written again or is removed: open
+  the widget, and observe with the new pass. It doesn't end because nothing
+  happened for long, or because its pass wasn't used. When this worker starts
+  again the engine brings it the observers there are, with passes it doesn't know,
+  and each is refused with `pass_gone`.
 - Events come as they happened, at most 20 a second; past 64 that wait, some are
   dropped. A widget reads once as it opens. While the gate doesn't answer none
   comes, and the observer stays.
