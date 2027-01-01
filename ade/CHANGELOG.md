@@ -125,41 +125,6 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
-- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
-  until it is sent, and can be read in full; before they were one-line rows above the message box.
-  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
-  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
-  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
-  are in the shortcut list. Scrolled up, the way back to the latest message says how many
-  wait.
-- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
-  message box: they are set aside, and come back whole once you save the message, press Cancel on
-  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
-  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
-  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
-  Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
-  has to be sent anew, for a file or a mention, goes back to its place.
-- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
-  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
-  the command and answers with words for the composer, which you send yourself, or a line in the
-  chat. When iii, the chat's agent or another worker has the same name, it is written
-  `/worker:name`. How to add one: the skill `ade/commands`.
-- **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
-  your next message starts one; its X keeps the current session. Then "New session" stands in the
-  chat: everything above it stays on screen, and the agent sees none of it. During a reply `/clear`
-  waits in the queue as a row of its own, in front of that message. Files and skills you attach go
-  with the message, and a handover to a new chat tells only what is below the line.
-  It needs a harness worker with `capabilities.clear`; with an older one the menu says so, and a
-  typed `/clear` is never passed on to the agent.
-- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
-  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
-  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
-  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
-  words stay in the composer. `/side` works in a chat that iii runs itself, and in one of another
-  agent whose harness allows side chats, such as Claude Code's; an agent that has a `/side` or
-  `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
-  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
-  own.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -229,6 +194,41 @@
   that. While such a message waits, the model can be changed also while the agent works. Each says under
   it what it runs on ("Opus 5.6 · High"); one that joins the running turn says nothing. Needs a
   harness with `harness::repick_queued`; with an older one a message keeps the model it was sent with.
+- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
+  until it is sent, and can be read in full; before they were one-line rows above the message box.
+  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
+  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
+  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
+  are in the shortcut list. Scrolled up, the way back to the latest message says how many
+  wait.
+- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
+  message box: they are set aside, and come back whole once you save the message, press Cancel on
+  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
+  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
+  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
+  Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
+  has to be sent anew, for a file or a mention, goes back to its place.
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
+- **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
+  your next message starts one; its X keeps the current session. Then "New session" stands in the
+  chat: everything above it stays on screen, and the agent sees none of it. During a reply `/clear`
+  waits in the queue as a row of its own, in front of that message. Files and skills you attach go
+  with the message, and a handover to a new chat tells only what is below the line.
+  It needs a harness worker with `capabilities.clear`; with an older one the menu says so, and a
+  typed `/clear` is never passed on to the agent.
+- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
+  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
+  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
+  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
+  words stay in the composer. `/side` works in a chat that iii runs itself, and in one of another
+  agent whose harness allows side chats, such as Claude Code's; an agent that has a `/side` or
+  `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
+  own.
 - **A reload no longer loses what you were sending or changing.** A message whose files still
   upload comes back into the message box, files and all, when the page goes away before it
   was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
