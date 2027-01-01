@@ -25,6 +25,8 @@ import {
   HarnessFunctionView,
   HarnessSpawnFunctionView,
 } from '@/components/chat/harness'
+import { privateFormRenderer } from '@/components/chat/private-form'
+import { ASK } from '@/components/chat/private-form/model'
 import {
   RouterFunctionIdLabel,
   RouterFunctionView,
@@ -50,6 +52,7 @@ import type {
  * function ids, so an entry returning `null` falls through to the next.
  */
 export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
+  privateFormRenderer,
   // sandbox::* rendering is no longer first-party: the sandbox-code-runner
   // worker ships it as injected UI (sandbox-code-runner/ui/src/sandbox-family).
   {
@@ -98,7 +101,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     tryRenderPreview: RouterFunctionView.tryRenderPreview,
     FunctionIdLabel: RouterFunctionIdLabel,
   },
-  // `harness::spawn` is the one first-party call with a prominent display:
+  // `harness::spawn` has a prominent display:
   // the child it created is a live thing the reader will want to open, so
   // the card stays visible while a phase group collapses (see
   // collapsedTimelineActivities). Registered ahead of the harness family so
@@ -156,6 +159,7 @@ export const RAW_REDACTION_FAILED = '[redaction failed — value withheld]'
 function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   const { renderer, scope, path } = entry
   const matches = (functionId: string): boolean => {
+    if (functionId === ASK) return false
     try {
       return renderer.isMatch(functionId)
     } catch {

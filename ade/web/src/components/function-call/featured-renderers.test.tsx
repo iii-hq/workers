@@ -15,7 +15,7 @@ import { FunctionCallCard } from './FunctionCallCard'
 import { FIRST_PARTY_RENDERERS } from './renderer-registry'
 
 describe('featured first-party renderers', () => {
-  it('marks only the spawn card as prominent', () => {
+  it('marks the spawn card as prominent', () => {
     const spawn = FIRST_PARTY_RENDERERS.find(
       (renderer) => renderer.id === 'first-party/harness-spawn',
     )
