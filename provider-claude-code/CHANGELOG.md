@@ -12,6 +12,9 @@
   and to this engine; your own `deny` and `ask` rules still win. Needs a harness
   that has them.
 
+- **The notice that Claude Code compacted the conversation says so in a field:**
+  `reason: "compaction"`, as acp-client's does, and `tone: "info"`. Its words are
+  the same. Until now its reason was `info`, as of every notice.
 - **A Claude Code session from a terminal goes on in the Chat.** The new
   `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
   conversation with the session's earlier messages, drawn as the Chat's own, and

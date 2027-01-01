@@ -398,12 +398,20 @@ fn worked(message: &Value) -> bool {
     message["role"] == "assistant" && (called || wrote)
 }
 
-/// The row Claude Code's worker and acp-client write when their agent has
-/// compacted its conversation, and acp-client's when the agent could not take
-/// up its session and started a new one.
+/// The notice Claude Code's worker and acp-client write when their agent has
+/// compacted its conversation (`compaction`, with the tone `warn` when it could
+/// not), and acp-client's when the agent could not take up its session and
+/// started a new one.
 fn starts_over(data: &Value) -> bool {
-    let compacted = |message: &str| message.contains(" compacted the conversation");
-    data["reason"] == "no_resume" || data["message"].as_str().is_some_and(compacted)
+    match data["reason"].as_str() {
+        Some("no_resume") => true,
+        Some("compaction") => data["tone"] != "warn",
+        // From before Claude Code's worker gave it a reason of its own.
+        Some("info") => data["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Claude Code compacted the conversation")),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -525,11 +533,11 @@ mod tests {
             ),
             row(
                 "notice",
-                json!({ "message": "The agent compacted the conversation." }),
+                json!({ "reason": "compaction", "tone": "info", "message": "In any words." }),
             ),
             row(
                 "notice",
-                json!({ "message": "Claude Code compacted the conversation (90k → 9k)." }),
+                json!({ "reason": "info", "message": "Claude Code compacted the conversation (90k → 9k)." }),
             ),
             row(
                 "notice",
@@ -541,13 +549,13 @@ mod tests {
             assert!(told.texts().next().is_none(), "{lost}");
             assert_eq!(rules_text(&told, &section(&[RULE])).as_ref(), Some(&first));
         }
-        let failed = "The agent could not compact the conversation: no space.";
-        let told = told(&[
-            note(&first),
-            note(line),
-            row("notice", json!({ "message": failed })),
-        ]);
-        assert!(told.texts().eq([first.as_str(), line].map(String::from)));
+        for kept in [
+            json!({ "reason": "compaction", "tone": "warn", "message": "No space." }),
+            json!({ "reason": "info", "message": "No agent compacted the conversation." }),
+        ] {
+            let told = told(&[note(&first), note(line), row("notice", kept)]);
+            assert!(told.texts().eq([first.as_str(), line].map(String::from)));
+        }
     }
 
     // Prevents: what an observer or a bot reports recalled as if asked.

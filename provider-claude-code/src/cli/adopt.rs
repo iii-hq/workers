@@ -162,7 +162,7 @@ fn writes(id: &str, rows: Vec<Row>) -> Vec<(&'static str, Value)> {
         }
     };
     for row in rows {
-        match row {
+        let data = match row {
             Row::Message(message) => {
                 let bytes = message.to_string().len();
                 if batch.len() == BATCH_ROWS || size + bytes > BATCH_BYTES {
@@ -170,22 +170,20 @@ fn writes(id: &str, rows: Vec<Row>) -> Vec<(&'static str, Value)> {
                 }
                 size += bytes;
                 batch.push(message);
+                continue;
             }
-            Row::Notice(words) => {
-                flush(&mut batch, &mut size, &mut calls);
-                calls.push((
-                    "session::append",
-                    json!({
-                        "session_id": id,
-                        "entry_id": format!("cc_h_{}", random_hex(8)),
-                        "custom": {
-                            "custom_type": "notice",
-                            "data": crate::cli::chat::notice_data(&words),
-                        },
-                    }),
-                ));
-            }
-        }
+            Row::Notice(words) => crate::cli::chat::notice_data(&words),
+            Row::Compacted(words) => crate::cli::chat::compaction_data(&words),
+        };
+        flush(&mut batch, &mut size, &mut calls);
+        calls.push((
+            "session::append",
+            json!({
+                "session_id": id,
+                "entry_id": format!("cc_h_{}", random_hex(8)),
+                "custom": { "custom_type": "notice", "data": data },
+            }),
+        ));
     }
     flush(&mut batch, &mut size, &mut calls);
     calls
@@ -1304,7 +1302,7 @@ esac
     fn a_history_is_written_in_order_and_in_parts() {
         let message = |n: usize| Row::Message(json!({ "role": "user", "n": n }));
         let mut rows: Vec<Row> = (0..BATCH_ROWS + 1).map(message).collect();
-        rows.push(Row::Notice("Compacted.".into()));
+        rows.push(Row::Compacted("Compacted.".into()));
         rows.push(message(999));
         rows.push(Row::Message(json!({ "text": "x".repeat(BATCH_BYTES) })));
         let calls = writes("c1", rows);
@@ -1313,6 +1311,7 @@ esac
             .map(|(_, payload)| payload["messages"].as_array().map_or(0, Vec::len))
             .collect();
         assert_eq!(sizes, [BATCH_ROWS, 1, 0, 1, 1]);
-        assert_eq!(calls[2].1["custom"]["data"]["message"], "Compacted.");
+        let data = json!({ "reason": "compaction", "message": "Compacted.", "tone": "info" });
+        assert_eq!(calls[2].1["custom"]["data"], data);
     }
 }

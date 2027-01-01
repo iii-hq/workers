@@ -265,6 +265,14 @@ impl Worker {
         self.write_notice(id, entry_id, message, None).await
     }
 
+    /// The notice that Claude Code compacted the conversation
+    /// ([`compaction_data`]).
+    pub async fn notice_compaction(&self, id: &str, message: &str) {
+        let entry = format!("cc_n_{}_{}", now_ms(), random_hex(3));
+        self.write_notice_data(id, entry, compaction_data(message))
+            .await
+    }
+
     async fn write_notice(
         &self,
         id: &str,
@@ -276,6 +284,10 @@ impl Worker {
         if let Some(question) = question {
             data["question_id"] = json!(question);
         }
+        self.write_notice_data(id, entry_id, data).await
+    }
+
+    async fn write_notice_data(&self, id: &str, entry_id: String, data: Value) {
         let mut payload = json!({
             "session_id": id,
             "entry_id": entry_id,
@@ -326,6 +338,16 @@ pub(crate) fn notice_data(message: &str) -> Value {
     let message =
         crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
     json!({ "reason": "info", "message": message })
+}
+
+/// The `data` of the notice that the conversation was compacted. Its reason is
+/// what other workers go by, as with acp-client's: memory tells the agent the
+/// person's rules again after it.
+pub(crate) fn compaction_data(message: &str) -> Value {
+    let mut data = notice_data(message);
+    data["reason"] = json!("compaction");
+    data["tone"] = json!("info");
+    data
 }
 
 /// Text without terminal colours and styles, and nothing around it.

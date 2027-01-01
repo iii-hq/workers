@@ -40,6 +40,8 @@ pub enum Row {
     Message(Value),
     /// A notice's words.
     Notice(String),
+    /// The words of the notice that the conversation was compacted.
+    Compacted(String),
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +74,7 @@ enum Said {
     Results(Vec<Value>),
     User(String),
     Notice(String),
+    Compacted(String),
     Printed(String),
 }
 
@@ -223,7 +226,7 @@ fn said(kind: &str, entry: &Value, ctx: &LabelCtx) -> Option<Said> {
             let text = entry["content"].as_str().unwrap_or_default().trim();
             match entry["subtype"].as_str() {
                 Some("compact_boundary") => {
-                    Some(Said::Notice(compacted_line(&entry["compactMetadata"])))
+                    Some(Said::Compacted(compacted_line(&entry["compactMetadata"])))
                 }
                 Some("local_command") if text.contains("<command-name>") => {
                     command_line(text).map(Said::Notice)
@@ -400,6 +403,7 @@ fn draw(entries: Vec<Entry>, out: &mut History) {
                 })));
             }
             Some(Said::Notice(words)) if here => out.rows.push(Row::Notice(words)),
+            Some(Said::Compacted(words)) if here => out.rows.push(Row::Compacted(words)),
             Some(Said::Printed(text)) if here => {
                 let text = crate::cli::accounts::without_sign_in_words(&text).into_owned();
                 if text.is_empty() {
@@ -494,6 +498,7 @@ mod tests {
             .iter()
             .map(|row| match row {
                 Row::Notice(words) => format!("notice: {words}"),
+                Row::Compacted(words) => format!("compacted: {words}"),
                 Row::Message(m) => {
                     let said: Vec<String> = m["content"]
                         .as_array()
@@ -651,7 +656,7 @@ mod tests {
                 [
                     "user: First",
                     "assistant: Yes.",
-                    "notice: Claude Code compacted the conversation on its own (from 100k to 9k tokens).",
+                    "compacted: Claude Code compacted the conversation on its own (from 100k to 9k tokens).",
                     "user: Go on",
                 ],
                 "{before}"
