@@ -1090,6 +1090,28 @@ describe('unsent chats', () => {
     })
   })
 
+  it('follows a file to where another tab has it, and keeps its bytes', async () => {
+    await boot()
+    const { id } = newChat()
+    const chip = chipOf('placed')
+    await act(async () => {
+      api.setDraftAttachments(id, [chip])
+      api.setDraftText(id, 'see  for it', new Map([['placed', 4]]))
+    })
+    await settle()
+    const { files, ...chat } = record(id)
+    await otherTab(id, {
+      ...chat,
+      text: 'Please see  for it',
+      files: [{ ...files[0], offset: 11 }],
+    })
+    await settle()
+    expect(api.getDraftText(id)).toBe('Please see  for it')
+    expect(api.getDraftAttachments(id)).toMatchObject([
+      { id: 'placed', offset: 11, file: chip.file },
+    ])
+  })
+
   it('writes nothing over another tab when it only reads files back', async () => {
     const chip = chipOf('back')
     const { file, ...named } = chip

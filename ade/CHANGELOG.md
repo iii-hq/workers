@@ -41,7 +41,8 @@
   when you go on writing here what you began in the iii app. Before, they moved to the front, and
   so did those of a queued message when you opened it to edit it.
 - The caret stays where it is in a draft whose files stand in another order than they were attached,
-  and a file that is gone costs the draft's other files neither their places nor themselves.
+  and a file that is gone costs the draft's other files neither their places nor themselves. A chat
+  you never sent has its files in the same places in a second tab, and Stop saves them in theirs.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

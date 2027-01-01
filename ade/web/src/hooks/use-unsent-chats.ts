@@ -100,6 +100,11 @@ function withStored(chips: Attachment[], stored: readonly Attachment[]) {
   return [...left, ...known]
 }
 
+/** A file of a record with what this tab knows of it, such as its bytes. Where
+ *  it stands is the record's to say: its words came with it. */
+const asRecorded = (file: Attachment, own: Attachment | undefined) =>
+  own ? { ...own, offset: file.offset } : file
+
 const notReadBack = (names: readonly string[]) =>
   `${names.join(', ')} could not be read back. Attach ${names.length === 1 ? 'it' : 'them'} again.`
 
@@ -383,8 +388,11 @@ export function useUnsentChats({
         : (record?.text ?? '')
       const named = typed
         ? mine
-        : (record?.files ?? []).map(
-            (file) => mine.find((a) => a.id === file.id) ?? file,
+        : (record?.files ?? []).map((file) =>
+            asRecorded(
+              file,
+              mine.find((a) => a.id === file.id),
+            ),
           )
       try {
         const { attachments, unread } = await withBytes(id, named)
@@ -577,7 +585,7 @@ export function useUnsentChats({
       const theirs = chat
         ? unsentConversation(fresh, {
             ...chat,
-            files: chat.files?.map((a) => known.get(a.id) ?? a),
+            files: chat.files?.map((a) => asRecorded(a, known.get(a.id))),
           })
         : fresh
       draftTextsRef.current.set(id, chat && !chat.placedDraft ? chat.text : '')
