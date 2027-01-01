@@ -49,6 +49,7 @@ export function browserListState<T>(
       save(next)
       tell()
     },
-    use: (): T => useSyncExternalStore(subscribe, read, read),
+    /** Its name starts like a hook's: the React Compiler knows one by that. */
+    useValue: (): T => useSyncExternalStore(subscribe, read, read),
   }
 }
