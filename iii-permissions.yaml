@@ -761,6 +761,12 @@ rules:
   # the next message opens it again.
   - harness::settle
   - harness::projects::list
+  # Writing to another chat's agent, and which chats there are. The harness asks
+  # the person itself before the first message between two projects, and before
+  # one to a chat that runs without asking (harness/README.md, "Agents that write
+  # to each other"). harness::send stays denied.
+  - harness::peers
+  - harness::tell
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list
