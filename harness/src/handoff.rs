@@ -268,6 +268,7 @@ fn items(
             (Some(AgentMessage::User(user)), _) => {
                 let kind = match &entry.origin {
                     None => "person",
+                    Some(origin) if origin["peer_message"].is_object() => "teammate message",
                     Some(origin) if origin["notification"] == Value::Bool(true) => "notification",
                     Some(_) => "teammate message",
                 };

@@ -835,6 +835,7 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         own_settings: true,
         limited: false,
         auto_compact: None,
+        engine_url: None,
     };
     w.record_rule(
         "c1",
@@ -1760,6 +1761,7 @@ fn launched() -> crate::cli::sess::Launch {
         own_settings: true,
         limited: false,
         auto_compact: None,
+        engine_url: None,
     }
 }
 

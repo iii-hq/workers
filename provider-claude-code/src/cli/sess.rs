@@ -70,6 +70,10 @@ pub struct Launch {
     /// Code decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
+    /// The engine its shell was told (`III_URL` in its settings file). None:
+    /// it was told none, or started before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_url: Option<String>,
 }
 
 impl Launch {
@@ -1120,6 +1124,7 @@ mod tests {
             own_settings: true,
             limited: false,
             auto_compact: None,
+            engine_url: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

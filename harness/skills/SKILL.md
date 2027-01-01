@@ -113,6 +113,15 @@ Consumer-facing:
   call that names `harness` is refused (`delegation_outside_turn`). The task is
   typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a
   control character.
+- `harness::tell` — write to the agent of another chat, in any harness and
+  account, to coordinate work done side by side. Give `to` (a chat's id, or up to
+  8) and `message`; iii fills in which chat writes.
+  The answer says what happened to each: `started`, `read_next`, `queued`,
+  `waiting_for_person` or `refused`. A reply comes as a message, so never poll.
+  Chats of one project write freely; between two projects, and to a chat that
+  runs without asking, the user is asked the first time.
+- `harness::peers` — the chats `harness::tell` can reach, those of your project
+  first of all; `all: true` lists the others too.
 - `harness::observe` / `harness::unobserve` — the agent's observe functions,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
