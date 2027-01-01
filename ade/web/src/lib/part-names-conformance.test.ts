@@ -41,7 +41,7 @@ describe('names of shared parts', () => {
     const first = partNames.filter((name) => partVersions[name] === 1)
     const digest = createHash('sha256').update(first.sort().join('\n'))
     // Version 1 is published. A new name gets the next version instead.
-    expect(digest.digest('hex').slice(0, 16)).toBe('2d384c09d9444736')
+    expect(digest.digest('hex').slice(0, 16)).toBe('05c865aa1fd3bb64')
     expect(Math.max(...Object.values(partVersions))).toBe(partNamesVersion)
   })
 

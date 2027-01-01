@@ -345,6 +345,9 @@
   /* The text of everything beside it that can be chosen: rows, entries, tabs
      and segments. What can't be chosen now stays paler. */
   --row-ink: initial;
+  /* How wide the content of a page may get. `initial` leaves every page its
+     own width: its sheet says `max-width: var(--page-width, 1040px)`. */
+  --page-width: initial;
   /* How wide the bar at the start of a chosen row is (lists, trees and
      navigation). */
   --selected-bar: 0px;
@@ -455,8 +458,8 @@
   --color-dialog-surface: var(--popover);
   --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
-  /* The line between two rows of a table or a settings list, and between two
-     groups of a menu: `transparent` leaves the space to separate them. */
+  /* The line between two rows of a table, a settings list or a phone sheet,
+     and between two groups of a menu: `transparent` leaves the space to separate them. */
   --color-row-line: var(--border);
 
   /* ── The chosen one ───────────────────────────────────────────────────
@@ -1708,6 +1711,17 @@
    at the `--selected-*` tokens, so a caller's own class wins on it too. */
 @utility weight-row {
   font-weight: var(--row-weight, inherit);
+}
+
+/* The first of two lines in a navigation row: medium at rest, and the weight a
+   style gives the chosen one. */
+@utility weight-nav-title {
+  font-weight: var(--font-weight-medium);
+
+  [data-active] > * > &,
+  [data-active] > & {
+    font-weight: var(--selected-weight, var(--font-weight-medium));
+  }
 }
 
 @utility ink-row-* {

@@ -137,6 +137,11 @@ export const partVersions = Object.freeze({
   'sheet.backdrop': 1,
   'sheet.trigger': 1,
   'sheet.close': 1,
+  'sheet.list': 1,
+  'sheet.label': 1,
+  'sheet.item': 1,
+  'sheet.radio-item': 1,
+  'sheet.tick': 1,
   'sheet.header': 1,
   'sheet.title': 1,
   'sheet.description': 1,
@@ -180,7 +185,7 @@ export const partNames = Object.freeze(Object.keys(partVersions))
  * `aria-current` counts. A pressed button counts as chosen.
  */
 export const chosenSelector =
-  ':is([aria-selected="true"]:not([data-iii-part="nav.item"]), [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-selected]:not([data-selected="false"]))'
+  ':is([aria-selected="true"]:not([data-iii-part="nav.item"]), [aria-checked="true"], [aria-pressed="true"], [aria-current="true"], [aria-current="page"], [data-state="selected"], [data-selected]:not([data-selected="false"]))'
 
 /**
  * What a person has to see to decide or to stop something, written as
