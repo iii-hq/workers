@@ -706,6 +706,7 @@ mod tests {
     #[test]
     fn the_event_reads_as_published() {
         let event: SessionFinishedEvent = serde_json::from_value(json!({
+            "event_id": "s_1/t_1",
             "session_id": "s_1",
             "turn_id": "t_1",
             "outcome": "stopped",
