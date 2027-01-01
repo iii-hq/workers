@@ -19,6 +19,7 @@ import {
   CLEAR_EDITOR_COMMAND,
   COMMAND_PRIORITY_NORMAL,
   type ElementNode,
+  HISTORY_MERGE_TAG,
   KEY_ENTER_COMMAND,
   type LexicalEditor,
   PASTE_COMMAND,
@@ -67,6 +68,8 @@ function setUserAgent(value: string) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // The editor scrolls to its caret; jsdom has no layout.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   setUserAgent(MAC_UA)
   container = document.createElement('div')
   document.body.append(container)
@@ -201,6 +204,34 @@ describe('workspace chords through the composer', () => {
       expect(allowsWhileTyping(editable, action)).toBe(true)
     // Keys that spell text stay the composer's.
     expect(allowsWhileTyping(editable, 'palette.open')).toBe(false)
+  })
+})
+
+describe('what the composer reports', () => {
+  it('is what changed, not a caret that moved or the focus', async () => {
+    const { editor, onChange } = await renderComposer()
+    onChange.mockClear()
+    await act(async () => {
+      editor.focus()
+      editor.update(() => void $getRoot().selectStart())
+    })
+    await settle()
+    expect(onChange).not.toHaveBeenCalled()
+    await act(async () => editor.update(() => $paragraph('more')))
+    await settle()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('hello\nmore')
+  })
+
+  it('has a change that was made quietly with the next update', async () => {
+    const { editor, onChange } = await renderComposer()
+    onChange.mockClear()
+    await act(async () =>
+      editor.update(() => $paragraph('more'), { tag: HISTORY_MERGE_TAG }),
+    )
+    await settle()
+    await act(async () => editor.update(() => void $getRoot().selectStart()))
+    await settle()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('hello\nmore')
   })
 })
 
@@ -1030,8 +1061,10 @@ describe('composer markdown blocks', () => {
   }
 
   it('reports the draft as composer markdown on change', async () => {
-    const { onChange } = await renderComposer({
-      content: () => {
+    const { editor, onChange } = await renderComposer({ content: () => {} })
+    await act(async () =>
+      editor.update(() => {
+        $getRoot().clear()
         $bulletList('one', 'two')
         const code = $createCodeNode('ts')
         code.append(
@@ -1040,8 +1073,8 @@ describe('composer markdown blocks', () => {
           $createTextNode('const b = 2'),
         )
         $getRoot().append(code)
-      },
-    })
+      }),
+    )
 
     expect(onChange).toHaveBeenLastCalledWith(
       '- one\n- two\n\n```ts\nconst a = 1\nconst b = 2\n```',

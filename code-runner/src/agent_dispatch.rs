@@ -117,8 +117,10 @@ const KANBAN_PERSONS: &[&str] = &[
 /// meets the approval gate; a guest's call passes neither.
 const HARNESS_PERSONS: &[&str] = &[
     "harness::chat-settings::set",
+    "harness::compact",
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
+    "harness::link-card",
     "harness::retry",
     // An agent spawns under its own turn, with that turn's limits. From here
     // the new agent would have no parent.
@@ -364,6 +366,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
+            // It runs Anthropic's installer on the person's computer.
+            "provider::claude-code::install",
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",

@@ -317,7 +317,7 @@ fn content_json(content: &[ContentBlock]) -> Option<Value> {
 /// Compact one model-visible contract item in place, dropping what carries
 /// no calling contract: response-side schemas (the model reads results, it
 /// never constructs them), the registry bookkeeping (`metadata`,
-/// `observer_count`, `worker_name`), and JSON-Schema boilerplate
+/// `observer_count`, `sealed`, `worker_name`), and JSON-Schema boilerplate
 /// inside the request schema (`$schema`, `title`, `default: null`, and
 /// `definitions` referenced exactly once, which are inlined at their `$ref`).
 /// The id, `namespace`, property names, types, `required`, `enum`, real
@@ -333,6 +333,7 @@ fn compact_contract(item: &mut Value) -> bool {
         "response_format",
         "metadata",
         "observer_count",
+        "sealed",
         "worker_name",
         "$schema",
         "title",
@@ -1045,21 +1046,18 @@ pub(crate) fn scaffold_start_gate(
     arguments: &Value,
     policy: &CompiledPolicy,
 ) -> StartGate {
-    if function_id != crate::clients::engine::SCAFFOLD_WORKER {
+    let Some(adds) = crate::limits::also_calls(function_id, arguments, None) else {
         return StartGate::Pass;
-    }
-    // That namespace's coder adds to its own stack, which this session's
-    // policy and grants for compose::add were not judged for.
-    if namespace
-        .is_some_and(|ns| ns != crate::clients::engine::resolve_namespace(function_id, None))
-    {
+    };
+    let namespace = crate::clients::engine::resolve_namespace(function_id, namespace);
+    if crate::limits::in_another_stack(function_id, &namespace) {
         return start_refused(
             arguments,
             "a scaffold named in another namespace cannot start its worker from this session",
             "Call it without `namespace` to start it in this harness's stack.",
         );
     }
-    if policy.allows("compose::add") {
+    if policy.allows(adds) {
         return StartGate::Pass;
     }
     start_refused(
@@ -1067,13 +1065,6 @@ pub(crate) fn scaffold_start_gate(
         "it runs compose::add, which this session may not call",
         "Adding it to the stack needs compose::add: ask for it, or for someone who has it to send the compose_add.",
     )
-}
-
-/// Whether a `coder::scaffold-worker` call would start the worker: `start`
-/// defaults to true.
-pub(crate) fn scaffold_starts(function_id: &str, arguments: &Value) -> bool {
-    function_id == crate::clients::engine::SCAFFOLD_WORKER
-        && arguments.get("start") != Some(&Value::Bool(false))
 }
 
 /// A start this session cannot have: a defaulted one goes files-only, an
@@ -2953,6 +2944,8 @@ mod tests {
             "description": "Does the thing.",
             "namespace": "default",
             "worker_name": "worker",
+            "observer_count": 0,
+            "sealed": false,
             "metadata": { "k": "v" },
             "response_schema": { "type": "object" },
             "request_schema": {

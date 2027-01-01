@@ -93,8 +93,9 @@ describe('what an error says of a change', () => {
   })
   it('is a no where nothing left this device, by every code the app has of its own', () => {
     const catalog = readFileSync(new URL('../../../packages/native-ui/catalog.json', import.meta.url), 'utf8')
-    // Of a file that is copied, shared or saved (catalogue 7): no call has them, and so no change.
-    const files = ['not_found', 'too_big', 'bad_answer']
+    // Of a file that is copied, shared or saved (catalogue 7), or that the person chose (11): no call has them, and so
+    // no change.
+    const files = ['not_found', 'too_big', 'bad_answer', 'unreadable']
     const codes = (JSON.parse(catalog).protocol.errorCodes as string[]).filter((code) => !files.includes(code))
     // What was on its way when it broke, or was let go of, may have got there.
     const left = ['connection_lost', 'timeout', 'cancelled']
