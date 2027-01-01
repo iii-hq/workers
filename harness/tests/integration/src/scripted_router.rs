@@ -417,6 +417,7 @@ fn model_supports(model: &ModelFixtureV1, capability: &str) -> bool {
             model.supports_thinking == Some(true)
         }
         "thinking:xhigh" => model.supports_xhigh == Some(true),
+        "audio_input" => model.takes_audio,
         _ => false,
     }
 }
@@ -839,6 +840,7 @@ mod tests {
                     supports_vision: Some(false),
                     supports_cache: Some(false),
                     supports_structured_output: Some(false),
+                    takes_audio: false,
                 },
                 dispatch: RouterDispatchV1::Ordinal,
                 generations: Vec::new(),

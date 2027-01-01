@@ -605,15 +605,20 @@ async fn summarise(
         }
     };
     let anchor = crate::turn_loop::compaction_anchor(&req.session_id, &entries);
-    let candidate = crate::window::build(
+    let mut window = crate::window::build(
         &req.session_id,
         &entries,
         anchor.window_start,
         &anchor.files,
         None,
         None,
-    )
-    .candidate;
+    );
+    crate::recordings::Recordings::stored(&entries).add_transcripts(
+        &req.session_id,
+        &entries,
+        &mut window,
+    );
+    let candidate = window.candidate;
     let settled = settled_prefix(&candidate, live_turn);
     let notice_indices = crate::window::notice_indices(&entries, &candidate[..settled]);
     let one_exchange = || last_exchange_start(&candidate[..settled], &notice_indices).is_none();
@@ -928,6 +933,11 @@ async fn refreshed_snapshot(
         &summary.files,
         None,
         None,
+    );
+    crate::recordings::Recordings::stored(entries).add_transcripts(
+        session_id,
+        entries,
+        &mut window,
     );
     // Count what the next step sends: it strips thinking logged before the
     // record, and every entry read here was logged before it.

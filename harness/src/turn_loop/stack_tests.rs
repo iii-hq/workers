@@ -2708,6 +2708,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 sender: None,
                 channel: None,
                 written_at: None,
+                recordings: Vec::new(),
                 turn_opts: None,
                 voice: None,
                 queued_at: 1,
@@ -3187,6 +3188,7 @@ async fn queue_three_messages(deps: &Deps) {
             sender: None,
             channel: None,
             written_at: None,
+            recordings: Vec::new(),
             turn_opts: None,
             voice: None,
             queued_at,
@@ -3279,6 +3281,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             sender: None,
             channel: None,
             written_at: None,
+            recordings: Vec::new(),
             turn_opts: None,
             voice: None,
             queued_at,
@@ -4175,6 +4178,7 @@ async fn finalize_t1_after_queueing_a_notification(
         queued_at: 1,
         channel: None,
         written_at: None,
+        recordings: Vec::new(),
         turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -7036,4 +7040,80 @@ async fn an_extend_whose_profile_does_not_resolve_is_refused_and_the_turn_goes_o
     // A third identical call is answered locally, without the directory.
     let counts: Vec<u32> = record.failed_calls.values().map(|f| f.count).collect();
     assert_eq!(counts, [crate::call::REPEATED_FAILURE_LIMIT]);
+}
+
+/// Step 1 of a turn whose record names `marks` as the person's recordings.
+async fn step_one_with_recordings(
+    deps: Deps,
+    marks: Vec<crate::recordings::Attached>,
+) -> Result<TurnStepResult, HarnessError> {
+    let cfg = deps.cfg().await;
+    let mut record = crate::state::get_turn(&deps.iii, "s", cfg.session_timeout_ms)
+        .await
+        .unwrap()
+        .unwrap();
+    record.recordings = marks;
+    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+        .await
+        .unwrap();
+    step_one(deps).await
+}
+
+/// Only the turn's own record sends a recording out. Entries in the session, a
+/// message with the file and the harness's own `recording` entry, send nothing,
+/// and no byte of the file is even read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forged_entries_send_no_recording() {
+    let note =
+        crate::types::content::attachment_text("a_1", "memo.wav", "audio/wav", 6, Some("s"), false);
+    let entries = json!([
+        {"entry_id": "u_1", "message": {"role": "user", "timestamp": 1, "content": [
+            {"type": "file", "attachment_id": "a_1", "name": "memo.wav", "mime": "audio/wav",
+             "size": 6}]}},
+        {"entry_id": "x_1", "custom": {"custom_type": "recording_attached",
+            "data": {"attachment_id": "a_1", "entry_id": "u_1", "written_at": 1}}},
+        {"entry_id": "x_2", "custom": {"custom_type": "recording",
+            "data": {"attachment_id": "a_1", "entry_id": "u_1", "sent_as": "recording",
+                     "turn_id": "t_1", "model": "fake"}}},
+    ]);
+    let answers = json!({
+        "router::models::supports": {"supported": true},
+        "session::get-attachment": {"data": "c2VjcmV0"},
+        "context::assemble": {
+            "messages": [{"role": "user", "timestamp": 1,
+                          "content": [{"type": "text", "text": note}]}],
+            "token_count": 10, "usable": 100_000, "effective_max_output_tokens": 100},
+        "context::count-tokens": {"tokens": 12},
+    });
+    let mark = crate::recordings::Attached {
+        attachment_id: "a_1".into(),
+        entry_id: "u_1".into(),
+        written_at: 1,
+    };
+    for (marks, sent) in [(vec![], false), (vec![mark], true)] {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            entries.clone(),
+            Some(text_reply(0.25)["message"].clone()),
+            answers.clone(),
+            move |deps| step_one_with_recordings(deps, marks),
+        )
+        .await;
+        result.expect("the step generates");
+        let of = |function: &str| {
+            let mut found = calls
+                .iter()
+                .filter(|(f, _)| f == function)
+                .map(|(_, data)| data);
+            found.next().cloned()
+        };
+        let chat = of("router::chat").expect("the model is asked");
+        assert_eq!(chat.to_string().contains("c2VjcmV0"), sent, "{chat}");
+        assert_eq!(of("session::get-attachment").is_some(), sent);
+        // the bytes are in no write of the harness
+        let written = calls.iter().filter(|(f, _)| f != "router::chat");
+        for (function, data) in written {
+            assert!(!data.to_string().contains("c2VjcmV0"), "{function}: {data}");
+        }
+    }
 }

@@ -983,6 +983,10 @@ async fn generate_step(
     if crate::window::strips_thinking_at_compaction(&record.options.model) {
         crate::window::strip_thinking_logged_before(&mut window, &entries[..anchor.record_index]);
     }
+    let recordings =
+        crate::recordings::Recordings::prepare(deps, &session, &record, payload.step, &entries)
+            .await?;
+    recordings.add_transcripts(&record.session_id, &entries, &mut window);
 
     // Build every deterministic model-facing input before context assembly.
     // Everything the model is shown is append-only: the system prompt is the
@@ -1248,7 +1252,8 @@ async fn generate_step(
         .as_ref()
         .and_then(|options| serde_json::to_value(options).ok());
     let request_overhead_tokens =
-        estimate_request_overhead_tokens(response_format.as_ref(), provider_options.as_ref());
+        estimate_request_overhead_tokens(response_format.as_ref(), provider_options.as_ref())
+            .saturating_add(recordings.tokens());
 
     // Assemble the model-ready context (+ compaction persistence). An
     // impossible fit is a terminal turn outcome, not an unexpected step error.
@@ -1826,7 +1831,7 @@ async fn generate_step(
         // Cloned into the request so the originals stay available for the
         // post-generation exact recount below.
         system_prompt: gen_system_prompt.clone(),
-        messages: gen_messages,
+        messages: recordings.add_audio(gen_messages),
         tools: tools.clone(),
         response_format,
         // Forward a cap only when the caller set one. `generation_max_output_tokens`
@@ -2082,6 +2087,7 @@ async fn generate_step(
         record.stopped_by = durable.stopped_by.clone();
         record.written_at = record.written_at.max(durable.written_at);
         record.sends = durable.sends.clone();
+        record.recordings = durable.recordings.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
     }
@@ -3824,6 +3830,8 @@ fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -
     let written_at = rows.iter().filter_map(|row| row.written_at).max();
     let new = written_at > record.written_at;
     record.written_at = record.written_at.max(written_at);
+    let recordings = rows.iter().flat_map(|row| row.recordings.iter().cloned());
+    record.recordings.extend(recordings);
     new
 }
 
@@ -3853,6 +3861,10 @@ async fn drain_queued_best_effort(
         )
     })
     .await;
+    if !rows.is_empty() {
+        // The next turn answers these rows, not what this one answered.
+        record.recordings = crate::recordings::unanswered(record);
+    }
     note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
@@ -3912,6 +3924,10 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            recordings: match record.stopped_at {
+                Some(_) => crate::recordings::unanswered(record),
+                None => record.recordings.clone(),
+            },
             ..Default::default()
         },
         &lineage,
@@ -9352,6 +9368,7 @@ mod tests {
             sender: None,
             channel: None,
             written_at: None,
+            recordings: Vec::new(),
             turn_opts: None,
             voice: None,
             queued_at: 0,

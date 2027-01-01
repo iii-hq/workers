@@ -661,6 +661,10 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// The recordings a person attached to the messages this turn answers: they
+    /// alone may go to the model as audio ([`crate::recordings`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<crate::recordings::Attached>,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -1071,6 +1075,7 @@ pub(crate) mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            recordings: Vec::new(),
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

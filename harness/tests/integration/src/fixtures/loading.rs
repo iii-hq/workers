@@ -79,6 +79,7 @@ pub struct ScenarioFixture {
 #[derive(Debug, Clone)]
 pub struct StandInFunction {
     pub function_id: String,
+    pub request_schema: Option<serde_json::Value>,
     pub response: serde_json::Value,
 }
 
@@ -123,6 +124,11 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 /// waits until that turn is terminal. A side chat is no child of the
 /// session, so the completion observers never see its turn.
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
+
+/// The probe action that sends a file: it stores the payload's `data` (base64)
+/// under `name` and `mime` (`session::put-attachment`) in the run's session and
+/// sends `text` with the block that names it, under `idempotency_key`.
+pub const SEND_FILE_ACTION: &str = "probe::send-file";
 
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";

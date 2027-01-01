@@ -374,6 +374,10 @@ pub struct ProviderResolveOutput {
     pub resolved: ProviderResolveResponse,
     #[serde(flatten)]
     pub status: CredentialStatus,
+    /// The slice's `relay_urls`: addresses the operator says pass requests on
+    /// to the vendor unchanged. Absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_urls: Vec<String>,
     /// Opaque lease returned only to a token-authenticated discovery caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_attempt: Option<String>,
@@ -645,7 +649,9 @@ pub struct ModelsSupportsRequest {
     /// Model id to check.
     #[serde(default)]
     pub id: String,
-    /// Capability flag to check (e.g. `structured_output`, `vision`).
+    /// Capability to check: a flag of the catalog entry (e.g.
+    /// `structured_output`, `vision`), or `audio_input`, whether a chat may
+    /// hold audio with the build that serves the provider now.
     #[serde(default)]
     pub capability: String,
 }

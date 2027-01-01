@@ -32,6 +32,11 @@
  * read-backs as the source of truth.
  */
 
+import {
+  keepReached,
+  markRecording,
+  RECORDING_CUSTOM_TYPE,
+} from '@/lib/attachments/audio'
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
 import { readMarks } from '@/lib/attachments/marks'
 import {
@@ -142,7 +147,12 @@ export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
 /** Written by `harness::switch` (`{ from, to }`, harness ids). */
 const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
-const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
+const HIDDEN_CUSTOM_TYPES = new Set([
+  'message_order',
+  'runtime_context',
+  // On its file's chip instead (`markRecording`).
+  RECORDING_CUSTOM_TYPE,
+])
 
 /**
  * Calls the transcript never shows, nor their results (chat-projects
@@ -1490,7 +1500,20 @@ export function applyEntryUpsert(
     return [...messages, row]
   }
 
-  let segments = entrySegments(item, opts?.sessionId)
+  if (item.custom?.custom_type === RECORDING_CUSTOM_TYPE) {
+    return markRecording(messages, item.custom.data)
+  }
+
+  let segments = entrySegments(item, opts?.sessionId).map((segment) =>
+    // Looked for only when there is a chip to keep it on: this runs for every
+    // entry of a transcript.
+    segment.role === 'user' && segment.attachments
+      ? keepReached(
+          segment,
+          messages.find((m) => m.id === segment.id),
+        )
+      : segment,
+  )
 
   // Carry over transient/local state for function-call segments and drop the
   // locally-created rows they replace (pending-approval fallback rows, which

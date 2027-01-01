@@ -15,6 +15,7 @@
  */
 
 import type { Attachment } from '@/types/chat'
+import { isAudioAttachment } from './audio'
 import { expandDocumentAttachments, isDocumentAttachment } from './documents'
 import {
   type ExpandedImages,
@@ -66,7 +67,13 @@ export function hasExpandableAttachments(attachments: Attachment[]): boolean {
 }
 
 /** The one path an attachment takes. */
-export type AttachmentKind = 'pdf' | 'document' | 'image' | 'text' | 'unknown'
+export type AttachmentKind =
+  | 'pdf'
+  | 'document'
+  | 'image'
+  | 'text'
+  | 'audio'
+  | 'unknown'
 
 /**
  * Which path this file takes — exactly one.
@@ -90,6 +97,7 @@ export function classifyAttachment(attachment: Attachment): AttachmentKind {
   if (isMarkupAttachment(attachment)) return 'text'
   if (isImageAttachment(attachment)) return 'image'
   if (isTextAttachment(attachment)) return 'text'
+  if (isAudioAttachment(attachment)) return 'audio'
   return 'unknown'
 }
 
@@ -178,7 +186,10 @@ export async function expandAttachments(
   // Anything left over reached the agent as nothing at all before this router
   // existed. Naming it in the message is the whole point: an unreadable
   // attachment the model knows about beats a silent one it does not.
-  for (const attachment of of('unknown')) {
+  // A stored recording is the harness's to hand over; one that is not stored
+  // reaches nobody.
+  const lost = of('audio').filter((a) => !a.attachmentId)
+  for (const attachment of [...of('unknown'), ...lost]) {
     const kind = attachment.type || extensionOf(attachment.name) || 'unknown'
     const reason = `${kind} is not a file the ADE can read into a message`
     blocks.push(failureBlock(attachment.name, reason, attachment.attachmentId))

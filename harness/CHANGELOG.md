@@ -160,6 +160,13 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **A recording a person attaches reaches the model.** A model that takes audio
+  gets the file in every request of the turn its message belongs to, and in no
+  later turn. For any other model `voice` writes it down on this machine,
+  and the transcript stays in the conversation as quoted material. Everything
+  else keeps the note that names the file. A `recording` entry says which it
+  was. The SDK copies the payloads into traces unless
+  `III_DISABLE_TRACE_PAYLOADS=1` is set.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

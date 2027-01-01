@@ -746,7 +746,7 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
         .find(|s| !s.trim().is_empty())
         .unwrap_or(fallback);
     let (text, tone) = match kind {
-        "message_order" | "runtime_context" => return None,
+        "message_order" | "runtime_context" | "recording" => return None,
         "model_notice" => {
             let note = field("text").trim_start();
             let hidden = note.is_empty()

@@ -247,6 +247,29 @@
         ],
         "type": "string"
       },
+      "Attached": {
+        "description": "A recording a person attached to a message they sent.",
+        "properties": {
+          "attachment_id": {
+            "type": "string"
+          },
+          "entry_id": {
+            "description": "The message's entry.",
+            "type": "string"
+          },
+          "written_at": {
+            "description": "When the message came: [`TurnRecord::written_at`] as the send had it.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "entry_id",
+          "written_at"
+        ],
+        "type": "object"
+      },
       "ChildRef": {
         "properties": {
           "function_call_id": {
@@ -938,6 +961,13 @@
           "queued_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "recordings": {
+            "description": "The recordings the person attached, for the turn that takes the row in. An edit of the waiting message adds none.",
+            "items": {
+              "$ref": "#/definitions/Attached"
+            },
+            "type": "array"
           },
           "sender": {
             "anyOf": [

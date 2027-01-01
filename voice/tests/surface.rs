@@ -206,3 +206,41 @@ fn the_manifest_default_config_round_trips() {
     let parsed = WorkerConfig::from_json(&manifest.default_config).expect("default config parses");
     assert_eq!(parsed, WorkerConfig::default());
 }
+
+/// What the harness reads (`transcribe` in `harness/src/recordings.rs`): it
+/// asks only when `agreed` is there, takes the words only from a backend on
+/// this machine, and cuts a long text at a segment. Rename none of them alone.
+#[test]
+fn the_harness_finds_what_it_reads_of_a_transcription() {
+    let catalog = functions::catalog();
+    let spec = catalog
+        .iter()
+        .find(|spec| spec.function_id == "voice::transcribe")
+        .unwrap();
+    let asked = serde_json::to_value(&spec.request_schema).unwrap();
+    for field in ["audio_base64", "agreed"] {
+        assert!(asked["properties"][field].is_object(), "{field}");
+    }
+    let said = voice::functions::transcribe::Response {
+        text: "Why five tries?".into(),
+        segments: vec![voice::engine::Segment {
+            segment: 0,
+            text: "Why five tries?".into(),
+            start_secs: Some(0.0),
+            end_secs: Some(1.5),
+        }],
+        duration_secs: 1.5,
+        model: "whisper-tiny".into(),
+        backend: "whisper_cpp".into(),
+        detected_language: None,
+    };
+    let said = serde_json::to_value(said).unwrap();
+    assert_eq!(said["text"], "Why five tries?");
+    assert_eq!(said["backend"], "whisper_cpp");
+    let segment = &said["segments"][0];
+    assert_eq!(segment["text"], "Why five tries?");
+    assert_eq!(
+        (&segment["start_secs"], &segment["end_secs"]),
+        (&0.0.into(), &1.5.into())
+    );
+}

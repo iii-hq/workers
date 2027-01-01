@@ -1011,6 +1011,8 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
         Some(&failed),
         crate::functions::send::Opening {
             preview: failed.message_preview.clone(),
+            // It answers the same messages again.
+            recordings: failed.recordings.clone(),
             ..Default::default()
         },
         &lineage,

@@ -24,6 +24,7 @@ import {
   type CachedAttachment,
   loadAttachment,
 } from '@/lib/attachments/attachment-cache'
+import { reachedLabel, reachedReason } from '@/lib/attachments/audio'
 import { useSmallPicture } from '@/lib/attachments/small-picture'
 import { base64ToBlob } from '@/lib/attachments/store'
 import { slashCommandLabel } from '@/lib/slash-commands'
@@ -109,6 +110,7 @@ export function AttachmentChip({
     attachment.type.startsWith('image/') &&
     (attachment.dataUrl !== undefined || attachment.file !== undefined || lazy)
   const Icon = chipIcon(attachment.type)
+  const reached = reachedLabel(attachment)
   const viewer = useImageViewer()
   const thumbnail =
     attachment.dataUrl ??
@@ -274,7 +276,14 @@ export function AttachmentChip({
       ) : (
         <Icon size={16} aria-hidden className="text-ink-faint shrink-0" />
       )}
-      <span className="truncate min-w-0">{chipName(attachment)}</span>
+      <span className="truncate min-w-0" title={attachment.name}>
+        {chipName(attachment)}
+      </span>
+      {reached ? (
+        <span className="shrink-0" title={reachedReason(attachment)}>
+          · {reached}
+        </span>
+      ) : null}
       <span className="text-ink-ghost tabular-nums shrink-0">
         {formatSize(attachment.size)}
       </span>

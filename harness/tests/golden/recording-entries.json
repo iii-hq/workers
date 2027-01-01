@@ -1,0 +1,86 @@
+[
+  {
+    "attachment_id": "a_1",
+    "entry_id": "e_1",
+    "sent_as": "recording",
+    "turn_id": "t_1",
+    "model": "some-model"
+  },
+  {
+    "attachment_id": "a_2",
+    "entry_id": "e_1",
+    "sent_as": "transcript",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "transcript": {
+      "text": "Buy milk."
+    }
+  },
+  {
+    "attachment_id": "a_3",
+    "entry_id": "e_1",
+    "sent_as": "transcript",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "transcript": {
+      "text": "A long one",
+      "cut_after_seconds": 61
+    }
+  },
+  {
+    "attachment_id": "a_4",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "no_voice"
+  },
+  {
+    "attachment_id": "a_5",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "no_model"
+  },
+  {
+    "attachment_id": "a_6",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "service"
+  },
+  {
+    "attachment_id": "a_7",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "refused"
+  },
+  {
+    "attachment_id": "a_8",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "no_words"
+  },
+  {
+    "attachment_id": "a_9",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "too_slow"
+  },
+  {
+    "attachment_id": "a_10",
+    "entry_id": "e_1",
+    "sent_as": "none",
+    "turn_id": "t_1",
+    "model": "some-model",
+    "why": "failed"
+  }
+]

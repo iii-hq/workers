@@ -44,6 +44,7 @@ impl Model {
             supports_vision: Some(false),
             supports_cache: Some(false),
             supports_structured_output: Some(true),
+            takes_audio: false,
         }
     }
 
@@ -211,6 +212,26 @@ impl Scenario {
             expected_output: None,
         });
         self
+    }
+
+    /// Once `after_turns` terminal completions are observed, store a file in
+    /// the session and send `text` with it, as the apps do. `data` is base64.
+    pub(super) fn probe_send_file_after(
+        self,
+        after_turns: usize,
+        name: &str,
+        mime: &str,
+        data: &str,
+        text: &str,
+    ) -> Self {
+        self.probe_after(
+            after_turns,
+            crate::fixtures::SEND_FILE_ACTION,
+            serde_json::json!({
+                "name": name, "mime": mime, "data": data, "text": text,
+                "idempotency_key": format!("{{{{run_id}}}}:file-{after_turns}")
+            }),
+        )
     }
 
     /// Fire a probe call at a completion boundary and require its response to
@@ -512,6 +533,24 @@ impl Scenario {
         self.stand_in_functions
             .push(crate::fixtures::StandInFunction {
                 function_id: function_id.to_string(),
+                request_schema: None,
+                response,
+            });
+        self
+    }
+
+    /// [`Self::stand_in_function`] for a function whose request schema the
+    /// harness reads before it calls it.
+    pub(super) fn stand_in_with_schema(
+        mut self,
+        function_id: &str,
+        request_schema: Value,
+        response: Value,
+    ) -> Self {
+        self.stand_in_functions
+            .push(crate::fixtures::StandInFunction {
+                function_id: function_id.to_string(),
+                request_schema: Some(request_schema),
                 response,
             });
         self

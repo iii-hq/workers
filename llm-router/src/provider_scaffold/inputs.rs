@@ -5,9 +5,9 @@
 //!
 //! A declaration is a provider's claim about its own wire mapping, so each
 //! provider tests it against that mapping with [`probe`]. The probe checks
-//! text, images (including one in a function result), a file reference,
-//! audio, video and a document. The wire must carry declared kinds as
-//! parts of their own and omit the reference and unsupported media.
+//! text, images and audio (each also in a function result), a file
+//! reference, video and a document. The wire must carry declared kinds as
+//! parts of their own and omit the reference and undeclared media.
 //! A request schema cannot show this. One provider's schema
 //! takes image blocks its mapper replaces with a marker. The probe shows
 //! what a build sends, not that the vendor accepts that shape: a route whose
@@ -28,13 +28,16 @@ use crate::types::model::Model;
 pub const METADATA_KEY: &str = "chat_inputs";
 
 /// The kinds and transports the router accepts in a request today, so the
-/// only ones a provider may declare. The router has audio, video and
-/// document blocks, but refuses them at ingress (see [`undeclared_media`])
-/// until a serving mapping for them is agreed, so a declaration naming one
-/// would claim a mapping no request through the router can reach.
+/// only ones a provider may declare. Audio is accepted per attempt, for a
+/// model and a build that both take it (see [`usable`]). The router has
+/// video and document blocks too, but refuses them at ingress (see
+/// [`uncarried_media`]) until a serving mapping for them is agreed, so a
+/// declaration naming one would claim a mapping no request through the
+/// router can reach.
 pub const ROUTER_CARRIES: &[(InputKind, InputTransport)] = &[
     (InputKind::Text, InputTransport::Inline),
     (InputKind::Image, InputTransport::Inline),
+    (InputKind::Audio, InputTransport::Inline),
 ];
 
 /// `metadata` with `mappings` listed under [`METADATA_KEY`]. A non-object
@@ -58,9 +61,10 @@ pub fn declared(metadata: Option<&Value>) -> Option<Vec<InputMapping>> {
     serde_json::from_value(metadata?.get(METADATA_KEY)?.clone()).ok()
 }
 
-/// The tag of each media block the router has no serving mapping for yet,
-/// with its input kind. `document` is the `file` kind sent as bytes, apart
-/// from the legacy byte-less `file` block, which every mapping drops.
+/// The tag of each media block that is sent only where the serving build
+/// declares it, with its input kind. `document` is the `file` kind sent as
+/// bytes, apart from the legacy byte-less `file` block, which every mapping
+/// drops.
 pub const MEDIA_BLOCKS: &[(&str, InputKind)] = &[
     ("audio", InputKind::Audio),
     ("video", InputKind::Video),
@@ -120,14 +124,27 @@ impl std::fmt::Display for MediaRefusal {
 /// block's `content`, and nothing else: never a function call's arguments,
 /// tool definitions or metadata, so JSON that only looks like a block there
 /// is not media. Refuse results nested past [`MAX_RESULT_DEPTH`] and
-/// messages or blocks without named fields. The check is the same for
-/// every route because no route maps any of these kinds yet.
+/// messages or blocks without named fields. A kind declared on one route
+/// passes here whatever route the call takes: only the provider knows that
+/// route, so a provider that maps a kind on some of its routes refuses it on
+/// the others itself, before it sends anything.
 pub fn undeclared_media(messages: &Value, declared: &[InputMapping]) -> Option<MediaRefusal> {
-    let allows = |kind| {
+    media_refusal(messages, &|kind| {
         declared
             .iter()
             .any(|m| m.kind == kind && m.transport == InputTransport::Inline)
-    };
+    })
+}
+
+/// The first media block in `messages` of a kind the router sends to no
+/// provider ([`ROUTER_CARRIES`]), found as [`undeclared_media`] finds one.
+pub fn uncarried_media(messages: &Value) -> Option<MediaRefusal> {
+    media_refusal(messages, &|kind| {
+        ROUTER_CARRIES.contains(&(kind, InputTransport::Inline))
+    })
+}
+
+fn media_refusal(messages: &Value, allows: &dyn Fn(InputKind) -> bool) -> Option<MediaRefusal> {
     fn walk(
         blocks: &Value,
         path: &str,
@@ -181,7 +198,7 @@ pub fn undeclared_media(messages: &Value, declared: &[InputMapping]) -> Option<M
             }
             message
                 .get("content")
-                .and_then(|content| walk(content, &format!("messages[{i}]"), 0, &allows))
+                .and_then(|content| walk(content, &format!("messages[{i}]"), 0, allows))
         })
 }
 
@@ -233,6 +250,20 @@ pub fn effective(
     }
 }
 
+/// The mappings of `declared`, the serving build's list, that `model`'s
+/// catalog entry documents on the same route: what a request to that model
+/// and build may hold. Nothing when either side is unknown.
+pub fn usable(model: Option<&Model>, declared: Option<&[InputMapping]>) -> Vec<InputMapping> {
+    let (Some(model), Some(declared)) = (model, declared) else {
+        return Vec::new();
+    };
+    declared
+        .iter()
+        .filter(|m| documented(model, &m.route, m.kind, m.transport) == Support::Yes)
+        .cloned()
+        .collect()
+}
+
 /// Marked messages and the check that a provider's wire carries what it
 /// declares, as a part of its own. For provider tests.
 pub mod probe {
@@ -247,17 +278,17 @@ pub mod probe {
     /// Base64 of `iii-probe-result-image`.
     pub const RESULT_IMAGE_DATA: &str = "aWlpLXByb2JlLXJlc3VsdC1pbWFnZQ==";
     pub const FILE_ATTACHMENT_ID: &str = "iii-probe-file";
-    /// Base64 of `iii-probe-audio`, `iii-probe-video` and `iii-probe-document`:
-    /// the bytes of the media blocks no build declares yet.
-    pub const UNDECLARED_MEDIA: [&str; 3] = [
-        "aWlpLXByb2JlLWF1ZGlv",
-        "aWlpLXByb2JlLXZpZGVv",
-        "aWlpLXByb2JlLWRvY3VtZW50",
-    ];
+    /// Base64 of `iii-probe-audio`.
+    pub const AUDIO_DATA: &str = "aWlpLXByb2JlLWF1ZGlv";
+    /// Base64 of `iii-probe-result-audio`.
+    pub const RESULT_AUDIO_DATA: &str = "aWlpLXByb2JlLXJlc3VsdC1hdWRpbw==";
+    /// Base64 of `iii-probe-video` and `iii-probe-document`: the bytes of the
+    /// media blocks no build may declare yet.
+    pub const UNDECLARED_MEDIA: [&str; 2] = ["aWlpLXByb2JlLXZpZGVv", "aWlpLXByb2JlLWRvY3VtZW50"];
 
     /// A user message with a text, an image, a file reference, an audio, a
     /// video and a document block, then a function call and its result,
-    /// which holds an image.
+    /// which holds an image and an audio block.
     pub fn messages() -> Vec<AgentMessage> {
         serde_json::from_value(json!([
             { "role": "user", "timestamp": 1, "content": [
@@ -265,9 +296,9 @@ pub mod probe {
                 { "type": "image", "mime": "image/png", "data": IMAGE_DATA },
                 { "type": "file", "attachment_id": FILE_ATTACHMENT_ID,
                   "name": "probe.pdf", "mime": "application/pdf", "size": 1 },
-                { "type": "audio", "mime": "audio/wav", "data": UNDECLARED_MEDIA[0] },
-                { "type": "video", "mime": "video/mp4", "data": UNDECLARED_MEDIA[1] },
-                { "type": "document", "mime": "application/pdf", "data": UNDECLARED_MEDIA[2] },
+                { "type": "audio", "mime": "audio/wav", "data": AUDIO_DATA },
+                { "type": "video", "mime": "video/mp4", "data": UNDECLARED_MEDIA[0] },
+                { "type": "document", "mime": "application/pdf", "data": UNDECLARED_MEDIA[1] },
             ] },
             { "role": "assistant", "timestamp": 2, "stop_reason": "function_call",
               "model": "probe", "provider": "probe", "content": [
@@ -277,6 +308,7 @@ pub mod probe {
             { "role": "function_result", "timestamp": 3, "function_call_id": "call-1",
               "function_id": "probe::look", "details": {}, "is_error": false, "content": [
                 { "type": "image", "mime": "image/png", "data": RESULT_IMAGE_DATA },
+                { "type": "audio", "mime": "audio/wav", "data": RESULT_AUDIO_DATA },
             ] },
         ]))
         .expect("probe messages decode")
@@ -321,9 +353,9 @@ pub mod probe {
     }
 
     /// Panics unless `wire`, built on `route` from [`messages`], carries the
-    /// text when declared, each image (the user's and the function
-    /// result's) as a part of its own exactly when an inline image is
-    /// declared on that route, and never the file. `unproven` names kinds
+    /// text when declared, each image and each audio block (the user's and
+    /// the function result's) as a part of its own exactly when that kind is
+    /// declared inline on that route, and never the file. `unproven` names kinds
     /// the route sends although the build does not declare them, because
     /// the vendor's acceptance of that shape is not shown, and the check
     /// holds that they are sent; an undeclared kind reads as `no`, so naming
@@ -373,6 +405,19 @@ pub mod probe {
                 assert!(
                     !carried,
                     "on {route}, Image is not declared but the wire carries {marker} as a part: {text}"
+                );
+            }
+        }
+        for marker in [AUDIO_DATA, RESULT_AUDIO_DATA] {
+            if declares(InputKind::Audio) {
+                assert!(
+                    carried_as_part(wire, marker),
+                    "on {route}, Audio is declared but the wire does not carry {marker} as a part: {text}"
+                );
+            } else {
+                assert!(
+                    !text.contains(marker),
+                    "on {route}, Audio is not declared but the wire carries {marker}: {text}"
                 );
             }
         }
@@ -729,11 +774,65 @@ mod tests {
     }
 
     #[test]
+    fn audio_passes_the_routers_door_and_video_and_documents_do_not() {
+        let holding = |tag: &str| {
+            uncarried_media(&json!([user(
+                json!([{ "type": tag, "mime": "m", "data": "AA==" }])
+            )]))
+            .map(|refusal| refusal.reason)
+        };
+        assert_eq!(holding("audio"), None);
+        assert_eq!(
+            holding("video"),
+            Some(MediaProblem::Unsupported(InputKind::Video))
+        );
+        assert_eq!(
+            holding("document"),
+            Some(MediaProblem::Unsupported(InputKind::File))
+        );
+    }
+
+    #[test]
+    fn a_kind_is_usable_only_where_documented_and_declared_on_one_route() {
+        let audio = |route| InputMapping::new(route, InputKind::Audio, InputTransport::Inline);
+        let model = |inputs: Value| -> Model {
+            serde_json::from_value(json!({
+                "id": "m", "provider": "p", "context_window": 1, "max_output_tokens": 1,
+                "inputs": inputs,
+            }))
+            .unwrap()
+        };
+        let on = |route: &str, supported: &str| {
+            model(
+                json!({ route: { "kinds": { "audio": { "inline": { "supported": supported } } } } }),
+            )
+        };
+        let documented = on("responses", "yes");
+        let declared = [audio("chat_completions"), audio("responses")];
+        assert_eq!(
+            usable(Some(&documented), Some(&declared)),
+            [audio("responses")]
+        );
+        // documented on one route and declared on another
+        assert_eq!(usable(Some(&documented), Some(&declared[..1])), []);
+        // either side unknown, or the vendor says no
+        assert_eq!(usable(Some(&documented), None), []);
+        assert_eq!(usable(None, Some(&declared)), []);
+        assert_eq!(usable(Some(&model(Value::Null)), Some(&declared)), []);
+        for supported in ["no", "unknown"] {
+            assert_eq!(
+                usable(Some(&on("responses", supported)), Some(&declared)),
+                []
+            );
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "the router does not accept")]
-    fn a_declaration_of_audio_is_refused_while_the_router_rejects_audio() {
+    fn a_declaration_of_video_is_refused_while_the_router_rejects_video() {
         probe::assert_carried(&[InputMapping::new(
             "responses",
-            InputKind::Audio,
+            InputKind::Video,
             InputTransport::Inline,
         )]);
     }

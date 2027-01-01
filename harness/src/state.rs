@@ -1192,6 +1192,10 @@ pub struct QueuedMessage {
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// The recordings the person attached, for the turn that takes the row in.
+    /// An edit of the waiting message adds none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<crate::recordings::Attached>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1921,6 +1925,7 @@ mod tests {
                 sender: None,
                 channel: None,
                 written_at: None,
+                recordings: Vec::new(),
                 turn_opts: None,
                 voice: None,
                 queued_at: at,

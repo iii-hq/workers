@@ -436,17 +436,14 @@ fn responses_usage(event: &Value, state: &mut PartialState) {
     }
 }
 
-fn responses_error_kind(event: &Value, message: &str) -> ErrorKind {
+/// The kind of an `error` or `response.failed` event. An `error` event can
+/// hold its `code` itself, with no `error` object around it.
+fn responses_error_kind(event: &Value) -> ErrorKind {
     let error = event
         .get("error")
-        .or_else(|| event.pointer("/response/error"));
-    match error {
-        Some(error) => {
-            let envelope = serde_json::json!({ "error": error });
-            classify(None, &envelope.to_string())
-        }
-        None => classify(None, message),
-    }
+        .or_else(|| event.pointer("/response/error"))
+        .unwrap_or(event);
+    classify(None, &serde_json::json!({ "error": error }).to_string())
 }
 
 fn ensure_function_call(state: &mut PartialState, index: usize) -> &mut PartialFunctionCall {
@@ -654,7 +651,7 @@ fn handle_responses_event(
             state.stop_reason = StopReason::Error;
             state.error_message = Some(message.clone());
             let mut error = build_final(state, model);
-            error.error_kind = Some(responses_error_kind(event, &message));
+            error.error_kind = Some(responses_error_kind(event));
             events.push(AssistantMessageEvent::Error { error });
         }
         _ => {}
@@ -1056,6 +1053,12 @@ mod tests {
                         "message": message
                     }
                 }
+            }),
+            json!({
+                "type": "error",
+                "code": "credit_balance_exhausted",
+                "message": message,
+                "param": null
             }),
         ];
 

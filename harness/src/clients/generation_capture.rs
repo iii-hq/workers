@@ -634,7 +634,7 @@ impl GenerationEvent {
                 },
                 Some("function_result") => self.content(&block["content"], role, path),
                 // Known non-text content is deliberately outside this witness.
-                Some("image" | "thinking" | "function_call") => {}
+                Some("image" | "audio" | "thinking" | "function_call") => {}
                 _ => self.complete = false,
             }
             path.pop();

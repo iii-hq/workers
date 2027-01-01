@@ -21,6 +21,7 @@ pub mod multi_subagent_validation;
 pub mod persistent_state;
 pub mod reactive_automation;
 pub mod receiving_operation;
+pub mod recording;
 pub mod research_pipeline;
 pub mod shell_coder_sandbox;
 pub mod subagent_validation;
@@ -220,10 +221,14 @@ pub enum ScenarioId {
     ValidationScopeEnforcement,
     #[value(name = "validation_chain")]
     ValidationChain,
+    #[value(name = "recording_instruction")]
+    RecordingInstruction,
+    #[value(name = "recording_without_words")]
+    RecordingWithoutWords,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::DirectAnswer,
         Self::PersistentState,
         Self::ReactiveAutomation,
@@ -240,6 +245,8 @@ impl ScenarioId {
         Self::ValidationSelfRepair,
         Self::ValidationScopeEnforcement,
         Self::ValidationChain,
+        Self::RecordingInstruction,
+        Self::RecordingWithoutWords,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -260,6 +267,8 @@ impl ScenarioId {
             Self::ValidationSelfRepair => validation_self_repair::ID,
             Self::ValidationScopeEnforcement => validation_scope_enforcement::ID,
             Self::ValidationChain => validation_chain::ID,
+            Self::RecordingInstruction => recording::INSTRUCTION,
+            Self::RecordingWithoutWords => recording::WITHOUT_WORDS,
         }
     }
 
@@ -281,6 +290,8 @@ impl ScenarioId {
             Self::ValidationSelfRepair => validation_self_repair::scenario(run_id),
             Self::ValidationScopeEnforcement => validation_scope_enforcement::scenario(run_id),
             Self::ValidationChain => validation_chain::scenario(run_id),
+            Self::RecordingInstruction => recording::with_question(),
+            Self::RecordingWithoutWords => recording::alone(),
         }
     }
 }
@@ -303,13 +314,13 @@ mod tests {
 
     use super::*;
     #[test]
-    fn registry_contains_sixteen_unique_valid_scenarios() {
+    fn registry_contains_eighteen_unique_valid_scenarios() {
         let mut ids = HashSet::new();
         for scenario in ScenarioId::ALL {
             assert!(ids.insert(scenario.as_str()));
             scenario.spec("run").validate().unwrap();
         }
-        assert_eq!(ids.len(), 16);
+        assert_eq!(ids.len(), 18);
     }
 
     #[test]

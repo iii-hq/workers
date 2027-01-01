@@ -55,6 +55,10 @@ pub struct ModelFixtureV1 {
     pub supports_cache: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_structured_output: Option<bool>,
+    /// The answer to `audio_input`. No field of the catalog's: the router works
+    /// it out from the model and its provider's build.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

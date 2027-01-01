@@ -75,3 +75,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),
     ]
 }
+
+/// Inputs published by the stream function for Chat Completions.
+/// The tests in `wire/messages.rs` hold this list to the wire mapping.
+/// OpenCode serves every text model on Chat Completions
+/// (<https://opencode.ai/docs/console/gateways/>), and models.dev records a
+/// live PNG check on Go (`providers/opencode-go/models/glm-5.4.toml`).
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[
+        InputMapping::new("chat_completions", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
+    ]
+};

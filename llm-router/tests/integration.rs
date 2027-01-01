@@ -19,10 +19,12 @@ use llm_router::channels::{create_router_channel, open_sink};
 use llm_router::chat::relay::ReadEvent;
 use llm_router::config::entry::{ENTRY_ID, read_entry_value, register_entry, write_entry_value};
 use llm_router::events::RouterEvents;
+use llm_router::provider_scaffold::inputs;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::register::register_router;
 use llm_router::registry::store::RegistryStore;
+use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
 use llm_router::types::router::ProviderDeclaration;
 use serde_json::{Value, json};
 
@@ -314,9 +316,10 @@ async fn engine_functions_info_returns_a_stream_functions_input_declaration() {
     iii.shutdown();
 }
 
-/// Audio, video and document blocks are refused at the router's door, for
-/// `router::complete` and `router::count_tokens`, before any provider
-/// function runs: mixed with text, and inside a nested function result.
+/// Video and document blocks are refused at the router's door, and audio for
+/// a model that documents none, for `router::complete` and
+/// `router::count_tokens`, before any provider function runs: mixed with
+/// text, and inside a nested function result.
 /// Text, images and block-shaped JSON inside a function call's arguments
 /// still reach the provider.
 #[tokio::test(flavor = "multi_thread")]
@@ -470,6 +473,270 @@ async fn media_blocks_are_refused_before_any_provider_function_runs() {
     counter.shutdown();
     consumer.shutdown();
     router_iii.shutdown();
+}
+
+/// Answers each stream call with one completed message, and keeps the
+/// `messages` it was sent. The first call can instead fail with a retryable
+/// error once `before_error` has run.
+fn listening_stream(
+    received: Arc<std::sync::Mutex<Vec<Value>>>,
+    before_error: Option<Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>>,
+) -> RegisterFunction {
+    RegisterFunction::new_async(move |input: Value| {
+        let first = {
+            let mut received = received.lock().unwrap();
+            received.push(input["messages"].clone());
+            received.len() == 1
+        };
+        let before_error = before_error.clone().filter(|_| first);
+        async move {
+            let writer_ref: StreamChannelRef = serde_json::from_value(input["writer_ref"].clone())
+                .map_err(|error| Error::Serde(error.to_string()))?;
+            let writer = open_writer(&writer_ref);
+            let mut message = json!({
+                "role": "assistant", "content": [{ "type": "text", "text": "heard" }],
+                "stop_reason": "end", "model": input["model"], "provider": "ears", "timestamp": 2
+            });
+            let frame = if let Some(before_error) = before_error {
+                before_error().await;
+                message["content"] = json!([]);
+                message["stop_reason"] = json!("error");
+                message["error_message"] = json!("retry once");
+                message["error_kind"] = json!("rate_limited");
+                json!({ "type": "error", "error": message })
+            } else {
+                json!({ "type": "done", "message": message })
+            };
+            writer
+                .send_text(&frame.to_string())
+                .await
+                .map_err(|error| Error::Handler(error.to_string()))?;
+            let _ = writer.close().await;
+            Ok::<Value, Error>(json!({ "ok": true }))
+        }
+    })
+}
+
+/// Waits until the engine serves `provider::ears::stream` with `declared`
+/// as its input list.
+async fn ears_serve(iii: &IIIClient, declared: Option<&[InputMapping]>) {
+    call_until(
+        iii,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::ears::stream"] }),
+        |value| {
+            let entry = &value["functions"][0];
+            entry["function_id"] == "provider::ears::stream"
+                && entry.get("error").is_none()
+                && inputs::declared(entry.get("metadata")).as_deref() == declared
+        },
+    )
+    .await;
+}
+
+/// `hears` documents inline audio on `responses`; `reads` documents nothing.
+async fn declare_ears(iii: &IIIClient) {
+    let model = |id: &str| json!({ "id": id, "provider": "ears", "context_window": 1_000, "max_output_tokens": 100 });
+    let mut hears = model("hears");
+    hears["inputs"] =
+        json!({ "responses": { "kinds": { "audio": { "inline": { "supported": "yes" } } } } });
+    call(
+        iii,
+        "router::provider::register",
+        json!({ "id": "ears", "models": [hears, model("reads")] }),
+    )
+    .await
+    .expect("provider registers");
+}
+
+const HEARS_ON_RESPONSES: &[InputMapping] = &[InputMapping::new(
+    "responses",
+    InputKind::Audio,
+    InputTransport::Inline,
+)];
+const HEARS_ON_CHAT: &[InputMapping] = &[InputMapping::new(
+    "chat_completions",
+    InputKind::Audio,
+    InputTransport::Inline,
+)];
+
+fn recording() -> Value {
+    json!([{ "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": "who speaks?" },
+        { "type": "audio", "mime": "audio/wav", "data": "c2VjcmV0" },
+    ] }])
+}
+
+/// Audio reaches the provider only for a model whose entry documents it and
+/// while the build serving the call declares it on the same route. Text to
+/// the same provider never depends on that, and a token count takes no audio.
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_goes_only_to_a_model_and_a_build_that_both_take_it() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let consumer = register_worker(&engine.url, test_init_options());
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let complete = |model: &'static str, messages: Value| {
+        let consumer = consumer.clone();
+        async move {
+            call(
+                &consumer,
+                "router::complete",
+                json!({ "model": model, "messages": messages }),
+            )
+            .await
+        }
+    };
+
+    // What a chat asks before it offers a recording.
+    let supports = |model: &'static str| {
+        let consumer = consumer.clone();
+        async move {
+            let asked = json!({ "id": model, "capability": "audio_input" });
+            let answer = call(&consumer, "router::models::supports", asked).await;
+            answer.expect("supports answers")["supported"] == true
+        }
+    };
+
+    declare_ears(&provider).await;
+    let mut calls = 0;
+    // The build changes while the model's entry and the provider's
+    // registration stay the same.
+    for (declared, takes_it) in [
+        (Some(HEARS_ON_RESPONSES), true),
+        (Some(HEARS_ON_CHAT), false),
+        (Some(&[][..]), false),
+        (None, false),
+    ] {
+        let stream = listening_stream(received.clone(), None);
+        let stream = match declared {
+            Some(declared) => stream.metadata(inputs::with_mappings(json!({}), declared)),
+            None => stream,
+        };
+        let serving = provider.register_function("provider::ears::stream", stream);
+        ears_serve(&provider, declared).await;
+        assert_eq!(supports("hears").await, takes_it, "{declared:?}");
+        assert!(!supports("reads").await, "{declared:?}");
+
+        let answer = complete("hears", recording()).await;
+        if takes_it {
+            let answer = answer.expect("documented and declared audio is sent");
+            assert_eq!(answer["message"]["content"][0]["text"], "heard");
+            calls += 1;
+            assert_eq!(received.lock().unwrap().last(), Some(&recording()));
+        } else {
+            let error = answer.expect_err("a build that does not map it gets no audio");
+            assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+            let said = error.to_string();
+            assert!(said.contains("messages[0].content[1]: audio"), "{said}");
+            assert!(!said.contains("c2VjcmV0"), "echoed content: {said}");
+        }
+        let error = complete("reads", recording())
+            .await
+            .expect_err("a model that documents no audio gets none");
+        assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+        assert_eq!(received.lock().unwrap().len(), calls, "{declared:?}");
+
+        let text = json!([{ "role": "user", "timestamp": 1,
+                            "content": [{ "type": "text", "text": "hi" }] }]);
+        complete("reads", text).await.expect("text goes through");
+        calls += 1;
+        assert_eq!(received.lock().unwrap().len(), calls, "{declared:?}");
+        serving.unregister();
+    }
+
+    let error = call(
+        &consumer,
+        "router::count_tokens",
+        json!({ "model": "hears", "messages": recording() }),
+    )
+    .await
+    .expect_err("a count takes no audio");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+
+    // Nobody serves the function now: not sent, and worth another try.
+    call_until(
+        &consumer,
+        "engine::functions::info",
+        json!({ "function_ids": ["provider::ears::stream"] }),
+        |value| value["functions"][0].get("error").is_some(),
+    )
+    .await;
+    assert!(!supports("hears").await, "nobody serves it");
+    let error = complete("hears", recording())
+        .await
+        .expect_err("not served");
+    assert_eq!(
+        remote_code(&error),
+        "router/provider_unavailable",
+        "{error:?}"
+    );
+    assert_eq!(received.lock().unwrap().len(), calls);
+
+    consumer.shutdown();
+    provider.shutdown();
+    router.shutdown();
+}
+
+/// The build is asked before every attempt: one replaced by a build without
+/// the declaration between two attempts gets no second copy of the audio.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_asks_the_build_that_serves_it_before_sending_audio_again() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let consumer = register_worker(&engine.url, test_init_options());
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let older = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let serving: Arc<std::sync::Mutex<Option<iii_sdk::runtime::FunctionRef>>> = Arc::default();
+    let replace = {
+        let (iii, serving, older) = (provider.clone(), serving.clone(), older.clone());
+        Arc::new(move || {
+            let (iii, serving, older) = (iii.clone(), serving.clone(), older.clone());
+            Box::pin(async move {
+                serving
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("registered")
+                    .unregister();
+                iii.register_function("provider::ears::stream", listening_stream(older, None));
+                ears_serve(&iii, None).await;
+            }) as futures::future::BoxFuture<'static, ()>
+        })
+    };
+    *serving.lock().unwrap() = Some(
+        provider.register_function(
+            "provider::ears::stream",
+            listening_stream(received.clone(), Some(replace))
+                .metadata(inputs::with_mappings(json!({}), HEARS_ON_RESPONSES)),
+        ),
+    );
+    ears_serve(&provider, Some(HEARS_ON_RESPONSES)).await;
+    declare_ears(&provider).await;
+
+    let error = call(
+        &consumer,
+        "router::complete",
+        json!({ "model": "hears", "messages": recording() }),
+    )
+    .await
+    .expect_err("the second attempt is refused");
+    assert_eq!(remote_code(&error), "router/invalid_request", "{error:?}");
+    assert_eq!(received.lock().unwrap().len(), 1, "the first attempt ran");
+    assert_eq!(
+        older.lock().unwrap().len(),
+        0,
+        "the older build got nothing"
+    );
+
+    consumer.shutdown();
+    provider.shutdown();
+    router.shutdown();
 }
 
 /// A provider registered through the media guard refuses an undeclared

@@ -278,7 +278,7 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
     );
     iii.register_function(
         surface::MODELS_SUPPORTS_ID,
-        RegisterFunction::new_async(make_models_supports(catalog.clone()))
+        RegisterFunction::new_async(make_models_supports(iii.clone(), catalog.clone()))
             .description(surface::MODELS_SUPPORTS_DESC),
     );
     iii.register_function(

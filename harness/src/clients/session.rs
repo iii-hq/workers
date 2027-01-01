@@ -945,6 +945,21 @@ impl SessionClient {
             .ok_or_else(|| HarnessError::Dependency("session::append: no entry_id".into()))
     }
 
+    /// The bytes of an attachment as base64; `None` when the session has none
+    /// by that id.
+    pub async fn attachment_data(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<String>, HarnessError> {
+        let payload = json!({ "session_id": session_id, "attachment_id": attachment_id });
+        let mut resp = self.call("session::get-attachment", payload).await?;
+        Ok(match resp.get_mut("data").map(Value::take) {
+            Some(Value::String(data)) => Some(data),
+            _ => None,
+        })
+    }
+
     /// Append a `custom` (kind: custom) bookkeeping entry — used for the
     /// compaction record. Idempotent on `entry_id`.
     pub async fn append_custom(

@@ -197,7 +197,7 @@ pub fn make_embed(
                             Some(record) => provider_locality(&config, &record.declaration),
                             None => embed_only_locality(&iii, &p).await?,
                         };
-                        require_local(&p, locality)?;
+                        require_local(&p, locality, config.relay_problem(&p))?;
                     }
                     vec![p]
                 }
@@ -260,15 +260,25 @@ fn in_auto_order(mut records: Vec<ProviderRecord>) -> Vec<ProviderRecord> {
 }
 
 /// Refuses a named provider a `local_only` call may not reach.
-pub(crate) fn require_local(provider: &str, locality: ProviderLocality) -> Result<(), Error> {
+/// `relay_problem` is what is wrong with its `relay_urls`.
+pub(crate) fn require_local(
+    provider: &str,
+    locality: ProviderLocality,
+    relay_problem: Option<String>,
+) -> Result<(), Error> {
     match locality {
         ProviderLocality::Local => Ok(()),
         ProviderLocality::Remote => Err(Error::Handler(format!(
             "router/not_local: {provider} is a remote provider and the call is local_only"
         ))),
-        ProviderLocality::Unknown => Err(Error::Handler(format!(
-            "router/not_local: {provider} does not say where it runs and the call is local_only"
-        ))),
+        ProviderLocality::Unknown => Err(Error::Handler(match relay_problem {
+            Some(problem) => format!(
+                "router/not_local: {provider} may pass requests on and the call is local_only: {problem}"
+            ),
+            None => format!(
+                "router/not_local: {provider} does not say where it runs and the call is local_only"
+            ),
+        })),
     }
 }
 
@@ -882,11 +892,19 @@ mod tests {
 
     #[test]
     fn a_named_provider_that_is_not_local_is_refused() {
-        assert!(require_local("minilm", ProviderLocality::Local).is_ok());
+        assert!(require_local("minilm", ProviderLocality::Local, None).is_ok());
         for locality in [ProviderLocality::Remote, ProviderLocality::Unknown] {
-            let error = require_local("openai", locality).unwrap_err().to_string();
+            let error = require_local("openai", locality, None)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("router/not_local: openai"), "{error}");
         }
+        let problem = Some("entry 2 of relay_urls is not an address".into());
+        let error = require_local("openai", ProviderLocality::Unknown, problem)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("router/not_local: openai"), "{error}");
+        assert!(error.contains("entry 2 of relay_urls"), "{error}");
     }
 
     fn row(function_id: &str) -> Value {
