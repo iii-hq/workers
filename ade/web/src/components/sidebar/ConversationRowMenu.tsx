@@ -4,6 +4,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  RefreshCw,
   Trash2,
   X,
 } from '@iii-workers/icons'
@@ -20,6 +21,8 @@ import {
   ChatMenuSubTrigger,
 } from '@/components/ui/ChatMenu'
 import { NO_PROJECT } from '@/lib/backend/projects'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SettleMenuEntry } from './RowSettle'
@@ -65,6 +68,12 @@ export function ConversationRowMenu({
   onRemove?: () => void
   onDetails: () => void
 }) {
+  const titleWriting = useTitleWriting(conversation)
+  const canRegenerate =
+    useKnownChatCapabilities().regenerateTitle &&
+    depth === 0 &&
+    !conversation.parentId &&
+    !conversation.draft
   const PinIcon = pinned ? PinOff : Pin
   const currentProject = conversation.projectId ?? NO_PROJECT
   return (
@@ -73,6 +82,15 @@ export function ConversationRowMenu({
         <Pencil aria-hidden />
         Conversation details
       </ChatMenuItem>
+      {canRegenerate ? (
+        <ChatMenuItem
+          disabled={titleWriting}
+          onClick={() => void regenerateTitle(conversation.id)}
+        >
+          <RefreshCw aria-hidden />
+          {titleWriting ? 'Regenerating…' : 'Regenerate title'}
+        </ChatMenuItem>
+      ) : null}
       {projects && onMoveToProject && depth === 0 ? (
         <DropdownMenuSub>
           <ChatMenuSubTrigger>
