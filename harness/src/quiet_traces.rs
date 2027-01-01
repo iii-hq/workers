@@ -29,8 +29,10 @@ use crate::error::HarnessError;
 /// The handler spans (iii-sdk names them `execute <function>`) that keep
 /// neither payloads nor error texts: a request that does not parse is quoted
 /// in its error.
-const QUIET_SPANS: [&str; 2] = [
+const QUIET_SPANS: [&str; 3] = [
     "execute harness::chat-key::",
+    // An event as its source told it, before it is known whose it is.
+    "execute harness::outside::on-event",
     "execute harness::accounts::sign_in::",
 ];
 

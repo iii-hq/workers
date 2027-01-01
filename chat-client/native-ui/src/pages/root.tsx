@@ -1,34 +1,61 @@
 import {
-  Avatar,
-  Badge,
-  type BadgeVariant,
+  type Bound,
+  Box,
   Button,
+  Card,
+  Chip,
   Column,
   createEffect,
   createList,
   createMemo,
   EmptyState,
+  For,
   Icon,
   IconButton,
   type IconName,
   iii,
+  type JSX,
   List,
   ListDetail,
   ListRow,
   type NodeRef,
   onMount,
   Page,
+  type Prop,
   Row,
   Show,
+  Spacer,
   StatusPanel,
   Text,
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
-import { plain } from '../../../ui/src/plain'
-import { type Conversation, inside, lockedWords, type Status } from '../api'
-import { firstName, LEAD } from '../parts'
+import { calls, isNew, listed, rowsOf, type Stays, staying } from '../../../ui/src/lists'
+import { type Conversation, inside, lockedWords, type Status, silent } from '../api'
+import { useConversationMenu, useSectionMenu } from '../conversation-menu'
+import { askDays, isToday } from '../days'
+import { fold, listOptions, setListOptions } from '../list-options'
+import { named } from '../names'
+import { dot } from '../own'
 import {
+  Count,
+  type Counted,
+  counted,
+  firstName,
+  Head,
+  hasHeads,
+  isWide,
+  joined,
+  Lead,
+  Loading,
+  type Look,
+  lookOf,
+  NO_LOOK,
+  NotRead,
+  otherOf,
+} from '../parts'
+import {
+  conversation,
   conversations,
   invitePeople,
   machines,
@@ -36,131 +63,286 @@ import {
   online,
   open,
   outside,
+  people,
   problem,
+  read,
   recovery,
   refresh,
+  sections,
   setOpen,
   start,
   status,
-  threads,
-  unreadThreads,
   waiting,
 } from '../state'
+import { VIEWS } from '../views'
+import { textIn } from '../writing'
 import { ConversationView } from './conversation'
+import { OwnSheets, OwnTile, own } from './me'
 import { Setup } from './setup'
 
-interface Line {
+/** The picture before a conversation: of a row with two lines on a phone, and of one line beside a conversation. */
+const FACE = 40
+const SMALL = 24
+/** How tall a view is on a phone, and any row beside a conversation. */
+const VIEW = 44
+const DENSE = 36
+
+type Room = [number, number, number, number]
+/** What the name of a row of one line leaves free: before it the picture, after it what stands at the end. */
+const roomFor = (end: number, height = DENSE): Room => {
+  const over = (height - 20) / 2
+  return [over, end > 0 ? end + 18 : 10, over, 10 + SMALL + 11]
+}
+
+interface Line extends Look, Counted {
   key: string
-  /** 0: a conversation, 1: the name of a section. */
-  kind: 0 | 1
+  /** 0: a conversation on a phone, with its last words. 1: the name of a part. 2: a row of one line, on a wide window. */
+  kind: 0 | 1 | 2
   title: string
+  tone: Tone
   subtitle: string
-  subtitleTone: Tone
-  /** A person is their picture; anything else is an icon on a tile. */
-  who: string
-  icon: IconName | null
-  shape: 'circle' | 'rounded'
+  /** Of one line: a face, and an icon that stands without a tile. */
+  hasFace: boolean
+  glyph: IconName | null
+  hasGlyph: boolean
+  /** The dot of who is here now. */
+  active: 'ok' | null
   at: number | null
   hasAt: boolean
-  count: string
-  countIcon: IconName | null
-  countLook: BadgeVariant
-  hasCount: boolean
+  /** Today the time, before that how long ago. */
+  atStyle: 'time' | 'short'
+  /** Somebody named the person: what is counted are these. */
+  called: boolean
+  draft: boolean
   muted: boolean
+  /** Their notices wait. */
+  paused: boolean
   selected: boolean
+  /** Around the title of a row of one line. */
+  room: Room
+  /** Of a part: its rows do not show. */
+  folded: boolean
 }
 
 const EMPTY: Line = {
+  ...NO_LOOK,
+  ...counted(0),
   key: '',
   kind: 0,
   title: '',
+  tone: 'default',
   subtitle: '',
-  subtitleTone: 'faint',
-  who: '',
-  icon: null,
-  shape: 'rounded',
+  hasFace: false,
+  glyph: null,
+  hasGlyph: false,
+  active: null,
   at: null,
   hasAt: false,
-  count: '',
-  countIcon: null,
-  countLook: 'default',
-  hasCount: false,
+  atStyle: 'short',
+  called: false,
+  draft: false,
   muted: false,
+  paused: false,
   selected: false,
+  room: roomFor(0),
+  folded: false,
 }
 
 function line(c: Conversation, selected: boolean): Line {
+  const wide = isWide()
   const who = c.last ? (c.last.mine ? 'You' : firstName(c.last.person.display_name)) : ''
-  const said = plain(c.last?.text ?? '')
-  const fresh = c.member && !c.muted && c.unread > 0
-  const alone = c.kind === 'direct' && c.people.length <= 2
+  const said = named(c.last?.text ?? '')
+  const fresh = c.member && isNew(c)
+  const called = calls(c)
+  const other = otherOf(c)
+  const person = people().find((p) => p.name === other?.name)
+  const look = lookOf(c, wide ? SMALL : FACE)
+  const draft = !selected && (c.draft || textIn(c.id).trim() !== '')
+  // Each a picture of 14, and what keeps it off the next.
+  const marks = [draft, c.muted, person?.paused, called].filter(Boolean).length * 20
   return {
     ...EMPTY,
+    ...look,
+    ...counted(fresh ? called || c.unread : 0, called ? 'for you' : 'unread'),
+    shape: 'circle',
     key: c.id,
-    title: c.title,
-    subtitle: said ? (alone && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
-    subtitleTone: fresh ? 'secondary' : 'faint',
-    who: alone ? c.title : '',
-    icon: alone ? null : c.kind === 'direct' ? 'users' : c.kind === 'private' ? 'lock' : 'hash',
-    shape: c.kind === 'direct' ? 'circle' : 'rounded',
+    kind: wide ? 2 : 0,
+    title: person?.status?.emoji ? `${c.title}  ${person.status.emoji}` : c.title,
+    tone: wide && !fresh && !selected ? 'muted' : 'default',
+    subtitle: said ? (other && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
+    hasFace: !!other,
+    glyph: look.icon,
+    hasGlyph: !other,
+    active: person?.active ? dot(person) : null,
     at: c.last?.at ?? null,
     hasAt: !!c.last,
-    count: String(c.mentions || c.unread),
-    countIcon: c.mentions > 0 ? 'at-sign' : null,
-    countLook: c.mentions > 0 ? 'accent' : 'default',
-    hasCount: fresh,
+    atStyle: isToday(c.last?.at ?? 0) ? 'time' : 'short',
+    called: fresh && called > 0,
+    draft,
     muted: c.muted,
-    selected,
+    paused: !!person?.paused,
+    selected: wide && selected,
+    room: roomFor(marks + (fresh ? 28 : 0)),
   }
 }
 
-const section = (title: string): Line => ({ ...EMPTY, key: `section ${title}`, kind: 1, title })
-
-const THREADS = 'threads'
-const threadsLine = (unread: number): Line => ({
+const PART = 'part '
+const part = (id: string, title: string, folded = false): Line => ({
   ...EMPTY,
-  key: THREADS,
-  title: 'Threads',
-  icon: 'message-square',
-  count: String(unread),
-  hasCount: unread > 0,
+  key: PART + id,
+  kind: 1,
+  title,
+  folded,
 })
+
+/** A row that is no conversation: it leads somewhere. */
+const other = (key: string, title: string, subtitle: string, icon: IconName): Line => ({
+  ...EMPTY,
+  key,
+  kind: isWide() ? 2 : 0,
+  title,
+  tone: isWide() ? 'muted' : 'default',
+  subtitle,
+  shape: 'circle',
+  icon,
+  glyph: icon,
+  hasGlyph: true,
+})
+
+const BROWSE = 'browse'
+const browseLine = (more: number): Line =>
+  other(BROWSE, 'Browse channels', more > 0 ? `${more} more to join` : 'All channels of the team', 'folder')
 
 const LOCKED = 'locked'
 /** What opens once this machine is let in: how much, and not with whom, which nobody told it. */
 const lockedLines = (now: Status | null): Line[] =>
   now?.locked
-    ? [
-        section('Not open here yet'),
-        { ...EMPTY, key: LOCKED, title: lockedWords(now), subtitle: 'Let this machine in first', icon: 'lock' },
-      ]
+    ? [part(LOCKED, 'Not open here yet'), other(LOCKED, lockedWords(now), 'Let this machine in first', 'lock')]
     : []
 
-export function lines(all: readonly Conversation[], selected: string | null): Line[] {
-  const here = all.filter((c) => !c.archived)
-  const parts: [string, Conversation[]][] = [
-    ['Channels', here.filter((c) => c.kind !== 'direct' && c.member)],
-    ['Direct messages', here.filter((c) => c.kind === 'direct').sort((a, b) => b.at - a.at)],
-    ['Other channels', here.filter((c) => c.kind === 'open' && !c.member)],
-  ]
-  return parts.flatMap(([title, of]) =>
-    of.length ? [section(title), ...of.map((c) => line(c, c.id === selected))] : [],
-  )
+/** The conversations as the person arranged them. Of the unread only, there is nothing else. */
+function lines(stays: Stays): Line[] {
+  const options = listOptions()
+  const [all, selected] = [conversations(), open()]
+  if (!read()) return []
+  return listed(all, sections(), options, selected, stays.ids).flatMap((p) => {
+    const folded = options.folded.includes(p.id)
+    const browse = p.id === 'channels' && options.show === 'all' && !folded
+    if (p.rows.length === 0 && !browse) return []
+    return [
+      part(p.id, p.title, folded),
+      ...rowsOf(p, options.folded, selected).map((c) => line(c, c.id === selected)),
+      ...(browse ? [browseLine(all.filter((c) => c.kind === 'open' && !c.member && !c.archived).length)] : []),
+    ]
+  })
 }
 
-function Conversations() {
+/** Before the title of a row of one line: as wide for an icon as for a face. */
+const Glyph = (props: { of: Prop<IconName>; visible?: Prop<boolean> }) => (
+  <Box visible={props.visible ?? true} width={SMALL} height={SMALL} contentAlign="center">
+    <Icon name={props.of} size={18} tone="muted" />
+  </Box>
+)
+
+/**
+ * A row of one line. The app's own is never lower than 48; here the name goes over all of the row and takes the presses.
+ */
+const Slim = <T,>(props: {
+  testTag: string
+  height: number
+  title: Prop<string>
+  tone: Prop<Tone>
+  selected?: Prop<boolean>
+  room: Prop<Room>
+  /** What is heard of all that stands in it. */
+  says?: string
+  onPress: (item: T) => void
+  onLongPress?: (item: T) => void
+  children: JSX.Element
+}) => (
+  <Box height={props.height} padding={[0, 8]}>
+    <Card visible={props.selected ?? false} selected width={-1} height={-1} />
+    <Row width={-1} height={-1} gap={8} padding={[0, 10]} align="center">
+      {props.children}
+    </Row>
+    <Text
+      testTag={props.testTag}
+      width={-1}
+      height={-1}
+      role="strong"
+      maxLines={1}
+      padding={props.room}
+      tone={props.tone}
+      text={props.title}
+      a11yLabel={props.says}
+      onPress={props.onPress as () => void}
+      onLongPress={props.onLongPress as (() => void) | undefined}
+    />
+  </Box>
+)
+
+/** Beside a conversation: something was begun in it, it is silent, its person takes no notices, somebody named one. */
+const Marks = (props: { row: Bound<Line> }) => (
+  <Row gap={6} align="center">
+    <Icon visible={props.row.draft} name="pencil" size={14} tone="faint" />
+    <Icon visible={props.row.muted} name="volume-x" size={14} tone="faint" />
+    <Icon visible={props.row.paused} name="moon" size={14} tone="faint" />
+    <Icon visible={props.row.called} name="at-sign" size={14} hue="teal" />
+  </Row>
+)
+
+/** What is looked for across all conversations, and that the list leaves some out. */
+const Views = () => (
+  <Column gap={0} padding={[8, 0, 0, 0]}>
+    <Show when={listOptions().show === 'unread'}>
+      <Row padding={[0, 16, 8, 16]}>
+        <Chip
+          testTag="unread-only"
+          selected
+          icon="x"
+          text="Unread only"
+          onPress={() => setListOptions({ show: 'all' })}
+        />
+      </Row>
+    </Show>
+    <For each={VIEWS.filter((view) => view.when())}>
+      {(view) => (
+        <Slim
+          testTag={`view-${view.id}`}
+          height={isWide() ? DENSE : VIEW}
+          title={view.label}
+          tone={view.count() > 0 ? 'default' : 'muted'}
+          says={joined(', ', view.label, view.count() > 0 && `${view.count()} ${view.counts}`)}
+          room={roomFor(20, isWide() ? DENSE : VIEW)}
+          onPress={() => void iii.nav.push(view.id)}
+        >
+          <Glyph of={view.icon} />
+          <Spacer weight={1} />
+          <Count row={counted(view.count(), view.counts)} />
+        </Slim>
+      )}
+    </For>
+  </Column>
+)
+
+function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (id: string) => void }) {
   const list = createList<Line>({ key: 'key', kind: 'kind' })
-  createEffect(() =>
-    list.set([
-      ...(threads().length > 0 ? [threadsLine(unreadThreads())] : []),
-      ...lines(conversations(), open()),
-      ...lockedLines(status()),
-    ]),
-  )
+  // Of the unread only, what was read a moment ago stays until the person goes elsewhere.
+  const stays = createMemo<Stays>((before) => staying(before, open(), conversations()), { at: null, ids: new Set() })
+  createEffect(() => list.set([...lines(stays()), ...lockedLines(status())]))
+  createEffect(() => {
+    if (conversations().length > 0 && iii.env.visible && !isWide()) void askDays([])
+  })
   const press = (key: string) => {
-    if (key === THREADS) void iii.nav.push('threads')
+    if (key.startsWith(PART)) fold(key.slice(PART.length))
+    else if (key === BROWSE) void iii.nav.push(BROWSE)
     else if (key === LOCKED) void iii.nav.push('let-in')
     else setOpen(key)
+  }
+  const hold = (key: string) => {
+    const c = conversation(key)
+    if (c) props.onHold(c)
+    else if (key.startsWith(PART)) props.onHoldPart(key.slice(PART.length))
   }
   // Only a machine that is in can take another one out.
   const cameIn = () => (outside() ? [] : machines().filter((m) => m.new))
@@ -233,31 +415,98 @@ function Conversations() {
       source={list}
       onRefresh={() => void refresh()}
       header={
-        <Show when={outside() || waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
-          <Notices />
-        </Show>
+        <Column>
+          <Show when={outside() || waiting().length > 0 || cameIn().length > 0 || status()?.code_not_kept}>
+            <Notices />
+          </Show>
+          <Views />
+        </Column>
       }
       templates={[
         (row) => (
           <ListRow
+            testTag="conversation-row"
+            height={60}
+            padding={[0, 18]}
             title={row.title}
             subtitle={row.subtitle}
-            subtitleTone={row.subtitleTone}
-            selected={row.selected}
+            subtitleTone="muted"
             onPress={(item: Line) => press(item.key)}
-            leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} size={LEAD} />}
+            onLongPress={(item: Line) => hold(item.key)}
+            leading={<Lead row={row} status={row.active} size={FACE} />}
             trailing={
-              <Row gap={8} align="center">
-                <Icon visible={row.muted} name="volume-x" size={14} tone="faint" />
-                <Badge visible={row.hasCount} variant={row.countLook} icon={row.countIcon} text={row.count} />
-                <Timestamp visible={row.hasAt} at={row.at} style="short" role="small" tone="faint" />
+              <Row gap={10} align="center">
+                {/* On the line of the title, and the count in the middle of both. */}
+                <Row height={36} gap={6} align="start">
+                  <Marks row={row} />
+                  <Timestamp
+                    visible={row.hasAt}
+                    at={row.at}
+                    style={row.atStyle}
+                    role="codeSmall"
+                    tone="faint"
+                    padding={[2, 0, 0, 0]}
+                  />
+                </Row>
+                <Count row={row} />
               </Row>
             }
           />
         ),
-        (row) => <Text role="micro" tone="muted" padding={[18, 16, 6, 16]} text={row.title} />,
+        (row) => (
+          <Row padding={[10, 18, 0, 0]} align="center">
+            <Text
+              testTag="part"
+              role="micro"
+              tone="muted"
+              weight={1}
+              maxLines={1}
+              padding={[6, 0, 6, 18]}
+              text={row.title}
+              onPress={(item: Line) => press(item.key)}
+              onLongPress={(item: Line) => hold(item.key)}
+            />
+            <Icon visible={row.folded} name="chevron-right" size={12} tone="faint" />
+          </Row>
+        ),
+        (row) => (
+          <Slim
+            testTag="conversation-row"
+            height={DENSE}
+            title={row.title}
+            tone={row.tone}
+            selected={row.selected}
+            room={row.room}
+            onPress={(item: Line) => press(item.key)}
+            onLongPress={(item: Line) => hold(item.key)}
+          >
+            <Lead visible={row.hasFace} row={row} status={row.active} size={SMALL} />
+            <Glyph visible={row.hasGlyph} of={row.glyph} />
+            <Spacer weight={1} />
+            <Marks row={row} />
+            <Count row={row} />
+          </Slim>
+        ),
       ]}
-      empty={<EmptyState icon="messages-square" title="No conversations yet" />}
+      empty={
+        <Show when={read()} fallback={<Loading />}>
+          <Show
+            when={listOptions().show === 'unread'}
+            fallback={<EmptyState icon="messages-square" title="No conversations yet" />}
+          >
+            <EmptyState
+              testTag="nothing-unread"
+              icon="inbox"
+              title="Nothing unread"
+              actions={
+                <Button testTag="show-all" onPress={() => setListOptions({ show: 'all' })}>
+                  Show all
+                </Button>
+              }
+            />
+          </Show>
+        </Show>
+      }
     />
   )
 }
@@ -266,6 +515,8 @@ export function RootPage() {
   onMount(start)
   const ready = createMemo(() => inside(status()) && !recovery())
   const writes = () => ready() && !outside()
+  const { show, sheets } = useConversationMenu()
+  const parts = useSectionMenu()
   let plus: NodeRef | undefined
   const add = async () => {
     const which = await iii.ui.actionMenu(plus ?? null, {
@@ -279,37 +530,42 @@ export function RootPage() {
     if (which === 1) void iii.nav.push('channel')
     if (which === 2) void invitePeople()
   }
+  const words = () => (ready() ? `${me()?.display_name}, from ${status()?.machine}` : null)
+  const Buttons = () => (
+    <>
+      <IconButton
+        testTag="search"
+        icon="search"
+        label="Search"
+        visible={ready()}
+        onPress={() => void iii.nav.push('search')}
+      />
+      <IconButton
+        testTag="new"
+        ref={(node) => {
+          plus = node
+        }}
+        icon="pencil"
+        label="New message"
+        visible={writes()}
+        onPress={() => void add()}
+      />
+    </>
+  )
+  /** Its own over the list, or the app's over all. */
+  const hasHead = () => hasHeads() && ready()
   return (
     <Page
       testTag="team-chat"
       title="Team chat"
-      subtitle={ready() ? `${me()?.display_name}, from ${status()?.machine}` : null}
-      actions={[
-        <IconButton
-          testTag="search"
-          icon="search"
-          label="Search"
-          visible={ready()}
-          onPress={() => void iii.nav.push('search')}
-        />,
-        <IconButton
-          testTag="machines"
-          icon="laptop"
-          label="Your machines"
-          visible={writes()}
-          onPress={() => void iii.nav.push('machines')}
-        />,
-        <IconButton
-          testTag="new"
-          ref={(node) => {
-            plus = node
-          }}
-          icon="plus"
-          label="New conversation"
-          visible={writes()}
-          onPress={() => void add()}
-        />,
-      ]}
+      subtitle={words()}
+      topBar={!hasHead()}
+      leading={<OwnTile visible={ready() && !hasHead()} />}
+      actions={
+        <Show when={!hasHead()}>
+          <Buttons />
+        </Show>
+      }
       top={
         <Show when={ready() && !online()}>
           <Column padding={[8, 12, 0, 12]}>
@@ -317,11 +573,13 @@ export function RootPage() {
               testTag="offline"
               variant="warn"
               icon="wifi-off"
-              headline="Offline"
+              headline={silent() ?? 'Offline'}
               detail={
-                outside()
-                  ? "You read what this machine has; it can be let in when the team's server is back."
-                  : "You can read and write; messages go out when the team's server is back."
+                silent()
+                  ? 'What was open can still be read. It goes on by itself when the chat runs again.'
+                  : outside()
+                    ? "You read what this machine has; it can be let in when the team's server is back."
+                    : "You can read and write; messages go out when the team's server is back."
               }
             />
           </Column>
@@ -331,16 +589,11 @@ export function RootPage() {
       <Show
         when={status() || !problem()}
         fallback={
-          <EmptyState
+          <NotRead
             testTag="no-worker"
-            icon="circle-alert"
             title="The chat does not answer"
-            description={problem() ?? ''}
-            actions={
-              <Button testTag="retry" onPress={() => void refresh()}>
-                Try again
-              </Button>
-            }
+            why={problem()}
+            onAgain={() => void refresh()}
           />
         }
       >
@@ -351,16 +604,33 @@ export function RootPage() {
             detailFullHeight
             showDetail={open() !== null}
             onDismiss={() => setOpen(null)}
-            list={<Conversations />}
+            list={[
+              <Show when={hasHead()}>
+                <Head
+                  testTag="chat-title"
+                  title="Team chat"
+                  subtitle={words()}
+                  leading={<OwnTile visible />}
+                  onTitle={own}
+                  sides={[16, 8]}
+                >
+                  <Buttons />
+                </Head>
+              </Show>,
+              <Conversations onHold={(c) => void show(c)} onHoldPart={(id) => void parts.show(id)} />,
+            ]}
             detail={
               <Show when={open()} keyed>
-                {(id: string) => <ConversationView id={id} />}
+                {(id: string) => <ConversationView id={id} beside />}
               </Show>
             }
             emptyDetail={<EmptyState icon="messages-square" title="Pick a conversation" />}
           />
         </Show>
       </Show>
+      {sheets()}
+      {parts.sheet()}
+      <OwnSheets />
     </Page>
   )
 }
