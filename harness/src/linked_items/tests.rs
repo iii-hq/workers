@@ -920,10 +920,46 @@ async fn an_address_of_two_items_says_which_is_linked_where() {
     }
     let item = board.to_string();
     let found = linked_chats(&fixture.deps, LinkedChatsRequest { item }).await;
-    for chat in found.unwrap().chats {
+    let chats = found.unwrap().chats;
+    for chat in &chats {
         let items = Links::read(fixture.metadata(&chat.session_id).as_object().unwrap()).items;
         assert_eq!(chat.item, items[0].id);
     }
+    let chats: std::collections::BTreeSet<_> = chats
+        .iter()
+        .map(|chat| (chat.session_id.as_str(), chat.item.as_str()))
+        .collect();
+    assert_eq!(
+        chats,
+        std::collections::BTreeSet::from([
+            ("a", "issue:kanban@kanban.example.com#5"),
+            ("b", "issue:kanban@kanban.example.com#6"),
+        ])
+    );
+}
+
+/// What can be linked is limited by letters, an id nobody linked by bytes.
+#[tokio::test]
+async fn a_linked_item_is_found_by_its_id_however_long() {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    let mut card = request("s", &[""], LinkSource::Agent);
+    card.items[0].kind = Some("issue".into());
+    card.items[0].provider = Some("kanban".into());
+    card.items[0].scope = Some("界".repeat(256));
+    card.items[0].key = Some("界".repeat(128));
+    let linked = link(&fixture.deps, card).await.unwrap();
+    let item = linked.items[0].id.clone();
+    assert!(item.len() > MAX_ID);
+    let asked = LinkedChatsRequest { item: item.clone() };
+    let found = linked_chats(&fixture.deps, asked).await.unwrap();
+    assert_eq!(found.item, item);
+    assert_eq!(found.chats[0].session_id, "s");
+    let items = vec![item.clone()];
+    let session_id = "s".to_string();
+    let left = unlink(&fixture.deps, UnlinkRequest { session_id, items }).await;
+    assert!(left.unwrap().items.is_empty());
+    let gone = linked_chats(&fixture.deps, LinkedChatsRequest { item }).await;
+    assert!(gone.is_err());
 }
 
 #[tokio::test]

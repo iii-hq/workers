@@ -1299,6 +1299,32 @@ async fn keep_waits_for_a_link_that_is_being_written() {
     assert_eq!(refused, [Some("not_side_chat".to_string())]);
 }
 
+/// The same when the conversation is gone: a second keep would take away what was
+/// linked after the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_without_its_conversation_is_kept_once() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.remove(MAIN);
+    let held = crate::linked_items::hold_own(&fake.deps, &sid).await;
+    let keeping = [sid.clone(), sid.clone()].map(|session_id| {
+        let deps = fake.deps.clone();
+        tokio::spawn(async move { keep(&deps, SideChatRequest { session_id }).await })
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(keeping.iter().all(|one| !one.is_finished()));
+    drop(held);
+    let (mut kept, mut refused) = (0, Vec::new());
+    for one in keeping {
+        match one.await.unwrap() {
+            Ok(_) => kept += 1,
+            Err(error) => refused.push(code(&error)),
+        }
+    }
+    assert_eq!(kept, 1);
+    assert_eq!(refused, [Some("not_side_chat".to_string())]);
+}
+
 #[tokio::test]
 async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
     let fake = Fake::with_conversation().await;

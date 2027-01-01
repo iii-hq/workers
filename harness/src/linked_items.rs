@@ -395,11 +395,6 @@ pub(crate) async fn holder(
     )))
 }
 
-/// The lock on the links of `chat`.
-async fn lock(deps: &Deps, chat: &str) -> LockGuard {
-    deps.locks.guard(&format!("linked-items:{chat}")).await
-}
-
 /// [`holder`], held: until the guard goes, nobody else changes these links, and
 /// no side chat that has its links here gets its own (`side_chat::keep`). The
 /// lock is of this module's own: an agent's call runs while its turn holds the
@@ -410,7 +405,7 @@ pub(crate) async fn hold(
 ) -> Result<(LockGuard, String, Map<String, Value>), HarnessError> {
     let (mut session_id, _) = holder(deps, named).await?;
     loop {
-        let guard = lock(deps, &session_id).await;
+        let guard = hold_own(deps, &session_id).await;
         // Kept while this waited, a side chat holds its links itself now.
         let (now, metadata) = holder(deps, named).await?;
         if now == session_id {
@@ -418,6 +413,12 @@ pub(crate) async fn hold(
         }
         session_id = now;
     }
+}
+
+/// The lock of the links that `session_id` holds itself.
+pub(crate) async fn hold_own(deps: &Deps, session_id: &str) -> LockGuard {
+    let key = format!("linked-items:{session_id}");
+    deps.locks.guard(&key).await
 }
 
 /// Change a chat's links: read, change and write while they are held, so two
@@ -534,8 +535,11 @@ pub async fn linked_chats(
     // named the service by what that service reads in the address.
     let id = id_of(named, &[]);
     let page = item::page(named).ok();
+    // A linked item's own id is found however long it is.
+    let spelled = named.to_lowercase();
     let wanted = |item: &LinkedItem| {
-        id.as_ref().is_ok_and(|id| *id == item.id)
+        item.id == spelled
+            || id.as_ref().is_ok_and(|id| *id == item.id)
             || page.as_ref().is_some_and(|page| item.is_at(page))
     };
     let mut found = None;
