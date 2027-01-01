@@ -226,6 +226,18 @@ where
     Ok(())
 }
 
+/// [`admits`], of a call this harness may have made. The one place that says whose
+/// calls a conversation hears: its bindings ask here, and so does what is observed
+/// for it outside a turn ([`super::outside::feed`]).
+pub(crate) async fn heard_by(
+    deps: &Deps,
+    origin: &Origin,
+    owner: &str,
+) -> Result<(), DeliverResult> {
+    let own = crate::engine_worker_name();
+    admits(origin, owner, &own, |session| parent_session(deps, session)).await
+}
+
 /// Whether `session` is `owner` or one that `owner` started, at any depth.
 async fn is_of<F, Fut>(session: &str, owner: &str, parent_of: F) -> bool
 where
@@ -432,13 +444,7 @@ async fn fire(
 
     // Before conditions and the claim: another session's call leaves no trace.
     if let Some(origin) = origin
-        && let Err(stopped) = admits(
-            origin,
-            &binding.owner.session_id,
-            &crate::engine_worker_name(),
-            |session| parent_session(deps, session),
-        )
-        .await
+        && let Err(stopped) = heard_by(deps, origin, &binding.owner.session_id).await
     {
         return Ok(stopped);
     }
@@ -744,7 +750,7 @@ pub(crate) async fn as_agents_call(
     payload: &mut Value,
     advice: &str,
 ) -> Result<(), String> {
-    use crate::functions::observe::{COMPOSE_ADD_ID, approval_allows, with_job_owner};
+    use crate::functions::observe::{approval_allows, with_job_owner};
     if payload.is_null() {
         *payload = json!({});
     }
@@ -755,11 +761,19 @@ pub(crate) async fn as_agents_call(
              with its fields by name."
         ));
     }
+    crate::limits::still_runs(now, target, payload)?;
     // A starting scaffold runs compose::add inside the ide, which nobody asks
     // about there.
-    let starts = crate::call::scaffold_starts(target, payload);
-    for function in std::iter::once(target).chain(starts.then_some(COMPOSE_ADD_ID)) {
-        crate::limits::still_runs(now, function, payload)?;
+    let adds = crate::limits::also_calls(target, payload, None);
+    if let Some(adds) = adds {
+        let files_only = crate::limits::FILES_ONLY;
+        let namespace = crate::clients::engine::resolve_namespace(target, None);
+        if crate::limits::in_another_stack(target, &namespace) {
+            let reason = crate::limits::starts_elsewhere(target);
+            return Err(format!("{reason}. {files_only}"));
+        }
+        crate::limits::still_runs(now, adds, payload)
+            .map_err(|reason| format!("{reason}. {files_only}"))?;
     }
     let limited = now.is_some_and(FunctionPolicy::asks);
     let grants = if turn.is_some() {
@@ -778,13 +792,13 @@ pub(crate) async fn as_agents_call(
         *payload = with_job_owner(payload, session_id, None);
     }
     let policy = now.map(|now| CompiledPolicy::from(Some(now)));
-    crate::limits::queues(deps, session_id, policy.as_ref(), target, payload).await?;
+    crate::limits::inner_calls(deps, session_id, policy.as_ref(), target, None, payload).await?;
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.
     approval_allows(deps, target, session_id, payload, limited, advice).await?;
-    if starts {
+    if let Some(adds) = adds {
         let nothing = json!({});
-        approval_allows(deps, COMPOSE_ADD_ID, session_id, &nothing, limited, advice).await?;
+        approval_allows(deps, adds, session_id, &nothing, limited, advice).await?;
     }
     Ok(())
 }
@@ -805,9 +819,15 @@ async fn call_target(
     if let Some(reason) = crate::limits::persons_only(target, &payload) {
         return (payload, Err(reason));
     }
-    // What it queues is held to that policy too.
+    // What it queues, and its steps, are held to that policy too, and like the
+    // target itself to what it runs with nobody asked.
     let set_up_with = CompiledPolicy::from(binding.capability.as_ref());
-    if let Some(reason) = crate::limits::queues_refused(&set_up_with, target, &payload) {
+    if let Some(reason) = crate::limits::inner_calls_refused(&set_up_with, target, &payload) {
+        return (payload, Err(reason));
+    }
+    if let Err(reason) = crate::limits::runs_unattended(&set_up_with, target, &payload) {
+        let why = reason.trim_end_matches('.');
+        let reason = format!("{why}, under the policy this binding was created with");
         return (payload, Err(reason));
     }
     let cfg = deps.cfg().await;
@@ -1295,18 +1315,31 @@ fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Other workers know an agent's observer by this id (browser, computer,
+    /// ios-simulator, state, cron, code-runner, iii-directory): a rename has
+    /// to reach them.
+    #[test]
+    fn the_delivery_function_keeps_the_id_other_workers_match() {
+        assert_eq!(DELIVER_ID, "harness::observer::deliver");
+    }
+
     // Prevents: a worker added unasked, by an observer's scaffold, in a
     // conversation that would have the person asked about compose::add.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_scaffold_that_starts_a_worker_is_judged_as_adding_it_too() {
         use crate::side_chat::tests::{Fake, MAIN, main_record};
         let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
+        let laptop = "laptop::coder::scaffold-worker";
         let fake = Fake::with_conversation().await;
         for (allow, start, runs) in [
             (vec![scaffold], true, false),
             (vec![scaffold], false, true),
             (vec![scaffold, "compose::add"], true, true),
+            // Another machine's, to a stack of its own.
+            (vec![laptop, "compose::add"], true, false),
+            (vec![laptop], false, true),
         ] {
+            let scaffold = allow[0];
             let policy = json!({ "allow": allow, "ask": ["*"] });
             let mut record = main_record();
             record.options.functions = serde_json::from_value(policy.clone()).unwrap();
@@ -1370,6 +1403,63 @@ mod tests {
             );
             let told = outcome.err().unwrap_or_default();
             assert_eq!(told.contains(queued), !runs, "{told}");
+        }
+    }
+
+    // What an observer calls through another worker is held to the policy the
+    // conversation has, and to the one it was set up with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observers_target_makes_only_what_its_conversation_may_call() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        const PIPE: &str = "fp::pipe";
+        const SHELL: &str = "shell::exec";
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().open = [PIPE.to_string(), SHELL.to_string()].into();
+        let all = json!({ "allow": ["*"] });
+        let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
+        let refund = "shop::refund";
+        let asked = json!({ "allow": [PIPE, SHELL], "ask": ["*"] });
+        let runs_it = json!({ "allow": [PIPE, SHELL, refund], "ask": ["*"] });
+        let adds_not = json!({ "allow": ["*"], "deny": ["compose::*"] });
+        let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
+        for (target, step, set_up_with, now, runs) in [
+            (PIPE, scaffold, &all, &all, true),
+            (PIPE, scaffold, &adds_not, &all, false),
+            (PIPE, scaffold, &all, &adds_not, false),
+            (PIPE, refund, &all, &all, true),
+            (PIPE, refund, &refunds_not, &all, false),
+            (PIPE, refund, &all, &refunds_not, false),
+            (PIPE, "harness::spawn", &all, &all, false),
+            (SHELL, refund, &all, &all, true),
+            (SHELL, refund, &refunds_not, &all, false),
+            (SHELL, refund, &all, &refunds_not, false),
+            // Asked about when it was set up, whatever runs by now.
+            (PIPE, refund, &asked, &all, false),
+            (SHELL, refund, &asked, &all, false),
+            (PIPE, refund, &runs_it, &all, true),
+            (SHELL, refund, &runs_it, &all, true),
+        ] {
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(now.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": set_up_with,
+                "owner": { "session_id": MAIN }, "target": { "function_id": target },
+            }))
+            .unwrap();
+            let given = match target {
+                PIPE => json!({ "through": [{ "function": step, "payload": {} }] }),
+                _ => json!({ "command": format!("iii call {step}") }),
+            };
+            let before = fake.calls_to(target).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, target, given).await;
+            let ran = fake.calls_to(target).len() > before;
+            assert_eq!(
+                ran, runs,
+                "{target} {step} {set_up_with} {now}: {outcome:?}"
+            );
+            let told = outcome.err().unwrap_or_default();
+            assert_eq!(told.contains(step), !runs, "{told}");
         }
     }
 

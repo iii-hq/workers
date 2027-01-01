@@ -1,0 +1,232 @@
+/* a conversation, and what is beside it */
+
+[data-iii-ui="chat-client"] .tc-talk,
+[data-iii-ui="chat-client"] .tc-side {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-panel);
+}
+[data-iii-ui="chat-client"] .tc-beside {
+  flex: 0 1 372px;
+  min-width: 320px;
+  border-left: 1px solid var(--color-edge);
+}
+/* What a channel is for has links, wherever it is told: in the header, in the details, and in the line of who set it. */
+[data-iii-ui="chat-client"] :is(.tc-topic, .tc-event, .tc-panel__text) a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+[data-iii-ui="chat-client"] .tc-list {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+[data-iii-ui="chat-client"] .tc-list__inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-width: 820px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 22px 30px 14px;
+}
+[data-iii-ui="chat-client"] .tc-beside .tc-list__inner {
+  padding: 16px 18px 12px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-list__inner {
+  max-width: none;
+  padding: 14px 14px 12px;
+}
+[data-iii-ui="chat-client"] .tc-typing {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--color-ink-faint);
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-typing:not(:empty) {
+  padding: 8px 2px 2px;
+}
+[data-iii-ui="chat-client"] .tc-typing__dots {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 14px;
+}
+[data-iii-ui="chat-client"] .tc-typing__dots i {
+  width: 5px;
+  height: 5px;
+  background: var(--color-ink-faint);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-iii-ui="chat-client"] .tc-typing__dots i {
+    animation: chat-client-writing var(--tc-writing) infinite;
+  }
+  [data-iii-ui="chat-client"] .tc-typing__dots i:nth-child(2) {
+    animation-delay: calc(var(--tc-writing) * 0.15);
+  }
+  [data-iii-ui="chat-client"] .tc-typing__dots i:nth-child(3) {
+    animation-delay: calc(var(--tc-writing) * 0.3);
+  }
+}
+@keyframes chat-client-writing {
+  0%,
+  60%,
+  100% {
+    translate: 0 0;
+  }
+  30% {
+    translate: 0 -7px;
+  }
+}
+[data-iii-ui="chat-client"] .tc-more {
+  padding: 14px;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+[data-iii-ui="chat-client"] .tc-beginning {
+  max-width: 560px;
+  padding: 28px 0 24px;
+}
+[data-iii-ui="chat-client"] .tc-beginning h2 {
+  margin: 12px 0 4px;
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="chat-client"] .tc-beginning p {
+  margin: 0 0 10px;
+  color: var(--color-ink-faint);
+  line-height: 1.5;
+}
+/* A day, and where what is new begins: words in the middle, without a line. */
+[data-iii-ui="chat-client"] .tc-day {
+  display: flex;
+  justify-content: center;
+  padding: 0 0 14px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  line-height: 16px;
+}
+[data-iii-ui="chat-client"] .tc-marks {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-edge);
+  overflow: hidden;
+}
+[data-iii-ui="chat-client"] .tc-mark {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink-faint);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-mark > svg {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-mark > span {
+  overflow: hidden;
+  max-width: 180px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What does not fit on the line goes under it, out of sight. */
+[data-iii-ui="chat-client"] .tc-marks__row {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 0 2px;
+  min-width: 0;
+  height: 28px;
+  overflow: hidden;
+}
+[data-iii-ui="chat-client"] .tc-marks__one {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-marks__one[data-hidden] {
+  visibility: hidden;
+}
+/* A change to them that was not taken. */
+[data-iii-ui="chat-client"] .tc-refused {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-warn-muted);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-refused p {
+  flex: 1;
+  min-width: 0;
+  /* Many links roll here: the conversation keeps its room. */
+  max-height: min(132px, 25vh);
+  overflow-y: auto;
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: 1.4;
+}
+[data-iii-ui="chat-client"] .tc-refused strong {
+  font-weight: var(--font-weight-semibold);
+}
+[data-iii-ui="chat-client"] .tc-refused span {
+  display: block;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Where the menu of a bookmark opens: under it. */
+[data-iii-ui="chat-client"] .tc-marks__from {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+[data-iii-ui="chat-client"] .tc-marks__more {
+  flex: none;
+}
+[data-iii-ui="chat-client"] .tc-mark:hover,
+[data-iii-ui="chat-client"] .tc-mark[data-open],
+[data-iii-ui="chat-client"] .tc-mark[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-day button {
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
