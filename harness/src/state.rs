@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 17] = [
+const PRIVATE_SCOPES: [&str; 18] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
