@@ -1161,6 +1161,12 @@ mod tests {
         let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if id == crate::linked_items::standing::ON_CHANGED_ID {
+                assert_eq!(frame["private"], true);
+                let format = &frame["request_format"];
+                assert_eq!(format, &frame["response_format"]);
+                assert_eq!(format["properties"]["event_id"]["type"], "string");
+            }
             if frame["metadata"]["caller_session_field"] == "session_id" {
                 callers.insert(id.clone());
             }
