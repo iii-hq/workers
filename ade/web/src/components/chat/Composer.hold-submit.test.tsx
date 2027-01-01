@@ -3,6 +3,7 @@ import type { LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type ChatSkills, chatSkills } from '@/lib/chat-skills'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
@@ -25,6 +26,7 @@ afterEach(async () => {
 async function render(
   onSubmit: () => void,
   { submitBlocked = false, holdSubmit = false } = {},
+  skills?: ChatSkills,
 ) {
   await act(async () =>
     root?.render(
@@ -37,6 +39,7 @@ async function render(
         onThinkingLevelChange={vi.fn()}
         onPermissionModeChange={vi.fn()}
         onSubmit={onSubmit}
+        chatSkills={skills}
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
@@ -111,6 +114,29 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  // Prevents: Enter spending the pick while the chat cannot yet send.
+  it('keeps a pick until a held draft goes out', async () => {
+    const onSubmit = vi.fn()
+    const skills = chatSkills({
+      chatId: 'held',
+      project: null,
+      general: { skills: { review: false }, servers: {} },
+      write: vi.fn(),
+    })
+    await render(onSubmit, loading, skills)
+    await edit('Please /skill:review')
+    skills.useOnce('review')
+    await pressEnter()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit, {}, skills)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: 'Please /skill:review',
+      attachments: [],
+      pickedSkills: ['review'],
+    })
+    expect(skills.picked('review')).toBe(false)
+  })
 
   it('is forgotten once the text is erased', async () => {
     const onSubmit = vi.fn()

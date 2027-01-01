@@ -32,6 +32,7 @@ export function useChatSkills({
   const able = enabled && loaded && toolSwitches.includes('skills')
   const projectId = project?.id
   const own = project?.tools
+  const edit = useRef<Set<string> | null>(null)
   const warnRef = useRef(warn)
   warnRef.current = warn
   return useMemo(() => {
@@ -43,6 +44,7 @@ export function useChatSkills({
     }
     return chatSkills({
       chatId,
+      edit,
       project: projectId ? parseToolSwitches(own) : null,
       general: tools,
       agentObeys,

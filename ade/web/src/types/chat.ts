@@ -156,6 +156,8 @@ export interface UserMessage extends BaseMessage {
   /** Client-only, while it waits in the queue: skills the person asked for in
    *  words of their own. */
   skills?: string[]
+  /** Client-only picks for this queued message's `/skill:` tokens. */
+  pickedSkills?: string[]
   notification?: boolean
   /**
    * Harness observer that produced a machine-authored notification. Live

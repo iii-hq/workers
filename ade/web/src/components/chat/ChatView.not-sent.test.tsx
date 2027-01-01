@@ -5,7 +5,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
+import { type ChatSkills, chatSkills } from '@/lib/chat-skills'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { offSkillRows, setDynamicSlashEntries } from '@/lib/slash-commands'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -15,10 +17,19 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
  */
 
 const mocks = vi.hoisted(() => ({
+  skills: undefined as ChatSkills | undefined,
   ctx: null as Record<string, unknown> | null,
 }))
+vi.mock('@/hooks/use-chat-skills', () => ({
+  useChatSkills: () => mocks.skills,
+}))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => ({ call: async () => null }),
+  getIiiClient: async () => ({
+    call: async (fn: string) =>
+      fn === 'directory::skills::get'
+        ? { id: 'review', title: 'Review', body: 'Read the patch.' }
+        : null,
+  }),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -97,6 +108,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  mocks.skills = undefined
+  setDynamicSlashEntries(null)
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -184,6 +197,111 @@ it('without a model, the message is still in the composer', async () => {
 })
 
 const working = { ...chat, status: 'working' as const }
+
+const review = 'Please /skill:review'
+async function writeReview() {
+  await act(async () => insertIntoComposer(review))
+  await settle()
+  expect(draft.text).toBe(review)
+}
+function pickReview() {
+  const entries = [
+    { command: '/skill:review', description: '', skill: 'review' },
+  ]
+  setDynamicSlashEntries(entries)
+  mocks.skills = chatSkills({
+    chatId: chat.id,
+    project: { skills: { review: false }, servers: {} },
+    general: { skills: {}, servers: {} },
+    write: vi.fn(),
+  })
+  offSkillRows('review', entries, mocks.skills)[0].onPick?.()
+}
+
+// Prevents: a later paste reusing a pick made for the previous message.
+it('sends the picked skill once and explains why the same words go alone next time', async () => {
+  const stream = vi.fn<ChatBackend['stream']>(async function* () {})
+  pickReview()
+  await open(chat, { id: 'real', stream })
+  await writeReview()
+  await send()
+  await writeReview()
+  await send()
+  expect(stream.mock.calls.map(([text]) => text)).toEqual([review, review])
+  expect(stream.mock.calls[0][2]?.attachedBlocks).toEqual([
+    expect.stringContaining('Read the patch.'),
+  ])
+  expect(stream.mock.calls[1][2]?.attachedBlocks).toBeUndefined()
+  expect(notices().join()).toContain('/skill:review went out as plain words')
+})
+
+// Prevents: a send beside the draft borrowing or spending its pick.
+it('leaves the pick with the draft when another page sends now', async () => {
+  const stream = vi.fn<ChatBackend['stream']>(async function* () {})
+  pickReview()
+  await open(chat, { id: 'real', stream })
+  await writeReview()
+  await act(async () => insertIntoComposer(review, { submit: true }))
+  await settle()
+  await send()
+  expect(
+    stream.mock.calls.map(([, , opts]) => opts?.attachedBlocks?.length),
+  ).toEqual([undefined, 1])
+})
+
+// Prevents: an edit or a Stop losing the pick when it takes a message back.
+it('keeps the pick through a queued edit and a Stop, then uses it up', async () => {
+  const queueMessage = vi.fn<NonNullable<ChatBackend['queueMessage']>>(
+    async () => {},
+  )
+  pickReview()
+  await open(working, {
+    id: 'real',
+    queueMessage,
+    removeQueued: async () => true,
+    abortRun: async () => {},
+  })
+  await writeReview()
+  await send()
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label="Edit"]')?.click(),
+  )
+  await settle()
+  expect(editor().textContent).toContain('review')
+  await write('today')
+  await send()
+  await act(async () =>
+    host.querySelector<HTMLElement>('[aria-label="stop generating"]')?.click(),
+  )
+  await settle()
+  expect(editor().textContent).toContain('today')
+  await send()
+  await writeReview()
+  await send()
+  expect(
+    queueMessage.mock.calls.map(([, , opts]) => opts?.attachedBlocks?.length),
+  ).toEqual([1, 1, 1, undefined])
+})
+
+// Prevents: a new chat losing the pick when creating its session fails.
+it('returns the pick with a refused first send', async () => {
+  const stream = vi.fn<ChatBackend['stream']>(async function* () {})
+  const ensureSession = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('down'))
+    .mockResolvedValue(undefined)
+  if (mocks.ctx) mocks.ctx.ensureSession = ensureSession
+  pickReview()
+  await open({ ...chat, draft: true, messages: [] }, { id: 'real', stream })
+  await writeReview()
+  await send()
+  expect(notices().join()).toContain('could not create the session')
+  expect(editor().textContent).toContain('review')
+  await send()
+  expect(stream.mock.calls[0][2]?.attachedBlocks).toEqual([
+    expect.stringContaining('Read the patch.'),
+  ])
+})
 
 it('a message the queue refuses is back in the composer, and says why', async () => {
   // The browser SDK rejects with the wire error, not an Error.

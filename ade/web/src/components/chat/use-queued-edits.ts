@@ -6,13 +6,9 @@ import {
   useState,
 } from 'react'
 import type { Attachment, UserMessage } from '@/types/chat'
+import type { ComposerSubmitPayload } from './composer/host'
 
-export type QueuedEditPayload = {
-  text: string
-  attachments: Attachment[]
-  /** Skills that go along because their phrases were lit in the text. */
-  skills?: string[]
-}
+export type QueuedEditPayload = ComposerSubmitPayload
 
 /** Why an edit (or an untouched original) came back to the composer. */
 export type KeptReason = 'edit' | 'original'
@@ -50,8 +46,8 @@ function sameAttachments(a: readonly Attachment[], b: readonly Attachment[]) {
   return a.length === b.length && a.every((item, i) => item.id === b[i]?.id)
 }
 
-const skillsIn = ({ skills = [] }: QueuedEditPayload) =>
-  JSON.stringify([...skills].sort())
+const skillsIn = ({ skills = [], pickedSkills = [] }: QueuedEditPayload) =>
+  JSON.stringify([[...skills].sort(), [...pickedSkills].sort()])
 
 function samePayload(a: QueuedEditPayload, b: QueuedEditPayload) {
   return (
@@ -164,6 +160,7 @@ export function useQueuedEdits({
           text: draft.content,
           attachments: draft.attachments ?? [],
           ...(draft.skills ? { skills: draft.skills } : {}),
+          ...(draft.pickedSkills ? { pickedSkills: draft.pickedSkills } : {}),
         }
       }
       return originalsRef.current.get(id)

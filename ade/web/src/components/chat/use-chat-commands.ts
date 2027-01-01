@@ -15,15 +15,12 @@ import {
   leadingCommand,
   runWorkerCommand,
 } from '@/lib/worker-commands'
-import type { Attachment } from '@/types/chat'
+import type { ComposerSubmitPayload } from './composer/host'
 
 /** A worker that takes longer than this gets a line in the chat. */
 const SLOW_MS = 3_000
 
-interface Typed {
-  text: string
-  attachments: Attachment[]
-}
+type Typed = ComposerSubmitPayload
 
 interface ChatCommandsHost {
   conversationId: string
@@ -127,6 +124,7 @@ export function useChatCommands(host: ChatCommandsHost): {
   const carryOut = async (own: OwnCommand, typed: Typed) => {
     const lead = typed.text.length - own.rest.length
     const rest = {
+      ...typed,
       text: own.rest,
       attachments: shiftOffsets(typed.attachments, -lead),
     }
@@ -151,7 +149,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     try {
       const side = await openSideChat({ sessionId: host.conversationId })
       const text = host.addToDraft(side.session_id, {
-        text: rest.text,
+        ...rest,
         attachments: rest.attachments.map(
           ({ attachmentId: _here, ...file }) => file,
         ),

@@ -29,6 +29,25 @@ it('keeps what was picked for one message to its chat', () => {
   const args = { project: off('review'), general: off(), write: () => {} }
   chatSkills({ ...args, chatId: 'here' }).useOnce('review')
   // Built anew at each change of the settings.
-  expect(chatSkills({ ...args, chatId: 'here' }).picked('review')).toBe(true)
   expect(chatSkills({ ...args, chatId: 'there' }).picked('review')).toBe(false)
+  expect(chatSkills({ ...args, chatId: 'here' }).takePicks()).toEqual(
+    new Set(['review']),
+  )
+  expect(chatSkills({ ...args, chatId: 'here' }).picked('review')).toBe(false)
+})
+
+// Prevents: an edit borrowing or consuming a pick from the person's draft.
+it('keeps both drafts separate while a queued message is edited', () => {
+  const chat = chatSkills({
+    chatId: 'edit',
+    project: off('review', 'release', 'check'),
+    general: off(),
+    write: vi.fn(),
+  })
+  chat.useOnce('review')
+  chat.browse(['release'])
+  chat.useOnce('check')
+  expect(chat.takePicks()).toEqual(new Set(['release', 'check']))
+  chat.browse(null)
+  expect(chat.takePicks()).toEqual(new Set(['review']))
 })

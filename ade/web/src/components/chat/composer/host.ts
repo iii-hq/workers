@@ -63,6 +63,8 @@ export interface ComposerSubmitPayload {
   text: string
   /** Skills that go along because their phrases were lit in the text. */
   skills?: string[]
+  /** Menu picks that count only with their `/skill:` tokens. */
+  pickedSkills?: string[]
   attachments: Attachment[]
 }
 

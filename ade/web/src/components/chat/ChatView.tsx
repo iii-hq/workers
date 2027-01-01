@@ -131,6 +131,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { restoreSkillPicks } from '@/lib/chat-skills'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
 import { useComposerChoice } from '@/lib/composer-choice'
 import {
@@ -1338,6 +1339,10 @@ export function ChatView({
     ) => {
       if (!conversationsCtx) return
       const { getDraftText, getDraftAttachments } = conversationsCtx
+      for (const row of rows) {
+        if (row.pickedSkills)
+          restoreSkillPicks(conversationId, row.pickedSkills)
+      }
       const files = filesWithPulledBack(
         getDraftAttachments(conversationId),
         rows,
@@ -1734,6 +1739,7 @@ export function ChatView({
           text: d.content,
           draft: d,
           attachments: d.attachments,
+          pickedSkills: d.pickedSkills,
         })),
       ...serverQueued
         .filter((row) => isPersonQueuedRow(row) && !seen.has(row.id))
@@ -1805,6 +1811,7 @@ export function ChatView({
           text: d.content,
           attachments: d.attachments ?? [],
           ...(d.skills ? { skills: d.skills } : {}),
+          ...(d.pickedSkills ? { pickedSkills: d.pickedSkills } : {}),
         })),
     [queuedDrafts, pendingQueueIds],
   )
@@ -2760,6 +2767,7 @@ export function ChatView({
       // message the side panel sends never was its draft.
       const copy = {
         id: 'not-sent',
+        pickedSkills: payload.pickedSkills,
         text: payload.text.slice(lead),
         attachments: shiftOffsets(payload.attachments, -lead),
       }
@@ -3330,6 +3338,7 @@ export function ChatView({
               loadedSkillIds(messagesRef.current),
               payload.skills,
               chatSkillsRef.current,
+              payload.pickedSkills,
             )
           : []
       const slashChips: Attachment[] = []
@@ -3370,7 +3379,10 @@ export function ChatView({
       if (willQueue && backend.queueMessage) {
         // Also a Stop pressed while this send was prepared.
         if (stopped()) return
-        setQueuedDrafts((drafts) => [...drafts, userMsg])
+        setQueuedDrafts((drafts) => [
+          ...drafts,
+          { ...userMsg, pickedSkills: payload.pickedSkills },
+        ])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           await backend.queueMessage(

@@ -79,7 +79,7 @@ import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
-import type { SlashCommand } from '@/lib/slash-commands'
+import { type SlashCommand, takePickedSkills } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -131,6 +131,7 @@ import { holdLexicalPlace } from './lexical/place'
 import {
   type HistoryTarget,
   nextHistoryTarget,
+  type QueuedForEdit,
   queuedTargetFor,
 } from './queue-history'
 import { useFileDrop } from './use-file-drop'
@@ -460,16 +461,13 @@ interface ComposerProps {
    * out of the queue so it cannot go to the agent mid-edit. When set
    * alongside `onEditQueued`, ↑/↓ cycle.
    */
-  queuedForEdit?: Array<{ id: string; text: string; attachments: Attachment[] }>
+  queuedForEdit?: QueuedForEdit[]
   /**
    * Submit while browsing a queued message: send the edit with the new text
    * + attachments, or remove the message when the payload is `null`
    * (submitting an emptied composer). Given its id.
    */
-  onEditQueued?: (
-    id: string,
-    payload: { text: string; attachments: Attachment[] } | null,
-  ) => void
+  onEditQueued?: (id: string, payload: ComposerSubmitPayload | null) => void
   /**
    * Browsing reached this queued message: take it out of the queue. Resolves
    * `false` when it had already gone to the agent — the composer then drops
@@ -482,10 +480,7 @@ interface ComposerProps {
    * The composer is unmounting while it holds a browsed queued message (with
    * whatever the person typed): the host keeps it so the only copy is not lost.
    */
-  onAbandonQueued?: (
-    id: string,
-    payload: { text: string; attachments: Attachment[] },
-  ) => void
+  onAbandonQueued?: (id: string, payload: ComposerSubmitPayload) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
   /**
@@ -683,11 +678,14 @@ export function Composer({
   // reported as the live draft.
   const [browseId, setBrowseId] = useState<string | null>(null)
   const browseIdRef = useRef<string | null>(null)
+  const skillsRef = useRef(chatSkills)
+  skillsRef.current = chatSkills
   // Bumped on every browse change, so a reservation answer is matched to the
   // browse that asked for it, not just to a row id a later ↑ may share.
   const browseTokenRef = useRef(0)
   const setBrowse = useCallback(
-    (id: string | null) => {
+    (id: string | null, pickedSkills: string[] = []) => {
+      skillsRef.current?.browse(id === null ? null : pickedSkills)
       browseTokenRef.current += 1
       browseIdRef.current = id
       setBrowseId(id)
@@ -723,8 +721,10 @@ export function Composer({
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const text = textRef.current.trim()
       onAbandonQueuedRef.current?.(id, {
-        text: textRef.current.trim(),
+        text,
+        ...takePickedSkills(text, skillsRef.current),
         attachments: attachmentsRef.current,
       })
     },
@@ -741,7 +741,7 @@ export function Composer({
       // chips), so leaving one means it is unchanged: it goes back to the
       // queue.
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
-      setBrowse(target)
+      setBrowse(target, next.pickedSkills)
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
@@ -869,11 +869,16 @@ export function Composer({
     // Editing a queued message: send the edit (or remove the message when
     // emptied) through the host, not as a fresh send. A blank live composer
     // is a no-op.
+    if (empty && browseId === null) return
+    const payload = {
+      text,
+      attachments: placed,
+      ...takePickedSkills(text, skillsRef.current),
+    }
     if (browseId !== null) {
-      onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
+      onEditQueued?.(browseId, empty ? null : payload)
       setBrowse(null)
     } else {
-      if (empty) return
       // Where the words are now: the sent bubble forms out of this spot
       // (composer-handoff). The first block of the draft is the measure, so
       // a long draft starts from its first line, not its whole box.
@@ -891,7 +896,7 @@ export function Composer({
             }
           : null,
       )
-      onSubmit({ text, attachments: placed })
+      onSubmit(payload)
     }
     textRef.current = ''
     setHasText(false)

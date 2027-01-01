@@ -173,6 +173,20 @@ export function parseSlashInvocations(text: string): SlashInvocation[] {
   return out
 }
 
+/** Take the picks before a send can wait on anything. A deleted token must
+ *  not regain its pick if pasted into a later edit of this message. */
+export function takePickedSkills(
+  text: string,
+  skills?: ChatSkills,
+): { pickedSkills?: string[] } {
+  const picks = skills?.takePicks()
+  if (!picks?.size) return {}
+  const pickedSkills = parseSlashInvocations(text)
+    .map(({ id }) => id)
+    .filter((id) => picks.has(id))
+  return pickedSkills.length ? { pickedSkills } : {}
+}
+
 /**
  * What a `/` entry shows beside its glyph: the slug without the leading `/`
  * and without the `skill:` namespace — `/skill:coder/index` reads
@@ -363,7 +377,8 @@ export async function expandSlashInvocations(
   text: string,
   loaded?: ReadonlySet<string>,
   said: readonly string[] = [],
-  skills?: Pick<ChatSkills, 'off' | 'picked'>,
+  skills?: Pick<ChatSkills, 'off'>,
+  pickedSkills: readonly string[] = [],
 ): Promise<SlashExpansion[]> {
   const typed = parseSlashInvocations(text)
   const offered =
@@ -382,7 +397,7 @@ export async function expandSlashInvocations(
     const name = offered.find((e) => e.command === command)?.skill
     const level = name && skills?.off(name)
     if (!level) return expandOne(inv, loaded)
-    return skills?.picked(inv.id)
+    return pickedSkills.includes(inv.id)
       ? expandOne(inv)
       : { status: 'off' as const, command, name, where: OFF_WORDS[level] }
   }

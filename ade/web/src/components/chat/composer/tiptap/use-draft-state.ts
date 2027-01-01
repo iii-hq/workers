@@ -30,6 +30,7 @@ import {
   registerComposer,
 } from '@/lib/composer-insert'
 import { flushPlaces, registerPlaceKeeper } from '@/lib/composer-place'
+import { takePickedSkills } from '@/lib/slash-commands'
 import type { Attachment } from '@/types/chat'
 import {
   type HistoryNavResult,
@@ -87,11 +88,15 @@ export function useDraftState(
   const browsedRef = useRef<string | null>(null)
   // Each browse is numbered, so a late answer never settles a newer one.
   const browseCount = useRef(0)
-  const browse = useCallback((id: string | null) => {
-    browseCount.current += 1
-    browsedRef.current = id
-    hostRef.current.onBrowseQueued(id)
-  }, [])
+  const browse = useCallback(
+    (id: string | null, pickedSkills: string[] = []) => {
+      hostRef.current.commands.skills?.browse(id === null ? null : pickedSkills)
+      browseCount.current += 1
+      browsedRef.current = id
+      hostRef.current.onBrowseQueued(id)
+    },
+    [],
+  )
 
   const reportFiles = useCallback(
     (next: Attachment[], change: DraftAttachmentChange) => {
@@ -179,13 +184,17 @@ export function useDraftState(
         return
       }
       waiting.current = null
+      if (empty && browsed === null) return
+      const picks = takePickedSkills(
+        payload.text,
+        hostRef.current.commands.skills,
+      )
       if (browsed !== null) {
-        queue?.onEdit(browsed, empty ? null : payload)
+        queue?.onEdit(browsed, empty ? null : { ...payload, ...picks })
         browse(null)
       } else {
-        if (empty) return
         beforeSend?.()
-        now.submit(payload)
+        now.submit({ ...payload, ...picks })
       }
       clear()
       hostRef.current.draft.onTextChange('')
@@ -428,7 +437,7 @@ export function useDraftState(
       if (previous !== null && previous !== target.id) {
         hostRef.current.queue?.onRelease(previous)
       }
-      browse(target.id)
+      browse(target.id, target.pickedSkills)
       const count = browseCount.current
       show(target.attachments.map(withoutOffset))
       textRef.current = target.text
@@ -498,8 +507,10 @@ export function useDraftState(
     () => () => {
       const id = browsedRef.current
       if (id === null) return
+      const text = textRef.current.trim()
       hostRef.current.queue?.onAbandon(id, {
-        text: textRef.current.trim(),
+        text,
+        ...takePickedSkills(text, hostRef.current.commands.skills),
         attachments: filesRef.current,
       })
     },

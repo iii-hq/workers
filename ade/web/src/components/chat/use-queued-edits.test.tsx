@@ -82,6 +82,25 @@ function setup(opts: {
 const flush = () => act(async () => {})
 
 describe('useQueuedEdits', () => {
+  // Prevents: leaving an untouched queue row losing its one-message pick.
+  it('puts the original pick back in the queue on release', async () => {
+    const message = {
+      ...queued,
+      content: '/skill:review',
+      pickedSkills: ['review'],
+    }
+    const { hook, send } = setup({ message, removeQueued: async () => true })
+    await act(async () => {
+      await hook.result.current.edits.reserve('q1')
+    })
+    act(() => hook.result.current.edits.release('q1'))
+    await flush()
+    expect(send).toHaveBeenCalledWith(
+      { text: message.content, attachments: [], pickedSkills: ['review'] },
+      'original',
+    )
+  })
+
   it('holds a browsed message until its edit settles, then sends the edit', async () => {
     const { hook, send } = setup({ removeQueued: async () => true })
     act(() => void hook.result.current.edits.reserve('q1'))

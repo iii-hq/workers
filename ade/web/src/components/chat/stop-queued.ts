@@ -21,6 +21,7 @@ import type { Attachment } from '@/types/chat'
 export interface QueuedRow {
   id: string
   text: string
+  pickedSkills?: string[]
 }
 
 /**

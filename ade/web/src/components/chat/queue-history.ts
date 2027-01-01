@@ -1,21 +1,14 @@
 import type { Attachment } from '@/types/chat'
+import type { ComposerSubmitPayload } from './composer/host'
 
 /** One browsable queued message (this tab's drafts, oldest→newest). */
-export interface QueuedForEdit {
+export interface QueuedForEdit extends ComposerSubmitPayload {
   id: string
-  text: string
-  attachments: Attachment[]
-  /** Skills that go along because their phrases were lit in the text. */
-  skills?: string[]
 }
 
 /** What the composer should load into the editor, or `null` = null-id live draft. */
-export interface HistoryTarget {
+export interface HistoryTarget extends ComposerSubmitPayload {
   id: string | null
-  text: string
-  attachments: Attachment[]
-  /** Skills that go along because their phrases were lit in the text. */
-  skills?: string[]
 }
 
 export type HistoryNavResult =

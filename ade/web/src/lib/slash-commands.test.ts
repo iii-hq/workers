@@ -15,6 +15,7 @@ import {
   slashAttachmentBlock,
   slashChip,
   slashCommandLabel,
+  takePickedSkills,
 } from './slash-commands'
 
 const call = vi.hoisted(() => vi.fn())
@@ -302,6 +303,8 @@ describe('expandSlashInvocations gate', () => {
         new Set(['kits/review', 'release']),
         [],
         skills,
+        takePickedSkills('/skill:kits/review then /skill:release', skills)
+          .pickedSkills,
       )
     const [review, release] = await send()
     expect(call).not.toHaveBeenCalled()
@@ -317,7 +320,29 @@ describe('expandSlashInvocations gate', () => {
       status: 'attached',
       block: expect.stringContaining('Review so.'),
     })
+    expect((await send())[0]).toEqual(review)
+    skills.switchOn('kits/review', 'review')
+    expect((await send())[0]).toMatchObject({ status: 'attached' })
+    expect((await send())[0]).toEqual(review)
     setDynamicSlashEntries(null)
+  })
+
+  // Prevents: a deleted pick attaching a skill now or on a later edit.
+  it('takes only picks whose exact tokens are still present', async () => {
+    const skills = chatSkills({
+      chatId: 'deleted',
+      project: { skills: { review: false }, servers: {} },
+      general: { skills: {}, servers: {} },
+      write: vi.fn(),
+    })
+    skills.useOnce('review')
+    expect(takePickedSkills('/skill:review-more', skills)).toEqual({})
+    expect(takePickedSkills('/skill:review', skills)).toEqual({})
+    expect(
+      await expandSlashInvocations('no token', undefined, [], skills, [
+        'review',
+      ]),
+    ).toEqual([])
   })
 
   /* The dedupe branch also returns before any client is touched. */

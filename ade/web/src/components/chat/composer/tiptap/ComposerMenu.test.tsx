@@ -212,14 +212,22 @@ it('leaves out what is off, and offers it once it is named in full', async () =>
   expect(chatSkills.picked('review')).toBe(true)
   expect(write).not.toHaveBeenCalled()
   await press('Enter')
-  expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
+  expect(onSubmit.mock.lastCall?.[0]).toMatchObject({
+    text: '/skill:review',
+    pickedSkills: ['review'],
+  })
+  expect(chatSkills.picked('review')).toBe(false)
 
   await type('/review')
   await press('ArrowDown')
   await press('Enter')
   expect(write.mock.calls).toEqual([[{ skills: { review: null } }, 'review']])
   await press('Enter')
-  expect(onSubmit.mock.lastCall?.[0].text).toBe('/skill:review')
+  expect(onSubmit.mock.lastCall?.[0]).toMatchObject({
+    text: '/skill:review',
+    pickedSkills: ['review'],
+  })
+  expect(chatSkills.picked('review')).toBe(false)
 })
 
 // Prevents: a skill that is off still offered as the agent's own command, or
