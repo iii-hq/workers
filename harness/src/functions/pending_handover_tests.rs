@@ -399,7 +399,7 @@ async fn what_is_no_message_of_the_persons_goes_to_the_agent_that_has_the_chat()
         end(&stack, &sent.turn_id).await;
     }
     let notice = crate::functions::send::normalize_message("done".to_string().into()).unwrap();
-    ext_turn::inject(&stack.deps, "s1", notice, None, None)
+    ext_turn::inject(&stack.deps, "s1", notice, None, Default::default())
         .await
         .unwrap();
     stays(7);

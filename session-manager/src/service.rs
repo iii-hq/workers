@@ -3936,6 +3936,7 @@ mod tests {
                 session_id: chat.clone(),
                 harness: harness.into(),
                 unset: None,
+                set: None,
             };
             service.set_harness(moved).await.expect("moved");
             for custom_type in [SWITCH_ENTRY, "harness_switch_failed"] {

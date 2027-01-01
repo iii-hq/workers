@@ -371,7 +371,7 @@ async fn has_own_prompt(deps: &Deps, session_id: &str) -> bool {
     let Some(prompt) = prompt.filter(|prompt| prompt != crate::prompt::DEFAULT) else {
         return false;
     };
-    prompt != crate::prompt::effective_default(&deps.iii).await.identity
+    prompt != crate::prompt::effective_default(deps).await.identity
 }
 
 /// What every client of iii's keeps from its chats' agents, whatever the chat:

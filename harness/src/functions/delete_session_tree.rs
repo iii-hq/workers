@@ -901,7 +901,10 @@ async fn notify_foreign_parent(deps: &Deps, parent: &str, op: &Operation) {
         parent,
         AgentMessage::user_text(notification(op)),
         Some(&entry_id),
-        Some(&origin),
+        super::ext_turn::Marks {
+            origin: Some(&origin),
+            ..Default::default()
+        },
     ));
     if let Err(error) = told.await {
         tracing::warn!(session_id = parent, %error, "a deleted child's parent was not told");

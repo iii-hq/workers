@@ -106,6 +106,10 @@ async fn a_chat_that_left_while_the_worker_was_away_is_let_go_of() {
         let old = says("a1", "Seen.") + &says("a2", "Written alone.");
         std::fs::write(&file_of, old).unwrap();
         w.settle_owners().await;
+        // One that is back lets go of the old session first.
+        if harness == NS {
+            eventually("it is this one's again", || w.is_ours("c1")).await;
+        }
         w.poll_session("c1").await;
         w.notice("c1", "Something of the old session.").await;
         // Nothing else is known of a chat that is back until its turn.
