@@ -941,7 +941,7 @@ async fn generate_step(
         .await?
     };
     let partial_path = context.partial;
-    let entries = context.entries;
+    let mut entries = context.entries;
     // A reply whose calls already ran replays: regenerating would orphan their logged results.
     if crate::window::dispatched(
         &entries,
@@ -952,6 +952,18 @@ async fn generate_step(
             boxed(|| replay_step(deps, payload, cfg, session, record, message, _guard)).await,
         );
     }
+    // Boxed out of line: few steps have one to write.
+    let reader = crate::earlier_part::Reader {
+        session_id: &record.session_id,
+        entry_id: ids::earlier_part_entry_id(&record.turn_id),
+        origin: origin(&record.turn_id),
+        partial: partial_path,
+        begins: payload.step == 0 && record.turn_count == 0,
+    };
+    boxed(|| crate::earlier_part::write(deps, &session, &mut entries, reader)).await?;
+    // A path read from a compaction on may lack the line of the move; then the
+    // chat's own record of the move says whether it is done.
+    let handed_over = partial_path || crate::handover::is_open(&entries);
     record.recall_context = if calls_memory {
         boxed(|| crate::hooks::recall::resolve(deps, &record, &entries)).await
     } else {
@@ -2097,6 +2109,15 @@ async fn generate_step(
         if !record.fired_observers.contains(observer) {
             record.fired_observers.push(observer.clone());
         }
+    }
+
+    // An answer shows that the model has read what the agent before it left.
+    if handed_over
+        && outcome.message.has_content()
+        && outcome.message.stop_reason != crate::types::event::StopReason::Error
+    {
+        let told = crate::functions::ext_turn::EarlierPart::Taken;
+        boxed(|| crate::handover::iii_heard(deps, &record, told, None)).await;
     }
 
     Ok(PreparedStep::Generated(Box::new(GeneratedStep {
@@ -4682,6 +4703,10 @@ async fn finalize_failed_unboxed(
             Some(&origin(&record.turn_id)),
         )
         .await;
+    // The text stays in the chat, so the next message brings it again.
+    let owed = crate::functions::ext_turn::EarlierPart::Owed;
+    let ended = Some((TurnStatus::Failed, Some(summary.as_str())));
+    boxed(|| crate::handover::iii_heard(deps, record, owed, ended)).await;
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
@@ -6089,10 +6114,15 @@ pub(crate) struct CompactionAnchor {
     /// The files named before the window. None in a record from before it
     /// kept them, nor when the window is the whole path.
     pub(crate) files: crate::types::attachment_names::FileNames,
+    /// The window opens at the text of a part another agent had.
+    pub(crate) took_over: bool,
 }
 
 /// Resolve the window from the latest compaction entry:
 /// - never compacted: the whole path;
+/// - the text of a part that another agent had ([`crate::earlier_part`]) logged
+///   since: that text onward, and never further back, whatever a later record
+///   says;
 /// - `tail_start_entry_id` on the path: that entry onward;
 /// - `tail_start_entry_id` null: everything before the entry was summarised
 ///   (`context::compact` with `tail_turns: 0`), so the window opens after it;
@@ -6103,12 +6133,22 @@ pub(crate) struct CompactionAnchor {
 ///   string: the whole path too — only an explicit JSON `null` opens the
 ///   window after the record.
 pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> CompactionAnchor {
+    let text = entries.iter().rposition(crate::earlier_part::is_text);
     let latest = entries.iter().enumerate().rev().find_map(|(index, entry)| {
         let custom = entry.custom.as_ref()?;
         (custom.custom_type == "compaction").then_some((index, &custom.data))
     });
-    let Some((index, data)) = latest else {
-        return CompactionAnchor::default();
+    let (index, data) = match (latest, text) {
+        (Some((index, data)), text) if text.is_none_or(|text| text < index) => (index, data),
+        (_, Some(text)) => {
+            return CompactionAnchor {
+                window_start: text,
+                record_index: text,
+                took_over: true,
+                ..Default::default()
+            };
+        }
+        _ => return CompactionAnchor::default(),
     };
     let summary = data
         .get("summary")
@@ -6145,7 +6185,8 @@ pub(crate) fn compaction_anchor(session_id: &str, entries: &[LoadedEntry]) -> Co
     CompactionAnchor {
         record_index: if summary.is_some() { index } else { 0 },
         summary,
-        window_start: tail_start.unwrap_or(0),
+        window_start: tail_start.or(text).unwrap_or(0),
+        took_over: tail_start.is_none() && text.is_some(),
         files: tail_start
             .map(|_| crate::compaction::recorded_files(data))
             .unwrap_or_default(),
@@ -6926,8 +6967,9 @@ fn parallel_request_notice(
 }
 
 /// Whether this step should tell the stored todo list back: a compaction is in
-/// effect, the log holds a successful `harness::todo` result, and the window
-/// shows neither that call nor an earlier todo notice. Gates the state read.
+/// effect or the chat came back from another agent, the log holds a successful
+/// `harness::todo` result, and the window shows neither that call nor an
+/// earlier todo notice. Gates the state read.
 fn todo_notice_wanted(
     anchor: &CompactionAnchor,
     entries: &[LoadedEntry],
@@ -6937,14 +6979,14 @@ fn todo_notice_wanted(
         && todo_notice_open(anchor, entries, window)
 }
 
-/// [`todo_notice_wanted`] without the log check: a compaction is in effect
-/// and the window shows neither the todo call nor an earlier todo notice.
+/// [`todo_notice_wanted`] without the log check: something cut the window, and
+/// it shows neither the todo call nor an earlier todo notice.
 fn todo_notice_open(
     anchor: &CompactionAnchor,
     entries: &[LoadedEntry],
     window: &crate::window::Window,
 ) -> bool {
-    anchor.summary.is_some()
+    (anchor.summary.is_some() || anchor.took_over)
         && !crate::window::holds_successful_call(window, crate::todo::TODO_ID)
         && crate::window::latest_notice_text(entries, window, crate::todo::NOTICE_KIND).is_none()
 }
@@ -7666,6 +7708,7 @@ mod tests {
                 summarized_head_tokens: Some(7),
                 record_index: 3,
                 files: Default::default(),
+                took_over: false,
             }
         );
         // The summary is in the prompt even when the boundary is off the

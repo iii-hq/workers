@@ -147,6 +147,7 @@ fn untouched(stack: &Stack) {
 pub(crate) async fn switch_stack() -> Stack {
     let stack = Stack::new().await.with_switch_workers().await;
     foreign_session(&stack);
+    stack.data.lock().unwrap().metadata = json!({});
     stack
 }
 pub(crate) async fn finished_turn(stack: &Stack) -> String {
@@ -188,15 +189,10 @@ async fn store_observer(stack: &Stack, binding: &Binding) {
         .unwrap();
 }
 
-// Prevents: a chat moved into iii, or into an agent that cannot take a started chat.
+// Prevents: a chat moved into an agent that cannot take a started chat.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_that_cannot_take_a_started_chat_is_refused() {
     let stack = switch_stack().await;
-    assert_eq!(
-        refusal(&stack, "iii").await,
-        json!({"code":"target_cannot_switch",
-        "message":"A chat can't move to iii yet. Start a new chat in iii instead.","session_id":"s1","to":"iii"})
-    );
     stack.data.lock().unwrap().describe.insert(
         "acp-two".into(),
         json!({"id":"acp-two","name":"Two","worker":"two","state":"ready"}),
@@ -664,10 +660,14 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
             .unwrap()
             .is_none()
     );
+    let history = stack.data.lock().unwrap().metadata[handover::PAST_KEY].clone();
+    assert_eq!(history[0]["to"], "acp-two");
     assert_eq!(
-        stack.calls("session::set-harness"),
-        vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed","model_options","account_in_use","pending_handover"]})]
+        stack.calls(SET_HARNESS_FN),
+        vec![
+            json!({"session_id":"s1","harness":"acp-two","set":{"earlier_harnesses":history},
+        "unset":["model","thinking_level","speed","model_options","account_in_use","pending_handover"]})
+        ]
     );
     let said = "Handing over from Fake to Two.";
     assert_eq!(

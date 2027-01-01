@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ask_store::RelayCaller;
+use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{EarlierPart, ExtTurnRecord, RanModel};
@@ -22,7 +23,7 @@ use crate::functions::harnesses::{III, TURN_SUFFIX};
 use crate::handoff::{Handoff, SWITCH_ENTRY, SWITCH_FAILED_ENTRY};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, CustomMessage, CustomRoleTag};
-use crate::types::turn::TurnStatus;
+use crate::types::turn::{TurnRecord, TurnStatus};
 
 pub const SCOPE: &str = "harness_handover";
 /// The most characters of a failure's reason the line shows.
@@ -46,6 +47,17 @@ pub(crate) struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     /// The profile iii's own agent ran as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// What was chosen for a chat in iii before it went to another agent, and is not
+/// in force there now that it is back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct NotBack {
+    /// `profile`, `instructions`, `skills`.
+    pub kinds: Vec<String>,
+    /// The profile's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 }
@@ -82,6 +94,9 @@ pub(crate) struct Details {
     /// `instructions`, `skills`, `hooks`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_behind: Vec<String>,
+    /// Of a chat that comes back to iii.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_brought_back: Option<NotBack>,
     /// The person had allowed something for good in the chat, and it ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approvals_ended: bool,
@@ -136,6 +151,18 @@ impl Row {
         }
         Some(row)
     }
+    /// The new agent got what comes before `before_entry_id`.
+    fn give(&mut self, before_entry_id: &str, given: Option<&Handoff>) {
+        self.asked = true;
+        self.details.earlier = Some(Earlier {
+            messages: given.map_or(0, |g| g.messages),
+            calls: given.map_or(0, |g| g.calls),
+            left_out: given
+                .and_then(|g| g.omitted.as_ref())
+                .map_or(0, |omitted| omitted.count),
+            before_entry_id: before_entry_id.into(),
+        });
+    }
 }
 
 /// A move of a chat from one harness to another, before it began.
@@ -154,8 +181,21 @@ pub(crate) fn planned(from: &str, to: &str, old_agent: Agent, new_name: &str) ->
         reason: None,
         earlier: None,
         left_behind: Vec::new(),
+        not_brought_back: None,
         approvals_ended: false,
     }
+}
+
+/// Per-move settings for chats that return to an earlier harness.
+pub(crate) const PAST_KEY: &str = "earlier_harnesses";
+
+/// The last move recorded in the chat's metadata.
+pub(crate) fn came_to(metadata: &Map<String, Value>, harness: &str) -> bool {
+    metadata
+        .get(PAST_KEY)
+        .and_then(Value::as_array)
+        .and_then(|past| past.last())
+        .is_some_and(|last| last["to"] == harness)
 }
 
 /// The old agent as the chat's last turn ran it.
@@ -338,7 +378,10 @@ pub(crate) async fn turn_starts(
     };
     if row.details.from == III {
         // Left when its removal failed, or the harness stopped, after the move.
-        crate::functions::switch_iii::forget_leftover(deps, session_id).await;
+        let left = crate::functions::switch_iii::forget_leftover(deps, session_id).await;
+        if let Err(error) = left {
+            tracing::warn!(session_id, %error, "handover: iii's turn record not cleared");
+        }
     }
     if row.next != Next::Never {
         row.details.state = State::HandingOver;
@@ -347,8 +390,9 @@ pub(crate) async fn turn_starts(
         if let Some(message) = message {
             row.command = is_command(message);
         }
-        // What was given counts on only while it may have been read.
-        if row.next == Next::Again {
+        // What was given counts on only while it may have been read. iii's
+        // agent is given it once, and it stays in the chat.
+        if row.next == Next::Again && harness != III {
             row.details.earlier = None;
         }
         if let Some(model) = model {
@@ -366,6 +410,24 @@ pub(crate) async fn turn_starts(
             tracing::warn!(session_id, %error, "handover: the move's state was not stored");
         }
     }
+}
+
+/// [`turn_starts`] of iii's own loop. Its window opens at the line of the move
+/// ([`crate::earlier_part`]), so without that line there is no turn: `Err`.
+pub(crate) async fn iii_turn_starts(
+    deps: &Deps,
+    session_id: &str,
+    model: &str,
+    message: &AgentMessage,
+) -> Result<(), HarnessError> {
+    turn_starts(deps, session_id, III, Some(model), Some(message)).await;
+    let row = parse(session_id, &read(deps, session_id).await?);
+    if row.is_some_and(|row| row.details.to == III && !row.written) {
+        return Err(HarnessError::State(
+            "This chat came to iii, and the line that says so could not be written. Send the message again in a moment.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether an agent reads the message as a command, as its worker tells it.
@@ -398,15 +460,30 @@ pub(crate) async fn note_given(
         if !asks_for_its_agent(deps, caller, session_id, &row).await? {
             return Ok(());
         }
-        row.asked = true;
-        row.details.earlier = Some(Earlier {
-            messages: given.map_or(0, |g| g.messages),
-            calls: given.map_or(0, |g| g.calls),
-            left_out: given
-                .and_then(|g| g.omitted.as_ref())
-                .map_or(0, |omitted| omitted.count),
-            before_entry_id: before_entry_id.into(),
-        });
+        row.give(before_entry_id, given);
+        swap(deps, session_id, &before, json!(row)).await
+    };
+    if let Err(error) = noted.await {
+        tracing::warn!(session_id, %error, "handover: how much was given is not noted");
+    }
+}
+
+/// [`note_given`] for iii's own agent, whose turn made the text itself.
+pub(crate) async fn iii_was_given(
+    deps: &Deps,
+    session_id: &str,
+    before_entry_id: &str,
+    given: Option<&Handoff>,
+) {
+    let noted = async {
+        let before = read(deps, session_id).await?;
+        let owed = |row: &Row| {
+            row.next != Next::Never && row.details.to == III && !before_entry_id.is_empty()
+        };
+        let Some(mut row) = parse(session_id, &before).filter(owed) else {
+            return Ok(());
+        };
+        row.give(before_entry_id, given);
         swap(deps, session_id, &before, json!(row)).await
     };
     if let Err(error) = noted.await {
@@ -448,19 +525,66 @@ pub(crate) async fn heard(
         return;
     }
     let session_id = record.session_id.as_str();
-    let Some(mut row) = load(deps, session_id).await else {
+    let Some(row) = owed_to(deps, session_id, &record.harness).await else {
         return;
     };
-    if row.next == Next::Never || row.details.to != record.harness {
+    let ran = Agent {
+        model: record.model_ran(),
+        account: account_name(deps, record),
+        ..Agent::default()
+    };
+    tell(deps, session_id, row, ran, told, ended).await;
+}
+
+/// Whether the last move on `path` went to iii and is not done yet, as its line
+/// says.
+pub(crate) fn is_open(path: &[LoadedEntry]) -> bool {
+    let line = path.iter().rev().find_map(crate::handoff::move_of);
+    line.is_some_and(|line| {
+        line["to"] == III && matches!(line["state"].as_str(), Some("handing_over" | "failed"))
+    })
+}
+
+/// [`heard`] for iii's own loop.
+pub(crate) async fn iii_heard(
+    deps: &Deps,
+    record: &TurnRecord,
+    told: EarlierPart,
+    ended: Option<(TurnStatus, Option<&str>)>,
+) {
+    let session_id = record.session_id.as_str();
+    let Some(row) = owed_to(deps, session_id, III).await else {
         return;
-    }
+    };
+    let ran = Agent {
+        model: crate::functions::switch_iii::ran_model(deps, &record.options).await,
+        ..Agent::default()
+    };
+    tell(deps, session_id, row, ran, Some(told), ended).await;
+}
+
+/// The chat's move to `harness`, while its line does not say how it ended.
+async fn owed_to(deps: &Deps, session_id: &str, harness: &str) -> Option<Row> {
+    let row = load(deps, session_id).await;
+    row.filter(|row| row.next != Next::Never && row.details.to == harness)
+}
+
+/// Bring the line up to what a turn on `ran` told, or how it ended.
+async fn tell(
+    deps: &Deps,
+    session_id: &str,
+    mut row: Row,
+    ran: Agent,
+    told: Option<EarlierPart>,
+    ended: Option<(TurnStatus, Option<&str>)>,
+) {
     let ended_as = ended.map(|(status, _)| status);
     let Some((state, next)) = verdict(told, ended_as, &row) else {
         return;
     };
     let started_with = row.details.new_agent.model.take();
-    row.details.new_agent.model = record.model_ran().or(started_with);
-    row.details.new_agent.account = account_name(deps, record);
+    row.details.new_agent.model = ran.model.or(started_with);
+    row.details.new_agent.account = ran.account;
     row.details.state = state;
     row.next = next;
     row.details.reason = (state == State::Failed).then(|| {
@@ -475,7 +599,7 @@ pub(crate) async fn heard(
 /// Whether the chat's last move, as far as it is still told, was to `harness`.
 pub(crate) async fn went_to(deps: &Deps, session_id: &str, harness: &str) -> bool {
     let row = load(deps, session_id).await;
-    row.is_some_and(|row| row.details.to == harness)
+    row.is_some_and(|row| row.that_led_to(harness).is_some())
 }
 
 /// The chat is deleted.
@@ -618,11 +742,28 @@ fn sentence(details: &Details, next: Next) -> String {
     said
 }
 
-/// What stays with the old agent, in words; a kind without any is left out.
+/// What stays with the old agent, or does not come back to iii, in words.
 fn staying(details: &Details) -> String {
+    let old = &details.old_agent;
+    let mut said = String::new();
+    if let Some(kinds) = named(&details.left_behind, old.profile.as_deref()) {
+        said += &format!(" Not taken along from {}: {kinds}.", old.name);
+    }
+    if let Some(back) = &details.not_brought_back
+        && let Some(kinds) = named(&back.kinds, back.profile.as_deref())
+    {
+        let new = &details.new_agent.name;
+        said += &format!(" Chosen in {new} before and not brought back: {kinds}.");
+    }
+    said
+}
+
+/// `the profile Reviewer, the instructions and the skills`; a kind without any
+/// words is left out.
+fn named(kinds: &[String], profile: Option<&str>) -> Option<String> {
     let named = |kind: &String| {
         Some(match kind.as_str() {
-            "profile" => match &details.old_agent.profile {
+            "profile" => match profile {
                 Some(name) => format!("the profile {name}"),
                 None => "the profile".into(),
             },
@@ -632,19 +773,13 @@ fn staying(details: &Details) -> String {
             _ => return None,
         })
     };
-    let mut kinds: Vec<String> = details.left_behind.iter().filter_map(named).collect();
-    let Some(last) = kinds.pop() else {
-        return String::new();
-    };
-    let old = &details.old_agent.name;
-    if kinds.is_empty() {
-        format!(" Not taken along from {old}: {last}.")
+    let mut kinds: Vec<String> = kinds.iter().filter_map(named).collect();
+    let last = kinds.pop()?;
+    Some(if kinds.is_empty() {
+        last
     } else {
-        format!(
-            " Not taken along from {old}: {} and {last}.",
-            kinds.join(", ")
-        )
-    }
+        format!("{} and {last}", kinds.join(", "))
+    })
 }
 
 /// `Codex (GPT-6 Astra, account Work)`.

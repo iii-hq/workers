@@ -79,13 +79,6 @@ pub async fn render(
         .await
         .messages_without_images(&req.session_id)
         .await?;
-    // Only an unreadable transcript fails the render.
-    let answers = crate::ask_store::answer_texts(deps, &req.session_id)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(session_id = %req.session_id, %error, "ask store unreadable; cards render without answers");
-            HashMap::new()
-        });
     // An entry off the active path, after a branch switch, still means the
     // whole path; one the chat never had is another chat's.
     let before = req.before_entry_id.as_deref();
@@ -103,14 +96,33 @@ pub async fn render(
             req.session_id
         )));
     }
-    let budget = deps.cfg().await.handoff_budget_bytes;
-    let rendered = render_entries(&entries, before.unwrap_or_default(), &answers, budget);
+    let before_id = before.unwrap_or_default();
+    let rendered = rendered(deps, &req.session_id, &entries, before_id).await;
     // The line of a chat that was handed over says how much its agent got.
     if let Some(before) = before {
         let given = rendered.as_ref();
         crate::handover::note_given(deps, caller, &req.session_id, before, given).await;
     }
     Ok(rendered)
+}
+
+/// [`render_entries`] of a chat's loaded path, with its card answers and within
+/// `handoff_budget_bytes`.
+pub(crate) async fn rendered(
+    deps: &Deps,
+    session_id: &str,
+    entries: &[LoadedEntry],
+    before_entry_id: &str,
+) -> Option<Handoff> {
+    // Only an unreadable transcript fails the render.
+    let answers = crate::ask_store::answer_texts(deps, session_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(session_id, %error, "ask store unreadable; cards render without answers");
+            HashMap::new()
+        });
+    let budget = deps.cfg().await.handoff_budget_bytes;
+    render_entries(entries, before_entry_id, &answers, budget)
 }
 
 /// How much of the chat an agent that takes it over now would get.
@@ -209,6 +221,13 @@ fn custom_of(entry: &LoadedEntry) -> Option<(&str, &Value)> {
         (None, Some(custom)) => Some((custom.custom_type.as_str(), &custom.data)),
         _ => None,
     }
+}
+
+/// What `entry` says of a move of the chat from one harness to another, when it
+/// is the line of one: its `from`, `to` and, since lines tell it, `state`.
+pub(crate) fn move_of(entry: &LoadedEntry) -> Option<&Value> {
+    let (custom_type, data) = custom_of(entry)?;
+    (custom_type == SWITCH_ENTRY).then_some(data)
 }
 
 /// The origin of a message that nobody sent to the chat. One that only names

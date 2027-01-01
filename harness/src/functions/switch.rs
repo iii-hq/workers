@@ -39,7 +39,7 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, TurnRecord, TurnStatus};
 
 pub const SWITCH_ID: &str = "harness::switch";
-pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway?, confirmed?, when?, model?, thinking_level?, speed?, model_options? } -> { session_id, from, to, pending?, earlier? }. Only from a harness that advertises switch_from (iii's own loop too) to an agent worker's that advertises switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker. With when: \"next_message\" nothing moves yet: the pick is checked and stored as metadata.pending_handover, and the person's next harness::send hands the chat over and goes to the picked agent; naming the chat's own harness takes the pick back. A chat of iii's own on Manual or Auto may ask less with the new agent, so the person has to say yes first: a switch is refused with switch_refused, reason: \"needs_yes\" and the sentence to show, unless confirmed is the id of its needs_yes { id, sentence }; a pick is stored with pending.needs_yes and refuses the message until the pick comes again with that id. Only the person's own apps may send confirmed. The mode is read again right before the chat moves.";
+pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway?, confirmed?, when?, model?, thinking_level?, speed?, model_options? } -> { session_id, from, to, pending?, earlier? }. Only from a harness that advertises switch_from to one that advertises switch_to. iii's own loop does both. It uses the picked model, its last model in this chat or the default for new chats. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, the chat takes its new harness and settings, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker. With when: \"next_message\" nothing moves yet: the pick is checked and stored as metadata.pending_handover, and the person's next harness::send hands the chat over and goes to the picked agent; naming the chat's own harness takes the pick back. Moving a chat of iii's own on Manual or Auto needs the person's confirmation: a switch is refused with switch_refused, reason: \"needs_yes\" and the sentence to show, unless confirmed is the id of its needs_yes { id, sentence }; a pick is stored with pending.needs_yes and refuses the message until the pick comes again with that id. Only the person's own apps may send confirmed. The mode is read again right before the chat moves.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
 /// Asks the host of the files whether the chat's folder is there.
@@ -322,13 +322,13 @@ pub(super) async fn target(
     name: Option<&str>,
 ) -> Result<Target, HarnessError> {
     let (snapshot, described) = describe_all(deps).await;
+    // This worker's own loop: it runs, and nothing has to be signed in.
     if to == III {
-        return Err(target_error(
-            "target_cannot_switch",
-            "A chat can't move to iii yet. Start a new chat in iii instead.".into(),
-            id,
-            to,
-        ));
+        return Ok(Target {
+            entry: iii_entry(),
+            snapshot,
+            described,
+        });
     }
     let Some(target) = own_entry(to, &described) else {
         return Err(target_error(
@@ -450,7 +450,7 @@ pub(super) async fn check(
     let refuse = |reason: &str, message: String| refused(reason, message, None, ids);
     let not_switchable = |why: &str, message: String| not_switchable(why, message, ids);
 
-    if raw == Some(to) {
+    if raw == Some(to) || (iii && to == III) {
         return Err(refuse(
             "same_harness",
             format!("This chat already runs in {to_name}."),
@@ -764,7 +764,7 @@ pub(super) async fn hand_over(
     target: &Target,
     ready: Ready,
     Yes { anyway, confirmed }: Yes<'_>,
-    picked: Map<String, Value>,
+    mut picked: Map<String, Value>,
 ) -> Result<String, HarnessError> {
     let (to, to_name) = (target.entry.id.as_str(), target.entry.name.as_str());
     let (from, from_name) = (ready.from.as_str(), ready.from_name.as_str());
@@ -785,6 +785,9 @@ pub(super) async fn hand_over(
     let mut planned = handover::planned(from, to, old_agent, to_name);
     if from == III {
         planned.left_behind = switch_iii::left_behind(deps, id, last_iii_turn).await;
+    }
+    if to == III {
+        planned.not_brought_back = switch_iii::not_brought_back(metadata);
     }
     // The last look before anything is written: the person may have made the
     // chat stricter since.
@@ -844,6 +847,18 @@ pub(super) async fn hand_over(
     } else {
         format!("The chat is still in {from_name}. Try the switch again.")
     };
+    // Left when its removal failed as the chat went the other way: with it, that
+    // turn would decide what the chat runs on in iii.
+    if to == III
+        && let Err(error) = switch_iii::forget_leftover(deps, id).await
+    {
+        tracing::warn!(session_id = id, %error, "harness switch: iii's earlier turn record not cleared");
+        let why = "the harness could not clear its record of the chat's earlier turn in iii";
+        handover::not_moved(deps, id, planned, &capitalized(why), true).await;
+        return Err(HarnessError::State(format!(
+            "The switch to {to_name} did not finish: {why}. {tail}"
+        )));
+    }
     super::ext_turn::note_taken(deps, last_turn).await;
     // The old harness's key ends here; none is taken until the chat has moved.
     let cleared = async {
@@ -889,12 +904,35 @@ pub(super) async fn hand_over(
     if ended.any {
         handover::approvals_ended(deps, id).await;
     }
+    // Keep the previous settings with the move, including in a copy of the chat.
+    let mut past = metadata
+        .get(handover::PAST_KEY)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    past.push(
+        json!({"harness": from, "name": from_name, "until": AgentMessage::now_ms(), "to": to}),
+    );
+    let mut past = Value::Array(past);
+    if from == III {
+        switch_iii::remember(&mut past, metadata, last_iii_turn);
+    }
+    picked.insert(handover::PAST_KEY.into(), past);
+    let mut cleared = CLEARED_META_KEYS.to_vec();
+    if to == III {
+        cleared.extend(switch_iii::CHOSEN_HERE);
+        if !picked.contains_key("model") {
+            for (key, value) in switch_iii::last_choice(deps, metadata).await {
+                picked.entry(key).or_insert(value);
+            }
+        }
+    }
     // What was said is in the transcript, which the next harness is given.
     crate::said::told(deps, id).await;
     // One write moves the chat, ends the pick and stores what was picked: a
     // stop before it leaves the chat and the pick as they were, and a stop
     // after it leaves the chat with its new agent.
-    let moved = session.set_harness(id, to, &CLEARED_META_KEYS, picked);
+    let moved = session.set_harness(id, to, &cleared, picked);
     if let Err(error) = moved.await {
         // The answer may be all that was lost. Without this one either, nobody
         // can say where the chat is.

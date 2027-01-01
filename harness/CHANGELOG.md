@@ -128,6 +128,16 @@
   refused as a whole (`harness_mismatch`), and can be sent again.
   The line names iii's model as the model list does, and by its id when that
   has no name for it.
+- **iii's own agent takes a chat over from another agent.** `harness::switch` moves
+  a chat to iii, at once or with the next message, and `harness::harnesses::list`
+  says so (`switch_to` of `iii`). iii gets what was there before as text, once: it
+  does not read another agent's calls as its own, in no later turn either, and
+  `/compact` starts from that text. In a chat that went from iii to another agent
+  and back, iii's own first turns are in the text too. It runs on the picked model,
+  else on the one it last had in iii, else on the default of new chats; without any,
+  the message is refused with `no_model` and the chat stays. The chat's permission
+  mode holds from the first turn on. A profile, instructions and skills it had in
+  iii before do not come back, and the chat's line says which.
 - **A chat of iii's own that asks first leaves with the person's yes.** What a
   chat asks before it acts is set by its permission mode in the approval gate,
   and the new agent goes by its own settings. So on Manual, also by default, on

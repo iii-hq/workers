@@ -502,7 +502,7 @@ pub async fn run_claimed(
         .emit_compaction(&req.session_id, event_payload("started", &started))
         .await;
 
-    let summarise = summarise(deps, &session, &req, live_turn.as_deref());
+    let summarise = summarise(deps, &session, &req, &compaction_id, live_turn.as_deref());
     let summarised = match &req.stop_turn {
         Some(turn_id) => tokio::select! {
             summarised = summarise => summarised,
@@ -630,14 +630,29 @@ async fn summarise(
     deps: &Deps,
     session: &SessionClient,
     req: &Request,
+    compaction_id: &str,
     live_turn: Option<&str>,
 ) -> Summarised {
-    let entries = match session.messages(&req.session_id, true).await {
+    let mut entries = match session.messages(&req.session_id, true).await {
         Ok(entries) => entries,
         Err(error) => {
             return Summarised::Failed(format!("could not read the conversation: {error}"), None);
         }
     };
+    let read_up_to = entries.last().map(|entry| entry.entry_id.clone());
+    // What the next turn's model would read: not another agent's calls.
+    let reader = crate::earlier_part::Reader {
+        session_id: &req.session_id,
+        entry_id: ids::earlier_part_entry_id(compaction_id),
+        origin: origin(compaction_id),
+        partial: false,
+        begins: true,
+    };
+    if let Err(error) =
+        crate::stack::boxed(|| crate::earlier_part::show(deps, session, &mut entries, reader)).await
+    {
+        return Summarised::Failed(format!("could not read the conversation: {error}"), None);
+    }
     let anchor = crate::turn_loop::compaction_anchor(&req.session_id, &entries);
     let candidate = crate::window::build(
         &req.session_id,
@@ -696,7 +711,7 @@ async fn summarise(
                 tokens_before,
                 tokens_after,
                 previous: anchor.summary,
-                read_up_to: entries.last().map(|entry| entry.entry_id.clone()),
+                read_up_to,
             })
         }
         Ok(CompactOutput::Busy) => Summarised::Busy,

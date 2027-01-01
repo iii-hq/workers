@@ -41,6 +41,7 @@ pub mod deletion_events;
 pub mod deps;
 pub mod description;
 pub mod discovery;
+pub(crate) mod earlier_part;
 pub mod engine_events;
 pub mod error;
 pub mod events;

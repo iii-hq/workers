@@ -750,7 +750,11 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
         "model_notice" => {
             let note = field("text").trim_start();
             let hidden = note.is_empty()
-                || data.get("kind").and_then(Value::as_str) == Some("registry-changed")
+                || matches!(
+                    data.get("kind").and_then(Value::as_str),
+                    // The chat's own line of the handover says it.
+                    Some("registry-changed" | "earlier_conversation")
+                )
                 || note.starts_with("<mention_providers>")
                 || note.starts_with("<mentions>");
             if hidden {
@@ -1238,6 +1242,17 @@ mod tests {
                     "state": state, "reason": "Two is signed out."}});
             assert_eq!(shown(entry("e2", message)), (said.to_string(), tone));
         }
+    }
+
+    /// Prevents: the whole earlier chat announced as a note below the line that
+    /// says how much of it iii got.
+    #[test]
+    fn the_text_iii_got_of_another_agents_part_is_no_line_of_its_own() {
+        let mut note = entry("e1", Value::Null);
+        note.message = None;
+        note.custom = Some(json!({"custom_type": "model_notice",
+            "data": {"kind": "earlier_conversation", "text": "This is the earlier part."}}));
+        assert!(build_items(&[note], false).is_empty());
     }
 
     #[test]

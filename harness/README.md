@@ -2751,7 +2751,7 @@ answers the harnesses a conversation can run in:
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "attachment_mentions": true,
                         "compact": true, "stop": true,
-                        "switch_from": true, "switch_to": false,
+                        "switch_from": true, "switch_to": true,
                         "accounts": true, "retry": true, "steer": true,
                         "background": true }
     }
@@ -2783,7 +2783,7 @@ its agent compacts) and `stop`. `attachment_mentions` says its agent reads
 `@attachment(id="…")` in a message's words as the file's name: an app writes a
 file's place that way only for a harness that sets it. It has `switch_from`
 and `switch_to` too, whether a chat can leave or enter it with `harness::switch`
-(a chat can leave iii, not enter it). `accounts` says each of its turns runs on a tmux
+(iii's own loop supports both). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).
@@ -3124,8 +3124,8 @@ stays the one it started in. A spawn of this kind is refused,
 
 `harness::switch { session_id, harness, anyway?, confirmed?, when? }` (internal) answers
 `{ session_id, from, to }`. It moves a chat from a harness that advertises
-`switch_from` (or one no longer listed), iii's own loop among them, to one that
-advertises `switch_to`; iii does not. Legacy, read-only, archived and sub-agent
+`switch_from` (or one no longer listed) to one that advertises `switch_to`; iii's
+own loop does both. Legacy, read-only, archived and sub-agent
 chats are refused, and of iii's own its side chats, those held to their folder
 or to reading, and those with a limit of their own on what they may call, or on
 their tokens or cost.
@@ -3134,8 +3134,7 @@ Before the session lock, refused with `{ session_id, to }`:
 
 - `target_unavailable`: the target is unknown, not ready, or its worker is
   not running.
-- `target_cannot_switch`: the target is iii, or does not advertise
-  `switch_to`.
+- `target_cannot_switch`: the target does not advertise `switch_to`.
 - `yes_not_from_person`: `confirmed` came from something else than one of the
   person's apps.
 
@@ -3180,8 +3179,8 @@ Under the lock, `switch_refused { reason, session_id, from, to }`, and what a re
   gate has no `approval::clear-grants` to end it.
 - `mode_unread`: the approval gate did not say which permission mode a chat of
   iii's own has.
-- `needs_yes { id, sentence }`: the new agent may ask less than the chat does now,
-  and the person has not said yes to that. `sentence` is what to show them, and
+- `needs_yes { id, sentence }`: the move needs the person's confirmation.
+  `sentence` is what to show them, and
   `confirmed` with that `id` is their yes. See
   [below](#what-a-chat-asks-after-a-switch).
 
@@ -3203,20 +3202,53 @@ gate, and without a record of one for the chat (state scope
 
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a worker
 that runs but registers none for the harness, as for an agent removed from its
-settings), forget the turn record, store the move, end the standing approvals,
-`session::set-harness` with
-`unset: ["model","thinking_level","speed","model_options","account_in_use","pending_handover"]` (the old
-harness's agent ran on that account), the chat's line. A crash between steps
-leaves a chat that still sends. Callers give the call a timeout above the 15 s release
+settings), forget the turn record, store the move, end the standing approvals.
+The chat takes its new harness and settings. The move clears the previous model,
+effort, speed, model options, account and pending pick. A move to iii also clears
+`agent_profile`, `system_prompt` and `skills`. The harness writes the chat's line.
+Callers give the call a timeout above the 15 s release
 (the ADE uses 60 s). A chat of iii's own needs no release; its turn record goes
 once it has moved.
+
+#### A chat that comes to iii
+
+iii's agent gets the chat so far as other agents do: as text, framed as data,
+within `handoff_budget_bytes`. It never reads the other agent's calls and results
+as calls of its own.
+
+- **What it reads.** Everything before the line of the switch is in the text, and
+  everything after it is read as in any chat of iii's. In a chat that went from iii
+  to another agent and back, iii's own first turns are in the text as well. The
+  transcript keeps it all.
+- **Once.** iii's first turn writes the text down, as a `model_notice` of the kind
+  `earlier_conversation`, and every later turn starts from that same entry. If the
+  first turn fails, the next one still has it. `/compact` and the automatic
+  compaction summarise from there on, never what lies before it.
+- **Written late.** What the old agent still writes before the first message to iii
+  is in the text.
+- **Without a line.** A chat that goes back to a message from the other agent's
+  time, or a copy made there, has no line on its path. There the text ends behind
+  the last thing an agent wrote. iii starts no turn in a chat whose line could not
+  be written; the message can be sent again.
+- **What it runs on.** The picked model, else the one the chat last ran on in iii,
+  else `default_model` (`harness::chat-settings::get`), each with its effort. The
+  switch stores them as the chat's `metadata.model` and `thinking_level`, and a first
+  message that names no model or no folder takes the chat's. When no model is known, a
+  switch without `when` still moves the chat, and its next message has to name one.
+  The chat gets the `speed` it last had in iii back as well, for its clients to show
+  and to send: iii's loop takes a speed from the message alone.
+- **What stays behind.** A profile, instructions and skills the chat had in iii
+  before do not come back; the chat runs as a plain one, and its line says so
+  (`not_brought_back`).
+- **What it may do.** The chat's permission mode holds from the first turn on. What
+  the person always allowed earlier has ended. The functions it may call come with
+  the message, as in a new chat.
 
 #### What a chat asks after a switch
 
 What a chat of iii's own asks before it acts is set by its permission mode in the
 approval gate (Manual, Auto, Full), which the person sees and can change. The new
-agent goes by its own settings, so it may ask less. Then the person has to say yes
-first:
+agent goes by its own settings. The following moves need confirmation.
 
 - on Manual and on Auto, whether somebody set the mode or it is the default;
 - while the approval gate is not running, as nobody can say the mode then. A gate
@@ -3310,16 +3342,16 @@ does not is older, ignores `when` and moves the chat at once.
   stops that turn.
 - `unknown_model` `{ session_id, to }`: the harness lists models, and the picked
   one is not among them (any more).
+- `no_model` `{ session_id, to }`: iii is picked without a model, the message names
+  none for it, it isn't known which one the chat last had in iii, and new chats have
+  no default one.
 - A switch without `when`, `session::archive` and a deleted chat end the pick,
   and a copy of the chat does not get it.
 
-If the harness stops in between, what is stored decides. Until
-`session::set-harness` the chat is with its old agent, with the pick and without
-the message; after it, with the new one. The same send again (same key) goes on
+Until the move is stored the chat stays with its old agent, with the pick and
+without the message. After that it is with the new one. The same send again (same key) goes on
 from there with the picked model, and the message is in the chat once.
-session-manager must take `set` on `session::set-harness`: an older one moves the
-chat and leaves out the picked model in its metadata; the message that hands the
-chat over still runs on it.
+The session manager stores the picked model with the move.
 
 #### The line of a switch
 
@@ -3344,7 +3376,8 @@ Each move is one transcript entry, a `role: "custom"` message of type
   says nothing of it, once a turn completed in which that worker asked for the
   part, or one after a failed or stopped turn in which it had), or
   `failed` with a `reason`. After a first turn that failed, the next message
-  carries the part again, and the state is `handing_over` again; only a chat too
+  carries the part again (iii's agent still has it), and the state is
+  `handing_over` again; only a chat too
   long for the agent, or one handed on before it was read, stays `failed`. The entry is
   updated in place (`session::on-message-updated`).
 - `now` is the harness that has the chat, also after a failure. It is absent
@@ -3361,6 +3394,9 @@ Each move is one transcript entry, a `role: "custom"` message of type
   the chat's id in `sessions`, or to its profile by a filter on
   `input.agent_id`). Its messages, calls with their results and answered cards
   go along as those of any agent do.
+- `not_brought_back { kinds, profile? }` says what was chosen for a chat in iii
+  before it left and does not hold now that it is back: `profile` (its name beside
+  it), `instructions` and `skills`.
 - `approvals_ended: true`: the person had allowed something for good in the
   chat, and it ended.
 
@@ -3371,8 +3407,9 @@ same details (one entry for tries with nothing in between): a client that knows 
 `from` and `to` alone.
 
 A line that could not be written comes with the chat's next turn. It is not
-counted in the session's `message_count`, and the agents that had the chat are
-in its `earlier_harnesses` (`session::set-harness`).
+counted in the session's `message_count`. Each move adds the previous agent to
+`metadata.earlier_harnesses`, with its `harness`, `name`, `until` in epoch milliseconds
+and destination `to`. An entry for iii also keeps the model, effort and speed when known.
 
 ## Chats that call other chats
 

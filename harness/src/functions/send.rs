@@ -363,6 +363,20 @@ impl StartOutcome {
             reasoning: None,
         }
     }
+
+    /// As `harness::send` answers it.
+    fn answer(self) -> SendResponse {
+        SendResponse {
+            session_id: self.session_id,
+            turn_id: self.turn_id,
+            accepted: true,
+            merged: self.merged.then_some(true),
+            queued: self.queued.then_some(true),
+            deduplicated: self.deduplicated.then_some(true),
+            reasoning: self.reasoning,
+            compaction: None,
+        }
+    }
 }
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
@@ -585,7 +599,7 @@ async fn handle_with_delivery_lock(
     let mut req = req;
     let stored = match req.session_id.clone() {
         Some(id) if by_person => {
-            match Box::pin(pending_handover::send(deps, req, &id, written_at)).await? {
+            match boxed(|| pending_handover::send(deps, req, &id, written_at)).await? {
                 Met::Sent(sent) => return Ok(sent),
                 Met::Goes(back, chat) => {
                     req = *back;
@@ -635,16 +649,20 @@ async fn handle_with_delivery_lock(
         )
     })
     .await?;
-    Ok(SendResponse {
-        session_id: out.session_id,
-        turn_id: out.turn_id,
-        accepted: true,
-        merged: out.merged.then_some(true),
-        queued: out.queued.then_some(true),
-        deduplicated: out.deduplicated.then_some(true),
-        reasoning: out.reasoning,
-        compaction: None,
-    })
+    Ok(out.answer())
+}
+
+/// The person's message that has just brought its chat to iii, whose lock the
+/// caller holds.
+pub(super) async fn start_here(
+    deps: &Deps,
+    req: SendRequest,
+    written_at: Option<i64>,
+) -> Result<SendResponse, HarnessError> {
+    let channel = DeliveryChannel::Direct;
+    let out =
+        boxed(|| start_with_delivery_lock(deps, req, true, channel, written_at, None)).await?;
+    Ok(out.answer())
 }
 
 /// The send brings a policy that asks, which replaces the one its session has.
@@ -1033,6 +1051,19 @@ async fn start_with_delivery_lock(
     }
     if let Some(session_id) = req.session_id.as_deref() {
         crate::side_chat::voice::refuse_waiting(deps, session_id, voice.as_ref())?;
+    }
+    if prev.is_none()
+        && let Some(metadata) = existing_metadata.as_ref()
+        && crate::handover::came_to(metadata, super::harnesses::III)
+    {
+        if metadata.contains_key("model") {
+            fill_from_chat(&mut req, metadata);
+        } else {
+            // New chats may have a default model now.
+            let mut chat = metadata.clone();
+            chat.extend(boxed(|| super::switch_iii::last_choice(deps, metadata)).await);
+            fill_from_chat(&mut req, &chat);
+        }
     }
     if prev.is_none()
         && existing_metadata
@@ -1671,6 +1702,43 @@ async fn writable_session_metadata(
         return Err(read_only_error(session_id));
     }
     Ok(metadata)
+}
+
+/// The first send in a chat that came to iii from another agent has no turn of
+/// iii's to take from what it leaves out: the chat's own settings have it, its
+/// model with the effort picked for it, and its folder.
+fn fill_from_chat(req: &mut SendRequest, metadata: &serde_json::Map<String, Value>) {
+    use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY};
+    let of_chat = |key: &str| metadata.get(key)?.as_str().filter(|text| !text.is_empty());
+    let options = req.options.get_or_insert_default();
+    if req.model.is_none()
+        && req.provider.is_none()
+        && options.agent.is_none()
+        && let Some(model) = of_chat("model")
+    {
+        let (provider, id) = pending_handover::split_model(model);
+        req.provider = provider.map(str::to_string);
+        req.model = Some(id.to_string());
+        if reasoning_fields_omitted(Some(&*options))
+            && options.reasoning.is_none()
+            && let Some(level) = of_chat("thinking_level")
+        {
+            // One that only a client knows is left to the model's default.
+            options.thinking_level = serde_json::from_value(json!(level)).ok();
+        }
+    }
+    let folder = metadata
+        .get(FS_SCOPE_KEY)
+        .and_then(|scope| scope.get(FS_SCOPE_ROOT_KEY));
+    if let Some(folder) = folder.and_then(Value::as_str)
+        && let Some(turn) = options
+            .metadata
+            .get_or_insert_with(|| json!({}))
+            .as_object_mut()
+    {
+        turn.entry(FS_SCOPE_KEY)
+            .or_insert_with(|| json!({ FS_SCOPE_ROOT_KEY: folder }));
+    }
 }
 
 fn validate_existing_session_start(req: &SendRequest) -> Result<(), HarnessError> {
@@ -2340,7 +2408,7 @@ pub(crate) async fn deliver(
             session_id,
             d.caller_holds_session_lock,
             || async move {
-                refuse_moved(deps, session_id).await?;
+                boxed(|| open_in_iii(deps, session_id, &options.model, d.message)).await?;
                 let topology = deps.topology.lock().await;
                 super::delete_session_tree::ensure_live(deps, session_id).await?;
                 let mut options = options;
@@ -2382,7 +2450,7 @@ pub(crate) async fn deliver(
     // append, so a message to a chat that has moved is refused, not left there.
     with_delivery_guard(&deps.locks, session_id, d.caller_holds_session_lock, || {
         Box::pin(async move {
-            refuse_moved(deps, session_id).await?;
+            boxed(|| open_in_iii(deps, session_id, &options.model, d.message)).await?;
             let topology = deps.topology.lock().await;
             super::delete_session_tree::ensure_live(deps, session_id).await?;
             let appended = deps
@@ -2408,6 +2476,26 @@ pub(crate) async fn refuse_moved(deps: &Deps, session_id: &str) -> Result<(), Ha
     let stored = deps.session().await.stored(session_id).await?;
     let harness = stored.as_ref().and_then(|stored| stored.harness.as_deref());
     super::harnesses::refuse_iii_turn(session_id, harness)
+}
+
+/// [`refuse_moved`] for a message that is about to be written. In a chat that
+/// came from another agent, the line of that move is brought up to date first,
+/// above the message.
+async fn open_in_iii(
+    deps: &Deps,
+    session_id: &str,
+    model: &str,
+    message: &AgentMessage,
+) -> Result<(), HarnessError> {
+    let Some(chat) = deps.session().await.stored(session_id).await? else {
+        return Ok(());
+    };
+    super::harnesses::refuse_iii_turn(session_id, chat.harness.as_deref())?;
+    if crate::handover::came_to(&chat.metadata, super::harnesses::III) {
+        // Boxed: every send carries this future, and few chats need it.
+        boxed(|| crate::handover::iii_turn_starts(deps, session_id, model, message)).await?;
+    }
+    Ok(())
 }
 
 pub(crate) fn normalize_message(input: MessageInput) -> Result<AgentMessage, HarnessError> {

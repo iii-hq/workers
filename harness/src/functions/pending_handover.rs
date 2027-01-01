@@ -32,6 +32,7 @@ use super::harnesses::{III, Route, models, resolve_route, session_harness};
 use super::send::{SendRequest, SendResponse};
 use super::stop::StopRequest;
 use super::switch::{self, SwitchRequest, SwitchResponse, Target, Yes, target_error};
+use super::switch_iii;
 use crate::clients::session::{MetaPatch, StoredSession};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -142,7 +143,7 @@ impl PendingHandover {
 }
 
 /// The provider and the id of a model as metadata names it, `<provider>::<id>`.
-fn split_model(model: &str) -> (Option<&str>, &str) {
+pub(super) fn split_model(model: &str) -> (Option<&str>, &str) {
     match model.split_once("::") {
         Some((provider, id)) if !provider.is_empty() && !id.is_empty() => (Some(provider), id),
         _ => (None, model),
@@ -170,6 +171,15 @@ fn apply(req: &mut SendRequest, model: Option<&str>, level: Option<&str>) {
         }
         None if !knows => options.thinking_level = None,
         None => {}
+    }
+}
+
+/// Drop what a send names for another agent's model beside its effort, and only
+/// iii's own loop would read: it did not know that the chat is iii's.
+fn drop_foreign_options(req: &mut SendRequest) {
+    if let Some(options) = &mut req.options {
+        options.provider_options = None;
+        options.reasoning = None;
     }
 }
 
@@ -414,10 +424,22 @@ pub(super) async fn send(
             json!({ "session_id": id, "harness": from, "requested": named, "pending": pick.harness }),
         ));
     }
-    super::send::refuse_spoken_command(&req, &pick.harness, &pick.name)?;
+    // iii reads no words said aloud as a command.
+    let to_iii = pick.harness == III;
+    if !to_iii {
+        super::send::refuse_spoken_command(&req, &pick.harness, &pick.name)?;
+    }
     let target = switch::target(deps, id, &pick.harness, Some(&pick.name)).await?;
     check_model(deps, id, pick, &target).await?;
     // Before the chat moves: once it has, the message would be refused there.
+    if to_iii && !has_model(deps, &req, pick, &chat).await {
+        return Err(target_error(
+            "no_model",
+            "Pick a model for iii first: it isn't known which one this chat last had there, and new chats have no default one. Then send the message again.".into(),
+            id,
+            III,
+        ));
+    }
     let functions = req.options.as_ref().and_then(|o| o.functions.as_ref());
     if let Some(limits) = functions.filter(|functions| functions.asks())
         && let Route::Foreign(to) = resolve_route(deps, Some(&pick.harness), None).await?.0
@@ -458,17 +480,27 @@ pub(super) async fn send(
         anyway,
         confirmed: now.yes.as_deref(),
     };
-    let moved = switch::hand_over(deps, id, &target, ready, says_yes, pick.chosen());
-    Box::pin(moved).await?;
+    crate::stack::boxed(|| switch::hand_over(deps, id, &target, ready, says_yes, pick.chosen()))
+        .await?;
     stopped(true)?;
     // Still under the lock, so nothing else reaches the new agent first.
     let mut req = req;
+    if to_iii && names(&req).is_none() {
+        drop_foreign_options(&mut req);
+    }
     apply(
         &mut req,
         pick.model.as_deref(),
         pick.thinking_level.as_deref(),
     );
     req.harness = Some(pick.harness.clone());
+    if to_iii {
+        // What the pick leaves open it takes from the chat's metadata. A stop
+        // that comes now finds this message's turn by its time.
+        let _held = guard;
+        let sent = crate::stack::boxed(|| super::send::start_here(deps, req, written_at)).await?;
+        return Ok(Met::Sent(sent));
+    }
     let (route, chat) = resolve_route(deps, None, Some(id)).await?;
     let Route::Foreign(to) = route else {
         return Err(HarnessError::State(format!(
@@ -492,6 +524,20 @@ pub(super) async fn send(
         }
     }
     Ok(Met::Sent(sent))
+}
+
+/// Whether iii knows a model for the message that brings the chat there.
+async fn has_model(
+    deps: &Deps,
+    req: &SendRequest,
+    pick: &PendingHandover,
+    chat: &StoredSession,
+) -> bool {
+    pick.model.is_some()
+        || (names(req).is_some() && req.model.is_some())
+        || !switch_iii::last_choice(deps, &chat.metadata)
+            .await
+            .is_empty()
 }
 
 /// A Stop came while the message was handing the chat over: it starts nothing.
@@ -538,9 +584,14 @@ async fn seen(deps: &Deps, id: &str) -> Result<Option<Seen>, HarnessError> {
 
 /// Whether the chat went to `harness` and had no turn there yet.
 async fn is_fresh(deps: &Deps, id: &str, harness: &str) -> Result<bool, HarnessError> {
-    Ok(harness != III
-        && ext_turn::get_record(deps, id).await?.is_none()
-        && crate::handover::went_to(deps, id, harness).await)
+    let had_a_turn = if harness == III {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let turn = crate::state::get_turn_unhydrated(&deps.iii, id, timeout).await?;
+        turn.is_some()
+    } else {
+        ext_turn::get_record(deps, id).await?.is_some()
+    };
+    Ok(!had_a_turn && crate::handover::went_to(deps, id, harness).await)
 }
 
 /// The model and the effort of a chat that moved, for a send whose writer can't
@@ -561,7 +612,9 @@ async fn fitted(
     let own_level = knows && options.is_some_and(|options| options.thinking_level.is_some());
     // A send for another harness is refused as it is.
     let elsewhere = names(&req).is_some_and(|named| named != harness);
-    if harness == III || elsewhere || own_model && own_level {
+    // Most chats of iii's own never had another agent.
+    let always_here = harness == III && !crate::handover::came_to(&chat.metadata, III);
+    if always_here || elsewhere || own_model && own_level {
         return Ok(req);
     }
     let unseen = before.is_some_and(|before| before.fresh || before.harness != harness);
@@ -571,6 +624,15 @@ async fn fitted(
             of_chat("model", own_model),
             of_chat("thinking_level", own_level),
         );
+        if harness == III && !knows {
+            // Nothing is known of what the chat runs on in iii, so the send's
+            // own model counts, with its effort and options: without one there
+            // is no turn at all.
+            if model.is_none() {
+                return Ok(req);
+            }
+            drop_foreign_options(&mut req);
+        }
         apply(&mut req, model, level);
     }
     Ok(req)

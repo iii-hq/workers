@@ -5280,6 +5280,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
                 }
+                "state::get" | "harness::state::get" if data["scope"] == crate::handover::SCOPE => {
+                    hooks[crate::handover::SCOPE].clone()
+                }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();
                     json!({})
@@ -5547,6 +5550,44 @@ fn queues_a_step(calls: &[(String, Value)]) -> bool {
     calls
         .iter()
         .any(|(function, _)| function == "harness::turn")
+}
+
+/// Prevents: a chat that came to iii "handing over" for good, and called failed
+/// by a later turn, when its first turn failed and a compaction then put the
+/// line of the move out of the steps' sight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_after_a_compaction_ends_the_line_of_the_move() {
+    let details = json!({"message": "failed", "from": "acp-codex", "to": "iii",
+        "state": "failed", "now": "iii", "old_agent": {"name": "Codex"},
+        "new_agent": {"name": "iii"}, "reason": "boom.", "earlier": {"messages": 2,
+            "calls": 1, "left_out": 0, "before_entry_id": "e_switch_1"}});
+    let user = |id: &str| {
+        json!({"entry_id": id, "message": {"role": "user", "timestamp": 1,
+            "content": [{"type": "text", "text": id}]}})
+    };
+    let custom = |id: &str, custom_type: &str, data: Value| json!({"entry_id": id, "custom": {"custom_type": custom_type, "data": data}});
+    let path = json!([
+        {"entry_id": "e_switch_1", "message": {"role": "custom", "timestamp": 1,
+            "custom_type": "harness_switch", "details": details.clone(),
+            "content": [{"type": "text", "text": "failed"}]}},
+        user("u2"),
+        custom("text", "model_notice", json!({"kind": "earlier_conversation", "text": "before"})),
+        custom("k", "compaction", json!({"summary": "S", "tail_start_entry_id": null})),
+        user("u3"),
+    ]);
+    let hooks = json!({"serves_start_at": true, (crate::handover::SCOPE): {
+        "entry_id": "e_switch_1", "details": details, "written": true, "shown": true}});
+    let reply = text_reply(0.25)["message"].clone();
+    let (_, calls, _) = run_on_fake_engine(json!({}), path, Some(reply), hooks, step_one).await;
+    let line = calls
+        .iter()
+        .find(|(function, data)| {
+            function == "session::update-message" && data["entry_id"] == "e_switch_1"
+        })
+        .map(|(_, data)| &data["details"])
+        .expect("the line is brought up to date");
+    assert_eq!(line["state"], "done", "{line}");
+    assert_eq!(line["earlier"]["messages"], 2, "{line}");
 }
 
 /// Reply text beside a description that says no work remains is the final

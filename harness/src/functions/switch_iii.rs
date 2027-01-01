@@ -3,6 +3,8 @@
 //! chat (its profile, instructions, skills and hooks) stays with iii, and the
 //! chat's line names it. A limit on what the chat may call or spend holds in
 //! iii alone, so a chat with one stays.
+//!
+//! And one that comes to iii, or back: on which model, when nobody picked one.
 
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Map, Value, json};
@@ -13,7 +15,8 @@ use crate::clients::router::ModelLookup;
 use crate::compaction::Running;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::handover::Agent;
+use crate::functions::harnesses::III;
+use crate::handover::{Agent, NotBack, PAST_KEY};
 use crate::side_chat::{HELD_TO_READS, SIDE_CHAT_OF};
 use crate::types::turn::{FunctionPolicy, TurnOptions, TurnRecord};
 
@@ -194,12 +197,8 @@ async fn waits_for_permission(deps: &Deps, session_id: &str, timeout_ms: u64) ->
 /// its profile.
 pub(super) async fn old_agent(deps: &Deps, mut agent: Agent, turn: Option<&TurnRecord>) -> Agent {
     let Some(turn) = turn else { return agent };
-    let id = &turn.options.model;
-    if !id.is_empty() {
-        agent.model = Some(RanModel {
-            name: model_name(deps, turn.options.provider.as_deref(), id).await,
-            id: id.clone(),
-        });
+    if let Some(model) = ran_model(deps, &turn.options).await {
+        agent.model = Some(model);
     }
     agent.profile = turn
         .options
@@ -207,6 +206,114 @@ pub(super) async fn old_agent(deps: &Deps, mut agent: Agent, turn: Option<&TurnR
         .as_ref()
         .map(|profile| profile.name.as_ref().unwrap_or(&profile.id).clone());
     agent
+}
+
+/// The model of a turn of iii's, as a person knows it.
+pub(crate) async fn ran_model(deps: &Deps, options: &TurnOptions) -> Option<RanModel> {
+    let id = &options.model;
+    if id.is_empty() {
+        return None;
+    }
+    Some(RanModel {
+        name: model_name(deps, options.provider.as_deref(), id).await,
+        id: id.clone(),
+    })
+}
+
+/// The chat's metadata that says what it runs on, for iii's agent.
+const RUNS_ON: [&str; 3] = ["model", "thinking_level", "speed"];
+/// The chat's metadata of what was chosen for it in iii before: its profile,
+/// instructions and skills. They stayed behind when it left and do not come
+/// back, so the chat must not go on showing them.
+pub(super) const CHOSEN_HERE: [&str; 3] = ["agent_profile", "system_prompt", "skills"];
+
+/// The profile of a plain chat of iii's.
+const PLAIN_PROFILE: &str = "default";
+
+/// What a chat that comes back to iii had of [`CHOSEN_HERE`], for its line to say
+/// that it is not in force any more.
+pub(super) fn not_brought_back(metadata: &Map<String, Value>) -> Option<NotBack> {
+    let past = metadata.get(PAST_KEY).and_then(Value::as_array)?;
+    if !past.iter().any(|past| past["harness"] == III) {
+        return None;
+    }
+    let [profile, prompt, skills] = CHOSEN_HERE.map(|key| metadata.get(key));
+    let profile = profile.filter(|p| p["id"].is_string() && p["id"] != PLAIN_PROFILE);
+    let has = [
+        ("profile", profile.is_some()),
+        (
+            "instructions",
+            profile.is_none() && prompt.is_some_and(|prompt| !prompt.is_null()),
+        ),
+        (
+            "skills",
+            skills
+                .and_then(Value::as_array)
+                .is_some_and(|s| !s.is_empty()),
+        ),
+    ];
+    let has = has.into_iter().filter(|(_, there)| *there);
+    let kinds: Vec<String> = has.map(|(kind, _)| kind.to_string()).collect();
+    let name = profile.and_then(|p| p["name"].as_str().or(p["id"].as_str()));
+    (!kinds.is_empty()).then(|| NotBack {
+        kinds,
+        profile: name.map(str::to_string),
+    })
+}
+
+/// Note in `past`, the list of earlier agents that ends with iii, what the chat
+/// ran on here, for the day it comes back: the chat's own settings, else its
+/// last turn's.
+pub(super) fn remember(past: &mut Value, metadata: &Map<String, Value>, turn: Option<&TurnRecord>) {
+    let Some(iii) = past.as_array_mut().and_then(|past| past.last_mut()) else {
+        return;
+    };
+    let chosen = |key: &str| {
+        let value = metadata.get(key)?;
+        value
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+            .then(|| value.clone())
+    };
+    if chosen("model").is_some() {
+        for key in RUNS_ON {
+            if let Some(value) = chosen(key) {
+                iii[key] = value;
+            }
+        }
+    } else if let Some(options) = turn
+        .map(|turn| &turn.options)
+        .filter(|o| !o.model.is_empty())
+    {
+        let provider = options.provider.as_deref();
+        iii["model"] = json!(super::send::session_model_key(&options.model, provider));
+        if let Some(level) = options.thinking_level {
+            iii["thinking_level"] = json!(level);
+        }
+    }
+}
+
+/// What a chat runs on that comes to iii without a pick: what it last ran on
+/// here, else what new chats start with. Empty when neither is known; then the
+/// next message has to name a model.
+pub(super) async fn last_choice(deps: &Deps, metadata: &Map<String, Value>) -> Map<String, Value> {
+    let past = metadata.get(PAST_KEY).and_then(Value::as_array);
+    let mut past = past.into_iter().flatten().rev();
+    if let Some(iii) = past.find(|past| past["harness"] == III && past["model"].is_string()) {
+        let kept = |key: &str| Some((key.to_string(), iii.get(key)?.clone()));
+        return RUNS_ON.into_iter().filter_map(kept).collect();
+    }
+    let Some(default) = deps.cfg().await.default_model.clone() else {
+        return Map::new();
+    };
+    let level = default
+        .thinking_level
+        .map(|level| ("thinking_level", level));
+    [Some(("model", default.model)), level]
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.to_string(), Value::String(value)))
+        .collect()
 }
 
 /// What the router's list calls a model; `None` when it lists none by that id,
@@ -352,21 +459,29 @@ fn deny_rules(rules: &Value) -> Vec<String> {
 /// `harness::status` speaks of the new agent's turns alone. A send repeated
 /// later is still known.
 pub(super) async fn forget(deps: &Deps, session_id: &str, turn: Option<&TurnRecord>) {
-    let Some(turn) = turn else { return };
-    let timeout = deps.cfg().await.session_timeout_ms;
-    crate::state::note_sends(&deps.iii, turn.taken(), timeout).await;
-    if let Err(error) = crate::state::delete_turn(&deps.iii, session_id, timeout).await {
+    if let Err(error) = remove(deps, session_id, turn).await {
         tracing::warn!(session_id, %error, "harness switch: iii's turn record not cleared");
     }
 }
 
-/// [`forget`] of a record that outlived the move: gone in most chats.
-pub(crate) async fn forget_leftover(deps: &Deps, session_id: &str) {
+/// Remove a record that outlived the move: gone in most chats.
+pub(crate) async fn forget_leftover(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    match crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await {
-        Ok(turn) => forget(deps, session_id, turn.as_ref()).await,
-        Err(error) => {
-            tracing::warn!(session_id, %error, "harness switch: iii's turn record not read");
-        }
-    }
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    remove(deps, session_id, turn.as_ref()).await
 }
+
+async fn remove(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnRecord>,
+) -> Result<(), HarnessError> {
+    let Some(turn) = turn else { return Ok(()) };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::note_sends(&deps.iii, turn.taken(), timeout).await;
+    crate::state::delete_turn(&deps.iii, session_id, timeout).await
+}
+
+#[cfg(test)]
+#[path = "switch_to_iii_tests.rs"]
+mod to_iii_tests;

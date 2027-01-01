@@ -418,7 +418,7 @@ pub fn iii_entry() -> HarnessEntry {
             compact: true,
             stop: true,
             switch_from: true,
-            switch_to: false,
+            switch_to: true,
             accounts: true,
             retry: true,
             steer: true,
@@ -1479,7 +1479,7 @@ mod tests {
             ("codex::harness::describe", codex("ready")),
         ]);
         let iii = &list.harnesses[0];
-        assert!(iii.capabilities.switch_from && !iii.capabilities.switch_to);
+        assert!(iii.capabilities.switch_from && iii.capabilities.switch_to);
         assert_eq!(list.harnesses[1].id, "acp-agy");
         assert!(list.harnesses[1].capabilities.switch_from);
         assert!(list.harnesses[1].capabilities.switch_to);
@@ -1489,7 +1489,7 @@ mod tests {
         // The ADE reads the keys from the wire, so both are always written.
         let wire = serde_json::to_value(&list).unwrap();
         assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], true);
-        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], true);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \

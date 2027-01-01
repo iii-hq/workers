@@ -923,12 +923,24 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         notify_foreign_parent(deps, parent, op).await;
         return Ok(());
     }
+    let entry_id = format!("e_{}_parent", op.snapshot.operation_id);
     let Some(record) = state::get_turn(&deps.iii, parent, cfg.session_timeout_ms).await? else {
+        // iii has had no turn in it yet: its first one reads this.
+        if stored
+            .is_some_and(|chat| crate::handover::came_to(&chat.metadata, super::harnesses::III))
+        {
+            let origin = json!({"deletion_operation_id": op.snapshot.operation_id});
+            let message = AgentMessage::user_text(notification(op));
+            let session = deps.session().await;
+            session
+                .append(parent, &message, Some(&entry_id), None, Some(&origin))
+                .await?;
+            return Ok(());
+        }
         return Err(failure(format!(
             "surviving parent {parent} has no model/options for notification"
         )));
     };
-    let entry_id = format!("e_{}_parent", op.snapshot.operation_id);
     if deps
         .session()
         .await

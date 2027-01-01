@@ -181,7 +181,7 @@ async fn the_last_pick_counts_and_the_chats_own_harness_takes_it_back() {
     assert_eq!((answer.pending, answer.earlier), (None, None));
     assert_eq!(stored_pick(&stack), Value::Null);
 
-    // iii takes no chat over, and still keeps its own.
+    // The same for a chat of iii's own.
     let stack = iii_stack(json!({})).await;
     picked(&stack, "acp-two", json!({})).await;
     assert_eq!(picked(&stack, "iii", json!({})).await.to, "iii");
