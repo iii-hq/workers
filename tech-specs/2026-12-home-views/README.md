@@ -489,8 +489,11 @@ is asked nothing while the chat runs.
     `shell::fs::write`), what other agents are told (skills, profiles, kits, a memory's rules), a value in State or an object
     in a bucket, who reaches the machine (`tailscale::*` that changes something, `mesh::join::*`), whose account pays, and
     `database::explain`, which with `ANALYZE` runs what it explains.
-  - **`home/tests/golden/lines.txt` has every function whose schema the repository keeps, with its line**: a new one shows
-    there in a diff. Those of workers without such files (cron, database, kanban, queue, state, storage, voice, web and a
+  - **`home/tests/golden/lines.txt` has the functions whose schema the repository keeps, with their lines**: one that
+    moves to another line shows there in a diff. A new one is not written there by the pull request that brings it, as
+    many are open at once and all would change the same file: CI asks on its schema file instead whether it belongs among
+    those that are asked about every time (`.github/scripts/new_for_home.py`), and it joins the list when somebody writes
+    that again. Functions of workers without such files (cron, database, kanban, queue, state, storage, voice, web and a
     few more) are not in it, and were read once by hand.
   - **What nobody classified asks**, also when it acts by itself, with "Always allow this here"; when it may not act it
     is refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given),
