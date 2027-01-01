@@ -533,7 +533,7 @@ impl SessionService {
         // time, answered in the order they were asked for.
         let docs: Vec<_> = metas
             .iter()
-            .map(|meta| {
+            .map(|&meta| {
                 let (query, scoped) = (&query, origin.is_some());
                 let needs_texts = move |doc: &SearchDoc| {
                     if scoped {
