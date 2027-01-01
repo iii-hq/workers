@@ -152,13 +152,19 @@ export function resolveThreadListRowStatus(
   return hasUnseenRunFailure(thread) ? status : 'ready'
 }
 
-/** Whether a row steps back visually: it is busy, or it is read and has nothing new. */
+/** Whether a row steps back visually: it is busy, or it is read and has nothing
+ *  new. One that waits for the person never does. */
 export function shouldRecedeThreadListRow(input: {
   readonly status: ThreadListStatus
   readonly isUnread: boolean
   readonly isActive: boolean
 }): boolean {
-  if (input.isActive || input.status === 'input' || input.status === 'action') {
+  if (
+    input.isActive ||
+    input.status === 'input' ||
+    input.status === 'action' ||
+    input.status === 'approval'
+  ) {
     return false
   }
   if (
@@ -168,10 +174,7 @@ export function shouldRecedeThreadListRow(input: {
   ) {
     return true
   }
-  if (input.status === 'ready' || input.status === 'approval') {
-    return !input.isUnread
-  }
-  return false
+  return input.status === 'ready' && !input.isUnread
 }
 
 const THREAD_PROVIDER_STACK_LIMIT = 3
