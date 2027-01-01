@@ -1,0 +1,39 @@
+// How many tokens a prompt has, as Anthropic counts it. Nothing is written for it, and it costs nothing.
+
+/// As a call, without what only an answer needs, and without marks for the cache: a count must not write to it.
+type CountBody = { model: String, messages: Turn[], tools: Tool[]?, system: Json?, output_config: { format: Format }? }
+
+/// Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} via the upstream count_tokens metering endpoint; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets (required by the upstream endpoint).
+  model: String,
+  /// System prompt counted as the wire `system` field when present.
+  system_prompt: String?,
+  /// Function invocation schemas; mapped to the wire `tools` array.
+  tools: Callable[]?,
+  /// Wire agent messages, the same shape `provider::anthropic::stream` accepts. Must be non-empty.
+  messages: Message[],
+  /// The turn's response format: a schema is counted as the `output_config.format` the send carries (structured outputs add a system prompt the turn bills).
+  response_format: ReplyAs?,
+  ..
+): {
+  model: String,
+  /// Prompt tokens the upstream endpoint counted for the assembled request.
+  tokens: Int,
+  /// Always `provider`: the count came from the upstream metering API.
+  estimator: String,
+} metadata { internal: true } throws Refusal misread (why) => InvalidRequest { why: "bad CountTokensRequest: ${why}" } {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  let turns = turns_of(messages)
+  without_last_reply(mut turns)
+  if turns.is_empty() { throw NotCounted { why: "invalid_input: messages must not be empty" } }
+  refused_format(response_format) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const a = access(resolved(), None) ?> { Ok(a) => a, Err(e) => throw NotCounted { why: e.message } }
+  const all = tools_of(tools.or([]))
+  const body: Json = CountBody { model, messages: turns, tools: if all.is_empty() { None } else { Some(all) }, system: system_of(system_prompt.or(""), false), output_config: response_format.then(format_of).map(format => ({ format })) }
+  const url = Url { ..a.url, path: "${a.url.path.replace_match(r"/+$", "")}/count_tokens" }
+  const said = ask({ method: "POST", url, headers: headers_for(a).concat([{ name: "content-type", value: "application/json" }]), body: body.text() }, 20000) ?> { Ok(s) => s, Err(e) => throw NotCounted { why: "provider/upstream: ${e.message}" } }
+  if !is_good(said.head) { throw NotCounted { why: "provider/upstream_status: ${status(said.head)}: ${said.body.chars().take(300).join("")}" } }
+  const tokens = said.body.json().then(j => j.get("input_tokens")).then(n => n.int()) ?> { Some(n) => n, None => throw NotCounted { why: "provider/bad_response: no input_tokens in it" } }
+  return { model, tokens, estimator: "provider" }
+}

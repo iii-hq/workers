@@ -1,0 +1,13 @@
+iii: v1
+name: provider-anthropic
+language: iii
+functions: provider::anthropic
+license: Apache-2.0
+tags: [llm, anthropic, claude, messages, provider]
+description: Anthropic Messages API provider worker; implements provider::anthropic::stream and provider::anthropic::refresh_models behind llm-router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-anthropic
+dependencies:
+  state: "latest"
+  llm-router: "latest"

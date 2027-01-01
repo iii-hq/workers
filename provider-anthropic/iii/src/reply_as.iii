@@ -1,0 +1,88 @@
+// A reply that is JSON of a schema: `output_config.format`.
+//
+// Anthropic wants `additionalProperties: false` on every object, so an object without it gets it. It does not know limits
+// such as `minimum` or `maxLength`. They go into the description, as Anthropic's own SDKs do it: the model reads them there,
+// and the caller, who has the whole schema, checks the reply. Anything else that Anthropic does not know, such as `oneOf`,
+// goes as it came, and its 400 names it.
+
+/// Keys whose value has schemas by names, and the names mean nothing.
+const NAMED_SCHEMAS = ["properties", "$defs", "definitions", "patternProperties"]
+/// Keys whose value is one schema, or a list of them. What is under any other key is no schema.
+const SCHEMAS = ["items", "prefixItems", "additionalItems", "anyOf", "allOf", "oneOf", "not", "if", "then", "else", "contains"]
+const TOLD_IN_WORDS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "maxItems"]
+
+type Format = { type: String, schema: Json }
+fn format_of(r: ReplyAs): Format? = r.schema.map(s => Format { type: "json_schema", schema: closed(s) })
+
+/// Why this cannot be asked of Anthropic. It is found before anything is sent, so that a reply that should have been JSON
+/// never comes as anything else.
+fn refused_format(r: ReplyAs?): String? {
+  const schema = r?.schema ?> { Some(s) => s, None => { return Some("response_format without a schema: anthropic structured outputs need a JSON schema") } }
+  const path = open_object(schema, "")?
+  return Some("response_format schema has an object with no properties at ${if path == "" { "/" } else { path }}: anthropic structured outputs close every object, so it could only be answered with {}; give it properties, or for keys not known in advance use an array of {key, value} objects")
+}
+fn is_object_schema(all: Map<String, Json>): Bool = all.get("type") ?> {
+  Some(Text(t)) => t == "object"
+  Some(List(types)) => types.contains("object")
+  _ => all.has("properties")
+}
+/// Where the first object is that says nothing of what is in it, as a JSON pointer.
+fn open_object(schema: Json, path: String): String? throws Never {
+  schema ?> {
+    Object(all) => {
+      const empty = all.get("properties") ?> { Some(Object(p)) => p.is_empty(), _ => true }
+      if is_object_schema(all) && empty && all.get("additionalProperties") != Some(false) { return Some(path) }
+      for e in all.entries() {
+        if NAMED_SCHEMAS.contains(e.key) {
+          e.value ?> {
+            Object(named) => {
+              for n in named.entries() {
+                const at = open_object(n.value, "${path}/${e.key}/${n.key}")
+                if at != None { return at }
+              }
+              continue
+            }
+            _ => {}
+          }
+        }
+        if SCHEMAS.contains(e.key) {
+          const at = open_object(e.value, "${path}/${e.key}")
+          if at != None { return at }
+        }
+      }
+    }
+    List(all) => {
+      for e in all.indexed() {
+        const at = open_object(e.value, "${path}/${e.index}")
+        if at != None { return at }
+      }
+    }
+    _ => {}
+  }
+  return None
+}
+/// The schema as Anthropic takes it.
+fn closed(schema: Json): Json throws Never = schema ?> { Object(all) => closed_object(all), List(all) => all.map(s => closed(s)), _ => schema }
+fn closed_object(all: Map<String, Json>): Json throws Never {
+  let out: Map<String, Json> = map()
+  let limits: String[] = []
+  for e in all.entries() {
+    // It knows 0 and 1 as `minItems`.
+    if TOLD_IN_WORDS.contains(e.key) || e.key == "minItems" && ![Some(0), Some(1)].contains(e.value.int()) {
+      limits.push("${e.key}: ${e.value}")
+      continue
+    }
+    out.set(e.key, closed_under(e.key, e.value))
+  }
+  // `true` is closed too, and the caller checks the reply. A schema there is for Anthropic's 400 to name.
+  if is_object_schema(all) && all.get("additionalProperties").or(true) == true { out.set("additionalProperties", false) }
+  if !limits.is_empty() {
+    const note = "(${limits.join(", ")})"
+    out.set("description", all.get("description") ?> { Some(Text(t)) if t != "" => "${t} ${note}", _ => note })
+  }
+  return out
+}
+fn closed_under(key: String, value: Json): Json throws Never {
+  value ?> { Object(named) if NAMED_SCHEMAS.contains(key) => { return named.map_values(s => closed(s)) }, _ => {} }
+  return if SCHEMAS.contains(key) { closed(value) } else { value }
+}

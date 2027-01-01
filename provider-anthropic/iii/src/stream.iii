@@ -1,0 +1,345 @@
+// One answer: asked of Anthropic, and told to the router as it is written.
+
+/// How long the router may hear nothing. It is also how soon a router that is gone is noticed, and with it that nobody wants
+/// the tokens that are being paid for.
+const PING_EVERY = 2000
+/// Anthropic says something all the time, if only `ping`. A line that is silent for this long is dead.
+fn silence(): Int = env("PROVIDER_READ_TIMEOUT_SECS").then(s => s.int()).filter(s => s > 0).or(120) * 1000
+
+type Body = {
+  model: String,
+  max_tokens: Int,
+  messages: Turn[],
+  tools: Tool[],
+  stream: Bool,
+  system: Json?,
+  thinking: Thinking?,
+  output_config: { effort: String?, format: Format? }?,
+  speed: String?,
+}
+/// What is being answered, by the router's name for it. `c`: where it comes from, once it does.
+type Running = { run: String, stopped: Bool, c: Connection? }
+resource Runs = memory<Running>() aside
+
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): {
+  /// False when it was over, never there, or stopped before.
+  aborted: Bool,
+} metadata { internal: true } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  const r = Runs.get(request_id).filter(r => !r.stopped) ?> { Some(r) => r, None => { return { aborted: false } } }
+  Runs.set(request_id, Running { ..r, stopped: true })
+  // Whoever reads from it hears so at once, and Anthropic stops writing.
+  r.c ?> { Some(c) => { c.close() }, None => {} }
+  return { aborted: true }
+}
+/// One that the router has no name for cannot be stopped by it.
+fn begin(key: String?): { key: String, run: String } {
+  const run = uuid()
+  const id = key.or(run)
+  Runs.set(id, { run, stopped: false, c: None })
+  return { key: id, run }
+}
+fn finish(r: { key: String, run: String }) { if Runs.get(r.key).map(x => x.run) == Some(r.run) { Runs.delete(r.key) } }
+fn is_stopped(r: { key: String, run: String }): Bool = Runs.get(r.key).map(x => x.stopped || x.run != r.run).or(true)
+fn reads_from(r: { key: String, run: String }, c: Connection) { Runs.get(r.key) ?> { Some(x) => { Runs.set(r.key, Running { ..x, c: Some(c) }) }, None => {} } }
+
+/// Stream an Anthropic chat completion: resolve credentials, call the upstream Messages API (a response_format schema as structured outputs), and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(
+  /// Where the answer goes, one AssistantMessageEvent after the other, and `done` or `error` as the last.
+  writer_ref: Sink<Frame>,
+  /// Stable conversation identity for provider cache affinity.
+  session_id: String?,
+  system_prompt: String?,
+  /// Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with "\n\n").
+  system_sections: Section[]?,
+  /// What the caller wants kept. Anthropic keeps what the marks in the request say, so nothing here depends on it.
+  cache_intent: Json?,
+  model: String,
+  messages: Message[],
+  tools: Callable[]?,
+  response_format: ReplyAs?,
+  thinking_level: Level?,
+  max_output_tokens: Int?,
+  /// `reasoning_effort` and `speed`, in Anthropic's own words.
+  provider_options: Json?,
+  /// What the catalog says of the model. Without it the router is asked.
+  model_meta: Known?,
+  /// The router's `request_id`, which `provider::anthropic::abort` takes.
+  resolution_key: String?,
+  /// Send this call only to an endpoint on this machine, and fail it otherwise.
+  local_only: Bool?,
+  ..
+): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "messages", kind: "text", transport: "inline" }, { route: "messages", kind: "image", transport: "inline" }] } throws Refusal misread (why) => InvalidRequest { why: "bad ProviderStreamInput: ${why}" } {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(resolution_key) then finish(run)
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  refused_format(response_format) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const gone_wrong = answer(run, { out: writer_ref, session_id, system_prompt: system_prompt.or(""), sections: system_sections.or([]), model, messages, tools: tools.or([]), response_format, level: thinking_level, most: max_output_tokens, options: provider_options.or(null), known: model_meta, here_only: local_only.or(false) })
+  gone_wrong ?> {
+    Some(last) => {
+      writer_ref.send(last)
+      // The key was changed since it was asked for. The next try asks again.
+      if is_about_the_key(last) { forget_resolved() }
+    }
+    None => {}
+  }
+  writer_ref.close()
+  return { ok: true }
+}
+fn is_about_the_key(f: Frame): Bool = f ?> { Broke { error } => error.error_kind == Some(AuthExpired), _ => false }
+type Asked = { out: Sink<Frame>, session_id: String?, system_prompt: String, sections: Section[], model: String, messages: Message[], tools: Callable[], response_format: ReplyAs?, level: Level?, most: Int?, options: Json, known: Known?, here_only: Bool }
+/// The same, for whoever asks without the router.
+fn known_to_router(model: String): Known? = call("router::models::get", { provider: PROVIDER, id: model }) with { timeout: ROUTER_PATIENCE } ?> { Ok(v) => v.get("model").then(m => m.read<Known>()), Err(_) => None }
+
+/// Prepares the call, and lets it run. What it gives is the last frame, and None when nobody wants one any more.
+fn answer(run: { key: String, run: String }, x: Asked): Frame? {
+  const r = resolved() ?> { Ok(r) => r, Err(e) => { return Some(broke(answering(x.model, []), if e.message.contains("registration_rejected") { Permanent } else { Transient }, e.message)) } }
+  const a = access(r, x.most) ?> { Ok(a) => a, Err(e) => { return Some(refused(x.model, e.message)) } }
+  if x.here_only && !is_here(a.url) { return Some(refused(x.model, "provider/not_local: the call is local_only and this provider's endpoint is not on this machine")) }
+  const known = if x.known != None { x.known } else { known_to_router(x.model) }
+  const thinks = thinking_for(wanted(x.level, x.options), known) ?> { Ok(t) => t, Err(e) => { return Some(refused(x.model, e.message)) } }
+  let warnings = thinks.warnings
+  const speed = speed_for(x.options, x.model, known, mut warnings)
+  if x.messages.is_empty() { return Some(refused(x.model, "refusing to call anthropic with an empty messages array (messages: at least one message is required)")) }
+  const body = body_of(x, a, thinks, speed, keeping(), on_mismatch(), mut warnings)
+  if is_stopped(run) { return None }
+  const text = json_text(body)
+  keep_request(x.session_id, body)
+  const first = Request { method: "POST", url: a.url, headers: headers_of(a, body), body: text }
+  // The same once more without the speed, for when Anthropic refuses that.
+  const plain = if speed == None { None } else {
+    const b = Body { ..body, speed: None }
+    Some(Request { method: "POST", url: a.url, headers: headers_of(a, b), body: json_text(b) })
+  }
+  let state = answering(x.model, warnings)
+  return relay(run, x, first, plain, mut state)
+}
+fn refused(model: String, why: String): Frame = broke(answering(model, []), Permanent, why)
+fn json_text(b: Body): String {
+  const j: Json = b
+  return j.text()
+}
+
+/// `fast`, when somebody asked for it and the model has it. Otherwise it runs as always, and says so.
+fn speed_for(options: Json, model: String, known: Known?, mut warnings: String[]): String? {
+  const want = options.get("speed").then(s => s.string()).or("").trim()
+  if want == "" || want.lower() == "standard" { return None }
+  const has = known ?> { Some(k) => k.speeds.or([]).any(s => s.speed == want), None => want == "fast" && fast_card(model) != None }
+  if has { return Some(want) }
+  warnings.push("speed \"${want}\" is not available for ${model}; ran at standard speed")
+  return None
+}
+fn body_of(x: Asked, a: Access, thinks: Thinks, speed: String?, keep: Keeping, mismatch: String?, mut warnings: String[]): Body {
+  let turns = turns_of(x.messages)
+  if without_last_reply(mut turns) { warnings.push("trailing partial assistant message dropped: assistant prefill is not supported (conversation must end with a user message)") }
+  let tools = tools_of(x.tools)
+  // An hour is for what other conversations start with too, and only sections say what that is.
+  const shared = if x.sections.is_empty() { None } else { keep.shared }
+  mark_turns(mut turns, keep.on, own_ttl(shared, keep.own))
+  mark_tools(mut tools, keep.on, shared)
+  // The newest models tie a thought to all that stood before it. Anthropic drops one that does not fit any more, instead of
+  // refusing the turn. Only adaptive thinking takes this.
+  const thinking = thinks.config.map(t => if t.type == "adaptive" { Thinking { ..t, block_binding: mismatch.map(m => Binding { prefix_mismatch_behavior: m }) } } else { t })
+  const format = x.response_format.then(format_of)
+  return {
+    model: x.model,
+    max_tokens: a.max_tokens,
+    messages: turns,
+    tools,
+    stream: true,
+    system: if x.sections.is_empty() { system_of(x.system_prompt, keep.on) } else { system_in_sections(x.sections, keep.on, shared) },
+    thinking,
+    output_config: if thinks.effort == None && format == None { None } else { Some({ effort: thinks.effort, format }) },
+    speed,
+  }
+}
+/// A beta is named exactly when the body has what needs it: one without the other is refused.
+fn headers_of(a: Access, b: Body): Header[] {
+  let betas: String[] = []
+  if b.thinking.then(t => t.block_binding) != None { betas.push("thinking-binding-controls-2026-08-01") }
+  if b.speed != None { fast_beta(b.model) ?> { Some(f) => { betas.push(f) }, None => {} } }
+  const all = headers_for(a).concat([{ name: "content-type", value: "application/json" }])
+  return if betas.is_empty() { all } else { all.concat([{ name: "anthropic-beta", value: betas.join(",") }]) }
+}
+
+// ── on the line
+
+enum LineError {
+  /// It was stopped, or nobody reads the answer any more.
+  Unwanted
+  /// Nothing came for too long.
+  Silent { ms: Int } says "nothing came for ${ms / 1000} seconds"
+}
+/// When something was told to the router, and when something came from Anthropic.
+type Times = { told: Int, heard: Int }
+fn tell(out: Sink<Frame>, mut t: Times, f: Frame) throws LineError {
+  if !out.send(f) { throw Unwanted }
+  t.told = uptime()
+}
+/// How long to wait until the router has to hear something.
+fn patience(t: Times): Int = max(t.told + PING_EVERY - uptime(), 1)
+/// Nothing came by then.
+fn still_there(run: { key: String, run: String }, out: Sink<Frame>, mut t: Times, most: Int) throws LineError {
+  if is_stopped(run) { throw Unwanted }
+  if uptime() - t.heard >= most { throw Silent { ms: most } }
+  if uptime() - t.told >= PING_EVERY { tell(out, mut t, Ping) }
+}
+
+fn relay(run: { key: String, run: String }, x: Asked, first: Request, plain: Request?, mut a: Answering): Frame? {
+  let t = Times { told: uptime(), heard: uptime() }
+  const most = silence()
+  let back = asked(run, x.out, first, mut t, most) ?> { Ok(b) => b, Err(Unwanted) => { return None }, Err(e) => { return Some(broke(answering(x.model, []), Transient, "anthropic fetch failed: ${e.message}")) } }
+  if !is_good(back.head) {
+    const limit = limit_reached(back.head)
+    const text = rest_of(mut back, uptime() + most) ?> { Ok(s) => s, Err(_) => { back.c.close(); "" } }
+    if is_stopped(run) { return None }
+    const why = if limit == None && plain != None { refused_fast(back.head.status, text) } else { None }
+    const reason = why ?> { Some(w) => w, None => { return Some(failed(x.model, back.head, limit, text)) } }
+    log.warn("anthropic refused fast mode; retrying at standard speed", { session_id: x.session_id, model: x.model, status: back.head.status, upstream: text.take(300) })
+    a.warnings.push("speed \"fast\" was refused for ${x.model} (${reason}); retried at standard speed")
+    back = asked(run, x.out, plain.or(first), mut t, most) ?> { Ok(b) => b, Err(Unwanted) => { return None }, Err(e) => { return Some(broke(answering(x.model, []), Transient, "anthropic fetch failed: ${e.message}")) } }
+    if !is_good(back.head) {
+      const now_limit = limit_reached(back.head)
+      const body = rest_of(mut back, uptime() + most) ?> { Ok(s) => s, Err(_) => { back.c.close(); "" } }
+      return if is_stopped(run) { None } else { Some(failed(x.model, back.head, now_limit, body)) }
+    }
+  }
+  const last = told_all(run, x.out, mut back, mut a, mut t, most) ?> {
+    Ok(f) => Some(f)
+    Err(Unwanted) => None
+    Err(e) => if is_stopped(run) { None } else { Some(broke(a, Transient, "stream read failed: ${e.message}")) }
+  }
+  if !a.ended || last == None {
+    back.c.close()
+    return last
+  }
+  // The router has its answer, and the line can serve the next one when it is at its end.
+  last ?> { Some(f) => { x.out.send(f) }, None => {} }
+  while !back.over { next_piece(mut back, 1000) ?> { Ok(_) => {}, Err(_) => break } }
+  give_back(back)
+  return None
+}
+/// Sends it, and waits until the answer starts.
+fn asked(run: { key: String, run: String }, out: Sink<Frame>, r: Request, mut t: Times, most: Int): Answer throws NetError | HttpError | LineError {
+  const to = connection_to(r.url)
+  reads_from(run, to.c)
+  if is_stopped(run) { to.c.close(); throw Unwanted }
+  return waited(run, out, to.c, to.place, to.proxied, r, mut t, most) ?> { Ok(a) => a, Err(e) => { to.c.close(); if is_stopped(run) { throw Unwanted }; throw e } }
+}
+fn waited(run: { key: String, run: String }, out: Sink<Frame>, c: Connection, place: String, proxied: Bool, r: Request, mut t: Times, most: Int): Answer throws NetError | HttpError | LineError {
+  send_to(c, r, proxied)
+  t.heard = uptime()
+  while true {
+    begun(c, place, patience(t)) ?> { Ok(a) => { t.heard = uptime(); return a }, Err(NoAnswer) => still_there(run, out, mut t, most), Err(e) => throw e }
+  }
+}
+/// Tells the router all that comes, and gives the last frame.
+fn told_all(run: { key: String, run: String }, out: Sink<Frame>, mut b: Answer, mut a: Answering, mut t: Times, most: Int): Frame throws NetError | HttpError | LineError {
+  tell(out, mut t, Start { partial: said(a) })
+  let bytes = "".bytes()
+  let text = ""
+  while !a.ended {
+    const piece = next_piece(mut b, patience(t)) ?> { Ok(Some(p)) => p, Ok(None) => break, Err(NoAnswer) => { still_there(run, out, mut t, most); continue }, Err(e) => throw e }
+    t.heard = uptime()
+    bytes = bytes.concat(piece)
+    const whole = whole_characters(bytes)
+    text = "${text}${lossy(bytes.slice(0, whole))}"
+    bytes = bytes.slice(whole, bytes.len())
+    if text.contains("\r\n") { text = text.replace("\r\n", "\n") }
+    if !text.contains("\n\n") { continue }
+    const blocks = text.split("\n\n")
+    text = blocks[blocks.len() - 1]
+    for i in 0..blocks.len() - 1 {
+      for f in on_event(mut a, blocks[i]) {
+        if is_last(f) { return f }
+        tell(out, mut t, f)
+      }
+    }
+  }
+  // The last one can come without its empty line. When it is not whole, it was cut off.
+  let tail = "${text}${lossy(bytes)}".replace("\r\n", "\n").trim()
+  if tail != "" && !a.ended {
+    const data = tail.lines().filter(l => l.starts_with("data:")).last().map(l => l.slice(5, l.len()).trim())
+    if data == Some("[DONE]") || data.then(d => d.json()) != None {
+      for f in on_event(mut a, tail) {
+        if is_last(f) { return f }
+        tell(out, mut t, f)
+      }
+      tail = ""
+    }
+  }
+  cut_short(a, tail) ?> {
+    Some(why) => {
+      log.warn("the stream was cut short", { model: a.model, why })
+      return broke(a, Transient, "anthropic stream truncated: ${why}")
+    }
+    None => {}
+  }
+  return Done { message: said(a) }
+}
+/// How many of these bytes are whole characters: the last one can be cut.
+fn whole_characters(b: Bytes): Int {
+  for back in 1..4 {
+    const at = b.len() - back
+    if at < 0 { return b.len() }
+    const x = b.at(at)
+    if x >= 192 { return if x >= 240 && back < 4 || x >= 224 && back < 3 || back < 2 { at } else { b.len() } }
+    if x < 128 { return b.len() }
+  }
+  return b.len()
+}
+
+/// Why this was refused only for its speed, so that it can go without.
+fn refused_fast(status: Int, body: String): String? {
+  if status == 429 { return Some("fast mode rate limit") }
+  const b = body.lower()
+  if (status == 400 || status == 403) && ["speed", "fast mode", "service_tier", "service tier"].any(w => b.contains(w)) { return Some("fast mode not available") }
+  return None
+}
+/// The frame for an answer that is none.
+fn failed(model: String, head: Head, limit: ErrorDetails?, body: String): Frame {
+  const none = answering(model, [])
+  if limit != None {
+    const reason = body.json().then(j => j.get("error")).then(e => e.get("message")).then(m => m.string()).filter(m => m != "")
+    return broke(none, RateLimited, "This Anthropic account has reached its usage limit.${reason.map(r => " (${r})").or("")}", limit)
+  }
+  return broke(none, kind_of_error(Some(head.status), body), if body == "" { "anthropic http ${status(head)}" } else { body })
+}
+
+// ── for who looks into it
+
+/// Where each request is kept, for who wants to see what changes between two of them: only when the environment names a folder.
+resource Kept = folder(env "PROVIDER_ANTHROPIC_CAPTURE_DIR", "/dev/null")
+/// Without the key, and only for a conversation that has a name.
+fn keep_request(session_id: String?, body: Body) {
+  const dir = env("PROVIDER_ANTHROPIC_CAPTURE_DIR").or("")
+  const id = session_id.or("")
+  if dir == "" || session_id == None { return }
+  if !dir.starts_with("/") {
+    if Warned.get("capture") == None { log.warn("PROVIDER_ANTHROPIC_CAPTURE_DIR is not an absolute path; capture is off", { dir }) }
+    Warned.set("capture", true)
+    return
+  }
+  let betas: Map<String, String> = map()
+  headers_of({ url: { tls: false, host: "", port: 0, path: "" }, secret: "", bearer: false, max_tokens: 0 }, body).find(h => h.name == "anthropic-beta") ?> { Some(h) => { betas.set(h.name, h.value) }, None => {} }
+  const line: Json = { conversation_id: id, headers: betas, request: body }
+  keep_line(file_name(id), "${line}\n") ?> { Ok(_) => {}, Err(e) => log.warn("a request could not be kept", { why: e.message }) }
+}
+/// What people wrote is in it: it is for this user only.
+fn keep_line(name: String, line: String) throws FileError {
+  Kept.make_folder()
+  Kept.allow(448)
+  const f = Kept.at(name)
+  if !f.exists() { f.write("".bytes(), mode: 384) }
+  f.allow(384)
+  f.append(line.bytes())
+}
+/// Any other character than these as its number, so that no two conversations share a file, and none leaves the folder.
+fn file_name(id: String): String {
+  let out: String[] = []
+  for b in id.bytes().list() {
+    const n = int(b)
+    out.push(if n >= 97 && n <= 122 || n >= 48 && n <= 57 || n == 45 || n == 46 { n.char() } else { "_${n.text(16).pad_start(2, "0")}" })
+  }
+  return "${out.join("")}.jsonl"
+}

@@ -1,0 +1,31 @@
+# The tests of the Rust worker, as they are, against the worker in iii. `src/lib.rs` has what they use of the crate
+# `provider_anthropic`, and its `register_provider` starts the built program.
+[workspace]
+
+[package]
+name = "provider-anthropic-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "provider_anthropic"
+path = "src/lib.rs"
+
+[dependencies]
+real = { package = "provider-anthropic", path = "../../.." }
+llm-router = { path = "../../../../llm-router", default-features = false }
+iii-sdk = "=0.27.0"
+libc = "0.2"
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+iii-function-titles = { path = "../../../../crates/function-titles" }
+
+[[test]]
+name = "integration"
+path = "../../../tests/integration.rs"

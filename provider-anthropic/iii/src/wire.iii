@@ -1,0 +1,227 @@
+// The conversation as Anthropic's Messages API has it. https://platform.claude.com/docs/en/api/messages
+//
+// It is strict: one 400, and the turn is lost. The rules below each come from one that was lost.
+
+/// A mark that what stands before it is worth keeping in Anthropic's cache. `ttl`: `1h`, or five minutes without it.
+type Mark = { type: String, ttl: String? }
+fn mark(ttl: String?): Mark = { type: "ephemeral", ttl }
+type Source = { type: String, media_type: String, data: String }
+/// One part of a message: which fields it has, its `type` says.
+type Part = {
+  type: String,
+  text: String?,
+  source: Source?,
+  id: String?,
+  name: String?,
+  input: Json?,
+  thinking: String?,
+  signature: String?,
+  data: String?,
+  tool_use_id: String?,
+  content: Json?,
+  is_error: Bool?,
+  cache_control: Mark?,
+}
+type Turn = { role: String, content: Part[] }
+type Tool = { name: String, description: String, input_schema: Json, cache_control: Mark?, eager_input_streaming: Bool }
+
+/// Anthropic takes `^[a-zA-Z0-9_-]{1,128}$` as a name.
+fn outside(function_id: String): String = function_id.replace("::", "__")
+fn inside(name: String): String = name.replace("__", "::")
+
+/// The functions, as Anthropic's tools. Each asks for its input as it is written: without that, Anthropic keeps a large one
+/// back until it is whole and the line is silent for minutes, which the router takes for a dead one. So an input can come
+/// cut off, or not be JSON: see `salvage.iii`.
+fn tools_of(all: Callable[]): Tool[] = all.map(f => { name: outside(f.name), description: f.description, input_schema: f.parameters, eager_input_streaming: true })
+
+const INTERRUPTED = "Tool call was interrupted before completing. Continue without its output."
+/// Whose thinking carries a signature that Anthropic can check.
+const SIGNERS = ["anthropic", "claude-code", "command-code"]
+
+fn picture(mime: String, data: String): Part = { type: "image", source: Some(Source { type: "base64", media_type: mime, data }) }
+/// A part of a message of the user or the model, or None for what has no place there.
+fn part_of(b: Block): Part? = b ?> {
+  Words { text } => Some({ type: "text", text: Some(text) })
+  Picture { mime, data } => Some(picture(mime, data))
+  // An input that is no object is refused. One that was cut off can be anything.
+  Calls { id, function_id, arguments } => Some({ type: "tool_use", id: Some(id), name: Some(outside(function_id)), input: Some(arguments ?> { Object(_) => arguments, _ => nothing_in_it() }) })
+  // Thinking goes back exactly as it came, and without a signature not at all.
+  Thought { text, signature } => signature.map(s => Part { type: "thinking", thinking: Some(text), signature: Some(s) })
+  HiddenThought { data } => Some({ type: "redacted_thinking", data: Some(data) })
+  _ => None
+}
+fn is_thought(p: Part): Bool = p.type == "thinking" || p.type == "redacted_thinking"
+
+/// What a function gave, as text. One that was denied says so in front, with why in one line, for the model to read.
+fn said_by_function(content: Block[], details: Json): String {
+  const body = content.map(b => b ?> { Words { text } => Some(text), _ => None }).compact().join("\n")
+  return if details.get("status") == Some("denied") { "[PERMISSION_DENIED]\n${details}\n\n${body}" } else { body }
+}
+/// Text alone goes as a text, which is what the cache has seen for long, and a list only when there is a picture.
+fn result_of(id: String, content: Block[], details: Json, is_error: Bool): Part {
+  const body = said_by_function(content, details)
+  const pictures = content.map(b => b ?> { Picture { mime, data } => Some(picture(mime, data)), _ => None }).compact()
+  const all: Json = if pictures.is_empty() { body } else { (if body == "" { [] } else { [Part { type: "text", text: Some(body) }] }).concat(pictures) }
+  return { type: "tool_result", tool_use_id: Some(id), content: Some(all), is_error: Some(is_error) }
+}
+
+/// The ids of what the model calls in this message.
+fn called_in(m: Message): String[] = m ?> { FromModel { content, provider: _ } => content.map(b => b ?> { Calls { id } => Some(id), _ => None }).compact(), _ => [] }
+/// A word of the user, or news of something, can come while a function still runs, and then stands between the call and its
+/// result. Anthropic wants the result right after the call, so it is moved up.
+fn results_moved_up(all: Message[]): Message[] {
+  let owner: Map<String, Int> = map()
+  for m in all.indexed() { for id in called_in(m.value) { owner.set(id, m.index) } }
+  let attached: Map<Int, Message[]> = map()
+  let moved: Set<Int> = set()
+  for m in all.indexed() {
+    m.value ?> {
+      FromFunction { function_call_id } => owner.get(function_call_id) ?> {
+        Some(at) if at < m.index => {
+          attached.update(at, [], l => l.concat([m.value]))
+          moved.add(m.index)
+        }
+        _ => {}
+      }
+      _ => {}
+    }
+  }
+  if moved.is_empty() { return all }
+  let out: Message[] = []
+  for m in all.indexed() {
+    if !moved.has(m.index) { out.push(m.value) }
+    for r in attached.get(m.index).or([]) { out.push(r) }
+  }
+  return out
+}
+
+/// The conversation as Anthropic takes it.
+fn turns_of(said: Message[]): Turn[] {
+  const all = results_moved_up(said)
+  const called = all.flat_map(m => called_in(m)).set()
+  // A call without a result is refused. It gets one that says so, once.
+  let answered = all.map(m => m ?> { FromFunction { function_call_id } => Some(function_call_id), _ => None }).compact().set()
+  let out: Turn[] = []
+  // Results wait for the message of the user that comes next: two of them in a row are refused.
+  let waiting: Part[] = []
+  for m in all {
+    m ?> {
+      FromUser { content } => {
+        out.push({ role: "user", content: waiting.concat(content.map(part_of).compact()) })
+        waiting = []
+      }
+      FromModel { content, provider } => {
+        if !waiting.is_empty() {
+          out.push({ role: "user", content: waiting })
+          waiting = []
+        }
+        const signs = SIGNERS.contains(provider)
+        let parts = content.map(part_of).compact().filter(p => signs || !is_thought(p))
+        // Thinking at the end is refused, and says nothing without the call after it.
+        while parts.last().map(is_thought).or(false) { parts.cut(parts.len() - 1) }
+        if !parts.is_empty() { out.push({ role: "assistant", content: parts }) }
+        for id in called_in(m) {
+          if !answered.has(id) {
+            waiting.push({ type: "tool_result", tool_use_id: Some(id), content: Some(INTERRUPTED), is_error: Some(true) })
+            answered.add(id)
+          }
+        }
+      }
+      FromFunction { function_call_id, content, details, is_error } => {
+        // One whose call is gone is refused too, and so are two for one call: the last one counts.
+        if called.has(function_call_id) {
+          const r = result_of(function_call_id, content, details.or(null), is_error)
+          waiting.find_index(p => p.tool_use_id == Some(function_call_id)) ?> { Some(i) => { waiting[i] = r }, None => { waiting.push(r) } }
+        }
+      }
+      FromApp => {}
+    }
+  }
+  if !waiting.is_empty() { out.push({ role: "user", content: waiting }) }
+  return out
+}
+
+/// The newest models refuse a conversation that ends with the model's own words. One that is last here is what was left of a
+/// reply that was cut off: it goes, rather than the turn. True when there was one.
+fn without_last_reply(mut all: Turn[]): Bool {
+  const before = all.len()
+  while all.last().map(t => t.role == "assistant").or(false) { all.cut(all.len() - 1) }
+  return all.len() < before
+}
+
+// ── the cache
+
+/// What is shorter than this, in bytes, is not worth a write.
+const WORTH_KEEPING = 4096
+type Keeping = {
+  on: Bool,
+  /// For what other conversations start with too: the functions, and the system prompt up to its boundary.
+  shared: String?,
+  /// For the conversation itself.
+  own: String?,
+}
+/// How this worker is set to keep things. An hour costs twice the price of the input once, and a conversation that starts
+/// within it reads at a tenth or less. For the conversation itself it is five minutes, unless somebody asks for an hour: that
+/// pays for an agent that waits for others between its turns, and not for a chat.
+fn keeping(): Keeping = {
+  on: !["0", "false", "FALSE", "False"].contains(env("PROVIDER_ANTHROPIC_CACHE").or("")),
+  shared: if env("PROVIDER_ANTHROPIC_CACHE_TTL") == Some("5m") { None } else { Some("1h") },
+  own: env("PROVIDER_ANTHROPIC_CACHE_MESSAGES_TTL").filter(t => t == "1h"),
+}
+/// Anthropic refuses an hour after five minutes, so the conversation gets one only behind a shared part that has it.
+fn own_ttl(shared: String?, wanted: String?): String? = if shared == Some("1h") { wanted } else { None }
+
+type SystemPart = { type: String, text: String, cache_control: Mark? }
+/// A system prompt in one piece.
+fn system_of(prompt: String, on: Bool): Json? {
+  if prompt == "" { return None }
+  if on && prompt.len() >= WORTH_KEEPING { return Some([SystemPart { type: "text", text: prompt, cache_control: Some(mark(None)) }]) }
+  return Some(prompt)
+}
+/// One in sections, with a mark at each boundary, two at most: Anthropic takes four, and the functions and the conversation
+/// have one each. Whether it is long enough Anthropic finds itself, with the functions in front of it.
+fn system_in_sections(all: Section[], on: Bool, ttl: String?): Json? {
+  let out: SystemPart[] = []
+  let marks = 0
+  for s in all {
+    if s.text == "" { continue }
+    const here = on && s.cache_boundary.or(false) && marks < 2
+    if here { marks += 1 }
+    out.push({ type: "text", text: s.text, cache_control: if here { Some(mark(ttl)) } else { None } })
+  }
+  if out.is_empty() { return None }
+  return Some(out)
+}
+fn mark_tools(mut all: Tool[], on: Bool, ttl: String?) {
+  if !on || all.is_empty() { return }
+  let size = 0
+  for t in all {
+    const j: Json = t
+    size += j.bytes()
+  }
+  if size >= WORTH_KEEPING { all[all.len() - 1].cache_control = Some(mark(ttl)) }
+}
+fn last_where(all: Part[], f: (Part) => Bool): Int? = all.indexed().filter(p => f(p.value)).last().map(p => p.index)
+/// Marks how far the conversation will stay as it is: the last result in the newest message of the user, or else the last
+/// thing the model said whose calls are all answered. Anthropic takes no mark on thinking.
+fn mark_turns(mut all: Turn[], on: Bool, ttl: String?) {
+  if !on || all.is_empty() { return }
+  const newest = all.indexed().filter(t => t.value.role == "user").last().map(t => t.index)
+  newest.then(i => last_where(all[i].content, p => p.type == "tool_result").map(j => ({ i, j }))) ?> {
+    Some(at) => {
+      all[at.i].content[at.j].cache_control = Some(mark(ttl))
+      return
+    }
+    None => {}
+  }
+  let i = all.len() - 1
+  while i >= 0 && !is_settled(all, i) { i -= 1 }
+  if i < 0 { return }
+  last_where(all[i].content, p => !is_thought(p)) ?> { Some(j) => { all[i].content[j].cache_control = Some(mark(ttl)) }, None => {} }
+}
+/// Whether this is the model's, and everything it called has a result further on.
+fn is_settled(all: Turn[], i: Int): Bool {
+  if all[i].role != "assistant" { return false }
+  return all[i].content.all(p => p.type != "tool_use" || all.skip(i + 1).any(t => t.role == "user" && t.content.any(r => r.type == "tool_result" && r.tool_use_id == p.id)))
+}
+fn nothing_in_it(): Json = {}

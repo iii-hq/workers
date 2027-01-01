@@ -1,0 +1,291 @@
+// What the router hears while an answer is written, and how Anthropic's events become that.
+
+enum Stop { End "end", Length "length", FunctionCall "function_call", Aborted "aborted", Failed "error" }
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+/// What a kind alone does not say: the limit of the account is reached, so trying again in a moment helps nobody. `window`:
+/// `five_hour` or `week`.
+type ErrorDetails = { usage_limit: Bool, window: String?, resets_at_ms: Int? }
+/// An answer as far as it has come.
+type Said = {
+  role: String,
+  content: Block[],
+  stop_reason: Stop,
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  error_details: ErrorDetails?,
+  warnings: String[]?,
+  usage: Usage?,
+  model: String,
+  provider: String,
+  timestamp: Int,
+}
+/// One thing that is told. Where a part starts or ends comes all there is so far, and in between only what is new.
+enum Frame by "type" {
+  Start "start" { partial: Said }
+  TextStart "text_start" { partial: Said }
+  TextDelta "text_delta" { delta: String }
+  TextEnd "text_end" { partial: Said }
+  ThinkingStart "thinking_start" { partial: Said }
+  ThinkingDelta "thinking_delta" { delta: String }
+  ThinkingEnd "thinking_end" { partial: Said }
+  CallStart "functioncall_start" { partial: Said }
+  CallDelta "functioncall_delta" { delta: String, id: String }
+  CallEnd "functioncall_end" { partial: Said }
+  Uses "usage" { usage: Usage }
+  Ping "ping"
+  Stopped "stop" { stop_reason: Stop, error_message: String? }
+  Done "done" { message: Said }
+  Broke "error" { error: Said }
+}
+
+/// An event of Anthropic's, with the fields of all of them.
+type Event = {
+  type: String,
+  index: Int?,
+  message: { usage: Counts?, input_transformations: Json[]?, .. }?,
+  content_block: { type: String?, id: String?, name: String?, data: String?, .. }?,
+  delta: { type: String?, text: String?, partial_json: String?, thinking: String?, signature: String?, stop_reason: String?, .. }?,
+  usage: Counts?,
+  input_transformations: Json[]?,
+  error: { message: String?, .. }?,
+  ..
+}
+/// Each one is the sum so far.
+type Counts = { input_tokens: Int?, output_tokens: Int?, cache_read_input_tokens: Int?, cache_creation_input_tokens: Int?, cache_creation: { ephemeral_1h_input_tokens: Int?, .. }?, speed: String?, .. }
+
+enum PartKind { IsText, IsThought, IsHidden, IsCall, IsOther }
+/// A part of the answer. `pieces`: what came of it, put together where it is shown.
+type Written = { kind: PartKind, index: Int, open: Bool, pieces: String[], signature: String, id: String, name: String }
+type Answering = {
+  model: String,
+  parts: Written[],
+  usage: Usage,
+  /// How much of `cache_write` is kept for an hour, which costs more.
+  for_an_hour: Int,
+  /// It ran fast, as Anthropic says, and costs what that costs.
+  fast: Bool,
+  stop: Stop,
+  native_stop: String?,
+  error: String?,
+  warnings: String[],
+  /// Thinking that Anthropic left out, or let through, because what stood before it has changed. The newest list counts.
+  dropped: Json[],
+  ended: Bool,
+}
+fn answering(model: String, warnings: String[]): Answering = { model, parts: [], usage: {}, for_an_hour: 0, fast: false, stop: End, warnings, dropped: [], ended: false }
+
+/// Somebody else's `api_url` can say any index, so there is an end to what one answer can hold.
+const MOST_PARTS = 1024
+
+/// The parts of the answer, in the order in which they came: thinking has to go back where it stood.
+fn content(a: Answering): Block[] {
+  let out: Block[] = []
+  for p in a.parts {
+    const text = p.pieces.join("")
+    p.kind ?> {
+      IsText => { if text != "" { out.push(Words { text }) } }
+      IsThought => { if text != "" || p.signature != "" { out.push(Thought { text, signature: if p.signature == "" { None } else { Some(p.signature) } }) } }
+      IsHidden => { if text != "" { out.push(HiddenThought { data: text }) } }
+      IsCall => { out.push(Calls { id: p.id, function_id: p.name, arguments: arguments_of(text) }) }
+      IsOther => {}
+    }
+  }
+  return out
+}
+fn said(a: Answering): Said {
+  // It is put together here, so a list that comes twice is told once, and an error tells it too.
+  const list: Json = a.dropped
+  const warnings = if a.dropped.is_empty() { a.warnings } else { a.warnings.concat(["anthropic dropped replayed thinking blocks: ${list}"]) }
+  return {
+    role: "assistant",
+    content: content(a),
+    stop_reason: a.stop,
+    native_stop_reason: a.native_stop,
+    error_message: a.error,
+    warnings: if warnings.is_empty() { None } else { Some(warnings) },
+    usage: Some(a.usage),
+    model: a.model,
+    provider: "anthropic",
+    timestamp: now(),
+  }
+}
+/// The last frame of an answer that went wrong, with what there is of it.
+fn broke(a: Answering, kind: ErrorKind, message: String, details: ErrorDetails? = None): Frame =
+  Broke { error: Said { ..said(a), stop_reason: Failed, error_message: Some(message), error_kind: Some(kind), error_details: details } }
+
+fn count(mut a: Answering, c: Counts) {
+  const u = a.usage
+  let n = Usage { ..u }
+  if c.input_tokens != None { n.input = c.input_tokens }
+  if c.output_tokens != None { n.output = c.output_tokens }
+  if c.cache_read_input_tokens != None { n.cache_read = c.cache_read_input_tokens }
+  if c.cache_creation_input_tokens != None { n.cache_write = c.cache_creation_input_tokens }
+  c.cache_creation.then(w => w.ephemeral_1h_input_tokens) ?> { Some(h) => { a.for_an_hour = h }, None => {} }
+  c.speed ?> { Some(s) => { a.fast = s == "fast" }, None => {} }
+  n.cost_usd = cost_of(a.model, n, a.for_an_hour, a.fast)
+  a.usage = n
+}
+/// True when there is something new in it to put down.
+fn take_dropped(mut a: Answering, list: Json[]?): Bool {
+  const l = list ?> { Some(l) => l, None => { return false } }
+  const fresh = !l.is_empty() && l != a.dropped
+  a.dropped = l
+  return fresh
+}
+fn kind_of(type: String): PartKind = type ?> { "text" => IsText, "tool_use" => IsCall, "thinking" => IsThought, "redacted_thinking" => IsHidden, _ => IsOther }
+/// What was started under this index and has not ended.
+fn open_at(a: Answering, index: Int?): Int? {
+  for i in 0..a.parts.len() {
+    const k = a.parts.len() - 1 - i
+    if a.parts[k].open && Some(a.parts[k].index) == index { return Some(k) }
+  }
+  return None
+}
+
+/// One event, as it stands between two empty lines: what it changes, and what the router hears of it.
+fn on_event(mut a: Answering, block: String): Frame[] {
+  const line = block.lines().filter(l => l.starts_with("data: ")).last() ?> { Some(l) => l.slice(6, l.len()), None => { return [] } }
+  const e = line.json().then(j => j.read<Event>()) ?> { Some(e) => e, None => { return [] } }
+  e.type ?> {
+    "content_block_delta" => {
+      const d = e.delta ?> { Some(d) => d, None => { return [] } }
+      const k = open_at(a, e.index) ?> { Some(k) => k, None => { return [] } }
+      const type = d.type.or("")
+      a.parts[k].kind ?> {
+        IsText if type == "text_delta" => {
+          const delta = d.text.or("")
+          a.parts[k].pieces.push(delta)
+          return [TextDelta { delta }]
+        }
+        IsCall if type == "input_json_delta" => {
+          const delta = d.partial_json.or("")
+          a.parts[k].pieces.push(delta)
+          return [CallDelta { delta, id: a.parts[k].id }]
+        }
+        IsThought if type == "thinking_delta" => {
+          const delta = d.thinking.or("")
+          a.parts[k].pieces.push(delta)
+          return [ThinkingDelta { delta }]
+        }
+        IsThought if type == "signature_delta" => { a.parts[k].signature = "${a.parts[k].signature}${d.signature.or("")}" }
+        _ => {}
+      }
+      return []
+    }
+    "content_block_start" => {
+      const index = e.index.filter(i => i >= 0 && i < MOST_PARTS) ?> { Some(i) => i, None => { return [] } }
+      const b = e.content_block ?> { Some(b) => b, None => { return [] } }
+      open_at(a, Some(index)) ?> { Some(k) => { a.parts[k].open = false }, None => {} }
+      // Each index can come again and again.
+      if a.parts.len() >= MOST_PARTS * 4 { return [] }
+      const kind = kind_of(b.type.or(""))
+      a.parts.push({ kind, index, open: true, pieces: if kind == IsHidden { [b.data.or("")] } else { [] }, signature: "", id: b.id.or(""), name: inside(b.name.or("")) })
+      const partial = said(a)
+      return kind ?> {
+        IsText => [TextStart { partial }]
+        IsCall => [CallStart { partial }]
+        IsThought | IsHidden => [ThinkingStart { partial }]
+        IsOther => []
+      }
+    }
+    "content_block_stop" => {
+      const k = open_at(a, e.index) ?> { Some(k) => k, None => { return [] } }
+      a.parts[k].open = false
+      a.parts[k].pieces = [a.parts[k].pieces.join("")]
+      const partial = said(a)
+      return a.parts[k].kind ?> {
+        IsText => [TextEnd { partial }]
+        IsCall => [CallEnd { partial }]
+        IsThought | IsHidden => [ThinkingEnd { partial }]
+        IsOther => []
+      }
+    }
+    "message_start" => {
+      const m = e.message ?> { Some(m) => m, None => { return [] } }
+      told_dropped(mut a, m.input_transformations)
+      const c = m.usage ?> { Some(c) => c, None => { return [] } }
+      count(mut a, c)
+      return [Uses { usage: a.usage }]
+    }
+    "message_delta" => {
+      told_dropped(mut a, e.input_transformations)
+      e.delta.then(d => d.stop_reason) ?> {
+        Some(why) => {
+          a.stop = why ?> { "max_tokens" => Length, "tool_use" => FunctionCall, _ => End }
+          a.native_stop = Some(why)
+        }
+        None => {}
+      }
+      const c = e.usage ?> { Some(c) => c, None => { return [] } }
+      count(mut a, c)
+      return [Uses { usage: a.usage }]
+    }
+    "message_stop" => {
+      a.ended = true
+      return [Stopped { stop_reason: a.stop, error_message: a.error }]
+    }
+    // It broke while it was answering, for example because it has too much to do.
+    "error" => {
+      const message = e.error.then(x => x.message).or(line)
+      return [broke(a, kind_of_error(None, line), message)]
+    }
+    _ => { return [] }
+  }
+}
+/// The log is where these are kept: no warning reaches the saved conversation.
+fn told_dropped(mut a: Answering, list: Json[]?) {
+  if take_dropped(mut a, list) { log.warn("anthropic dropped replayed thinking blocks", { model: a.model, entries: a.dropped }) }
+}
+fn is_last(f: Frame): Bool = f ?> { Done | Broke => true, _ => false }
+
+// ── how it goes wrong
+
+/// What an answer of Anthropic's, or of a gateway, means for who asked. `status`: None when it came in the middle.
+fn kind_of_error(status: Int?, body: String): ErrorKind {
+  const said = body.json().or(null)
+  const error = said.get("error").or(null)
+  const type = error.get("type").then(t => t.string()) ?> { Some(t) => t, None => said.get("type").then(t => t.string()).or("") }
+  const message = error.get("message").then(m => m.string()).or("")
+  type ?> {
+    "authentication_error" | "permission_error" => { return AuthExpired }
+    "rate_limit_error" => { return RateLimited }
+    "invalid_request_error" => { return if status == Some(413) || is_too_long(message) { ContextOverflow } else { Permanent } }
+    "overloaded_error" | "api_error" => { return Transient }
+    _ => {}
+  }
+  return status ?> {
+    None => Transient
+    Some(401) | Some(403) => AuthExpired
+    Some(429) => RateLimited
+    Some(413) => ContextOverflow
+    Some(s) if s >= 500 => Transient
+    _ => if is_too_long(body) { ContextOverflow } else { Permanent }
+  }
+}
+fn is_too_long(message: String): Bool {
+  const m = message.lower()
+  return ["too many tokens", "too large", "prompt is too long", "exceeds context", "context window", "context length"].any(t => m.contains(t))
+}
+/// A 429 that says the account's limit is reached, and not that Anthropic is busy. A subscription behind a gateway has these
+/// headers. Anthropic does not describe them, so they are read as Claude Code reads them.
+fn limit_reached(h: Head): ErrorDetails? {
+  if h.status != 429 || header(h, "anthropic-ratelimit-unified-status").or("").lower() != "rejected" { return None }
+  const claim = header(h, "anthropic-ratelimit-unified-representative-claim").or("")
+  const window = if claim == "five_hour" { Some("five_hour") } else if claim.starts_with("seven_day") { Some("week") } else { None }
+  const own = window ?> { Some("five_hour") => header(h, "anthropic-ratelimit-unified-5h-reset"), Some(_) => header(h, "anthropic-ratelimit-unified-7d-reset"), None => None }
+  const at = header(h, "anthropic-ratelimit-unified-reset").then(moment) ?> { Some(t) => Some(t), None => own.then(moment) }
+  return Some({ usage_limit: true, window, resets_at_ms: at })
+}
+/// Seconds since 1970, maybe with a fraction, in milliseconds.
+fn moment(seconds: String): Int? = seconds.float().filter(s => s.is_finite() && s > 0.0 && s < 1e12).map(s => int((s * 1000.0).round()))
+
+/// Why an answer is not whole that ended without Anthropic's last word. `tail`: what came after the last whole event.
+fn cut_short(a: Answering, tail: String): String? {
+  if a.ended { return None }
+  if tail != "" { return Some("the body ended inside an event frame (${tail.len()} undecoded bytes) [phase=sse-decode reason=partial_frame]") }
+  if a.parts.any(p => p.kind == IsCall && (p.open || is_unfinished(p.pieces.join("")))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
+  if a.parts.all(p => p.kind == IsOther) { return Some("the body ended before any output [phase=sse-decode reason=empty]") }
+  return Some("the body ended before the completion event [phase=sse-decode reason=no_terminator]")
+}
+fn is_unfinished(arguments: String): Bool = arguments.trim() != "" && (arguments.json() ?> { Some(Object(_)) => false, _ => true })

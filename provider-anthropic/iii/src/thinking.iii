@@ -1,0 +1,97 @@
+// How much a model thinks: the router's level, or the model's own name for one, as `thinking` and `output_config.effort`.
+//
+// Anthropic's newer models refuse a budget of tokens, and every model this worker lets think takes `adaptive`, so that is the
+// only way it asks.
+
+/// `display`: adaptive models leave their thoughts out unless they are asked for a summary.
+type Thinking = { type: String, display: String?, block_binding: Binding? }
+/// What Anthropic does with thinking that was made after other words than those that stand before it now.
+type Binding = { prefix_mismatch_behavior: String }
+fn adaptive(): Thinking = { type: "adaptive", display: Some("summarized") }
+/// What switches thinking off. Sonnet 5.5 has a way of its own, and every other model with a switch takes `disabled`.
+fn off_switch(model: String): Thinking = { type: if model.lower().replace(".", "-").contains("sonnet-5-5") { "between_tools" } else { "disabled" } }
+
+/// From the environment: `drop_block` unless it says `error`, for a loud 400, or `off`, for a gateway that does not know it.
+fn on_mismatch(): String? {
+  const said = env("PROVIDER_ANTHROPIC_PREFIX_MISMATCH").or("").lower()
+  return said ?> {
+    "" | "drop_block" => Some("drop_block")
+    "error" => Some("error")
+    "off" | "0" | "false" | "none" => None
+    _ => {
+      if Warned.get("mismatch") == None {
+        Warned.set("mismatch", true)
+        log.warn("PROVIDER_ANTHROPIC_PREFIX_MISMATCH is drop_block, error or off; using drop_block", { said })
+      }
+      return Some("drop_block")
+    }
+  }
+}
+/// What this process has told already, and does not say again.
+resource Warned = memory<Bool>() aside
+
+/// Every effort this worker can put in order, the least first. Which model has which, the model says.
+const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]
+fn effort_rank(effort: String): Int = EFFORTS.index_of(effort).or(EFFORTS.len())
+
+enum Wanted { ThinkNot, ThinkAt(String) }
+/// What the caller asks for: the model's own name for an effort, which can be one that the router has no word for, and
+/// otherwise the router's level.
+fn wanted(level: Level?, options: Json): Wanted? {
+  const own = options.get("reasoning_effort").or(null).string().or("").trim().lower()
+  if own != "" && own != "default" { return Some(if own == "off" || own == "none" { ThinkNot } else { ThinkAt(own) }) }
+  return Some(level? ?> { Off => ThinkNot, Minimal => ThinkAt("minimal"), Low => ThinkAt("low"), Medium => ThinkAt("medium"), High => ThinkAt("high"), Xhigh => ThinkAt("xhigh") })
+}
+
+enum BadEffort { NoSuchEffort { why: String } says "${why}" }
+type Thinks = { config: Thinking?, effort: String?, warnings: String[] }
+/// The effort that the model takes: this one, or else the nearest below it, or else the nearest above. Nothing for a model
+/// that takes none. A name that neither the model nor this worker knows is refused: a slip of the pen must not run, and
+/// cost, as another one.
+fn effort_for(asked: String, model: Known?, mut warnings: String[]): String? throws BadEffort {
+  // Anthropic has no `minimal`.
+  const want = if asked == "minimal" { "low" } else { asked }
+  const listed = model.then(m => m.reasoning_efforts).map(all => all.map(e => e.effort))
+  if listed.or([]).contains(want) { return Some(want) }
+  if !EFFORTS.contains(want) {
+    const all = listed.filter(l => !l.is_empty()).or(EFFORTS)
+    throw NoSuchEffort { why: "reasoning effort \"${want}\" is not supported by this model; choose one of: ${all.join(", ")}" }
+  }
+  const near = listed ?> {
+    Some(all) => all.filter(e => effort_rank(e) < effort_rank(want)).max_by(e => effort_rank(e)) ?> {
+      Some(e) => Some(e)
+      // Nobody gets the most who did not ask for it.
+      None => all.filter(e => e != "max").min_by(e => effort_rank(e))
+    }
+    None => {
+      const xhigh = model.then(m => m.supports_xhigh)
+      if model.then(m => m.supports_thinking) == Some(false) { None } else if want == "xhigh" && xhigh == Some(false) { Some("high") } else { return Some(want) }
+    }
+  }
+  warnings.push(near ?> {
+    Some(e) => "reasoning effort ${want} degraded to ${e}: not a level of this model"
+    None => "reasoning effort ${want} dropped: this model does not take it"
+  })
+  return near
+}
+fn thinking_for(want: Wanted?, model: Known?): Thinks throws BadEffort {
+  let warnings: String[] = []
+  const thinks = model.then(m => m.supports_thinking)
+  const ask = if thinks == Some(false) { None } else { Some(adaptive()) }
+  return want ?> {
+    // Nobody asked. A model that is known to think does, and one that nobody knows is not asked to: it could refuse.
+    None => { config: if thinks == Some(true) { ask } else { None }, effort: None, warnings }
+    Some(ThinkNot) => {
+      if thinks == Some(false) { return { config: None, effort: None, warnings } }
+      model.filter(m => m.supports_thinking_off == Some(true)) ?> { Some(m) => { return { config: Some(off_switch(m.id)), effort: None, warnings } }, None => {} }
+      warnings.push("thinking_level off degraded to low: this model cannot turn thinking off")
+      const effort = effort_for("low", model, mut warnings)
+      return { config: ask, effort, warnings }
+    }
+    // Opus 4.5 takes an effort, and does not think adaptively.
+    Some(ThinkAt(asked)) => {
+      const effort = effort_for(asked, model, mut warnings)
+      return { config: ask, effort, warnings }
+    }
+  }
+}
