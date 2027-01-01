@@ -16,6 +16,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 pub struct Bus {
     /// Where the service is, and its key.
     pub api_url: Mutex<String>,
+    pub config: Mutex<Value>,
     pub key: Mutex<Option<&'static str>>,
     /// What a stream that is read from here holds.
     pub sound: Vec<u8>,
@@ -38,6 +39,7 @@ impl Bus {
     pub async fn start(api_url: &str, sound: Vec<u8>) -> (Arc<Self>, IIIClient) {
         let bus = Arc::new(Self {
             api_url: Mutex::new(api_url.into()),
+            config: Mutex::default(),
             key: Mutex::new(Some("test-key")),
             sound,
             asked: Mutex::default(),
@@ -146,6 +148,7 @@ impl Bus {
             self.asked.lock().unwrap().push(id.to_string());
             let result = match id {
                 "state::get" => json!("token"),
+                "configuration::get" => json!({ "value": *self.config.lock().unwrap() }),
                 "router::provider::resolve" => json!({
                     "configured": true,
                     "source": "config",

@@ -14,7 +14,7 @@ pub struct ModuleManifest {
 }
 
 /// Build the manifest for the currently-compiled binary. `default_config` is
-/// empty: operator configuration lives in the router's `llm-router` entry.
+/// empty: settings live in the engine configuration entries.
 pub fn build_manifest() -> ModuleManifest {
     ModuleManifest {
         name: env!("CARGO_PKG_NAME").to_string(),

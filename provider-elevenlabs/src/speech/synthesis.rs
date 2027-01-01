@@ -109,6 +109,14 @@ fn characters_billed(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     whole.parse().ok()
 }
 
+fn elevenlabs_host(api_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(api_url) else {
+        return false;
+    };
+    url.host_str()
+        .is_some_and(|host| host == "elevenlabs.io" || host.ends_with(".elevenlabs.io"))
+}
+
 pub async fn speak(
     iii: &IIIClient,
     http: &reqwest::Client,
@@ -116,8 +124,11 @@ pub async fn speak(
     voices: &Voices,
     req: SpeakRequest,
 ) -> Result<SpeakResponse, Error> {
-    let plan = SpeakPlan::new(req)?;
+    let mut plan = SpeakPlan::new(req)?;
     let resolved = resolve(iii, cache).await?;
+    if plan.words && !elevenlabs_host(&resolved.api_url) {
+        plan.words = crate::configuration::word_times(iii).await;
+    }
     synthesize(http, voices, &resolved, plan).await
 }
 

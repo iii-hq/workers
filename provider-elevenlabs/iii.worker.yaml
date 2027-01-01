@@ -12,3 +12,4 @@ description: ElevenLabs speech provider worker; implements provider::elevenlabs:
 dependencies:
   state: "latest"
   llm-router: "latest"
+  configuration: "latest"

@@ -676,12 +676,11 @@ pub async fn speak(
     opts: SpeakOptions<'_>,
 ) -> Result<Speech, String> {
     let deadline = Instant::now() + Duration::from_millis(SPEAK_TIMEOUT_MS);
-    // One call only. A 404 or 405 can still be a paid request (provider-elevenlabs's
-    // README warns of exactly this), so a refusal of word times is never re-asked
-    // without them: that would charge the same read twice. A provider that cannot
-    // give times should say so beforehand through a capability, not through a failed
-    // paid call (a later step); the player estimates them when a reply carries none
-    // (voice/ui/src/read/reader.ts).
+    // One call only. provider-elevenlabs decides by the server's address whether to
+    // ask for word times, so a compatible server reads aloud over the ordinary
+    // endpoint (the player estimates them, voice/ui/src/read/reader.ts) and only
+    // ElevenLabs' own address errors on a 404 or 405. We never re-ask the same
+    // reading without times, which could be paid twice.
     let payload = speak_payload(cfg, text, opts);
     let reply = invoke(iii, "router::speak", payload, SPEAK_TIMEOUT_MS).await;
     let reply = match reply {

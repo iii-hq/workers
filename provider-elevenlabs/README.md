@@ -113,14 +113,18 @@ the live list.
   voice would read for longer than about 25 minutes as WAV or PCM, or 100 as
   MP3 or Opus, is refused before it is paid for (`provider/invalid_input`),
   with the characters that fit.
-- `words: true` selects the with-timestamps endpoint. Each whitespace-separated
+- On `elevenlabs.io` and its subdomains, `words: true` selects the
+  `/with-timestamps` endpoint. Each whitespace-separated
   word of the input gets a start and end in seconds when alignment is available.
   The word list excludes audio tags such as `[whispers]` on Eleven v3 and
   later, and SSML pauses like `<break time="1.5s" />` on earlier models.
   On `eleven_flash_v2` and `eleven_turbo_v2`, it keeps the word inside
   `<phoneme>` without the tags. Timings are proportional estimates if
   normalization changes the character count.
-- For a compatible server that only supports ordinary speech, omit `words`.
+- Other servers get one ordinary speech request even with `words: true`.
+  The reply omits word times so the player can estimate them. If your server
+  supports `/with-timestamps`, set `word_times: true` in the `provider-elevenlabs`
+  configuration entry to request exact timings when `words: true`.
   If the timestamped endpoint refuses the request, the provider returns
   the error without trying the ordinary endpoint. A second request can
   incur another charge, even if the first response contained no audio or
@@ -159,7 +163,9 @@ the live list.
 
 ## Configuration
 
-Nothing in this worker's own config file. The credential and `api_url`
+The `provider-elevenlabs` configuration entry controls `word_times` (default
+`false`) for compatible servers. If the setting cannot be read within one
+second, the provider requests ordinary speech. The credential and `api_url`
 (default `https://api.elevenlabs.io/v1`; the EU, India and Singapore
 residency hosts work too) resolve per request through
 `router::provider::resolve`.
