@@ -14,9 +14,10 @@ import {
 } from '@/lib/chat-panels'
 import { type ClosedPages, withPagesClosed } from '@/lib/closed-pages'
 import { type PaneTab, paneTabsOf } from '@/lib/pane-tabs'
-import type { PartOf } from '@/lib/session-parents'
+import { inOrderStarted, type PartOf } from '@/lib/session-parents'
 import {
   isChatScreen,
+  MAX_COLUMNS,
   minColumnFraction,
   type TabScreen,
   tabPaneIds,
@@ -99,13 +100,12 @@ function panelsBeside(
   )
   for (const page of closed[chat.chatId]?.pages ?? []) pages.add(page)
   if (opening !== undefined) pages.add(opening)
-  // In the order they were started: stored, a chat just edited comes last.
-  const since = (id: string) => partOf?.(id)?.since ?? 0
+  // Stored, a chat just edited comes last.
   const parts = Object.keys(all)
     .filter(
       (id) => id !== chat.chatId && chatBeside(id, chats, partOf) === chat,
     )
-    .sort((a, b) => since(a) - since(b) || (a < b ? -1 : 1))
+    .sort(inOrderStarted(partOf))
   const theirs = parts.flatMap((chatId) =>
     all[chatId].panels.flatMap((panel) => {
       const tabs = tabsOf(panel).filter((tab) => !pages.has(tab.screen))
@@ -148,6 +148,8 @@ export function projectTab(
       const { panel } = entry
       // A pane is drawn once; one the tab holds itself wins.
       if (paneIds.includes(panel.id)) continue
+      // No more than a tab can hold: the rest stay with their chat.
+      if (count >= MAX_COLUMNS) continue
       const beforeChat = paneIds[paneIds.indexOf(paneId) - 1] ?? ''
       const anchor =
         panel.after !== undefined &&

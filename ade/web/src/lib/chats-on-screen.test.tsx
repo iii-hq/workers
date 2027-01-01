@@ -214,4 +214,35 @@ describe('what is sent to a page', () => {
     const there = renderHook(() => useFreshContext('ide-a', event, 'a'))
     expect(there.result.current).toBe(event)
   })
+
+  it('goes on waiting when the pane is given to the chat meanwhile', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
+    let owner: string | null = null
+    let ready = false
+    const pane = renderHook(() =>
+      useFreshContext('ide-a', event, owner, ready),
+    )
+    owner = 'a'
+    pane.rerender()
+    ready = true
+    pane.rerender()
+    expect(pane.result.current).toBe(event)
+  })
+
+  it('does not wait for what the page had before its worker went', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
+    let owner: string | null = null
+    let ready = true
+    const pane = renderHook(() =>
+      useFreshContext('ide-a', event, owner, ready),
+    )
+    expect(pane.result.current).toBe(event)
+    ready = false
+    pane.rerender()
+    owner = 'a'
+    pane.rerender()
+    ready = true
+    pane.rerender()
+    expect(pane.result.current).toBeUndefined()
+  })
 })
