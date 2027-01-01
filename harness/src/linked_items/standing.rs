@@ -28,9 +28,9 @@ pub const STANDING_DESC: &str = "Internal control-plane: how the linked items of
      last. A chat without any and one that is gone are left out. An agent is answered for its own \
      chat, as harness::links answers it.";
 pub const ON_CHANGED_ID: &str = "harness::links::on-changed";
-pub const ON_CHANGED_DESC: &str = "A chat's linked items changed, or how they stand did. Ids only: read harness::links or \
-     harness::links::standing (filter on input.session_id). For UIs and infrastructure only: \
-     agents cannot observe it.";
+pub const ON_CHANGED_DESC: &str = "A chat's linked items changed, or how they stand did. Filter on input.session_id. \
+     Observe first, then read harness::links or harness::links::standing. Nothing is replayed. \
+     Read again on each new event_id. For UIs and infrastructure only: agents cannot observe it.";
 
 const MAX_CHATS: usize = 200;
 /// Chats looked at together.
@@ -87,6 +87,8 @@ pub struct ItemStanding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinksChangedEvent {
+    /// The same on every delivery of this change.
+    pub event_id: String,
     /// The chat that holds the links.
     pub session_id: String,
     /// The items that were linked or unlinked, or stand otherwise now.
@@ -400,15 +402,17 @@ async fn of_chat(
     Ok((!items.is_empty()).then_some(ChatStanding { session_id, items }))
 }
 
-/// Say that these items of `chat` changed.
-pub(super) async fn announce(deps: &Deps, chat: &str, item_ids: Vec<String>) {
-    if item_ids.is_empty() {
-        return;
+impl LinksChangedEvent {
+    pub(super) fn new(chat: &str, item_ids: Vec<String>) -> Self {
+        Self {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            session_id: chat.to_string(),
+            item_ids,
+            timestamp: AgentMessage::now_ms(),
+        }
     }
-    let event = LinksChangedEvent {
-        session_id: chat.to_string(),
-        item_ids,
-        timestamp: AgentMessage::now_ms(),
-    };
-    crate::events::emit_void(&deps.iii, ON_CHANGED_ID, json!(event)).await;
+
+    pub(super) async fn announce(&self, deps: &Deps) {
+        crate::events::emit_void(&deps.iii, ON_CHANGED_ID, json!(self)).await;
+    }
 }

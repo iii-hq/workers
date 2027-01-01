@@ -434,6 +434,7 @@ struct Fixture {
     /// What `harness::links::on-changed` said.
     events: Arc<Mutex<Vec<Value>>>,
     readers: Arc<Mutex<Readers>>,
+    observations: tokio::sync::mpsc::UnboundedReceiver<Value>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -525,6 +526,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
     let (own, stored, told) = (rows.clone(), recorded.clone(), events.clone());
     let readers = Arc::new(Mutex::new(Readers::default()));
     let asked = readers.clone();
+    let (observed, observations) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -536,6 +538,18 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
             let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
                 continue;
             };
+            if msg["type"] == "observe" || msg["type"] == "unobserve" {
+                let reply = if msg["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": msg["id"], "state": "active" })
+                } else {
+                    json!({ "type": "observerstatechanged", "id": msg["id"],
+                            "state": "disposed", "fires": 0 })
+                };
+                let sent = socket.send(Message::Text(reply.to_string().into()));
+                sent.await.unwrap();
+                observed.send(msg).unwrap();
+                continue;
+            }
             if msg["type"] == "registerfunction" && msg["id"] == ON_CHANGED_ID {
                 let observed = json!({ "type": "functionregistered", "id": ON_CHANGED_ID,
                     "revision": 1, "observers": [{ "id": "o", "target": "test::console" }] });
@@ -725,6 +739,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
         recorded,
         events,
         readers,
+        observations,
         server,
     }
 }

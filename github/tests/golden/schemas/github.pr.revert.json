@@ -1,5 +1,5 @@
 {
-  "description": "Open a pull request that undoes a merged one. Nothing changes in the base branch until that one is merged. Returns its URL.",
+  "description": "Open a pull request that undoes a merged one. Nothing changes in the base branch until that one is merged. Returns the new pull request URL in output.",
   "function_id": "github::pr::revert",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

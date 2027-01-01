@@ -1,4 +1,4 @@
-//! Links the pull requests that a chat's agent, or a sub-agent of it, opened:
+//! Links the pull requests and issues that a chat's agent, or a sub-agent of it, opened:
 //! `github::pr::create` and its like, and `gh pr create` or `glab mr create`
 //! in a shell, of iii's agents and of other harnesses' alike.
 //!
@@ -10,15 +10,16 @@
 //!
 //! [`created_in`] is the one rule: `harness::context-items` asks it too.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
-use iii_sdk::{Capture, RegisterFunction, Source};
+use iii_sdk::RegisterFunction;
 use serde_json::{Value, json};
 
 use super::ended::{End, may_have_failed};
-use super::item::LinkedItem;
+use super::item::{LinkedItem, PULL_REQUEST};
 use super::{change, refresh, shell};
 use crate::clients::session::{NEEDS_MERGE, SessionClient};
 use crate::deps::Deps;
@@ -29,16 +30,16 @@ use crate::types::message::AgentMessage;
 
 /// The observer's target.
 pub const ON_RESULT_ID: &str = "harness::links::on-function-result";
-const MESSAGE_ADDED_FN: &str = "session::on-message-added";
 
-/// The functions that open a pull request, and the service of each: a worker
-/// of a service names its own so.
-const CREATE_FUNCTIONS: [(&str, &str); 5] = [
-    ("github::pr::create", "github"),
-    ("gitlab::mr::create", "gitlab"),
-    ("bitbucket::pr::create", "bitbucket"),
-    ("forgejo::pr::create", "forgejo"),
-    ("gitea::pr::create", "gitea"),
+mod observer;
+
+/// Released workers may not yet declare `linked_items.creates`.
+const LEGACY: [&str; 5] = [
+    "github::pr::create",
+    "gitlab::mr::create",
+    "bitbucket::pr::create",
+    "forgejo::pr::create",
+    "gitea::pr::create",
 ];
 const EXEC: &str = "shell::exec";
 /// `gh` with any words.
@@ -111,16 +112,26 @@ fn command_line<'a>(words: impl IntoIterator<Item = &'a Value>) -> String {
     quoted.join(" ")
 }
 
-/// The pull requests that the call of a function result opened. `command` is
+/// The items that the call of a function result opened. `command` is
 /// the call's [`command_of`]; the results of the other functions say enough.
-pub(crate) fn created_in(result: &Value, command: Option<&str>) -> Vec<LinkedItem> {
+pub(crate) fn created_in(
+    result: &Value,
+    command: Option<&str>,
+    creators: &BTreeSet<String>,
+) -> Vec<LinkedItem> {
     let function_id = result["function_id"].as_str().unwrap_or_default();
     let details = &result["details"];
     if result["is_error"] == true {
         return Vec::new();
     }
-    if let Some((_, provider)) = CREATE_FUNCTIONS.iter().find(|(id, _)| *id == function_id) {
-        return opened_by(provider, result);
+    if !SHELL_FUNCTIONS.contains(&function_id)
+        && (LEGACY.contains(&function_id) || creators.contains(function_id))
+        && let Some((provider, _)) = function_id.split_once("::")
+    {
+        return opened_by(provider, result)
+            .filter(|item| item.kind == PULL_REQUEST || creators.contains(function_id))
+            .into_iter()
+            .collect();
     }
     match (function_id, command) {
         (EXEC | GITHUB_EXEC, Some(command)) => printed(command, details),
@@ -159,13 +170,19 @@ fn opened(command: &str, end: End, output: &str, errors: &str) -> Vec<LinkedItem
     created
 }
 
-/// The one pull request that the result of a [`CREATE_FUNCTIONS`] call names,
-/// as its `url`, as its `output` or in its text; with several nobody knows
-/// which is new.
-fn opened_by(provider: &str, result: &Value) -> Vec<LinkedItem> {
+/// Forgejo and Gitea have the same addresses.
+fn same_service(one: &str, other: &str) -> bool {
+    let forge = |name: &str| matches!(name, "forgejo" | "gitea");
+    one == other || (forge(one) && forge(other))
+}
+
+/// The one item that the result of a function that creates one names, as its
+/// `url`, as its `output` or in its text; with several nobody knows which is
+/// new.
+fn opened_by(provider: &str, result: &Value) -> Option<LinkedItem> {
     let details = &result["details"];
     if details["unchanged"] == true {
-        return Vec::new();
+        return None;
     }
     let said = [&details["url"], &details["output"]];
     let text = match said.into_iter().find_map(Value::as_str) {
@@ -174,14 +191,16 @@ fn opened_by(provider: &str, result: &Value) -> Vec<LinkedItem> {
     };
     let mut opened: Vec<LinkedItem> = text
         .lines()
-        .filter_map(|line| shell::pull_request(line, Some(provider)))
+        .filter_map(|line| shell::item(line, Some(provider)))
         .filter(|item| item.provider == provider)
+        // A host that says whose it is goes over the function's word.
+        .filter(|item| {
+            let host = item.url.as_deref().and_then(|url| shell::item(url, None));
+            host.is_none_or(|by_host| same_service(&by_host.provider, provider))
+        })
         .collect();
     opened.dedup_by(|a, b| a.id == b.id);
-    if opened.len() > 1 {
-        opened.clear();
-    }
-    opened
+    opened.pop().filter(|_| opened.is_empty())
 }
 
 fn text_of(result: &Value) -> String {
@@ -198,14 +217,12 @@ fn text_of(result: &Value) -> String {
 /// [`link_created`]. When it can't, the log says so, once an hour for each
 /// chat: nobody else would.
 pub(super) async fn on_result(deps: &Deps, event: &Value) {
-    let Err(error) = link_created(deps, event).await else {
+    let creators = deps.functions().await.creators.clone();
+    let Err(error) = link_created(deps, event, &creators).await else {
         return;
     };
     let chat = event["session_id"].as_str().unwrap_or_default();
-    let known = CREATE_FUNCTIONS.iter().map(|(id, _)| *id);
-    let mut known = known.chain(SHELL_FUNCTIONS);
-    let function_id = known.find(|id| event["message"]["function_id"] == *id);
-    let function_id = function_id.unwrap_or_default();
+    let function_id = event["message"]["function_id"].as_str().unwrap_or_default();
     let (key, now) = (failures(chat), Instant::now());
     deps.linked_readings.begin(&key, now, Duration::ZERO);
     if deps.linked_readings.tells(&key, now) {
@@ -226,22 +243,26 @@ fn failures(chat: &str) -> String {
     format!("linked-items-created:{chat}")
 }
 
-const NOT_LINKED: &str = "could not link the pull request that a call opened to its chat";
+const NOT_LINKED: &str = "could not link the item that a call opened to its chat";
 
 /// Link what the call of this function result opened to its chat. `event` is
 /// what `session::on-message-added` tells.
-async fn link_created(deps: &Deps, event: &Value) -> Result<(), HarnessError> {
+async fn link_created(
+    deps: &Deps,
+    event: &Value,
+    creators: &BTreeSet<String>,
+) -> Result<(), HarnessError> {
     let result = &event["message"];
     let Some(session_id) = event["session_id"].as_str() else {
         return Ok(());
     };
-    let session = deps.session().await;
     let command = if may_have_created(result) {
+        let session = deps.session().await;
         call_of(&session, session_id, event).await?
     } else {
         None
     };
-    let mut created = created_in(result, command.as_deref());
+    let mut created = created_in(result, command.as_deref(), creators);
     if created.is_empty() {
         return Ok(());
     }
@@ -311,15 +332,8 @@ async fn call_of(
     Ok(None)
 }
 
-/// The events [`on_result`] is for.
-fn filters() -> Value {
-    let creating = CREATE_FUNCTIONS.iter().map(|(id, _)| *id);
-    let ids: Vec<&str> = creating.chain(SHELL_FUNCTIONS).collect();
-    json!({ "input.message.function_id": { "$in": ids } })
-}
-
 /// Register [`ON_RESULT_ID`] and observe the results in every transcript.
-pub fn register(deps: &Arc<Deps>) {
+pub async fn register(deps: &Arc<Deps>) {
     let target_deps = deps.clone();
     deps.iii.register_function(
         ON_RESULT_ID,
@@ -336,18 +350,10 @@ pub fn register(deps: &Arc<Deps>) {
             }
         })
         .description(
-            "Internal: link the pull requests a call created to its chat (the observer target of \
+            "Internal: link the items a call created to its chat (the observer target of \
              session::on-message-added).",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
-    let iii = deps.iii.clone();
-    let _observer = crate::observers::keep(move || {
-        iii.observe(
-            Source::function(MESSAGE_ADDED_FN)
-                .filters(filters())
-                .capture([Capture::Output]),
-            ON_RESULT_ID,
-        )
-    });
+    observer::start(deps).await;
 }

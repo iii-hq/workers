@@ -443,7 +443,11 @@ async fn change<T>(
         session.merge_meta(&session_id, &patch).await?;
     }
     links.record(deps, &session_id).await?;
-    standing::announce(deps, &session_id, changed).await;
+    if !changed.is_empty() {
+        standing::LinksChangedEvent::new(&session_id, changed)
+            .announce(deps)
+            .await;
+    }
     Ok((session_id, links.whole(), out))
 }
 

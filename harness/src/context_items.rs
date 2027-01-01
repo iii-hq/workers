@@ -14,7 +14,7 @@
 //! `files` (chat-ux W2.1) comes from the same scan, over this conversation
 //! and its subagents ([`files`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -527,7 +527,11 @@ fn block_text(block: &Value) -> Option<&str> {
 
 /// Extract one transcript item (a `session::messages-range` item). `pending`
 /// carries file calls from an assistant entry to their results.
-fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> EntryItems {
+fn scan_entry(
+    item: &Value,
+    pending: &mut HashMap<String, PendingCall>,
+    creators: &BTreeSet<String>,
+) -> EntryItems {
     let entry_id = item
         .get("entry_id")
         .and_then(Value::as_str)
@@ -695,7 +699,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
             let call = pending.remove(call_id);
             // PRs in any result: those the call opened, else mentioned.
             let command = call.as_ref().and_then(|call| call.command.as_deref());
-            let created: HashSet<String> = created::created_in(message, command)
+            let created: HashSet<String> = created::created_in(message, command, creators)
                 .iter()
                 .filter_map(|item| parse_pull_request_url(item.url.as_deref()?))
                 .map(|pr| pr.key())
@@ -779,6 +783,8 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
 /// What a session's transcript contributed, entry by entry.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct SessionIndex {
+    /// Which function results counted as creations when this index was built.
+    creators: Arc<BTreeSet<String>>,
     /// `message_count` / `updated_at` of the session when scanned.
     message_count: u64,
     updated_at: i64,
@@ -850,7 +856,7 @@ impl SessionIndex {
     /// The calls of `entry`, one of [`Self::holders`], as they are now.
     fn read_calls_again(&mut self, entry: &Value) {
         let mut calls = HashMap::new();
-        scan_entry(entry, &mut calls);
+        scan_entry(entry, &mut calls, &self.creators);
         for (id, call) in calls {
             for pending in [&mut self.pending, &mut self.pending_before_last] {
                 if let Some(held) = pending.get_mut(&id) {
@@ -892,7 +898,7 @@ impl SessionIndex {
             if crate::clients::session::is_person_only(item) {
                 continue;
             }
-            let scanned = scan_entry(item, &mut self.pending);
+            let scanned = scan_entry(item, &mut self.pending, &self.creators);
             if !scanned.is_empty() {
                 self.weight += scanned.weight();
                 self.entries.push(scanned);
@@ -1385,9 +1391,11 @@ async fn refresh(
     session: &SessionClient,
     summary: &SessionSummary,
     cache: &ContextIndex,
+    creators: &Arc<BTreeSet<String>>,
 ) -> Result<Arc<SessionIndex>, HarnessError> {
     let id = summary.session_id.as_str();
     if let Some(index) = cache.get(id)
+        && &index.creators == creators
         && index.scanned
         && index.message_count == summary.message_count
         && index.updated_at == summary.updated_at
@@ -1396,8 +1404,12 @@ async fn refresh(
     }
     let index = cache
         .remove(id)
+        .filter(|index| &index.creators == creators)
         .map(Arc::unwrap_or_clone)
-        .unwrap_or_default();
+        .unwrap_or_else(|| SessionIndex {
+            creators: creators.clone(),
+            ..Default::default()
+        });
     let index = Arc::new(rescan(session, summary, index).await?);
     cache.put(id, index.clone());
     Ok(index)
@@ -1413,6 +1425,7 @@ async fn rescan(
     let id = summary.session_id.as_str();
     let Some(newest) = newest_entry_id(session, id).await? else {
         return Ok(SessionIndex {
+            creators: index.creators,
             message_count: summary.message_count,
             updated_at: summary.updated_at,
             scanned: true,
@@ -1431,7 +1444,10 @@ async fn rescan(
             }
         }
     }
-    index = SessionIndex::default();
+    index = SessionIndex {
+        creators: index.creators,
+        ..Default::default()
+    };
     if let Some(first) = first_entry_id(session, id).await? {
         scan_range(session, id, &first, &newest, &mut index, false).await?;
     }
@@ -1694,7 +1710,14 @@ async fn files_of(
         let mut child_links = Vec::new();
         for descendant in descendants.into_iter().take(FILES_SESSIONS) {
             let child_id = descendant.summary.session_id.as_str();
-            match refresh(session, &descendant.summary, &deps.context_items).await {
+            match refresh(
+                session,
+                &descendant.summary,
+                &deps.context_items,
+                &index.creators,
+            )
+            .await
+            {
                 Ok(child_index) => {
                     child_links.extend(fetched_links(&child_index, child_id));
                     scanned.push((descendant, child_index));
@@ -1965,7 +1988,8 @@ pub async fn handle(
     // Nothing of it is in this answer: the chat's metadata carries it.
     crate::linked_items::refresh::if_old(deps, id);
     crate::linked_items::branch::if_old(deps, id);
-    let index = refresh(&session, &summary, &deps.context_items).await?;
+    let creators = deps.functions().await.creators.clone();
+    let index = refresh(&session, &summary, &deps.context_items, &creators).await?;
     let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());
     let (subagents, descendants) = subagents(&session, id).await.unwrap_or_else(|error| {

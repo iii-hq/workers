@@ -53,6 +53,12 @@
   without a parent turn. It goes under the profiles that a person or another kit wrote, too.
   Their files, and what the directory shows and exports, don't change. A conversation from
   before this goes on being told. Sub-agents, which can't ask, are no longer told to.
+
+- **Workers can flag functions that open a pull request or issue.** The
+  harness reads `linked_items.creates` from their metadata and links the
+  result to the chat. Changes take effect without a restart.
+  `harness::links::on-changed` now carries an `event_id` per change.
+
 - **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
   came, end with a few words on it in a conversation that can write one: `cockpit::widgets::write` is
   on the engine and the policy offers it. The conversation's first prompt decides, for good.

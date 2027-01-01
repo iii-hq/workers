@@ -59,6 +59,7 @@ use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, RwLock};
 
+use crate::clients::engine::FunctionList;
 use crate::clients::{EngineClient, FunctionDescriptor};
 
 /// A function-registry snapshot: the callable set plus a monotonic generation
@@ -71,6 +72,8 @@ pub struct FunctionsSnapshot {
     /// Every id the registry knows, internal ones included — presence only.
     /// Not part of the fingerprint: ephemeral internals must not bump it.
     pub internal_ids: BTreeSet<String>,
+    /// Changes here affect linked items, without changing any callable contract.
+    pub(crate) creators: Arc<BTreeSet<String>>,
 }
 
 impl FunctionsSnapshot {
@@ -145,6 +148,7 @@ pub fn snapshot_of(functions: Vec<FunctionDescriptor>) -> FunctionsSnapshot {
         functions,
         generation: 0,
         internal_ids: BTreeSet::new(),
+        creators: Arc::default(),
     }
 }
 
@@ -196,6 +200,19 @@ pub async fn apply_with_internal(
     functions: Vec<FunctionDescriptor>,
     internal_ids: Option<BTreeSet<String>>,
 ) {
+    let list = FunctionList {
+        functions,
+        ..Default::default()
+    };
+    apply_list(cell, list, internal_ids).await;
+}
+
+pub(crate) async fn apply_list(
+    cell: &FunctionsCell,
+    list: FunctionList,
+    internal_ids: Option<BTreeSet<String>>,
+) {
+    let FunctionList { functions, creators } = list;
     let fingerprint = fingerprint_of(&functions);
     let mut guard = cell.write().await;
     let internal_ids = match internal_ids.filter(|ids| !ids.is_empty()) {
@@ -216,7 +233,10 @@ pub async fn apply_with_internal(
                 .collect()
         }
     };
-    if fingerprint == guard.fingerprint && internal_ids == guard.internal_ids {
+    if fingerprint == guard.fingerprint
+        && internal_ids == guard.internal_ids
+        && creators == *guard.creators
+    {
         return;
     }
     CHANGES.send_modify(|changes| *changes = changes.wrapping_add(1));
@@ -226,6 +246,7 @@ pub async fn apply_with_internal(
         generation,
         fingerprint,
         internal_ids,
+        creators: Arc::new(creators),
     });
 }
 
@@ -445,14 +466,14 @@ async fn reload(
     let _reading = READING.lock().await;
     let limit_ms = timeout_ms.min(READ_LIMIT_MS);
     let engine = EngineClient::new(iii.clone(), limit_ms);
-    let (functions, internal_ids, adapter) = tokio::join!(
-        engine.functions_list(),
+    let (list, internal_ids, adapter) = tokio::join!(
+        engine.functions_and_creators(),
         engine.internal_function_ids(),
         engine.sandbox_router_adapter()
     );
     // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
     crate::policy::learn_sandbox_adapter(adapter);
-    let Some(functions) = functions else {
+    let Some(mut list) = list else {
         // The call said why.
         let count = cell.read().await.functions.len();
         tracing::warn!(
@@ -468,22 +489,23 @@ async fn reload(
     // Nothing is known yet: the list alone serves until its schemas are read
     // (`build_tools` tolerates `None` schemas).
     if cell.read().await.generation == 0 {
-        apply_with_internal(cell, functions.clone(), internal_ids.clone()).await;
+        apply_list(cell, list.clone(), internal_ids.clone()).await;
     }
     let mode = match mode {
         Some(mode) => mode,
         None => {
             let cached = cell.read().await.clone();
-            change_hydration(&cached, &functions, internal_ids.as_ref())
+            change_hydration(&cached, &list.functions, internal_ids.as_ref())
         }
     };
     // The calls themselves may take a little longer: the limit has to end them,
     // or one that got no answer looks like one of an engine without batches.
     let engine = EngineClient::new(iii.clone(), limit_ms.saturating_add(1_000));
     let limit = Duration::from_millis(limit_ms);
-    let (functions, whole) = hydrate(&engine, cell, functions, mode, limit).await;
+    let (functions, whole) = hydrate(&engine, cell, list.functions, mode, limit).await;
     let count = functions.len();
-    apply_with_internal(cell, functions, internal_ids).await;
+    list.functions = functions;
+    apply_list(cell, list, internal_ids).await;
     Read {
         count,
         listed: true,
@@ -730,6 +752,32 @@ mod tests {
         let known = ids(&cell).await;
         let expected = ["shell::run", "new::harness::describe"];
         assert_eq!(known, expected, "at the start: {at_start}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_can_start_and_stop_linking_without_changing_its_schema() {
+        let mut reads = 0;
+        let iii = engine(move |function| match function {
+            LIST => {
+                reads += 1;
+                let mut row = json!({ "function_id": "forge::open", "parameters": {} });
+                if matches!(reads, 3 | 4) {
+                    row["metadata"] = json!({ "linked_items": { "creates": true } });
+                }
+                (0, Some(json!([row])))
+            }
+            _ => (0, None),
+        })
+        .await;
+        let cell = new_cell();
+        for creates in [false, true, false] {
+            let changes = subscribe_changes();
+            assert!(reload(&iii, &cell, PLENTY_MS, None).await.listed);
+            let snapshot = cell.read().await;
+            assert_eq!(snapshot.creators.contains("forge::open"), creates);
+            assert_eq!(snapshot.generation, 1);
+            assert!(changes.has_changed().unwrap());
+        }
     }
 
     // Prevents: every function gone because the engine did not answer once, and

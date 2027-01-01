@@ -1368,9 +1368,10 @@ chat have no links of their own. A chat whose items nobody read and one that is
 gone are left out. When one can't be read, the call fails, so that it isn't
 taken for one that is gone. It is the console's: the shipped rules deny it to
 agents and `code-runner` refuses it to a guest. An agent that calls it all the
-same is answered for its own chat, as `harness::links` answers it. `harness::links::on-changed` says `{ session_id, item_ids,
+same is answered for its own chat, as `harness::links` answers it. `harness::links::on-changed` says `{ event_id, session_id, item_ids,
 timestamp }` whenever items of a chat were linked or unlinked or stand otherwise
-than before. It never says how they stand: ask again.
+than before. Observe first, then read the links. Nothing is replayed. Read
+again for each new `event_id`. A second delivery of the same change keeps its id.
 
 **How they stand now.** The harness asks the worker an item belongs to, when
 that worker is there and has a function of this name:
@@ -1435,21 +1436,35 @@ A link nobody asked for, with `source` `created` or `branch`, leaves them out an
 says so in `skipped`; a person (`manual`) or an agent (`agent`, also when
 `source` is left out) linking the item brings it back.
 
-**Linked by themselves.** A pull or merge request that the chat's agent, or a
-sub-agent of it, opens is linked with `source: "created"` right after the call:
+**Linked by themselves.** A function that opens a pull request, merge request
+or issue can set this flag in its registration metadata.
 
-- a result of `github::pr::create`, or of `gitlab::mr::create`,
-  `bitbucket::pr::create`, `forgejo::pr::create` or `gitea::pr::create` of a
-  worker that has one: its `url`, its `output` or its text;
-- a shell command that ran `gh pr create` or `glab mr create` (or `new`):
-  through `shell::exec` or `github::exec`, in a background job once
-  `shell::status` answers that it ended (the chat that asked gets it), and in
-  the chats of other harnesses (`agent::execute`, `claude-code::Bash`,
-  `pi::bash`).
+```json
+{ "linked_items": { "creates": true } }
+```
 
-Any other worker links what it opened itself, and nothing has to change here: the
-call the harness makes for a chat has the chat as `__harness_session` in its
-metadata, and `harness::link { session_id, source: "created", items }` takes the
+The harness links the new item to the chat with `source: "created"`, also
+when a sub-agent made the call. Return one address on a line of its own in
+`url`, `output` or the result text. A failed call, `unchanged: true`, or
+addresses of different items link nothing. The provider is the first part of
+the function id: one of `github` can only link a GitHub item this way, and
+`linear::issue::create` one of Linear. It has to be an address the harness
+recognises (see "Which items" above).
+
+The harness follows the engine's function list as it changes. Copies of an
+id in different namespaces must agree because a result names only the id.
+For older workers, `github::pr::create`, `gitlab::mr::create`,
+`bitbucket::pr::create`, `forgejo::pr::create` and `gitea::pr::create`
+still link pull requests without the declaration.
+
+A shell command that ran `gh pr create` or `glab mr create` (or `new`) also
+links the pull request. This works through `shell::exec` or `github::exec`,
+in a background job once `shell::status` answers that it ended (the chat
+that asked gets it), and in the chats of other harnesses (`agent::execute`,
+`claude-code::Bash`, `pi::bash`).
+
+A worker can also link what it opened itself. The harness passes the chat
+as `__harness_session` in the call metadata, and `harness::link { session_id, source: "created", items }` takes the
 address, or `kind`, `provider` and `key` for one the harness doesn't know.
 
 For a shell the command has to run, not stand in quotes, a comment or a heredoc,
@@ -3703,7 +3718,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
 | `iii::background::on-changed` | none | `input.session_id`, `input.transcript_session_id` | a command an agent of iii left running was added, wrote (at most 4 times a second) or changed state: see [Background commands](#background-commands). |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
-| `harness::links::on-changed` | none | `input.session_id` | `{ session_id, item_ids, timestamp }`, a closed format: these linked items of the chat were linked or unlinked, or stand otherwise now. Read `harness::links`, or `harness::links::standing` for many chats. |
+| `harness::links::on-changed` | none | `input.session_id` | `{ event_id, session_id, item_ids, timestamp }`, a closed format: these linked items of the chat were linked or unlinked, or stand otherwise now. Read `harness::links`, or `harness::links::standing` for many chats. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the

@@ -92,9 +92,14 @@ pub(super) fn mentions_create(command: &str) -> bool {
     MENTIONS_CREATE.is_match(command)
 }
 
-/// The pull request `line` names, when it is an address and nothing else.
-/// `provider` is the caller's word for the service.
+/// The pull request `line` names, as [`item`] reads it.
 pub(super) fn pull_request(line: &str, provider: Option<&str>) -> Option<LinkedItem> {
+    item(line, provider).filter(|item| item.kind == PULL_REQUEST)
+}
+
+/// The item `line` names, when it is an address and nothing else. `provider`
+/// is the caller's word for the service.
+pub(super) fn item(line: &str, provider: Option<&str>) -> Option<LinkedItem> {
     let line = line.trim();
     if !(line.starts_with("https://") || line.starts_with("http://"))
         || line.contains(char::is_whitespace)
@@ -106,8 +111,7 @@ pub(super) fn pull_request(line: &str, provider: Option<&str>) -> Option<LinkedI
         provider: provider.map(str::to_string),
         ..LinkItemInput::default()
     };
-    let item = input.into_item(LinkSource::Created, 0).ok()?;
-    (item.kind == PULL_REQUEST).then_some(item)
+    input.into_item(LinkSource::Created, 0).ok()
 }
 
 /// The pull requests a shell command opened: addresses on lines of their own

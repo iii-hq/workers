@@ -20,4 +20,18 @@ async fn every_public_function_has_a_title() {
     .await;
     assert!(registered.contains_key(ON_CALLED_FN), "{registered:?}");
     assert_eq!(iii_function_titles::problems(&registered), [""; 0]);
+
+    let creators: Vec<_> = registered
+        .iter()
+        .filter(|(_, metadata)| metadata["linked_items"]["creates"] == true)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(
+        creators,
+        [
+            "github::issue::create",
+            "github::pr::create",
+            "github::pr::revert"
+        ]
+    );
 }

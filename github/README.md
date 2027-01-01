@@ -543,6 +543,10 @@ warnings as `note`, and `unchanged: true` when that is all that happened.
 
 ## Linked items
 
+`github::pr::create`, `github::pr::revert` and `github::issue::create` register
+with `"linked_items": { "creates": true }` in their metadata. The harness links
+the new pull request or issue to the chat from its URL in `output`.
+
 `github::linked-items::read` says how up to 50 pull requests and issues stand,
 in any repositories, with one GraphQL query for every twenty. It is what a list
 of links needs, such as the one a chat keeps, and its name and its shape are not
