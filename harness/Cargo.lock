@@ -689,6 +689,7 @@ dependencies = [
  "iii-console-ui",
  "iii-harness-accounts",
  "iii-helpers",
+ "iii-renamed-functions",
  "iii-sdk",
  "iii-worker-paths",
  "jsonschema",
@@ -742,6 +743,7 @@ dependencies = [
  "anyhow",
  "clap",
  "harness",
+ "iii-private-values",
  "iii-sdk",
  "jsonschema",
  "nix 0.29.0",
@@ -1103,6 +1105,18 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-private-values"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "serde_json",
+]
+
+[[package]]
+name = "iii-renamed-functions"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

@@ -652,7 +652,7 @@ async fn a_link_that_does_not_open_says_why_and_another_talk_takes_the_first_ove
 
 const HOME: &str = "s_home";
 
-/// As `home::chat::talk` answers it.
+/// As `cockpit::dashboard::chat::talk` answers it.
 fn home() -> Value {
     json!({
         "send": {

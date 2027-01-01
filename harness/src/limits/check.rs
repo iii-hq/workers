@@ -239,9 +239,10 @@ pub(crate) async fn policy_of(
 }
 
 /// Whether `function_id` is about the conversation its caller says it is: the
-/// guide of `widgets` is the same for all.
+/// guide of the widgets is the same for all.
 fn of_one(function_id: &str) -> bool {
-    super::function_of("widgets::", function_id).is_some_and(|function| function != "guide")
+    super::function_of("cockpit::widgets::", function_id)
+        .is_some_and(|function| function != "guide")
 }
 
 /// Why a call typed in a shell of the conversation `session_id` doesn't run, when
