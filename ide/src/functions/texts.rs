@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::commit_draft::{Failed, draft};
-use super::scm::{MessageChange, Router, clean_message, fail};
+use super::scm::{MessageChange, Router, clean_message, fail, strip_quotes};
 
 /// `text` was empty or whitespace.
 pub const CODE_EMPTY_TEXT: &str = "EMPTY_TEXT";
@@ -144,10 +144,14 @@ impl Kind {
 /// The first line that says something, without quotes around it.
 fn one_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty());
-    line.unwrap_or_default()
-        .trim_matches(['"', '\'', '`'])
-        .trim_end_matches('.')
-        .to_string()
+    let line = line.unwrap_or_default().trim_end_matches('.');
+    // Only a pair: "Rework `fetchUser`" ends with a quote of its own.
+    let inner = line
+        .strip_prefix('`')
+        .and_then(|rest| rest.strip_suffix('`'))
+        .filter(|inner| !inner.contains('`'));
+    let line = inner.unwrap_or_else(|| strip_quotes(line));
+    line.trim_end_matches('.').to_string()
 }
 
 const MAX_BRANCH_CHARS: usize = 64;

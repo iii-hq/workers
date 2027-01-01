@@ -14,6 +14,7 @@ import {
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -200,6 +201,8 @@ interface ConversationSidebarProps {
   onAddProject?: () => void
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
+  /** Shows above the usage footer. */
+  notice?: ReactNode
   /** Start a chat scoped to a project folder — a project header's plus. */
   onCreateInProject?: (path: string) => void
   onSelect: (id: string) => void
@@ -401,6 +404,7 @@ export function ConversationSidebar({
   onClose,
   onAddProject,
   onImport,
+  notice,
   onCreateInProject,
   onSelect,
   onLoadMore,
@@ -943,6 +947,7 @@ export function ConversationSidebar({
     held: known,
     pinned: savedPinned,
     archivedIds,
+    filedAway,
     archiveHolds: holds,
     onPin: undoable.pin,
     onArchive: undoable.archive,
@@ -2318,7 +2323,7 @@ export function ConversationSidebar({
       />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
-      <UsageFooter />
+      <UsageFooter notice={notice} />
     </div>
   )
 }

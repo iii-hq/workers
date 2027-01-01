@@ -2,10 +2,12 @@ import { type ReactNode, useMemo, useState } from 'react'
 import { isChildSession } from '@/lib/archive-calls'
 import type { ArchiveHold } from '@/lib/archive-hold'
 import { type ChatGroup, chatGroupsOf, groupErrorText } from '@/lib/chat-groups'
+import { settledChats } from '@/lib/chat-settled'
 import {
   type ConversationGroup,
   normalizeProjectPath,
 } from '@/lib/conversation-groups'
+import type { ConvNode } from '@/lib/conversation-tree'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { GroupActions } from '../../chat/use-group-actions'
@@ -31,6 +33,7 @@ export function useListGroups({
   held,
   pinned,
   archivedIds,
+  filedAway,
   archiveHolds,
   onPin,
   onArchive,
@@ -47,6 +50,8 @@ export function useListGroups({
   held: readonly Conversation[]
   pinned: ReadonlySet<string>
   archivedIds: ReadonlySet<string>
+  /** Whether a chat stands under Archived, by itself or with its project. */
+  filedAway: (node: ConvNode) => boolean
   archiveHolds: ReadonlyMap<string, ArchiveHold>
   /** Pin or unpin a chat, archive one, each with its undo. */
   onPin: (id: string) => void
@@ -66,16 +71,18 @@ export function useListGroups({
   // A filter or a snooze can put some members out of sight.
   const members = useMemo(() => {
     const byGroup = new Map<string, Conversation[]>()
-    if (!available || !settle?.available) return byGroup
+    if (!available) return byGroup
     for (const chat of held) {
-      if (!chat.chatGroup || archivedIds.has(chat.id)) continue
+      if (!chat.chatGroup || isChildSession(chat)) continue
+      if (filedAway({ conversation: chat, depth: 0, children: [] })) continue
       const { id } = chat.chatGroup
       const list = byGroup.get(id)
       if (list) list.push(chat)
       else byGroup.set(id, [chat])
     }
     return byGroup
-  }, [available, settle?.available, held, archivedIds])
+  }, [available, held, filedAway])
+  const settledNow = useMemo(() => settledChats(held), [held])
   const groupOf = (id: string) => held.find((c) => c.id === id)?.chatGroup
   /* The last request stays for the dialog's way out. */
   const [asked, setAsked] = useState<{
@@ -123,11 +130,13 @@ export function useListGroups({
     shelf,
   }: ConversationGroup & { chatGroup: ChatGroup }): GroupHeaderActions => {
     const chats = roots.map((node) => node.conversation)
-    const pins = chats.filter((c) => pinned.has(c.id))
+    const isPinned = (c: Conversation) => pinned.has(c.id)
     // A heading under Settled acts only on the chats there. In the main
     // list a partial group needs both actions, each with its own Undo.
     const all = members.get(chatGroup.id) ?? NO_CHATS
     const open = shelf ? [] : all.filter((c) => !c.settled)
+    // One that is settled can still stand here: pinned, at work, or asking.
+    const reach = all.filter((c) => !settledNow.has(c.id) || isPinned(c))
     const settled = shelf ? chats : all.filter((c) => c.settled)
     return {
       onNewChat:
@@ -135,8 +144,10 @@ export function useListGroups({
       onTogglePin: shelf
         ? undefined
         : () => {
-            const all = pins.length > 0 ? fromTheLastPin(pins, pinned) : chats
-            for (const chat of all) onPin(chat.id)
+            // As the heading stands, for those out of sight too.
+            const has = chats.some(isPinned)
+            const these = reach.filter((chat) => isPinned(chat) === has)
+            for (const chat of fromTheLastPin(these, pinned)) onPin(chat.id)
           },
       onSettle:
         settle?.available && open.length > 0
@@ -158,7 +169,7 @@ export function useListGroups({
         !shelf && snooze?.available
           ? (to, keyboard) =>
               snooze.snooze(
-                chats.map((c) => c.id),
+                reach.map((c) => c.id),
                 to,
                 { order: awakeOrder(), keyboard },
               )

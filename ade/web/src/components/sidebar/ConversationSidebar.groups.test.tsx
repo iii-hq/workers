@@ -457,6 +457,26 @@ describe('the heading’s menu', () => {
     expect(snoozed).toEqual([[['r1', 'r2'], {}]])
   })
 
+  it('snoozes and pins the ones out of sight too, but none that is settled', async () => {
+    const sleeps = chat('r3', { chatGroup: red, snoozed: { at: 1 } })
+    const done = chat('r4', { chatGroup: red, settled: { at: 1 } })
+    const child = chat('r5', { chatGroup: red, parentId: 'r1' })
+    render([...two, sleeps, done, child], { snooze: true })
+    await menuOf(heading('Red'))
+    await click(line('Snooze group'))
+    await act(async () => void (await new Promise((r) => setTimeout(r, 250))))
+    await click(line('Indefinitely'))
+    expect(snoozed).toEqual([[['r1', 'r2', 'r3'], {}]])
+    await menuOf(heading('Red'))
+    await click(line('Pin group'))
+    const pinned = () =>
+      JSON.parse(localStorage.getItem(PINNED_CONVERSATIONS_KEY) ?? '[]').sort()
+    expect(pinned()).toEqual(['r1', 'r2', 'r3'])
+    await menuOf(heading('Red'))
+    await click(line('Unpin group'))
+    expect(pinned()).toEqual([])
+  })
+
   it('archives what it can, and names the rest', async () => {
     const archive = {
       available: true,
