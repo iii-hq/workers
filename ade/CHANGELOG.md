@@ -29,6 +29,9 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
+  on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
+  itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
@@ -53,6 +56,10 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
+  applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
+  at the model's limit. A size for all chats, a project or one chat now holds for
+  Claude Code chats too.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -85,6 +92,18 @@
 
 ### Added
 
+- **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
+  end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
+  about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
+  hidden, a marked button under New chat has the same question. The notice's menu stops the
+  question, and Settings › Chat › New Claude Code sessions brings it back. Needs a
+  `provider-claude-code` with `claude-code::terminals::list`.
+- **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
+  Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
+  with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took
+  back), and works as one that began in the console. A session still open in a terminal shows in the
+  chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
+  to import a copy, as before.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
@@ -95,23 +114,33 @@
   one window of the browser shows in the others that have the same chat open. Links to other
   chats, a new chat and pages open in the main window, or in this one when there is no main window.
   It opens at 1080 × 800 or the last size used. Not offered on a phone.
-- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
-  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A draft you wrote in another browser is there when you open its chat,** come back to the window,
+  or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
+  next key saved that over the newer text.
+- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
+  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
+  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
+  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
+  "Return to main window" is in the chat's header menu. The page changes only once a message on its
+  way out, a file and the draft have arrived, and says so when they don't.
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
+- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
+  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
+  The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
 - **A file that is not in the saved draft says so.** When a file could not be stored, or the session
   has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
   or "attach it again", with the reason on hover. A page that is about to change waits until such a
   file is removed. Before, the draft went on without it and the chip looked as if it were there.
-- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
-  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
-  Open a new chat to change things." (session metadata `held_to_reads`, the
-  chat's own id, so a fork doesn't say it).
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -140,20 +169,10 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
+  for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
-- **A draft you wrote in another browser is there when you open its chat,** come back to the window,
-  or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
-  next key saved that over the newer text.
-- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
-  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
-  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
-  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
-  "Return to main window" is in the chat's header menu. The page changes only once a message on its
-  way out, a file and the draft have arrived, and says so when they don't.
-- **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
-  words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
-  The X on its row discards it, with five seconds to undo.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -168,6 +187,16 @@
 
 ### Fixed
 
+- **Importing a Claude Code session that was compacted brings all of it.** The preview, the number of
+  messages and a plain import had only what came after the last compaction, and a session compacted
+  at its very end was refused with "No supported Claude Code messages found".
+- **One broken line no longer hides a history from the import.** A Codex or Claude Code history with
+  a line cut in the middle of a write was left out of the list and refused with "Invalid history at
+  line N". The line is left out now, and the preview says so. The same goes for a Claude Code history
+  in which a message follows one that is not in the file.
+- **The import says why it leaves a history out.** The count under the list names the reasons, and
+  the search finds a history by its id. Continuing in an agent whose worker cannot do it says to check
+  that the worker is running and up to date, instead of "Function not found".
 - **The engine's address is shown without its credentials, query and fragment** in the ADE's own log
   lines, in `ade::status` and in `/runtime`, which the engine indicator shows. The ADE still connects
   with the whole address. An address that can't be read, or has an `@` after its host, is shown as
@@ -200,9 +229,6 @@
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
   It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
   can't be stored, the chat says so: the call was approved, and the function asks again.
-- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
-  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
-  back in the composer after a reload.
 - **An answer to an approval is for the request on the card.** The console sends which request it
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
@@ -233,13 +259,14 @@
 - **The times of a Traces tab no longer show through the tab in front of it.**
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness
   picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
   gives way.
-- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
-  had read, so a pinned chat left it once 200 newer ones were there.
 - **A model that has only an id shows its version with a dot.** `claude-sonnet-5-6` from a provider
   that gives no name read "Sonnet 5 6"; it is "Sonnet 5.6" now. A date or a size in an id stays as
   it was.
@@ -286,14 +313,16 @@
   host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
   until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
   includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
+- **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
+  had read, so a pinned chat left it once 200 newer ones were there.
+- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
+  places also while the Type filter hid them. The two are read apart now, and "Load more" goes on in both.
 - **Search finds a chat however old it is.** The palette asked session-manager, which reads every
   conversation, and then dropped each answer that was not among the 200 sessions the sidebar had
   loaded: "No results" for a chat that is there. An older chat now shows with its matched line and
   opens like any other, among the best 100 matches (30 before). Conversations archived with
   `session::archive` and side chats stay out, as before. A search also no longer starts over with
   every token another chat streams.
-- **Your chats stay in the list beside many workflow runs.** Runs of automations took the newest 200
-  places also while the Type filter hid them. The two are read apart now, and "Load more" goes on in both.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

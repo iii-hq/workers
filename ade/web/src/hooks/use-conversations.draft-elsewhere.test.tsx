@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { uploadAttachments } from '@/lib/attachments/store'
 import { getIiiClient } from '@/lib/iii-client'
 import { onDraftReplaced } from '@/lib/live-drafts'
@@ -507,4 +507,144 @@ it('reads attachment positions through the same parser during a window handoff',
   expect(text()).toBe('make  red')
   expect(files()).toEqual(['plan'])
   expect(setSessionDraft).not.toHaveBeenCalled()
+})
+
+describe('an open composer, once its words were sent elsewhere', () => {
+  const message = (words: string, ...ids: string[]) => ({
+    entry_id: 'e_9',
+    message: {
+      role: 'user',
+      timestamp: 9,
+      content: [
+        { type: 'text', text: words },
+        ...ids.map((id) => ({
+          type: 'file',
+          attachment_id: id,
+          name: `${id}.txt`,
+          mime: 'text/plain',
+          size: 1,
+        })),
+      ],
+    },
+  })
+  /** Another browser sent it: the session is empty, the chat has a message. */
+  const sentElsewhere = (words: string, ...ids: string[]) => {
+    elsewhere()
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [message(words, ...ids)],
+      hasMore: false,
+    } as never)
+  }
+  /** The composer opens, and reports what it was filled with. */
+  const show = async (words: string, ...ids: string[]) => {
+    await boot(words, ...ids)
+    await open()
+    await type(words)
+    await wait(600)
+    vi.mocked(setSessionDraft).mockClear()
+  }
+
+  it('is empty, and saves nothing', async () => {
+    await show('water the beds', 'plan')
+    const off = onDraftReplaced('s_1', refilled)
+    sentElsewhere('water the beds', 'plan')
+    await comeBack()
+    expect(text()).toBeUndefined()
+    expect(files() ?? []).toEqual([])
+    expect(refilled).toHaveBeenCalledOnce()
+    await wait(5_000)
+    expect(setSessionDraft).not.toHaveBeenCalled()
+    await type('and the roses')
+    await wait(600)
+    expect(vi.mocked(setSessionDraft).mock.lastCall?.[1]).toBe('and the roses')
+    off()
+  })
+
+  it('is empty also when the list was read again before', async () => {
+    await boot('water the beds')
+    await open()
+    sentElsewhere('water the beds')
+    vi.mocked(listSessions).mockResolvedValue([session()])
+    await act(async () => void (await api.retryConversations()))
+    const off = onDraftReplaced('s_1', refilled)
+    await comeBack()
+    expect(text()).toBeUndefined()
+    expect(refilled).toHaveBeenCalled()
+    off()
+  })
+
+  it('keeps words that only an older message begins with', async () => {
+    await show('water')
+    elsewhere()
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [
+        message('water the beds'),
+        { ...message('and the roses'), entry_id: 'e_10' },
+      ],
+      hasMore: false,
+    } as never)
+    await comeBack()
+    await wait(5_000)
+    expect(text()).toBe('water')
+  })
+
+  it('is empty also when another message went out after them', async () => {
+    await show('water the beds')
+    elsewhere()
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [
+        message('water the beds'),
+        { ...message('and the roses'), entry_id: 'e_10' },
+      ],
+      hasMore: false,
+    } as never)
+    await comeBack()
+    expect(text()).toBeUndefined()
+  })
+
+  it('is empty when they were read in the middle of a word', async () => {
+    await show('water th')
+    sentElsewhere('water the beds')
+    await comeBack()
+    expect(text()).toBeUndefined()
+  })
+
+  it('looks once more when the message is not there yet', async () => {
+    await show('water the beds')
+    elsewhere()
+    await comeBack()
+    expect(text()).toBe('water the beds')
+    sentElsewhere('water the beds')
+    await wait(2_000)
+    expect(text()).toBeUndefined()
+  })
+
+  it('keeps what a person wrote in it', async () => {
+    await show('water the beds')
+    await type('water the beds, and the roses')
+    await wait(600)
+    sentElsewhere('water the beds')
+    await comeBack()
+    await wait(5_000)
+    expect(text()).toBe('water the beds, and the roses')
+  })
+
+  it('keeps a file that came in while it looked', async () => {
+    await show('water the beds')
+    elsewhere()
+    let answer = (_page: unknown) => {}
+    vi.mocked(fetchTranscriptTail).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve as typeof answer
+      }),
+    )
+    await comeBack()
+    await act(async () => api.setDraftAttachments('s_1', [chip('plan')]))
+    await wait(600)
+    await act(async () =>
+      answer({ items: [message('water the beds')], hasMore: false }),
+    )
+    expect(text()).toBe('water the beds')
+    expect(files()).toEqual(['plan'])
+  })
 })
