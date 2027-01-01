@@ -8,6 +8,7 @@ mod context;
 mod deeds;
 mod e2e;
 mod fixtures;
+mod identity;
 mod keeper;
 mod permissions;
 mod random;

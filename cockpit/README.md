@@ -204,8 +204,9 @@ with a mark that they moved.
 `iii call compose::update worker=home` brings this worker. It takes over the views and their widgets, the chat, what you
 chose for the Context, and the last 200 changes, which can still be undone.
 
-- **While a `home` of before 0.3 runs, it has the Dashboard** and this worker has no function of it. When it has been
-  gone for 10 seconds, this one moves the records and answers. That happens once.
+- **While a `home` of before 0.3 runs, it has the Dashboard** and this worker has no function of it. This one moves the
+  records and answers once `home` 0.3 is there, which that update brings, or the older one has been gone for 10 seconds.
+  That happens once.
 - **The ids of before still answer**: `home::get`, `home::apply`, `home::chat::*`, `home::context::*` and the others are
   the same functions, and each event is told under both names. They are marked internal, so an agent that looks for what
   it can do finds the new ones alone. A refusal has the code of the id that was called: `HOME_STALE`, `COCKPIT_STALE`.
