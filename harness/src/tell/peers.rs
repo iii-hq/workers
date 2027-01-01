@@ -73,14 +73,23 @@ pub async fn handle(deps: &Deps, req: PeersRequest) -> Result<PeersResponse, Har
         .map(Chat::of)
         .filter(|chat| chat.closed.is_none() && chat.session_id != from.session_id)
         .filter(|chat| req.all || chat.same_project(&from))
-        .filter(|chat| {
+        .collect();
+    let mut more = found.len() > limit;
+    if words.is_empty() {
+        found.truncate(limit);
+    }
+    chat::told(deps, &from.session_id, &from.session_id, &mut found).await;
+    // In what may be told of them: whether a title has some words in it is an
+    // answer as well.
+    if !words.is_empty() {
+        found.retain(|chat| {
             let folder = chat.folder.as_deref().unwrap_or_default();
             let text = format!("{} {folder} {}", chat.title, chat.session_id).to_lowercase();
             words.iter().all(|word| text.contains(word))
-        })
-        .collect();
-    let more = found.len() > limit;
-    found.truncate(limit);
+        });
+        more = found.len() > limit;
+        found.truncate(limit);
+    }
     let from_free = chat::runs_without_asking(deps, &from, false).await;
     let peers = found.into_iter().map(|to| {
         let from = &from;

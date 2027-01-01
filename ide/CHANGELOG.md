@@ -215,6 +215,16 @@
 
 ### Changed
 
+- **What the `secrets` worker keeps is closed to file calls, whatever your own
+  lists say.** `data/secrets` in the project (the values) and
+  `${XDG_CONFIG_HOME:-~/.config}/iii/secrets` (their keys and the manager token)
+  are denied to `shell::fs::*`, `coder::*` and a command's `cwd` as an entry of
+  `fs.denylist_paths` is, without being one: the shipped globs closed them, and
+  a list of your own replaced those. A `data_dir` or `key_file` set elsewhere has
+  to be in the list. Any denied folder is now also passed over by a search that
+  begins above it (`shell::fs::grep`, `coder::search`), and a folder that holds
+  one is not moved. A command still runs as you, and reads what you can.
+
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
