@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { expect, it, vi } from 'vitest'
 import { gitRevert } from '../git-actions'
+import { type GitLogCommit, gitLog } from '../git-log'
 import { HistoryView } from '../HistoryView'
 import { refuseUnderAgents } from '../working-chats'
 import { mount } from './bare-hooks'
@@ -81,5 +82,39 @@ it('reverts a commit only when no chat is at work in the checkout', async () => 
 
   await revert()
   expect(gitRevert).toHaveBeenCalledWith(props.host, '/repo', 'abc1234def')
+  view.unmount()
+})
+
+it('shows a list that newer changes overtook, and starts a read of its own for Refresh', async () => {
+  const commit = (subject: string) =>
+    ({ sha: subject, short: subject, subject, author: 'a', time: 0, parents: [], refs: [] }) as GitLogCommit
+  const ends: ((commits: GitLogCommit[]) => void)[] = []
+  vi.mocked(gitLog).mockImplementation(() => new Promise((resolve) => ends.push(resolve)))
+  const props = {
+    host: {} as never,
+    root: '/repo',
+    refreshEpoch: 0,
+    activeSource: null,
+    activePath: null,
+    onOpenDiff: () => {},
+    onChanged: () => {},
+  }
+  const view = mount(HistoryView as unknown as (props: unknown) => ReactElement, props)
+  const shows = (subject: string) => find(view.result, (p) => p.children === subject) !== null
+  // An agent writes on while the first list is read.
+  for (const refreshEpoch of [1, 2, 3]) view.rerender({ ...props, refreshEpoch })
+  expect(ends).toHaveLength(1)
+  ends[0]([commit('first')])
+  await settle()
+  expect(shows('first')).toBe(true)
+  // One more read for all three, whose answer is lost.
+  expect(ends).toHaveLength(2)
+
+  const refresh = find(view.result, (p) => 'onClick' in p && /^Refresh/.test(String(p.label ?? p['aria-label'])))
+  ;(refresh as { onClick(): void }).onClick()
+  expect(ends).toHaveLength(3)
+  ends[2]([commit('fresh')])
+  await settle()
+  expect(shows('fresh')).toBe(true)
   view.unmount()
 })

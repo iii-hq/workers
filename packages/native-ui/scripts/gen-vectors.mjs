@@ -212,6 +212,8 @@
  *     and when to ask once more.
  *   pips: [{name, done, all, most, is: {squares, full} | null}],
  *     context.pip: the squares of a conversation's header, null for none.
+ *   lines: [{name, text, is}], context.answer: whether a worker's words are a
+ *     line, in characters of Unicode and with what is around them taken off.
  *   rules: [{name, declarations: [{id, reads?}], widgets: [{id, reads?}],
  *     steps}], message.itself, declarations being the messages and widgets those
  *     of the Context, at being ms: {message, id, place?}: that message is drawn

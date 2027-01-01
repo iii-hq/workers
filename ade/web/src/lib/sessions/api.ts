@@ -20,6 +20,7 @@ import type {
 } from '@/lib/attachments/store'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { whenConnected } from '@/lib/when-connected'
 import { parentSessionIdOf } from './parent'
 import type {
   SessionKind,
@@ -400,6 +401,11 @@ export interface SetDraftResponse {
   attachments: AttachmentMeta[]
 }
 
+/** The saves of one draft go out one after the other: one whose answer a
+ *  broken connection swallowed must not hold up the next for the usual five
+ *  minutes. */
+const SET_DRAFT_TIMEOUT_MS = 5_000
+
 /**
  * Park (or clear, with `null`/empty text) the session's unsent composer
  * input. Event-silent and `updated_at`-neutral server-side, so it is safe
@@ -416,11 +422,17 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.call<SetDraftResponse>('session::set-draft', {
-    session_id: sessionId,
-    ...(draft ? { draft } : {}),
-    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
-  })
+  // Only then the time runs: during an outage the save waits, it is not lost.
+  await whenConnected(client)
+  return client.call<SetDraftResponse>(
+    'session::set-draft',
+    {
+      session_id: sessionId,
+      ...(draft ? { draft } : {}),
+      ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    },
+    { timeoutMs: SET_DRAFT_TIMEOUT_MS },
+  )
 }
 
 export async function deleteSession(
