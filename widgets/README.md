@@ -452,6 +452,7 @@ like it.
 | `pass`, `tap` and `yes` in what the script gives are thrown away | A script that sends a pass, a tap and a yes of its own gets `needs_a_tap` |
 | The touch is the finger's | A call from a timer, or 6 s after a touch, goes without `tap`; so does one of another widget on the same screen |
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
+| The nodes are a list too, of those a widget may have, and so are the props that every node has. What a later catalogue brings isn't in it | A script that creates a node of a type the host doesn't know, or sets a common prop that it doesn't, is stopped |
 | Nothing of a widget is over the app, where it could pass for a question of the app's: no `Page`, `ListDetail` or `Sheet` | A script that creates one is stopped |
 | A link in a text is asked about | A touch on it shows the whole address first |
 | The script is the one that was named | A bundle with another hash doesn't run |
