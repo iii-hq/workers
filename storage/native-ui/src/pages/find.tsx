@@ -52,7 +52,7 @@ export function FindPage(props: { page: PageRef }) {
   const find = useFind(() => (everywhere() ? undefined : from))
   const open = (h: Hit) => {
     const f = find.file(h)
-    if (f) openFile(f)
+    if (f) openFile(f, { changed: find.again })
     else openFolder(h.bucket, h.key)
   }
   const menu = (h: Hit) => {

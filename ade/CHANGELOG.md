@@ -29,6 +29,15 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  agent and the effort fold earlier than before, one after the other, and the permissions give up
+  everything but their word.
+- **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
+  on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
+  itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
+- Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
+  palette's first result.
 - **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
   the default folder, and the next message then worked there. Now nothing is sent, the text stays in
   the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
