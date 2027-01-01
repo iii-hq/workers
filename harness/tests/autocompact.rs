@@ -15,6 +15,7 @@ use harness::autocompact::{self, LogRequest, ModelsRequest};
 use harness::config::{AutocompactConfig, AutocompactMode, WorkerConfig};
 use harness::deps::Deps;
 use harness::events::{ON_COMPACTION_FN, ON_TURN_COMPLETED_FN};
+use harness::functions::send;
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, mpsc, oneshot};
@@ -2844,16 +2845,15 @@ async fn a_schedule_compacts_a_conversation_that_went_cold() {
         let mut cfg = (*stack.deps.cfg().await).clone();
         cfg.compaction.idle = idle;
         *stack.deps.config.write().await = Arc::new(cfg);
-        harness::functions::send::inject_from(
-            &stack.deps,
-            S,
-            harness::types::message::AgentMessage::user_text("The daily report is due."),
-            Some("fire-1"),
-            Some(&json!({ "notification": true, "binding": "b-1" })),
-            scheduled,
-        )
-        .await
-        .unwrap();
+        let text = harness::types::message::AgentMessage::user_text("The daily report is due.");
+        let origin = json!({ "notification": true, "binding": "b-1" });
+        let (id, origin) = (Some("fire-1"), Some(&origin));
+        let sent = if scheduled {
+            send::inject_scheduled(&stack.deps, S, text, id, origin).await
+        } else {
+            send::inject(&stack.deps, S, text, id, origin).await
+        };
+        sent.unwrap();
         stack.run(S, 0).await;
         let store = stack.copy();
         assert_eq!(
@@ -2981,13 +2981,12 @@ async fn a_schedules_turn_leaves_a_summary_for_its_next_run() {
         let mut cold = snapshot(S, 216_000, 0, 916_000);
         cold["cache_expires_at_ms"] = json!(2_000);
         stack.store().put("harness_context", S, cold);
-        harness::functions::send::inject_from(
+        harness::functions::send::inject_scheduled(
             &stack.deps,
             S,
             harness::types::message::AgentMessage::user_text("The daily report is due."),
             Some("fire-2"),
             Some(&json!({ "notification": true, "binding": "b-1" })),
-            true,
         )
         .await
         .unwrap();

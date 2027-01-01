@@ -4,6 +4,7 @@
 use super::*;
 use crate::compaction::before_expiry::foreign_turn_ended;
 use crate::config::IdleCompaction;
+use crate::functions::send;
 
 const HOUR: i64 = 3_600_000;
 const LEAD: i64 = 120_000;
@@ -224,16 +225,15 @@ async fn a_schedules_turn_in_an_agents_conversation_compacts_with_the_default() 
                 "options": { "unattended": true } });
             handle(&stack.deps, request(sent)).await.unwrap();
         } else {
-            crate::functions::send::inject_from(
-                &stack.deps,
-                "s1",
-                AgentMessage::user_text("The daily report is due."),
-                Some("fire-1"),
-                Some(&json!({ "notification": true, "binding": "b-1" })),
-                scheduled,
-            )
-            .await
-            .unwrap();
+            let text = AgentMessage::user_text("The daily report is due.");
+            let origin = json!({ "notification": true, "binding": "b-1" });
+            let (id, origin) = (Some("fire-1"), Some(&origin));
+            let sent = if scheduled {
+                send::inject_scheduled(&stack.deps, "s1", text, id, origin).await
+            } else {
+                send::inject(&stack.deps, "s1", text, id, origin).await
+            };
+            sent.unwrap();
         }
         let turn = stack.record("s1").await.turn_id;
         if case == "a person joined" {

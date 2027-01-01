@@ -372,7 +372,7 @@ pub struct StartOutcome {
 
 impl StartOutcome {
     /// The answer to a send that was already taken in.
-    fn deduplicated(first: &IdemRecord) -> Self {
+    pub(crate) fn deduplicated(first: &IdemRecord) -> Self {
         Self {
             session_id: first.session_id.clone(),
             turn_id: first.turn_id.clone(),
@@ -1580,17 +1580,47 @@ pub async fn inject(
     entry_id: Option<&str>,
     origin: Option<&Value>,
 ) -> Result<StartOutcome, HarnessError> {
-    inject_from(deps, session_id, message, entry_id, origin, false).await
+    let marks = super::ext_turn::Marks {
+        origin,
+        ..Default::default()
+    };
+    inject_from(deps, session_id, message, entry_id, marks).await
 }
 
-/// [`inject`]; `scheduled`: a schedule sends it, so a long conversation that
-/// went cold since compacts first. Nobody is there to be asked.
-pub async fn inject_from(
+/// [`inject`] with all a message's entry says about it: who sent it, when
+/// another chat's agent did, and whether a running turn is offered it at once.
+pub(crate) async fn inject_from(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    marks: super::ext_turn::Marks<'_>,
+) -> Result<StartOutcome, HarnessError> {
+    inject_as(deps, session_id, message, entry_id, marks, false).await
+}
+
+/// [`inject`] for a schedule: nobody is there to be asked, so a long
+/// conversation that went cold since compacts first.
+pub async fn inject_scheduled(
     deps: &Deps,
     session_id: &str,
     message: AgentMessage,
     entry_id: Option<&str>,
     origin: Option<&Value>,
+) -> Result<StartOutcome, HarnessError> {
+    let marks = super::ext_turn::Marks {
+        origin,
+        ..Default::default()
+    };
+    inject_as(deps, session_id, message, entry_id, marks, true).await
+}
+
+async fn inject_as(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    marks: super::ext_turn::Marks<'_>,
     scheduled: bool,
 ) -> Result<StartOutcome, HarnessError> {
     if let Some(stored) = deps.session().await.stored(session_id).await? {
@@ -1600,7 +1630,7 @@ pub async fn inject_from(
         {
             // Boxed like the delivery below: an observer's fire wraps this.
             let outcome =
-                boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, origin))
+                boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, marks))
                     .await?;
             if scheduled {
                 note_scheduled(deps, &outcome);
@@ -1641,8 +1671,8 @@ pub async fn inject_from(
                 continuation_entry_id: None,
                 message: &message,
                 entry_id,
-                origin,
-                sender: None,
+                origin: marks.origin,
+                sender: marks.sender,
                 lineage: &lineage,
                 caller_holds_session_lock: false,
                 skills_explicit: false,

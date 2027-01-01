@@ -197,6 +197,11 @@
  *     calls}]}], message.fold: the messages of one answer. at, the place in
  *     the answer's calls where it is drawn; calls, the places of its calls.
  *     A call in none keeps its row.
+ *   shell: [{engine: {host, port, namespace} | null, command, call: {fn,
+ *     input} | null}], message.shell: the call that a command of the agent's
+ *     shell is, null for a row. engine, the conversation's: the address the
+ *     host has of it (null through SSH), the port it listens on beside the
+ *     command, and the namespace; null, one nobody knows.
  *   crews: [{name, count, width, size, words, is: {u, height, all: [[x,
  *     h]]}}], Crew: how wide each i is, its start and how tall its body is,
  *     and the height of the tallest there may be, to a thousandth of a dp.

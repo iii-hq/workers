@@ -250,7 +250,7 @@ async fn compact(deps: &Deps, session_id: &str, turn_id: &str) -> Result<bool, H
         last.opts(),
         ext_turn::Marks {
             origin: Some(&json!({ "notification": true, "idle_compaction": true })),
-            sender: None,
+            ..Default::default()
         },
     )
     .await?;
