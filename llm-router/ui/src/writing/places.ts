@@ -12,23 +12,41 @@ export const PLACE_KINDS: { value: PlaceKind; label: string; example: string }[]
 /** The name callers send for a chat project. */
 export const scopeOf = (project: Project) => `project:${project.id}`
 
+/** The host and the path of an address: with `https://` or the like, as `git@host:path`,
+    or a well-known host typed without anything before it. */
+const ADDRESSES = [
+  /^[a-z]+:\/\/(?:[^/]*@)?([^/:@]+)(?::\d*)?\/(.*)$/i,
+  /^[^/\s]+@([^/:]+):(.*)$/,
+  /^((?:www\.)?(?:git|bitbucket\.|codeberg\.)[\w.-]*\.[a-z]{2,})\/(.*)$/i,
+]
+
+/** Hosts whose repositories are always `owner/name`. What follows is a page, such as `pull/12`. */
+const TWO_PARTS = /^(?:www\.)?(?:github\.|bitbucket\.org$|codeberg\.org$)/i
+
 /** `owner/name` out of what somebody pastes for a repository: its web address,
-    or the one `git clone` takes. A login in it is not kept. */
+    one of its pages, or the address `git clone` takes. A login in it is not kept. */
 function repository(text: string): string | null {
-  const path = text
-    .replace(/^[a-z]+:\/\/[^/]*\//i, '')
-    .replace(/^[^/\s]+@[^/:]+:/, '')
-    .replace(/\/+$/, '')
-    .replace(/\.git$/, '')
+  const address = text.replace(/[?#].*$/, '')
+  const [, host = '', rest = address] = ADDRESSES.map((form) => form.exec(address)).find(Boolean) ?? []
+  // GitLab has groups in groups, and `/-/` before its pages.
+  const parts = rest.split('/-/')[0].replace(/\/+$/, '').split('/')
+  const path = (TWO_PARTS.test(host) ? parts.slice(0, 2) : parts).join('/').replace(/\.git$/, '')
   return /^[\w.~-]+(?:\/[\w.~-]+)+$/.test(path) ? path : null
 }
 
 /** The scope for what the person typed, or `null` when it can't be one. */
 export function scopeFor(kind: PlaceKind, typed: string): string | null {
   const text = typed.trim()
-  // Callers send a repository in small letters: hosts don't tell `Ada/App` from `ada/app`.
+  // The router finds a repository in any case, since hosts don't tell `Ada/App` from `ada/app`.
+  // `ide`'s page asks in small letters, older ones as the host writes it.
   const name = kind === 'repo' ? (repository(text)?.toLowerCase() ?? null) : text
   return name && name.length <= 200 ? `${kind}:${name}` : null
+}
+
+/** The spelling a repository is saved under already, so that it doesn't get a second card. */
+export function asSaved(scope: string, saved: readonly string[]): string {
+  const isSame = (other: string) => other.startsWith('repo:') && other.toLowerCase() === scope.toLowerCase()
+  return saved.includes(scope) ? scope : (saved.find(isSame) ?? scope)
 }
 
 export interface Place {

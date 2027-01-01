@@ -21,16 +21,17 @@ fn others(kinds: &RunningKinds) -> Vec<&str> {
 fn an_everyday_kind_is_there_until_a_worker_brings_its_own() {
     let mut broken = kind("ticket", "Broken");
     broken["max_char"] = json!(80);
-    let Listed { kinds, refused, .. } = parse(&json!({ "functions": [
+    let listed = parse(&json!({ "functions": [
         row("a::send", "a", kind("email", "Mail of a")),
         row("b::send", "b", kind("email", "Mail of b")),
         row("c::create", "c", broken),
     ] }));
+    let Listed { kinds, refused, .. } = &listed;
     assert_eq!(kinds["email"].kind.label, "Mail of a");
     assert_eq!(kinds["email"].worker, "a");
-    // A mistake in another worker's declaration takes nothing away.
-    assert_eq!(kinds["ticket"].worker, "llm-router");
-    assert_eq!(kinds["ticket"].kind.label, "Ticket");
+    assert_eq!(kinds["message"].worker, "llm-router");
+    // The router's own rules don't stand in for the ones that can't be read.
+    assert!(!kinds.contains_key("ticket"));
     let problems: Vec<_> = refused
         .iter()
         .map(|row| (&*row.function, &*row.problem))
@@ -38,6 +39,10 @@ fn an_everyday_kind_is_there_until_a_worker_brings_its_own() {
     assert_eq!(problems[0], ("b::send", "a::send already brings this kind"));
     assert_eq!(problems[1].0, "c::create");
     assert_eq!(problems.len(), 2);
+    let config = WritingConfig::default();
+    let shown = list(listed, &config, &[], &[], Named::default());
+    let ticket = shown.kinds.iter().find(|kind| kind.id == "ticket").unwrap();
+    assert!(!ticket.running && ticket.defaults.is_none());
 }
 
 #[test]

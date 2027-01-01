@@ -263,6 +263,15 @@ it('adds a repository from its address and changes it', async () => {
   expect(saved()).toEqual({ writing: { scopes: { 'repo:ada/app': { style: 'Short' } } } })
 })
 
+it('opens the card of a repository that is saved in another spelling', async () => {
+  const value = { writing: { scopes: { 'repo:Ada/App': { style: 'Short' } } } }
+  const { page, click, type } = await show(value)
+  await type(page.querySelector<HTMLInputElement>('input[placeholder="owner/name"]')?.id ?? '', 'ada/app')
+  await click('Add')
+  expect(page.querySelector('[id="scopes.repo:Ada/App.style"]')).not.toBeNull()
+  expect(page.querySelector('[id="scopes.repo:ada/app.style"]')).toBeNull()
+})
+
 it('changes and removes a place that is no project of the person', async () => {
   const scopes = { 'repo:o/n': { style: 'Short' }, 'project:p1': { style: 'Formal' }, 'team:blue': { style: 'Loud' } }
   const { page, click, type, saved } = await show({ writing: { scopes } })
@@ -309,7 +318,7 @@ it('warns about a name the engine would replace, and keeps it as text', async ()
   await type('style', 'End with ${ticket}')
   expect(page.textContent).toContain('${ticket} stands for an environment variable.')
   await click('Keep it as text')
-  expect(saved()).toEqual({ writing: { style: 'End with ${ticket:${ticket}}' } })
+  expect(saved()).toEqual({ writing: { style: 'End with ${-:$}{ticket}' } })
   expect(page.textContent).not.toContain('environment variable')
 })
 

@@ -87,7 +87,8 @@ pub fn is_kind(id: &str) -> bool {
 
 /// The kinds in an `engine::functions::list` answer. Of two functions with the
 /// same kind, the first by id counts. Those for titles can't be taken; an
-/// everyday kind is the router's own until a worker brings it.
+/// everyday kind is the router's own until a worker brings it, also with a
+/// mistake: its rules are there then, and the router's don't stand in for them.
 fn parse(response: &Value) -> Listed {
     let mut rows: Vec<&Value> = response["functions"]
         .as_array()
@@ -149,6 +150,11 @@ fn parse(response: &Value) -> Listed {
             worker,
             problem,
         });
+    }
+    for id in refused.iter().filter_map(|row| row.id.as_deref()) {
+        if kinds.get(id).is_some_and(Running::is_everyday) {
+            kinds.remove(id);
+        }
     }
     Listed {
         kinds,
@@ -238,7 +244,8 @@ pub struct PlacesResponse {
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct KindsResponse {
-    /// Every kind a running worker brings or the settings name, by id.
+    /// Every kind a running worker brings or the settings name, by id, and an
+    /// everyday one whose `writing_kind` is refused.
     pub kinds: Vec<KindRow>,
     /// The `writing_kind` declarations that don't count, and why.
     pub refused: Vec<Refused>,
@@ -298,10 +305,13 @@ pub fn list(
 ) -> KindsResponse {
     let mut running = listed.kinds;
     let scoped = config.scopes.values().flat_map(|scope| scope.kinds.keys());
+    // One whose worker describes it wrongly stays in sight, to say so.
+    let described = listed.refused.iter().filter_map(|row| row.id.as_ref());
     let ids: BTreeSet<String> = running
         .keys()
         .chain(config.kinds.keys())
         .chain(scoped)
+        .chain(described.filter(|id| everyday::is_everyday(id)))
         .cloned()
         .collect();
     let row = |id: String| {

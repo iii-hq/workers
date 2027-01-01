@@ -121,6 +121,7 @@
           "max_chars": {
             "description": "The longest text, in characters. `router::title` never goes over 60.",
             "format": "uint",
+            "maximum": 100000.0,
             "minimum": 1.0,
             "type": [
               "integer",
@@ -216,7 +217,7 @@
         "type": "boolean"
       },
       "kinds": {
-        "description": "Every kind a running worker brings or the settings name, by id.",
+        "description": "Every kind a running worker brings or the settings name, by id, and an everyday one whose `writing_kind` is refused.",
         "items": {
           "$ref": "#/definitions/KindRow"
         },

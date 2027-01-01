@@ -15,7 +15,17 @@ it('finds each variable without a default once, whatever its name', () => {
 
 it('keeps a name as text, once', () => {
   const kept = keepAsText('Fix ${ticket id}: ${TEAM:web}')
-  expect(kept).toBe('Fix ${ticket id:${ticket id}}: ${TEAM:web}')
+  expect(kept).toBe('Fix ${-:$}{ticket id}: ${TEAM:web}')
   expect(variablesIn(kept)).toEqual([])
   expect(keepAsText(kept)).toBe(kept)
+})
+
+it('gives the model the text as it was written, whether the variable is set or not', () => {
+  // As the engine replaces them, in one pass.
+  const engine = (text: string, set: Record<string, string>) =>
+    text.replace(/\$\{([^}:]+)(?::([^}]*))?\}/g, (_, name, fallback) => set[name] ?? fallback)
+  for (const text of ['Sign as ${USER}', '$${USER}, ${a${USER}', '${one}${two}']) {
+    expect(variablesIn(keepAsText(text))).toEqual([])
+    for (const set of [{}, { USER: 'ada', one: '1' }]) expect(engine(keepAsText(text), set)).toBe(text)
+  }
 })

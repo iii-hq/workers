@@ -56,7 +56,9 @@ pub struct KindSettings {
     pub template: Option<String>,
     /// The longest text, in characters. `router::title` never goes over 60.
     #[serde(skip_serializing_if = "Option::is_none")]
-    // Not `usize`: the read at boot has no schema to refuse a zero.
+    // Not `usize`: the read at boot has no schema to refuse a zero. Nor one to
+    // refuse a number too long for it, so the schema stops far below that.
+    #[schemars(range(min = 1, max = 100_000))]
     pub max_chars: Option<NonZeroUsize>,
 }
 

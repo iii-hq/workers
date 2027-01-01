@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 import { type Draft, Fold, ModelFields, TextField } from './fields'
 import { KindCard } from './kinds'
 import type { Kind, Project } from './live'
-import { PLACE_KINDS, type Place, type PlaceKind, placeOf, scopeFor, scopeOf } from './places'
+import { PLACE_KINDS, type Place, type PlaceKind, asSaved, placeOf, scopeFor, scopeOf } from './places'
 import { AS_USUAL } from './rules'
 import { asObject, at, errorAt, put, textAt } from './value'
 
@@ -33,7 +33,8 @@ export function Places({
   const elsewhere = open.filter((scope) => !isProject(scope) && (projects !== null || !scope.startsWith('project:')))
   const free = (projects ?? []).filter((project) => !open.includes(scopeOf(project)))
 
-  const add = (scope: string) => {
+  const add = (named: string) => {
+    const scope = asSaved(named, open)
     setPicked(({ times }) => ({ scope, times: times + 1 }))
     keep(scope)
   }

@@ -144,6 +144,11 @@ async fn a_misspelled_kind_is_refused_with_its_field() {
             "{why}"
         );
     }
+    // Nor does the router's own everyday kind stand in for it.
+    router.functions[0]["metadata"]["writing_kind"]["id"] = json!("ticket");
+    let call = json!({ "kind": "ticket", "text": "the door squeaks" });
+    let error = draft(&router, json!({}), call).await.unwrap_err();
+    assert_eq!(error.code(), "router/unknown_kind");
     assert!(router.asked.lock().unwrap().is_empty());
 }
 

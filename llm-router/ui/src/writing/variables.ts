@@ -9,9 +9,12 @@ export function variablesIn(text: string): string[] {
   return [...new Set(names)]
 }
 
-/** The same text, with every such name kept as it is written: its default is itself. */
+/** A `$` for the engine: the default of `-`, which can't be the name of a variable. */
+const DOLLAR = '${-:$}'
+
+/** The same text, with every such name kept as it is written, also when that variable is set. */
 export function keepAsText(text: string): string {
-  return text.replace(REFERENCE, (whole, name, fallback) =>
-    fallback === undefined ? `\${${name}:\${${name}}}` : whole,
+  return text.replace(REFERENCE, (whole, _name, fallback) =>
+    fallback === undefined ? whole.replaceAll('${', `${DOLLAR}{`) : whole,
   )
 }

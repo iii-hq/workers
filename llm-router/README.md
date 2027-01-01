@@ -422,10 +422,12 @@ wrong. Unless another function brings the kind, a draft of it fails with
 
 For a draft, the router lists the functions at most every 15 seconds, and
 sooner when it needs a kind it doesn't know yet. `router::kinds` lists them on
-every call. Nothing has to be registered again when either side restarts. When two functions bring the same kind, the one
-whose id sorts first counts. `title` and `chat` are built in and can't be
-replaced; the [everyday kinds](#everyday-kinds) can. A declaration that loses is under `refused` too, with what holds its
-id.
+every call. Nothing has to be registered again when either side restarts. When
+two functions bring the same kind, the one whose id sorts first counts. `title`
+and `chat` are built in and can't be replaced. The
+[everyday kinds](#everyday-kinds) can, and a declaration of one with a mistake
+in it stops the router's own one too. A declaration that loses is under
+`refused` too, with what holds its id.
 
 While a kind's worker is stopped, `router::kinds` lists the kind with
 `running: false` if it has saved settings. A draft of it then needs
@@ -500,9 +502,9 @@ a template and a length of its own, **Different in a project** and **Different
 in another place** what counts only there, and **Small models** the order of
 `small_models`. An empty field shows what is used instead, and saves nothing.
 The part on projects needs `harness`. The page saves a repository as
-`repo:owner/name` in small letters, a channel as `channel:<name>` and an account
-as `account:<name>`; a caller that sends the same name in `scope` gets its
-settings.
+`repo:owner/name`, a channel as `channel:<name>` and an account as
+`account:<name>`; a caller that sends the same name in `scope` gets its
+settings. A repository's web address, or one of its pages, can be pasted.
 
 You can also change them with `configuration::set`, which replaces the whole
 entry, or in the entry's YAML file, `./config/llm-router.yaml`. There they go
@@ -514,7 +516,7 @@ The engine replaces `${NAME}` in every setting with that environment variable,
 also in a style, a rule or a template. When the variable is unset and has no
 default (`${NAME:default}`), the router can't read its settings: it keeps the
 previous ones, and doesn't start the next time. To keep the literal text
-`${NAME}`, write `${NAME:${NAME}}`, which works while no such variable is set.
+`${NAME}`, write `${-:$}{NAME}`.
 The settings page warns about a `${NAME}` in a text and can write it that way.
 
 | Field | Default | Meaning |
@@ -523,7 +525,7 @@ The settings page warns about a `${NAME}` in a text and can write it that way.
 | `thinking` | `low` | `default` (the model's own), `minimal`, `low`, `medium`, `high` or `xhigh` |
 | `title_instructions` | empty | Your own rules for titles, such as "Always in English". They win over the built-in ones. `kinds.title.instructions` wins over them |
 | `style` | empty | Your style for every text, such as "Plain words, no exclamation marks" |
-| `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, `max_chars` |
+| `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, and `max_chars` up to 100,000 |
 | `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
 
 Every field can be left out. What counts is decided field by field: the kind's
