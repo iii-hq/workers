@@ -31,7 +31,7 @@ static MCP_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("^mcp__({d}+?)__({d}+)$", d = js::DOT)).unwrap());
 
 /// A string field with something in it, trimmed (the JS `str`).
-fn text(i: &Value, key: &str) -> Option<String> {
+pub(crate) fn text(i: &Value, key: &str) -> Option<String> {
     js::non_blank(i.get(key))
 }
 

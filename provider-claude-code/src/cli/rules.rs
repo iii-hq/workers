@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::cli::bg;
+use crate::cli::js;
 use crate::cli::labels::LabelCtx;
 use crate::cli::permission::{self, Decision};
 use crate::cli::util::{now_ms, random_hex};
@@ -431,7 +432,7 @@ fn rule_covers(rule: &Value, tool: &str, input: &Value) -> bool {
                 .map(|at| content[..at].trim_end_matches([':', ' ']).trim());
             let segments = command
                 .split(['\n', ';', '&', '|', '(', ')', '`'])
-                .map(str::trim)
+                .map(js::trim)
                 .filter(|s| !s.is_empty());
             let mut segments = segments.peekable();
             if segments.peek().is_none() {

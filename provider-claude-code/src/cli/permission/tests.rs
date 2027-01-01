@@ -592,6 +592,49 @@ fn a_monitors_card_has_its_whole_input() {
     }
 }
 
+// Prevents: a Monitor's line that says it opens a WebSocket, on a card with
+// the kind, the risk and the marks of a command. What is blank to one is
+// blank to all, as in JavaScript: U+FEFF is, U+0085 is not.
+#[test]
+fn a_monitors_card_and_its_line_agree_on_what_is_blank() {
+    let url = "wss://events.acme.dev";
+    let opens = "Watch the WebSocket events.acme.dev";
+    let neither = "Watch a process in acme-web";
+    for (command, address, kind, asks) in [
+        ("", url, "fetch", opens),
+        (" \n", url, "fetch", opens),
+        ("\u{A0}", url, "fetch", opens),
+        ("\u{FEFF}", url, "fetch", opens),
+        (" \u{FEFF}\n", url, "fetch", opens),
+        ("\u{FEFF}", "\u{FEFF}wss://events.acme.dev", "fetch", opens),
+        ("\u{FEFF}", "\u{85}", "fetch", "Watch the WebSocket"),
+        ("\u{FEFF}", "\u{FEFF}", "other", neither),
+        ("\u{FEFF}", "", "other", neither),
+        ("\u{FEFF}make", url, "shell", "Watch make in acme-web"),
+        ("\u{85}", url, "shell", "Watch in acme-web"),
+    ] {
+        let perm = object(
+            &monitor(json!({ "command": command, "ws": { "url": address } })),
+            &place(),
+        );
+        let said = format!("{command:?} {address:?}");
+        let (level, marks): (_, &[&str]) = match kind {
+            "fetch" => ("high", &["network"]),
+            "shell" => ("normal", &["runs_command"]),
+            _ => ("normal", &[]),
+        };
+        assert_eq!(perm["plain"], asks, "{said}");
+        assert_eq!(perm["kind"], kind, "{said}");
+        assert_eq!(perm["risk"]["level"], level, "{said}");
+        assert_eq!(mark_names(&perm), marks, "{said}");
+    }
+    // The marks are those of the command the line shows.
+    let req = monitor(json!({ "command": "\u{FEFF}rm -rf build" }));
+    let perm = object(&req, &place());
+    assert_eq!(perm["plain"], "Watch rm -rf build in acme-web");
+    assert_eq!(mark_names(&perm), ["destructive", "runs_command"]);
+}
+
 // Prevents: an MCP tool that changes things (`confirmBooking`,
 // `deploy_service`) or reads others' words through its server's name
 // (`slack__read`) reading as harmless.

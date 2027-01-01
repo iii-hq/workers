@@ -297,11 +297,7 @@ impl Request {
     }
 
     fn text(&self, key: &str) -> Option<String> {
-        self.input[key]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
+        labels::text(&self.input, key)
     }
 
     /// The file a file tool names.

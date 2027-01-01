@@ -297,6 +297,10 @@ fn the_gate_matches_calls_a_rule_covers() {
     assert!(covers(&bash("npm test *"), "Monitor", &cmd("npm test"), ""));
     assert!(covers(&bash("*"), "Monitor", &cmd("make"), ""));
     assert!(!covers(&bash("npm test *"), "Monitor", &cmd("make"), ""));
+    // No command to compare, as the permission card has it: the gate asks.
+    for blank in ["", " ", "\u{FEFF}"] {
+        assert!(covers(&bash("npm test *"), "Monitor", &cmd(blank), ""));
+    }
     let fetch = json!({ "type": "addRules", "rules": [{ "toolName": "WebFetch", "ruleContent": "domain:acme.dev" }], "behavior": "allow" });
     assert!(covers(
         &fetch,
