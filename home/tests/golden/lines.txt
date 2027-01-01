@@ -410,6 +410,7 @@ harness::outside::asked  asks
 harness::outside::call  asks
 harness::outside::feed  asks
 harness::outside::judge  asks
+harness::peers  asks
 harness::projects::assign  never
 harness::projects::create  never
 harness::projects::delete  never
@@ -436,6 +437,7 @@ harness::status  read
 harness::stop  asks
 harness::switch  asks
 harness::system-prompt::get  asks
+harness::tell  asks
 harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
