@@ -1303,7 +1303,10 @@ worker named itself can share an address. All but the last take a `session_id`. 
 agent of iii's own harness it is filled in with its own chat, whatever it sends
 (arguments that are no JSON object are refused);
 an agent of another harness that calls through a shell names it
-(`$III_SESSION_ID`), as every other caller does. A sub-agent's links belong to
+(`$III_SESSION_ID`), as every other caller does. An agent of iii's own harness
+links and unlinks only with a direct call: `harness::link` and `harness::unlink`
+are refused in a shell command, a pipe, a batch, a queue, a schedule and a
+code-runner script, where nothing fills the chat in. A sub-agent's links belong to
 the root of its tree and a side chat's to its conversation.
 
 **Which items.** The address is enough for a pull request or an issue of
@@ -1539,8 +1542,9 @@ denied too: those records are the worker's, and it answers through its own
 functions. A call an observer delivers, a
 post-turn validator's or a condition's too, and one named inside another (a pipe,
 a batch, a schedule, a queued message, a bridge, an `iii call` in iii's shell,
-alone or among other commands) are held to the same. `harness::link-card` is
-refused there too: only the agent's own call links a card, to its own chat.
+alone or among other commands) are held to the same. `harness::link-card`,
+`harness::link` and `harness::unlink` are refused there too: only the agent's own
+call links a card, a pull request, an issue or a ticket, to its own chat.
 `queue::replace` is denied in the same way: it changes a call that is stored in
 the queue, so an agent queues a corrected message and discards the old one, or
 asks the person.

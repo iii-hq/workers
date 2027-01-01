@@ -842,6 +842,7 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
         { "type": "text", "text": "/compact" },
     ] });
     let carded = json!({ "session_id": "s_other", "ticket": "KAN-1" });
+    let linked = json!({ "session_id": "s_other", "items": [] });
     let queued = |id: &str, data: &Value| json!({ "function_id": id, "data": data });
     vec![
         ("session::append", own.clone()),
@@ -929,6 +930,21 @@ fn chat_changes() -> Vec<(&'static str, Value)> {
             "fp::batch",
             json!({ "calls": [step("harness::link-card", carded)] }),
         ),
+        // What another chat is linked to.
+        ("engine::queue::enqueue", queued("harness::link", &linked)),
+        (
+            "fp::batch",
+            json!({ "calls": [step("harness::unlink", linked.clone())] }),
+        ),
+        ("fp::pipe", pipe(&[step("harness::link", linked.clone())])),
+        (
+            "cron::schedules::create",
+            json!({ "target": { "function_id": "harness::unlink", "input": linked } }),
+        ),
+        (
+            SHELL,
+            json!({ "command": "iii call harness::link session_id=s_other" }),
+        ),
     ]
 }
 
@@ -940,6 +956,8 @@ fn in_longer_commands() -> Vec<(&'static str, Value)> {
         "true && iii call harness::send session_id=s_other message=/compact",
         "iii call harness::send session_id=s_other message=/claude-compact | cat",
         "iii call harness::link-card session_id=s_other ticket=KAN-1; true",
+        "cd /tmp && iii call harness::link session_id=s_other",
+        "iii call harness::unlink session_id=s_other | cat",
         "iii call session::append --engine ws://127.0.0.1:1 session_id=s_other",
         "iii call session::delete $WHICH",
         "for id in a b; do iii call session::delete session_id=$id; done",
@@ -1194,6 +1212,10 @@ async fn a_command_is_refused_only_for_the_calls_it_makes() {
     let args = json!({ "ticket": "KAN-1" });
     let outcome = called(&fake.deps, &turn, "harness::link-card", args).await;
     assert!(runs(&outcome), "{outcome:?}");
+    for function in ["harness::link", "harness::unlink"] {
+        let outcome = called(&fake.deps, &turn, function, json!({ "items": [] })).await;
+        assert!(runs(&outcome), "{function}: {outcome:?}");
+    }
 }
 
 /// `harness::send` and the schedules stay open, so the reason names the command.

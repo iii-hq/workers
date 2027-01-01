@@ -878,6 +878,8 @@
   Linear is enough; any worker links an item of its own by `kind`, `provider`
   and `key`. The links are the root session's metadata (`linked_items`), so
   `session::list` carries them. What was unlinked is not linked again by itself.
+  An agent of iii's own harness links and unlinks with a direct call only, in its
+  own chat: not from a shell command, a call inside another or a script.
 - **A chat's metadata is no longer written back whole.** A send that stored the
   folder, model or language, a worktree the session moved to and a re-tasked
   sub-agent each wrote back what they had read, and so undid what somebody else
