@@ -221,6 +221,23 @@ describe('a request with a content list', () => {
     expect(host.textContent).toContain('a preview')
   })
 
+  it("has none of the worker's words on its row either", async () => {
+    injected.push({
+      scope: 'worker',
+      path: 'worker/page.js',
+      renderer: {
+        id: 'worker/page.js#words',
+        isMatch: () => true,
+        tryRender: () => null,
+        rowSummary: () => ({ title: 'Update a' }),
+      },
+    })
+    await show({})
+    expect(title()).toBe('Update a')
+    await show({ input: { path: 'a', content: [], details: { path: 'b' } } })
+    expect(title()).toBe('notes::update')
+  })
+
   it('is shown whole when it has nothing else', async () => {
     await show({
       input: { content: [{ type: 'text', text: 'hi' }], details: { n: 1 } },

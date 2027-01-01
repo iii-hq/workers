@@ -35,12 +35,16 @@ const SEEN_PX = 64
 interface Span {
   top: number
   bottom: number
+  /** The list of calls the card is in, which scrolls by itself and cuts it. */
+  list?: Span
 }
 
 function isSeen(span: Span | null, viewport: Span): boolean {
   if (!span) return false
+  const { top, bottom } = span.list ?? viewport
   const shown =
-    Math.min(span.bottom, viewport.bottom) - Math.max(span.top, viewport.top)
+    Math.min(span.bottom, viewport.bottom, bottom) -
+    Math.max(span.top, viewport.top, top)
   const needed = Math.min(SEEN_PX, span.bottom - span.top)
   return needed > 0 && shown >= needed
 }
@@ -67,10 +71,11 @@ export function offscreenQuestions(
   const from = after ? ids.indexOf(after) : -1
   const target = from >= 0 ? ids[(from + 1) % ids.length] : hidden[0]
   const span = spans.get(target) ?? null
+  const top = Math.max(viewport.top, span?.list?.top ?? viewport.top)
   return {
     count: hidden.length,
     target,
-    direction: span && span.top > viewport.top ? 'down' : 'up',
+    direction: span && span.top > top ? 'down' : 'up',
   }
 }
 
@@ -127,8 +132,11 @@ export function useOffscreenQuestions(
             (id) => {
               const node = questionCardNode(content, id)
               if (!node) return null
-              const rect = node.getBoundingClientRect()
-              return { top: rect.top, bottom: rect.bottom }
+              const { top, bottom } = node.getBoundingClientRect()
+              const list = node.closest('[data-function-call-group-calls]')
+              return list && list.scrollHeight > list.clientHeight
+                ? { top, bottom, list: list.getBoundingClientRect() }
+                : { top, bottom }
             },
             (() => {
               const box = container.getBoundingClientRect()

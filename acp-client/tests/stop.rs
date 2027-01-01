@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
-use support::{Started, ask_open_echo, boot, boot_with, eventually, fast_run};
+use support::{Started, ask_open_echo, boot, boot_with, contract_id, eventually, fast_run};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -73,7 +73,8 @@ async fn cancel_sends_session_cancel_and_the_turn_ends_cancelled() {
     );
     let assistant = entry(&s, "e_t1_1_assistant").unwrap();
     assert_eq!(assistant["message"]["stop_reason"], "aborted");
-    let notice = entry(&s, "e_t1_stopped").expect("the stop notice");
+    let id = contract_id("stopped", "e_t_1_stopped", "t1");
+    let notice = entry(&s, &id).expect("the stop notice");
     assert_eq!(notice["custom"]["custom_type"], "notice");
     assert_eq!(
         notice["custom"]["data"],

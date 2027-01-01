@@ -1,0 +1,91 @@
+/* The way to an answer as one quiet line, with a hairline under it that parts
+   it from the answer. Sizes are T3 Code's; a finger gets a higher one. */
+
+.chat-fold-line {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-edge);
+  font-family: var(--font-inter);
+}
+
+.chat-fold-line__button {
+  display: flex;
+  min-height: 28px;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  /* The words stand at the edge of the reply's. */
+  padding: 0 4px 0 0;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  transition: color 160ms ease-out;
+}
+
+@media (pointer: coarse) {
+  .chat-fold-line__button {
+    min-height: 44px;
+  }
+}
+
+@media (hover: hover) {
+  .chat-fold-line__button:hover {
+    color: var(--color-ink);
+  }
+}
+
+.chat-fold-line__button > svg {
+  transition: transform var(--acc-chevron, 250ms) var(--ease-smooth-out);
+}
+
+.chat-fold-line__button[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+/* The answer stands close under the hairline, and the steps a little closer. On
+   what the row holds, inside its box, as in tool-group.css. */
+.chat-message-stack > .chat-live-row[data-after-fold] > :first-child {
+  margin-top: calc(var(--chat-stack-gap) * -1 + 8px);
+}
+
+.chat-message-stack
+  > .chat-live-row[data-after-fold]
+  > :is([data-function-call-group], .chat-thought):first-child {
+  margin-top: calc(var(--chat-stack-gap) * -1 + 6px);
+}
+
+/* The rows of a fold that closes give their height back, and the gap that came
+   with it, so what stands under them rides up. `LEAVE_MS` takes them out. */
+.chat-message-stack > .chat-live-row[data-leaving] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  animation: chat-row-leave 220ms var(--chat-motion-ease) both;
+}
+
+.chat-message-stack > .chat-live-row[data-leaving] > * {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@keyframes chat-row-leave {
+  from {
+    grid-template-rows: 1fr;
+    margin-bottom: 0;
+    opacity: 1;
+  }
+  to {
+    grid-template-rows: 0fr;
+    margin-bottom: calc(var(--chat-stack-gap) * -1);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-fold-line__button,
+  .chat-fold-line__button > svg {
+    transition: none;
+  }
+}

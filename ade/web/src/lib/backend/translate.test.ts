@@ -41,7 +41,24 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
         pendingAt: 7,
+      },
+    ])
+  })
+
+  it('takes a call that was allowed already as running', () => {
+    expect(
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({ approved: true }),
+      }),
+    ).toEqual([
+      {
+        kind: 'fcall-approval-cleared',
+        functionCallId: 'fc-1',
+        sessionId: 'sess-a',
+        running: true,
       },
     ])
   })
@@ -71,6 +88,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
         pendingAt: 7,
       },
     ])
@@ -97,6 +115,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
         pendingAt: 7,
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
@@ -120,7 +139,7 @@ describe('translateTurnSource — approvals', () => {
       false,
     ],
     ['no namespace', {}, false],
-  ])('filesystemAccess.onceOnly for %s', (_n, extra, once) => {
+  ])('calledNamespace and onceOnly for %s', (_n, extra, once) => {
     const [t] = translateTurnSource({
       kind: 'approval-created',
       record: pendingRecord({
@@ -136,6 +155,8 @@ describe('translateTurnSource — approvals', () => {
     const fa = (t as { filesystemAccess: { onceOnly?: boolean } })
       .filesystemAccess
     expect(fa.onceOnly).toBe(once ? true : undefined)
+    const { calledNamespace } = t as { calledNamespace?: string }
+    expect(calledNamespace).toBe(once ? 'laptop' : undefined)
   })
 
   it('omits filesystemAccess for a plain function-call record (kind absent)', () => {
@@ -173,6 +194,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        sessionId: 'sess-a',
         running: true,
       },
     ])
@@ -195,6 +217,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        sessionId: 'sess-a',
         running: false,
       },
     ])

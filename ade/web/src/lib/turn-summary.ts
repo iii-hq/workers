@@ -194,11 +194,24 @@ export function turnDurationMs(
   const turn = harnessTurnOf(reply.id)
   const noted = turn ? startedAt(turn) : undefined
   if (noted !== undefined) return since(noted)
+  // A row of trouble stands where its last failure was: the ones before it may
+  // be from above the message.
+  let failedAt = Number.NEGATIVE_INFINITY
   for (let i = index - 1; i >= 0; i--) {
     const m = messages[i]
     // A `/compact` sent while the turn ran starts nothing: not its start.
     if (m.role === 'user' && m.command) continue
-    if (m.role === 'user') return since(m.createdAt)
+    if (m.role === 'user') {
+      // At the same moment nobody knows which came first.
+      return m.createdAt <= failedAt ? null : since(m.createdAt)
+    }
+    if (turn && m.role === 'system') {
+      for (const event of m.trouble?.events ?? []) {
+        if (otherTurnRow(event, turn)) {
+          failedAt = Math.max(failedAt, event.createdAt)
+        }
+      }
+    }
     if (turn && otherTurnRow(m, turn)) return null
   }
   return null

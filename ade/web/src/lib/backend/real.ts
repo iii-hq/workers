@@ -27,12 +27,10 @@ import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
-import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
-  acceptPendingApprovalRevision,
   listPendingApprovals,
-  pendingApprovalKey,
   startApprovalEventsSubscription,
+  watchPendingApprovals,
 } from './approval-events-live'
 import { loadApprovalGateDefaults } from './approval-gate-config'
 import { onTurnAutocompact } from './autocompact'
@@ -364,7 +362,6 @@ function realWatchApprovals(
 
   let disposed = false
   let stop = () => {}
-  const seenPending = new Map<string, PendingApprovalRecord>()
   const emit = (event: TurnSourceEvent) => {
     if (disposed) return
     for (const streamEvent of translateTurnSource(event)) {
@@ -388,28 +385,22 @@ function realWatchApprovals(
       const subscriptionSessionId = opts.approvalSessionMatcher
         ? undefined
         : opts.sessionId
-      const emitPending = (record: PendingApprovalRecord) => {
-        if (!matcher(record)) return
-        if (!acceptPendingApprovalRevision(seenPending, record)) return
-        emit({ kind: 'approval-created', record })
-      }
-
-      stop = startApprovalEventsSubscription(client, subscriptionSessionId, {
-        onCreated: emitPending,
-        onResolved: (event) => {
-          if (matcher(event)) {
-            seenPending.delete(pendingApprovalKey(event))
-            emit({ kind: 'approval-resolved', event })
-          }
+      stop = watchPendingApprovals(client, subscriptionSessionId, {
+        onPending: (record) => {
+          if (matcher(record)) emit({ kind: 'approval-created', record })
         },
-      })
-      void listPendingApprovals(client, subscriptionSessionId)
-        .then((records) => records.forEach(emitPending))
-        .catch((err) => {
+        onResolved: (event) => {
+          if (matcher(event)) emit({ kind: 'approval-resolved', event })
+        },
+        onListed: (held) => {
+          if (!disposed) onEvent({ kind: 'approvals-listed', held })
+        },
+        onListFailed: (err) => {
           if (import.meta.env.DEV) {
             console.warn('[real-backend] approval::list-pending recovery', err)
           }
-        })
+        },
+      })
     })
     .catch((err) => {
       if (import.meta.env.DEV) {

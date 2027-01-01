@@ -1933,6 +1933,36 @@ mod tests {
         assert!(m.settle("other", vec![text("x")], false).is_none());
     }
 
+    /// The console reads them: `harness/contracts/entry-ids.json`. The notices of a stop and
+    /// of an early end, and a sub-agent's reply, are held in `tests/`.
+    #[test]
+    fn the_ids_of_messages_are_those_of_the_contract() {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../harness/contracts/entry-ids.json")).unwrap();
+        let holds = |list: &str, id: &str, turn: Value| {
+            let mut lines = contract[list].as_array().unwrap().iter();
+            assert!(
+                lines.any(|line| line["maker"] == "acp-client"
+                    && line["entry_id"] == id
+                    && line["turn"] == turn),
+                "{id}"
+            );
+        };
+        for turn in ["t_1", "t_1_after"] {
+            let writes = Mapper::new(turn).update(&message("Done."));
+            let [Write::OpenAssistant { entry_id, .. }] = &writes[..] else {
+                panic!("{writes:?}")
+            };
+            holds("replies", entry_id, json!(turn));
+        }
+        let notice = json!({"sessionUpdate": "notice", "severity": "info", "title": "Rerouted"});
+        let writes = Mapper::new("t_1").update(&notice);
+        let [Write::Notice { entry_id, .. }] = &writes[..] else {
+            panic!("{writes:?}")
+        };
+        holds("neither", entry_id, Value::Null);
+    }
+
     #[test]
     fn a_notice_has_a_turn_scoped_id() {
         let mut m = Mapper::new("t1");

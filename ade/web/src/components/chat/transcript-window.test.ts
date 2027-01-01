@@ -115,6 +115,24 @@ describe('flattenTimelineRows', () => {
     expect(row.key).toBe('fc_head')
   })
 
+  it('parts the events of a batch from the calls they set off', () => {
+    const batch = groupRow('event', [
+      call('c1', { functionCallId: 'fc_1' }),
+      call('c2', { functionCallId: 'fc_2' }),
+    ])
+    const event = {
+      kind: 'observer-activity' as const,
+      id: 'event',
+      message: user('event'),
+    }
+    const mixed = { ...batch, items: [event, ...batch.items] }
+    const parts = flat([mixed])
+    expect(parts.map((row) => row.key)).toEqual(['event', 'fc_1'])
+    // An older page can put a call before the first one of the batch.
+    const known = flattenTimelineRows([mixed], new Set(['fc_2']))
+    expect(known.map((row) => row.key)).toEqual(['event', 'fc_2'])
+  })
+
   it('keys a batch by its first item when nothing about it is known', () => {
     const [row] = flat([groupRow('g', [call('c1')])])
     expect(row.key).toBe('g')
@@ -212,6 +230,20 @@ describe('rowIndexByEntryId', () => {
     expect(indexes.get('summary')).toBe(2)
     expect(indexes.get('a')).toBe(3)
     expect(indexes.get('absent')).toBeUndefined()
+  })
+
+  it('finds every failure behind the row of a spell of trouble', () => {
+    const failed = (id: string) =>
+      ({ id, role: 'system', content: '', createdAt: 0 }) as never
+    const spell = {
+      id: 'f1',
+      role: 'system',
+      content: '',
+      createdAt: 0,
+      trouble: { events: [failed('f1'), failed('f2')] },
+    } as never
+    const indexes = rowIndexByEntryId(flat([messageRow(spell)]))
+    expect([indexes.get('f1'), indexes.get('f2')]).toEqual([0, 0])
   })
 })
 

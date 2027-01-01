@@ -23,7 +23,10 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
     const id = typeof o.function_id === 'string' ? o.function_id : ''
     const description = typeof o.description === 'string' ? o.description : ''
     if (!id) continue
-    out.push({ id, description })
+    const metadata = o.metadata as { title?: unknown } | null | undefined
+    const title =
+      typeof metadata?.title === 'string' ? metadata.title.trim() : ''
+    out.push({ id, description, ...(title ? { title } : {}) })
   }
   return out
 }

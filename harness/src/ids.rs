@@ -230,6 +230,46 @@ fn sanitize(s: &str) -> String {
     encoded
 }
 
+/// The harness's lines of `contracts/entry-ids.json`: what the console reads from an entry's id.
+#[cfg(test)]
+pub(crate) mod contract {
+    use serde_json::Value;
+
+    pub(crate) fn lines(list: &str) -> Vec<Value> {
+        let contract: Value =
+            serde_json::from_str(include_str!("../contracts/entry-ids.json")).unwrap();
+        let lines = contract[list].as_array().unwrap().iter();
+        lines
+            .filter(|line| line["maker"] == "harness")
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `list` has `id`, a random part written as zeros.
+    pub(crate) fn has(list: &str, id: &str) -> bool {
+        let random = |part: &str| part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit());
+        let id: Vec<String> = id
+            .split('_')
+            .map(|part| match random(part) {
+                true => "0".repeat(32),
+                false => part.to_string(),
+            })
+            .collect();
+        let id = id.join("_");
+        lines(list).iter().any(|line| line["entry_id"] == id)
+    }
+
+    /// The id of the notice that `turn` was stopped.
+    pub(crate) fn stopped(turn: &str) -> String {
+        let lines = lines("stopped");
+        let [line] = &lines[..] else {
+            panic!("one form of a stop")
+        };
+        let own = line["turn"].as_str().unwrap();
+        line["entry_id"].as_str().unwrap().replace(own, turn)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +319,30 @@ mod tests {
             "e_idem_~FF",
         ] {
             assert_eq!(idem_key_of(id), None, "{id}");
+        }
+    }
+
+    /// The ids made elsewhere are held by `observer_deliver.rs`, `ext_turn_tests.rs` and
+    /// `send_delivery_tests.rs`.
+    #[test]
+    fn the_ids_the_console_reads_are_those_of_the_contract() {
+        let sent = contract::lines("sent");
+        let keyed: Vec<_> = sent.iter().filter(|line| line["key"].is_string()).collect();
+        assert!(!keyed.is_empty());
+        for line in keyed {
+            let key = line["key"].as_str().unwrap();
+            assert_eq!(idem_user_entry_id(key), line["entry_id"], "{key}");
+        }
+        assert!(contract::has("sent", &queued_entry_id(&new_queued_id())));
+        assert!(contract::has("replies", &assistant_entry_id("t_1", 0)));
+        for id in [
+            validation_nudge_entry_id("t_1", 1),
+            length_cut_entry_id("t_1", 2),
+            transient_recovery_entry_id("t_1", 1, "recovered"),
+            compaction_started_entry_id("cmp_1"),
+            compaction_outcome_entry_id("cmp_1"),
+        ] {
+            assert!(contract::has("neither", &id), "{id}");
         }
     }
 

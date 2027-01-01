@@ -1452,6 +1452,18 @@ pub(crate) mod tests_support {
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
 
+    /// The entry ids the contract with the console gives this worker in `list`.
+    pub fn contract_ids(list: &str) -> Vec<String> {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../harness/contracts/entry-ids.json"))
+                .unwrap();
+        let lines = contract[list].as_array().unwrap().iter();
+        lines
+            .filter(|line| line["maker"] == "provider-claude-code")
+            .map(|line| line["entry_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     /// From now on `w`'s engine calls are kept, each answered `{}`.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());

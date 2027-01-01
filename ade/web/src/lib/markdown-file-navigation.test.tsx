@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react'
+import { act, type ReactNode, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageList } from '@/components/chat/MessageList'
 import type { Message } from '@/types/chat'
-import { ChatFileNavigation, openChatFile } from './file-navigation'
+import {
+  ChatFileNavigation,
+  FileNavigationEnabledContext,
+  openChatFile,
+} from './file-navigation'
 import { Markdown } from './markdown'
 import { resetPanelContextForTests, subscribePanelOpen } from './panel-context'
 import { registerExtPage } from './ui-slots'
@@ -65,6 +69,18 @@ function expectFile(path: string, line?: number, endLine?: number) {
 }
 
 describe('chat file navigation', () => {
+  it('tells its rows whether files open from here', async () => {
+    const Says = () => <p>{String(useContext(FileNavigationEnabledContext))}</p>
+    for (const enabled of [true, false]) {
+      await render(
+        <ChatFileNavigation workingDir="/repo" enabled={enabled}>
+          <Says />
+        </ChatFileNavigation>,
+      )
+      expect(container.querySelector('p')?.textContent).toBe(String(enabled))
+    }
+  })
+
   it('opens the original config_override citation through the real transcript', async () => {
     await render(
       <ChatFileNavigation workingDir="/repo/config-override" enabled>

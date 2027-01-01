@@ -1,25 +1,15 @@
 import {
-  Ban,
   BookOpen,
   Check,
   ChevronRight,
   CircleAlert,
-  Clock,
   FileWarning,
   FolderInput,
-  Gauge,
   History,
-  Hourglass,
   Info,
-  KeyRound,
   type LucideIcon,
   RotateCcw,
-  ServerCrash,
-  Settings2,
   TriangleAlert,
-  Unplug,
-  UserX,
-  Wallet,
 } from '@iii-workers/icons'
 import { Fragment, useContext, useId, useState } from 'react'
 import { Chip, type ChipTone } from '@/components/ui/Chip'
@@ -33,19 +23,17 @@ import { Card, CardHighlight } from '@/components/ui/Surface'
 import { LockedAccountContext } from '@/lib/limit-card'
 import { rememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
-import {
-  classifyTurnFailure,
-  type TurnFailureCategory,
-  type TurnFailureOwner,
-} from '@/lib/turn-failure'
+import { classifyTurnFailure, type TurnFailureOwner } from '@/lib/turn-failure'
 import { cn } from '@/lib/utils'
 import type {
+  ModelTrouble,
   SkillCatalogUpdate,
   SystemMessage,
   SystemNoticeTechnicalDetails,
   WorkingDirScope,
 } from '@/types/chat'
 import { CopyMessageButton } from './CopyMessageButton'
+import { FAILURE_ICON } from './failure-icon'
 import { ModelNoteMarker } from './ModelNoteMarker'
 import { formatProviderLabel } from './model-picker-presentation'
 import { splitNotice } from './system-notice-copy'
@@ -53,6 +41,7 @@ import {
   TimelineActivityDisclosure,
   TimelineActivityTrail,
 } from './TimelineActivityTrail'
+import { TroubleRow } from './TroubleRow'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -72,6 +61,9 @@ import {
  * - `turn-failure` — a turn the provider or iii could not finish: the
  *  diagnosis card, which leads with WHO has to act (a chip and one plain
  *  sentence) before what happened and what to do.
+ * - `model-trouble` — all of one spell of trouble around the model: a quiet
+ *  line, or the diagnosis card of its last failure while the person has to do
+ *  something about it.
  * - `model-note` — text the harness or a hook showed the model: the
  *  quietest activity row, what it said behind the disclosure (see
  *   `ModelNoteMarker`).
@@ -85,6 +77,9 @@ export function SystemNotice({ message }: { message: SystemMessage }) {
   }
   if (message.kind === 'skills' && message.skills) {
     return <SkillsMarker message={message} update={message.skills} />
+  }
+  if (message.kind === 'model-trouble' && message.trouble) {
+    return <ModelTroubleNotice message={message} trouble={message.trouble} />
   }
   if (message.kind === 'turn-failure') {
     return <TurnFailureCard message={message} />
@@ -155,26 +150,41 @@ function InlineNotice({ message }: { message: SystemMessage }) {
 
 /* ─────────────────────────── failed turns ──────────────────────────── */
 
-const CATEGORY_ICON: Record<TurnFailureCategory, LucideIcon> = {
-  auth: KeyRound,
-  'usage-limit': Hourglass,
-  account: UserX,
-  billing: Wallet,
-  configuration: Settings2,
-  context: Gauge,
-  'rate-limit': Hourglass,
-  connection: Unplug,
-  rejected: Ban,
-  send: Unplug,
-  preparing: Clock,
-  internal: ServerCrash,
-  unknown: CircleAlert,
-}
-
 const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   user: 'warning',
   environment: 'neutral',
   iii: 'danger',
+}
+
+function ModelTroubleNotice({
+  message,
+  trouble,
+}: {
+  message: SystemMessage
+  trouble: ModelTrouble
+}) {
+  const { state, events } = trouble
+  const newestFirst = [...events].reverse()
+  const lastFailure = newestFirst.find((event) => event.kind === 'turn-failure')
+  const provider = newestFirst.find((event) => event.technicalDetails?.provider)
+    ?.technicalDetails?.provider
+  const providerName =
+    (provider && rememberedProvider(provider)?.display_name) ||
+    formatProviderLabel(provider ?? '') ||
+    undefined
+  return (
+    <TroubleRow
+      message={message}
+      trouble={trouble}
+      providerName={providerName}
+      card={lastFailure ? <TurnFailureCard message={lastFailure} /> : null}
+      cardInSight={
+        state === 'needs-you' &&
+        lastFailure !== undefined &&
+        classifyTurnFailure(lastFailure).owner !== 'environment'
+      }
+    />
+  )
 }
 
 function TurnFailureCard({ message }: { message: SystemMessage }) {
@@ -194,7 +204,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       : undefined,
   })
   const failure = message.failure
-  const Icon = CATEGORY_ICON[presentation.category]
+  const Icon = FAILURE_ICON[presentation.category]
   // A transient failure is amber (it will pass); anything someone has to fix
   // — the user's account or iii itself — is red.
   const severity: 'warn' | 'alert' =

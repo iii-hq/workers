@@ -20,6 +20,8 @@ export const FileNavigationContext = createContext<
   | ((ref: FileMentionRef, messageId?: string) => void | Promise<void>)
   | undefined
 >(undefined)
+/** Whether files can be opened from this conversation at all. */
+export const FileNavigationEnabledContext = createContext(true)
 export const FileMessageContext = createContext<string | undefined>(undefined)
 
 export interface FileDirectory {
@@ -187,7 +189,9 @@ export function ChatFileNavigation({
   )
   return (
     <FileNavigationContext.Provider value={open}>
-      {children}
+      <FileNavigationEnabledContext.Provider value={enabled}>
+        {children}
+      </FileNavigationEnabledContext.Provider>
       {dialog}
     </FileNavigationContext.Provider>
   )

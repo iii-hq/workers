@@ -452,3 +452,42 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
         }
     }));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::worker::tests_support::{calls, contract_ids, record_calls, worker};
+
+    /// The console reads it: `harness/contracts/entry-ids.json`.
+    #[tokio::test]
+    async fn a_streamed_reply_has_the_entry_id_of_the_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let mut session = crate::cli::sess::Sess::new("s1", "/tmp");
+        session.turn = Some(crate::cli::sess::Turn::new("t1", 1));
+        w.world().sessions.insert("s1".into(), session);
+        record_calls(&w);
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        for event in [
+            json!({ "type": "message_start", "message": { "id": "msg_1", "model": "claude" } }),
+            json!({ "type": "content_block_start", "index": 0,
+                "content_block": { "type": "text", "text": "Done." } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }),
+            json!({ "type": "message_stop" }),
+        ] {
+            assert!(tx.send(SinkMsg::Event(event)).is_ok());
+        }
+        run_sink(w.clone(), "s1".into(), rx).await;
+        // What the stream queued has run once this has.
+        let chain = w.with("s1", |s| s.chain.clone()).unwrap();
+        chain.push(Box::pin(async {})).await.unwrap();
+
+        let ids: Vec<String> = calls(&w)
+            .into_iter()
+            .filter(|(function, _)| function == "session::append")
+            .map(|(_, payload)| payload["entry_id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, contract_ids("replies"));
+    }
+}

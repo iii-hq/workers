@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { TurnFailureCategory } from '@/lib/turn-failure'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -312,8 +313,15 @@ export interface FunctionCallMessage extends BaseMessage {
   functionCallId?: string
   /** iii session_id owning this call — paired with functionCallId for approval::resolve. */
   sessionId?: string
+  /** The turn a held call belongs to, as the gate names it. Only on rows the page made for the gate. */
+  turnId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /**
+   * The namespace the agent named for the call. It may run on another
+   * machine, so a path in it is not one the IDE here can open.
+   */
+  calledNamespace?: string
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -446,6 +454,7 @@ export interface SystemMessage extends BaseMessage {
     | 'working-dir'
     | 'skills'
     | 'model-note'
+    | 'model-trouble'
     | 'harness-switch'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
@@ -453,6 +462,10 @@ export interface SystemMessage extends BaseMessage {
   technicalDetails?: SystemNoticeTechnicalDetails
   /** Structured facts about a failed turn (`kind: 'turn-failure'`). */
   failure?: SystemNoticeFailure
+  /** iii's own try after a failure of the provider (the `recovery` record). */
+  recovery?: { status: 'recovering' | 'recovered' }
+  /** The spell behind a `kind: 'model-trouble'` row. */
+  trouble?: ModelTrouble
   /** The scope change behind a `kind: 'working-dir'` marker. */
   scope?: WorkingDirScope
   /** The skill index behind a `kind: 'skills'` marker. */
@@ -485,6 +498,24 @@ export interface SystemNoticeTechnicalDetails {
   detail?: string
   provider?: string
   model?: string
+}
+
+/**
+ * One spell of trouble around the model, however often it was tried
+ * (`lib/model-trouble.ts`). `holding`: iii tries again by itself; `over`: an
+ * answer got through, or the person went on; `needs-you`: nothing happens
+ * before the person does something.
+ */
+export interface ModelTrouble {
+  state: 'holding' | 'over' | 'needs-you'
+  category: TurnFailureCategory
+  /** Its failures and tries, oldest first. */
+  events: SystemMessage[]
+  since: number
+  /** When an answer got through; `null` while it holds, or when nobody knows. */
+  until: number | null
+  /** When the chat carries on by itself. */
+  carriesOnAt: number | null
 }
 
 /**

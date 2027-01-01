@@ -90,6 +90,10 @@ happened ("A run ended"). In Rust, test them with
 [`crates/function-titles`](../../crates/function-titles/src/lib.rs), as `cron`
 and `state` do in `tests/titles.rs`.
 
+When agents call the worker and it has a console page, word their calls too:
+`rowSummary` says what happened, in the right tense, and links the thing it
+happened to (`ade/skills/injectable-ui.md` › Say what happened).
+
 ## Events and watches
 
 A worker whose data can change announces it: a private

@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  chatDetail: 'settings-general-chat-detail',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -126,6 +127,26 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'chat-detail',
+    label: 'Detail in chats',
+    trail: ['Chat'],
+    description:
+      'Show all, fold finished turns, hide successful calls, hide all calls, or Zen: only your messages and the final reply.',
+    keywords: [
+      'zen',
+      'hide',
+      'fold',
+      'collapse',
+      'function calls',
+      'tool calls',
+      'thoughts',
+      'steps',
+      'quiet',
+      'verbosity',
+    ],
+    anchor: A.chatDetail,
   },
 ]
 
