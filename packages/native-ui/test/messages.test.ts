@@ -444,7 +444,9 @@ describe('message.json', () => {
   it('has one line of Unicode characters where it says a line, whatever ends the other one', () => {
     for (const { name, text, is } of lines as { name: string; text: string; is: boolean }[]) {
       const said = text.trim()
-      expect(said !== '' && [...said].length <= catalog.limits.maxContextLineChars && !said.includes('\n'), name).toBe(is)
+      expect(said !== '' && [...said].length <= catalog.limits.maxContextLineChars && !said.includes('\n'), name).toBe(
+        is,
+      )
     }
     expect(lines.some((c: { text: string; is: boolean }) => !c.is && c.text.includes('\r\n'))).toBe(true)
   })
