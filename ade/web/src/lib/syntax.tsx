@@ -1,4 +1,9 @@
-import { Highlight, Prism, type PrismTheme } from 'prism-react-renderer'
+import {
+  Highlight,
+  normalizeTokens,
+  Prism,
+  type PrismTheme,
+} from 'prism-react-renderer'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 
@@ -347,6 +352,18 @@ interface CodeHighlightProps {
   /** Lines that should carry a `data-prompt` marker (a shell `$`, drawn by
  the caller's CSS as a pseudo-element so it is never selected). */
   linePrompt?: (lineText: string, index: number) => boolean
+}
+
+/** How many elements `CodeHighlight` makes of this code: one for every line
+    and for every piece of it. */
+export function highlightElements(code: string, language: string): number {
+  const grammar = Object.hasOwn(Prism.languages, language)
+    ? Prism.languages[language]
+    : undefined
+  const lines = normalizeTokens(
+    grammar ? Prism.tokenize(code, grammar) : [code],
+  )
+  return lines.reduce((count, line) => count + 1 + line.length, 2)
 }
 
 /**

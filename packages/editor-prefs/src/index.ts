@@ -1,5 +1,5 @@
-/* The IDE editor's display preferences: code size, and whether the header
-   shows the file's size and line count and a Save button. They belong to
+/* The IDE editor's display preferences: code size, whether the header shows
+   the file's size and line count and a Save button, and how Markdown opens. They belong to
    the person reading the screen, not to the machine running the worker, so
    they live in localStorage (as the terminal font size does) rather than in
    the `ide` configuration entry. Every editor in every tab follows one
@@ -48,6 +48,8 @@ export interface EditorPrefs {
   showFileInfo: boolean
   /** A Save button in the header; ⌘S / Ctrl+S saves either way. */
   showSaveButton: boolean
+  /** A Markdown file opens as its finished text, its source one click away. */
+  renderMarkdown: boolean
 }
 
 export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
@@ -55,6 +57,7 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   fontFamily: DEFAULT_EDITOR_FONT_FAMILY,
   showFileInfo: false,
   showSaveButton: false,
+  renderMarkdown: false,
 }
 
 const STORAGE_KEY = 'iii::ide::editor-prefs'
@@ -78,6 +81,8 @@ export function parseEditorPrefs(raw: string | null | undefined): EditorPrefs {
       showFileInfo: typeof value.showFileInfo === 'boolean' ? value.showFileInfo : DEFAULT_EDITOR_PREFS.showFileInfo,
       showSaveButton:
         typeof value.showSaveButton === 'boolean' ? value.showSaveButton : DEFAULT_EDITOR_PREFS.showSaveButton,
+      renderMarkdown:
+        typeof value.renderMarkdown === 'boolean' ? value.renderMarkdown : DEFAULT_EDITOR_PREFS.renderMarkdown,
     }
   } catch {
     return DEFAULT_EDITOR_PREFS

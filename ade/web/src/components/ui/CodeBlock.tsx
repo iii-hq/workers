@@ -16,7 +16,7 @@ const SHELL_LANGUAGES = new Set([
 ])
 
 /** Prism ids for the aliases people actually type after a fence. */
-const LANGUAGE_ALIASES: Record<string, string> = {
+export const LANGUAGE_ALIASES: Record<string, string> = {
   console: 'bash',
   terminal: 'bash',
   js: 'javascript',
@@ -67,9 +67,12 @@ interface CodeBlockProps {
  */
 export function CodeBlock({ code, language, className }: CodeBlockProps) {
   const shell = isShellLanguage(language)
-  const prismLanguage = language
-    ? (LANGUAGE_ALIASES[language] ?? language)
-    : 'text'
+  // A fence can say `constructor`, which every object has.
+  const prismLanguage = !language
+    ? 'text'
+    : Object.hasOwn(LANGUAGE_ALIASES, language)
+      ? LANGUAGE_ALIASES[language]
+      : language
   const prompts = shell ? shellPromptLines(code) : undefined
   return (
     <div

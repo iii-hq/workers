@@ -904,6 +904,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      iii-browser-sdk:
+        specifier: 0.27.0
+        version: 0.27.0
       material-icon-theme:
         specifier: ^5.39.0
         version: 5.40.0

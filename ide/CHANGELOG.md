@@ -4,6 +4,21 @@
 
 ### Added
 
+- **A Mermaid file opens as its diagram.** A click on a `.mmd` or `.mermaid`
+  file shows the drawing, as in a reply. Show source goes to the text.
+- **A CSV or TSV file opens as a table.** A click on one, in a chat or in the
+  explorer, shows its rows and columns with the header in view, instead of
+  the raw text. The delimiter (comma, semicolon, tab or bar) is found from the
+  first records. Arrow keys move a selected cell whose whole value shows below
+  the table. Show source goes to the text, which is still where edits are
+  made, and a link to a line opens it there. A file that is cut short, broken,
+  empty or not text at all says so in a sentence.
+- **Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files open as text.**
+  A click on one showed it as binary text. The `document` worker turns it into
+  headings, lists and tables, with its notes and pictures below, and a line
+  says that the layout is left out. A long table is a grid. Without that
+  worker the pane offers to add it. An `.rtf` is still a text file: Show
+  source goes to it, where it is edited.
 - **The person sees and stops what an agent left running** (chat-activity D8).
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from
@@ -21,6 +36,36 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- **Sound, video and font files open.** A click on one showed it as binary
+  text. Sound and video now open in the browser's own player, which waits for
+  a click and keeps its place when another tab is opened. A font shows its
+  characters and a sentence in five sizes. Files up to 64 MB are shown; a
+  larger or damaged one, one the browser cannot play, or a film whose sound or
+  pictures are at another address, says so. A file of plain text, such as a
+  Git LFS pointer, opens in the editor whatever its name. An open text of up to
+  8 MB, or picture, recording or font of up to 64 MB, that is written again is
+  shown again, as what it is then: a pointer that becomes its picture leaves
+  the editor, where a save would have ruined it.
+- **A PDF opens in the browser's own viewer.** A click on one showed it as
+  binary text. Firefox shows it at once. Chrome and its relatives wait for
+  Show PDF, because a PDF can open message boxes by itself there. Safari
+  shows no PDF inside the IDE; it gets Open in a new tab, and the text of the
+  file when the `pdf` or the `document` worker is installed.
+- **A file that stops the page does so only once.** When the page did not get
+  through the preview of a file, it says so after the reload and waits for
+  Open anyway, instead of stopping again.
+- **A Jupyter notebook opens as a notebook.** A click on an `.ipynb` shows its
+  text, code, results, errors and pictures as they were saved, instead of
+  JSON. No code runs, and nothing is loaded or looked up because a notebook
+  says so: saved HTML sits in a frame without scripts, links or network, and a
+  note says what is missing from it. A drawing that is built in a way that can
+  hold up the page waits for a click. Its formatted text needs an ADE with
+  `InertMarkdown`; an older one shows that text as it is written. Notebooks up
+  to 8 MB are shown, and of a very long one the first 2,000 cells; a larger,
+  damaged or pre-2015 one says so and offers its source.
+- **Markdown can open as finished text.** Settings › IDE › "Open Markdown as finished text"
+  opens a `.md` file as its preview instead of its source; off by default. The button in
+  the editor's header switches a file, and a link to a line still opens the source.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -371,6 +416,8 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **An open picture shows its new version** when an agent or a command writes it
+  again. It stayed the old one until the tab was closed and opened.
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.

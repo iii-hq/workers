@@ -60,6 +60,7 @@ export const componentNames = [
   'ErrorBoundary',
   'Eyebrow',
   'FileDiff',
+  'InertMarkdown',
   'Input',
   'IconButton',
   'ImageThumbnailButton',

@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ide/**'
+      - 'document/**'
       - '.github/workflows/ide-e2e.yml'
 
 concurrency:
@@ -43,7 +44,9 @@ jobs:
       - name: Cache cargo registry & build
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          workspaces: ide
+          workspaces: |
+            ide
+            document
 
       - name: Install Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -81,6 +84,17 @@ jobs:
         env:
           III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
         run: III_BIN="$(command -v iii)" cargo test --locked --test turn_retention -- --ignored --nocapture
+
+      # The preview of Office files and e-books, with the worker that reads them.
+      - name: Build the document worker
+        run: cargo build --locked --manifest-path document/Cargo.toml --bin document
+
+      - name: Office files with the real document worker and Compose
+        env:
+          III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
+          III_DOCUMENT_BIN: ${{ github.workspace }}/document/target/debug/document
+          III_E2E_REQUIRE: '1'
+        run: III_BIN="$(command -v iii)" pnpm --dir ide/ui exec vitest run e2e
 
       # Without an engine these tests skip themselves, so no other job runs them.
       # Outgoing connections never take a port this low.

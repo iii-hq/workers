@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EditorCacheEntry } from '../EditorPane'
-import { refreshCleanEditorCacheEntry } from '../editor-cache'
+import { readFacts, refreshCleanEditorCacheEntry } from '../editor-cache'
 
 function cacheEntry(
   savedContent: string,
@@ -43,6 +43,24 @@ describe('refreshCleanEditorCacheEntry', () => {
       revision: 'sha256:external',
     })
   })
+
+  it('takes over that a file is UTF-8 now, or no longer', () => {
+    const facts = (is_utf8: boolean) => readFacts({ is_utf8, size: 6, mode: 0o600 } as Parameters<typeof readFacts>[0])
+    const entry = { ...cacheEntry('caf\ufffd', 'caf\ufffd', 'r1'), readOnly: 'binary' as const }
+    expect(refreshCleanEditorCacheEntry(entry, 'café', 'r2', facts(true))).toBe(true)
+    expect(entry).toMatchObject({ draft: 'café', readOnly: null, size: 6, mode: 0o600 })
+    // Also when both read as the same text.
+    expect(refreshCleanEditorCacheEntry(entry, 'café', 'r3', facts(false))).toBe(true)
+    expect(entry.readOnly).toBe('binary')
+    expect(refreshCleanEditorCacheEntry(entry, 'café', 'r3', facts(false))).toBe(false)
+  })
+
+  it('takes over new permissions without a change to show', () => {
+    const entry = cacheEntry('echo hi\n', 'echo hi\n', 'r1')
+    const read = { readOnly: null, mode: 0o755, size: 8 }
+    expect(refreshCleanEditorCacheEntry(entry, 'echo hi\n', 'r1', read)).toBe(false)
+    expect(entry.mode).toBe(0o755)
+  })
 })
 
 describe('surviving a remount', () => {
@@ -52,7 +70,7 @@ describe('surviving a remount', () => {
     readOnly: null,
     mode: null,
     size: null,
-    image: 'blob:x',
+    file: { kind: 'image', url: 'blob:x', blob: new Blob() },
   })
 
   it('keeps only unsaved buffers, and hands them back once', async () => {
@@ -66,7 +84,7 @@ describe('surviving a remount', () => {
     expect([...back.keys()]).toEqual(['a.ts'])
     expect(back.get('a.ts')?.draft).toBe('a edited')
     // An image URL was revoked with the old page.
-    expect(back.get('a.ts')?.image).toBeNull()
+    expect(back.get('a.ts')?.file).toBeNull()
     expect(takeUnsavedEdits('pane-1', '/r').size).toBe(0)
   })
 
