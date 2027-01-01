@@ -389,8 +389,7 @@ async function startWatched(
     if (failed === asks) return
     asks = failed
     const reason = 'its worktree could not be made'
-    if (failed)
-      noticeBackgroundStart({ chatId, title, reason, waits: true })
+    if (failed) noticeBackgroundStart({ chatId, title, reason, waits: true })
     // Only its own line, not one that came after it.
     else if (backgroundNotices().some((n) => n.chatId === chatId && n.waits))
       dismissBackgroundNotice(chatId)

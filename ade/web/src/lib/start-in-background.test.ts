@@ -288,9 +288,7 @@ describe('one chat', () => {
     const [words, , options] = send.mock.calls[0]
     expect(words).toBe(text)
     expect(options).toMatchObject({ attachedBlocks: ['<lines 3-9>'] })
-    expect(mocks.expandFileMentions.mock.calls[0][0]).toBe(
-      options?.workingDir,
-    )
+    expect(mocks.expandFileMentions.mock.calls[0][0]).toBe(options?.workingDir)
     expect(start.notices).toEqual(['could not attach src/b.ts:1-2: not found'])
     const row = appendMessage.mock.calls.at(-1)?.[1]
     expect(row?.attachments).toMatchObject([{ name: 'src/a.ts:3-9' }])
