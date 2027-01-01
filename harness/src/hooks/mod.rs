@@ -752,7 +752,7 @@ impl HookRegistry {
             filesystem_boundary(&self.own_bindings(HookPoint::PostCall), target_function_id);
         if watched == FilesystemBoundary::ConfiguredRoots
             && is_stamped_function(target_function_id)
-            && Box::pin(self.has_gate()).await
+            && crate::stack::boxed(|| self.has_gate()).await
         {
             return FilesystemBoundary::Workspace;
         }

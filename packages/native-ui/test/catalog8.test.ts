@@ -141,7 +141,7 @@ describe('what catalogue 8 adds to the schema', () => {
   it('names at the end of the enums, so that the older ones keep their index', () => {
     const { enums } = catalog
     expect(enums.blockState).toEqual(['done', 'doing', 'todo', 'past', 'review'])
-    expect(enums.blocksSize).toEqual(['line', 'tile', 'square'])
+    expect(enums.blocksSize).toEqual(['line', 'tile', 'square', 'stack'])
     expect(enums.spineMark[0]).toBe('due')
     expect(enums.chartMark).toEqual(['due', 'lands'])
     for (const name of [...NEW, ...Object.keys(ADDED)]) {

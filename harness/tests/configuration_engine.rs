@@ -273,7 +273,7 @@ async fn the_skip_permissions_switch_round_trips_through_the_chat_entry() {
     assert!(loaded.claude_code.skip_permissions);
     assert_eq!(
         serde_json::to_value(ChatSettings::of(&loaded)).unwrap()["claude_code"],
-        json!({ "skip_permissions": true })
+        json!({ "skip_permissions": true, "auto_compact": "default" })
     );
     assert!(stored(iii.clone(), id).await.get("claude_code").is_none());
 
