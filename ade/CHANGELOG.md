@@ -64,11 +64,12 @@
 - **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
   the default folder, and the next message then worked there. Now nothing is sent, the text stays in
   the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
-  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  project". A side chat, which stays in its chat's folder, only has "Check again". A folder that is back is noticed at the next message. A new chat still starts in the
   default folder when the one it was given is gone, and now says so. Messages that were already
   queued are the harness's and still run.
 - **A chat whose worktree was cleaned up gets it back.** Its next message makes the worktree again, in
-  the same place and on its branch, and so does "Bring it back" in the notice above the composer.
+  the same place and on its branch, and so does "Bring it back", which the notice above the composer
+  has in place of "Check again".
   "Try again" after a usage limit does the same, and goes on in the folder the chat has then.
   This needs an `ide` worker with `shell::worktree::restore`.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands

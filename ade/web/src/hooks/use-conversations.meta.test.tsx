@@ -161,11 +161,29 @@ describe('session metadata writes', () => {
     await act(async () => first)
     expect(done).toHaveBeenCalledTimes(1)
 
+    // One that failed is written once more, and a second failure is told.
     vi.mocked(setSessionMeta).mockRejectedValueOnce(new Error('refused'))
     act(() => api.setWorkingDir(id, '/work/other'))
-    await act(async () => api.metadataStored?.(id))
+    let kept: boolean | undefined
+    const ask = () =>
+      act(async () => {
+        kept = await api.metadataStored?.(id)
+      })
+    await ask()
+    expect(kept).toBe(true)
+    expect(setSessionMeta).toHaveBeenCalledTimes(3)
+    expect(lastMetadata()).toMatchObject({ fs_scope: { root: '/work/other' } })
+
+    vi.mocked(setSessionMeta)
+      .mockRejectedValueOnce(new Error('refused'))
+      .mockRejectedValueOnce(new Error('refused'))
+    act(() => api.setWorkingDir(id, '/work/third'))
+    await ask()
+    expect(kept).toBe(false)
+    await ask()
+    expect(kept).toBe(true)
     // Nothing to wait for.
-    await api.metadataStored?.('another')
+    expect(await api.metadataStored?.('another')).toBe(true)
   })
 
   it('sends a model pick and its effort as one write', async () => {

@@ -2571,10 +2571,22 @@ export function ChatView({
   const bringWorktreeBack = useCallback(
     async (dir: string): Promise<string | null | undefined> => {
       setWorkingDirResolving(true)
+      const choice = folderChoiceRef.current
       try {
         const made = await restoreWorktree(dir)
         if (!made) return undefined
         let folder = await reconcileWorkingDir(dir)
+        // That can take minutes. Somebody picked another folder meanwhile.
+        const now = workingDirRef.current
+        if (folderChoiceRef.current !== choice && now !== dir) {
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(
+              `the worktree is back: ${made.folder}, on branch ${made.branch}. This chat goes on ${now === null ? 'without a folder' : `in ${now}`}, as you chose.`,
+            ),
+          )
+          return now
+        }
         if (folder === undefined) {
           // Its branch has no such subfolder any more. A side chat works where
           // the harness holds it, and nowhere else.
@@ -4639,7 +4651,10 @@ export function ChatView({
       )
     // The harness runs it in the folder stored with the chat: this one may
     // be new.
-    await metadataStored?.(conversation.id)
+    if ((await metadataStored?.(conversation.id)) === false)
+      throw new Error(
+        "the turn did not start: this chat's folder could not be saved. Try again",
+      )
     await retryTurn(conversation.id)
   }, [conversation.id, conversation.workingDir, folderForSend, metadataStored])
 
