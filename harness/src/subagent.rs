@@ -645,7 +645,7 @@ async fn seed_child(
     // unknown id must not leave a session behind. It clamps `functions` to the
     // profile's `functions_policy` AFTER the discovery grants were unioned in,
     // so those survive only where the profile allows them.
-    let agent = match agent_id {
+    let mut agent = match agent_id {
         Some(id) => Some(
             crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
@@ -696,10 +696,22 @@ async fn seed_child(
     // needs a different identity; an `agent` profile IS a different identity
     // — its resolved prompt replaces the default outright, so the default is
     // only fetched when no profile is set.
-    let identity = if agent.is_some() {
-        String::new()
-    } else {
-        prompt::effective_default(deps).await.identity
+    let identity = match parent_record {
+        Some(_) if agent.is_some() => String::new(),
+        Some(_) => prompt::effective_default(deps).await.identity,
+        // No turn starts it: it is a conversation at the top, which may ask a
+        // person, and it is told what such a one is told (`send`).
+        None => {
+            let had = match req.session_id.as_deref() {
+                Some(id) => crate::state::get_turn(&deps.iii, id, cfg.session_timeout_ms).await?,
+                None => None,
+            };
+            let had = had.as_ref().map(|turn| &turn.options);
+            let json = (req.options.as_ref())
+                .and_then(|options| options.output.as_ref())
+                .is_some_and(crate::types::output::OutputContract::is_json);
+            send::identity(deps, functions.as_ref(), had, json, agent.as_mut()).await
+        }
     };
     let identity = identity.as_str();
 

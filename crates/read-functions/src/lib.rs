@@ -1,14 +1,15 @@
 //! The functions that say what there is and change nothing, for the workers that
-//! let something run by itself what only reads: the chat of `home`, and the
-//! widgets that agents write (`widgets`). And the ones that say what happened,
-//! which a widget may observe.
+//! let something run by itself what only reads: in `cockpit`, the chat of the
+//! Dashboard and the widgets that agents write. And the ones that say what
+//! happened, which a widget may observe.
 //!
 //! The engine has no word for either, and a function's name proves nothing, so
 //! these are tables of exact ids. What is not here asks. A worker says the same of
 //! a function of its own by registering it with `metadata.read_only: true`
 //! ([`says_it_reads`]) or `metadata.tells_only: true` ([`says_it_tells`]), and
 //! names with `metadata.more_with: ["fresh"]` ([`says_more_with`]) what it may be
-//! given that makes it do more than that.
+//! given that makes it do more than that. With `metadata.spends_quota: true`
+//! ([`says_it_spends`]) it says that each call asks a service outside.
 
 use serde_json::Value;
 
@@ -24,6 +25,7 @@ use serde_json::Value;
 /// credential was used, something of its own put right that it puts right by
 /// itself too.
 pub const READ: &[&str] = &[
+    "cockpit::dashboard::get",
     "home::get",
     // The engine, its workers and what they can do.
     "engine::functions::list",
@@ -80,6 +82,7 @@ pub const READ: &[&str] = &[
     "engine::queue::dlq_topics",
     "storage::listBuckets",
     "storage::listObjects",
+    "storage::findObjects",
     "storage::headObject",
     "database::listDatabases",
     "database::listTables",
@@ -146,9 +149,9 @@ pub const READ: &[&str] = &[
     "canvas::rounds::list",
     "canvas::rounds::get",
     "canvas::notes::list",
-    "widgets::guide",
-    "widgets::list",
-    "widgets::read",
+    "cockpit::widgets::guide",
+    "cockpit::widgets::list",
+    "cockpit::widgets::read",
     "iii-cloud::alerts",
     "iii-cloud::check::get",
     "iii-cloud::environments::options",
@@ -199,9 +202,11 @@ pub const READ: &[&str] = &[
 /// that somebody talks to reads them as it reads the rest, and nothing calls them
 /// over and over by itself, as a widget would.
 pub const READ_AND_MORE: &[&str] = &[
-    // Makes the chat of Home when there is none.
+    // Makes the chat of the Dashboard when there is none.
+    "cockpit::dashboard::look",
     "home::look",
     // Calls the functions that other workers named for a widget's choices.
+    "cockpit::dashboard::widgets",
     "home::widgets",
     // May ask a model that is paid for, and says no function twice to a chat.
     "directory::search_functions",
@@ -245,6 +250,40 @@ const MORE_WITH: &[(&str, &[&str])] = &[
     ("sentinel::groups::list", &["with_diagnosis"]),
 ];
 
+/// Of [`READ`], the ones that ask a service outside at each call, which counts its
+/// calls or charges for them, and keep no answer for the next one. Whoever calls them
+/// by itself holds them back: GitHub's are the person's, for all their tools.
+///
+/// Those of `storage` don't say where the bucket is, so one on this computer is held
+/// back as one in a cloud. `iii-cloud::environments::options` keeps its answer for a
+/// minute, and none while one of the person's teams doesn't answer.
+pub const SPENDS: &[&str] = &[
+    "github::pr::list",
+    "github::pr::view",
+    "github::pr::diff",
+    "github::pr::checks",
+    "github::pr::attention",
+    "github::issue::list",
+    "github::issue::view",
+    "github::repo::list",
+    "github::repo::view",
+    "github::repo::recent",
+    "github::run::list",
+    "github::run::view",
+    "github::run::failed-log",
+    "github::workflow::list",
+    "github::release::list",
+    "github::release::view",
+    "github::search::repos",
+    "github::search::issues",
+    "github::search::prs",
+    "github::search::code",
+    "storage::listObjects",
+    "storage::findObjects",
+    "storage::headObject",
+    "iii-cloud::environments::options",
+];
+
 /// Called when something happened, and observing them does nothing but hear it.
 /// Not here, and so in no widget: what makes something as it is observed (a route,
 /// a trigger on a table, a schedule, a webhook, a place in a queue), what waits for
@@ -260,7 +299,7 @@ pub const TELLS: &[&str] = &[
     "router::models::on-changed",
     "router::provider::on-changed",
     "tunnel::on-changed",
-    "home::on-changed",
+    "cockpit::dashboard::on-changed",
     "worktree::on-created",
     "worktree::on-claimed",
     "worktree::on-released",
@@ -283,6 +322,10 @@ pub const TELLS: &[&str] = &[
 /// Whether the metadata a function was registered with says that it only reads.
 /// It is its worker's own word, which binds nobody: whoever trusts it still asks
 /// the rules of the conversation.
+///
+/// Who says it answers for it: the function has no effect at all, also when it is
+/// called once a second for hours, with nobody at work. A read that spends the quota
+/// of a service outside says that as well ([`says_it_spends`]).
 pub fn says_it_reads(metadata: &Value) -> bool {
     metadata["read_only"] == true && names(&metadata["more_with"]).is_some()
 }
@@ -291,6 +334,12 @@ pub fn says_it_reads(metadata: &Value) -> bool {
 /// Its worker's own word, as [`says_it_reads`] is.
 pub fn says_it_tells(metadata: &Value) -> bool {
     metadata["tells_only"] == true && names(&metadata["more_with"]).is_some()
+}
+
+/// Whether it says that each call spends the quota of a service outside. Anything but
+/// `false` is a yes: a word that can't be read holds back more, never less.
+pub fn says_it_spends(metadata: &Value) -> bool {
+    !matches!(metadata["spends_quota"], Value::Null | Value::Bool(false))
 }
 
 /// `None`: something is named there that can't be read, so nothing is known.
@@ -366,6 +415,21 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || ":-_".contains(c));
             assert!(full && id.contains("::"), "{id}");
             assert!(!all[..at].contains(id), "{id} twice");
+        }
+    }
+
+    #[test]
+    fn what_spends_a_quota_is_a_read() {
+        for id in SPENDS {
+            assert!(READ.contains(id), "{id}");
+        }
+        for (said, spends) in [
+            (json!({}), false),
+            (json!({ "spends_quota": false }), false),
+            (json!({ "spends_quota": true }), true),
+            (json!({ "spends_quota": "yes" }), true),
+        ] {
+            assert_eq!(says_it_spends(&said), spends, "{said}");
         }
     }
 

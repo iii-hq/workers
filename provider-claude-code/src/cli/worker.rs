@@ -222,6 +222,7 @@ impl Worker {
             let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
             s.typed = saved.typed.or(command);
             s.pasted = saved.pasted;
+            s.kept = Arc::new(saved.kept.into());
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
@@ -442,6 +443,7 @@ impl Worker {
                 typed: s.typed.clone(),
                 shell: None,
                 pasted: s.pasted,
+                kept: s.kept.load(Ordering::SeqCst),
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),

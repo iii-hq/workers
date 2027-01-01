@@ -8,7 +8,7 @@ use super::judge::{HOLDER, pre_call};
 use super::*;
 use crate::ask_store::{self, AskState};
 use crate::hooks::runner::PreCallOutcome;
-use crate::side_chat::tests::{Fake, MAIN, assistant, code, main_record, user};
+use crate::side_chat::tests::{Again, Fake, MAIN, assistant, code, main_record, user};
 use crate::side_chat::{SIDE_CHAT_FROM, SideChatRequest, open as open_side_chat};
 use crate::types::turn::{CallCheckpoint, CallState, TurnRecord, TurnStatus};
 
@@ -40,7 +40,10 @@ fn target(side_chats: bool) -> ForeignTarget {
 /// The fake's conversation, run by Claude Code: no iii turn, and the default
 /// model and one of Claude Code's in the router.
 async fn claude_code(side_chats: bool) -> Fake {
-    let fake = Fake::with_conversation().await;
+    run_by_claude_code(Fake::with_conversation().await, side_chats).await
+}
+
+async fn run_by_claude_code(fake: Fake, side_chats: bool) -> Fake {
     {
         let mut data = fake.data.lock().unwrap();
         data.sessions.get_mut(MAIN).unwrap()["harness"] = json!("claude-code");
@@ -115,6 +118,15 @@ async fn choose_on(fake: &Fake, card: &ask_store::Entry, choice: &str) -> ask_st
     ask_store::answer(&fake.deps, serde_json::from_value(request).unwrap())
         .await
         .unwrap()
+}
+
+/// approval-gate runs the call it holds, once the person answered its card.
+async fn released_by_the_gate(fake: &Fake, turn: &TurnRecord) {
+    let release = json!({ "session_id": turn.session_id, "turn_id": turn.turn_id,
+        "function_call_id": "fc_1", "action": "execute" });
+    let release = serde_json::from_value(release).unwrap();
+    let released = crate::deferred::resolve(&fake.deps, release).await;
+    assert!(released.unwrap().resolved);
 }
 
 /// Until `done` holds, for what an answer sets going in the background.
@@ -430,8 +442,12 @@ async fn what_the_conversation_refuses_by_now_does_not_run_after_a_yes() {
         if gone {
             super::delete(&fake.deps, &sid).await.unwrap();
         }
-        let card = cards(&fake).await.remove(0);
-        choose_on(&fake, &card, "Allow once").await;
+        if holder == HOLDER {
+            let card = cards(&fake).await.remove(0);
+            choose_on(&fake, &card, "Allow once").await;
+        } else {
+            released_by_the_gate(&fake, &turn).await;
+        }
         let told = || {
             let data = fake.data.lock().unwrap();
             data.entries[&sid].iter().any(|e| {
@@ -447,6 +463,33 @@ async fn what_the_conversation_refuses_by_now_does_not_run_after_a_yes() {
         };
         eventually(told).await;
         assert!(fake.calls_to("shell::exec").is_empty(), "{holder} {gone}");
+    }
+}
+
+// The side chat's card settles only the call it holds. After the person's yes
+// approval-gate holds the call, and it waits for the gate's own answer, also
+// when the yes comes a second time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chats_card_settles_only_the_call_it_holds() {
+    let gate = crate::hooks::APPROVAL_GATE_ID;
+    for again in Again::ALL {
+        let fake = Fake::with_a_gate_at(crate::hooks::ON_PRE_CALL_FN).await;
+        let fake = run_by_claude_code(fake, true).await;
+        let sid = consulting(&fake).await;
+        let mut turn = running(&fake, &sid).await;
+        let args = json!({ "command": "npm test", "fs_scope": { "root": FOLDER } });
+        judged(&fake, &turn, "shell::exec", args.clone()).await;
+        park(&fake, &mut turn, "shell::exec", args).await;
+        let card = cards(&fake).await.remove(0);
+        let (call, card) = fake.allowed_twice(&card, again).await;
+        assert_eq!(call.state, CallState::Pending, "{again:?}");
+        assert_eq!(call.held_by.as_deref(), Some(gate), "{again:?}");
+        assert!(fake.calls_to("shell::exec").is_empty(), "{again:?}");
+        // The person's yes did arrive.
+        assert_eq!(card.outcome, Some(ask_store::Outcome::Answered));
+        // The gate's own yes runs it.
+        released_by_the_gate(&fake, &turn).await;
+        assert_eq!(fake.calls_to("shell::exec").len(), 1, "{again:?}");
     }
 }
 
