@@ -118,6 +118,8 @@ visited pages, back/forward stack) and come back after a worker restart.
   for you or the agent to act, for example with `browser::navigate`.
   Incognito and attached sessions close with reason `crashed`. A tab you
   lent the worker stays in your browser.
+  The worker leaves no core dumps of itself and of the Chromium it starts:
+  Linux would keep a crashed page alive until its dump is written.
 - **Windows of a site.** What a page opens with `window.open` or
   `target="_blank"` is a tab too, below the one that opened it; see
   [Windows that a site opens](#windows-that-a-site-opens).

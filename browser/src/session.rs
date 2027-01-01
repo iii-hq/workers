@@ -3042,9 +3042,7 @@ impl Sessions {
         id: &str,
         purpose: OpenFor,
     ) -> Result<(Arc<Session>, bool), String> {
-        let tab = self.tab(id).ok_or_else(|| {
-            format!("unknown session '{id}'; list tabs with browser::sessions::list")
-        })?;
+        let tab = self.tab(id).ok_or_else(|| unknown_session(id))?;
         let leaving = purpose == OpenFor::Navigation && *tab.crashes.borrow() > 0;
         if !tab.may_open(purpose) {
             return Err(tab.crash_error().into());
@@ -3099,7 +3097,7 @@ impl Sessions {
         }
         // Another call may have opened a page that already crashed again.
         if self.tab(&tab.id).is_none() {
-            return Err(format!("tab '{}' closed while opening", tab.id));
+            return Err(unknown_session(&tab.id));
         }
         if !tab.may_open(OpenFor::Viewer) {
             return Err(tab.crash_error().into());
@@ -3165,7 +3163,7 @@ impl Sessions {
         let (session, turn) = opened.await?;
         if self.tab(&tab.id).is_none() {
             self.stop_inner(&tab.id, "stopped", false).await;
-            return Err(format!("tab '{}' closed while opening", tab.id));
+            return Err(unknown_session(&tab.id));
         }
         self.emit_updated(tab).await;
         Ok((session, Some(turn)))
@@ -5616,6 +5614,7 @@ async fn launch_resolved(
         .map_err(config_failure)
     };
     forget_windows(profile);
+    keep_no_core_dumps();
     match Browser::launch(config(no_sandbox)?).await {
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
@@ -5655,6 +5654,29 @@ async fn launch_resolved(
         Err(e) => Err(LaunchFailure::of(&e)),
     }
 }
+
+/// A crashed page is gone for Chromium only once its process is, and Linux keeps
+/// that until its core dump is written: many seconds, in which every call on the
+/// page hangs. What a page holds in memory does not belong on the disk either.
+/// Chromium inherits the limit from the worker. 1 and not 0: a dump that goes to
+/// a program (systemd-coredump, apport) is made with 0 too.
+#[cfg(unix)]
+fn keep_no_core_dumps() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain libc calls on a struct of our own.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0 && limit.rlim_max > 0 {
+            limit.rlim_cur = 1;
+            libc::setrlimit(libc::RLIMIT_CORE, &limit);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_no_core_dumps() {}
 
 /// Chromium aborted for want of a sandbox and it is a copy the worker may
 /// launch with `--no-sandbox`; remembers it for status and doctor when
@@ -6298,6 +6320,11 @@ async fn arm_title_watch(page: &Page, loaded: bool) -> bool {
         let _ = page.execute(icon).await;
     }
     page.execute(binding).await.is_ok() && page.execute(script).await.is_ok()
+}
+
+/// Also for a tab that closed while its page was on its way.
+fn unknown_session(id: &str) -> String {
+    format!("unknown session '{id}'; list tabs with browser::sessions::list")
 }
 
 fn crashed_page(page: &cdp_target::TargetId, event: &cdp_target::EventTargetCrashed) -> bool {
@@ -7732,6 +7759,18 @@ mod tests {
             window: None,
             conversation_id: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn page_crash_waits_for_no_core_dump() {
+        keep_no_core_dumps();
+        // What Chromium gets. The shell counts in blocks, so 1 byte is none.
+        let shell = std::process::Command::new("sh")
+            .args(["-c", "ulimit -S -c"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&shell.stdout).trim(), "0");
     }
 
     #[test]
