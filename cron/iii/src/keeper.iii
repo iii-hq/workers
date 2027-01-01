@@ -451,6 +451,12 @@ fn keep_time(key: String) {
   time(key, c.timer + 1) with { wait: false }
 }
 fn is_timer(key: String, timer: Int): Bool = Saved_.get(key) != None && course(key).timer == timer
+/// Stops every timer, and waits for the runs in progress, for at most so long.
+fn let_them_end(within: Int) {
+  for key in Saved_.keys() { const c = course(key); steer(key, Course { ..c, timer: c.timer + 1 }) }
+  const until = uptime() + within
+  while uptime() < until && Courses.list().any(c => !c.alive.is_empty() || !c.due.is_empty()) { sleep(5) }
+}
 /// Makes up for the time nothing kept, then waits for each fire.
 fn time(key: String, timer: Int) {
   // Up to here it makes up, and from here on it waits, however long making up takes.

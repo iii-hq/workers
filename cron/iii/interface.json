@@ -3,18 +3,18 @@
   "worker": "cron",
   "source": {
     "iii.worker.yaml": "sha256:013a837965fd7ec67bc357ce6586875a18e0f3e824f72de6e06a4b6f0f844e1f",
-    "src/agents.iii": "sha256:9b36b0e21847737bca0e9ee21b3f2494e9e7885641c1843f7ad21658b1e3f659",
+    "src/agents.iii": "sha256:a49c0804817cca57513027f2331129450338880cecc493727c733dcda8c7398a",
     "src/calendar.iii": "sha256:7912ba6e8a37231e99a4f58522d77631ce825b76b2b8c6a42a60714f3aba2d28",
     "src/definition.iii": "sha256:cfd695d3985c70c2d11b1ad4e168b58c37d4fed3f0a4eb7f2ee8076a653d60eb",
     "src/fire.iii": "sha256:ab4ad0b2799de9d703df5e937ae62e2695d92395bd059a8646efef5665ff07c1",
-    "src/keeper.iii": "sha256:6ec2b9b8966cf455040b27e99915c8d7b66b76f74f5488e4a4159466f9bb9e3a",
+    "src/keeper.iii": "sha256:a307f09f3b385e8227067e097774008da10d46a3231a9f2133c755d003f16c87",
     "src/log.iii": "sha256:bd8022ddd272cdb4463955c7c6939205d62fa464761e0a02970f3dd8a6fa37ed",
     "src/manage.iii": "sha256:dfa2a3ed528d2c739c623642909e0efe528cf3fc37d21e7bcd79e1e6fff71e88",
     "src/past.iii": "sha256:cc1e1cb143f01d037e165e289e66ec13b0566e15550f294a26b68d0fac59ffe1",
     "src/plan.iii": "sha256:07b9fee21119e91da75708993a8727c2f993c024c322c22f0fa1aea39d53702e",
     "src/records.iii": "sha256:ed19af2578f598c1fac9e3c5524bcda46106adf8a1f613ecbcda6e09513dc7b5",
     "src/says.iii": "sha256:11b84a0a87672913a78d2a34786053c33ca88223e8b5ebb52940f7e7c5873f36",
-    "src/screens.iii": "sha256:75f9b2031c1de7ac042743dbb1079eb4906789afb6e79e5e7faef357fd719b1b",
+    "src/screens.iii": "sha256:bf8ea283084fe1793a347129d7c628cd4d1cfd6450d684bfcd2134360dc7d5e2",
     "src/ticks.iii": "sha256:0a0d1eac6a4846cdf859f7a52004e78c2ef402ad394dfe15315a0d77ea673d3d",
     "dist/native.js": "sha256:a9daa06908bb97a2e18993c5450cc1a67312f6a874b48943012064bfa8407e92",
     "dist/native.widgets.json": "sha256:19f84155d875bba323c8256db9edee5354046f9c48ebb81d54898054f64afb9b",
@@ -575,7 +575,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::observers::list` does",
+          "nobody says what `harness::observers::list` does"
         ]
       },
       "grade": "declared",
@@ -631,14 +632,27 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::observers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::observers::list",
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::observers::list",
           "from": {
-            "function": "*",
+            "function": "engine::observers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::observers::list",
+          "from": {
+            "function": "harness::observers::list",
             "grade": "unknown"
           }
         }
@@ -988,7 +1002,9 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `directory::agents::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `router::models::list` does"
         ]
       },
       "grade": "declared",
@@ -996,7 +1012,17 @@
       "effects": [
         {
           "kind": "call",
-          "function": "*",
+          "function": "directory::agents::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::models::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
           "evidence": "in code"
         },
         {
@@ -1009,9 +1035,25 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "directory::agents::list",
           "from": {
-            "function": "*",
+            "function": "directory::agents::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::models::list",
+          "from": {
+            "function": "router::models::list",
             "grade": "unknown"
           }
         }
@@ -1751,6 +1793,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -1844,7 +1895,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::release",
           "evidence": "in code"
         },
         {
@@ -1858,6 +1914,21 @@
         {
           "kind": "call",
           "function": "cron::on-run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
           "evidence": "in code"
         },
         {
@@ -1886,6 +1957,11 @@
         },
         {
           "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "name": "namespace:*",
           "function": "*",
           "place": {
@@ -1894,10 +1970,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -2203,6 +2371,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -2320,12 +2497,32 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::release",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
           "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "cron::on-run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
           "evidence": "in code"
         },
         {
@@ -2338,6 +2535,11 @@
         },
         {
           "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "name": "namespace:*",
           "function": "*",
           "place": {
@@ -2346,10 +2548,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -2836,7 +3130,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::observers::list` does",
+          "nobody says what `harness::observers::list` does"
         ]
       },
       "grade": "declared",
@@ -2844,7 +3139,12 @@
       "effects": [
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::observers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::observers::list",
           "evidence": "in code"
         },
         {
@@ -2873,9 +3173,17 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::observers::list",
           "from": {
-            "function": "*",
+            "function": "engine::observers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::observers::list",
+          "from": {
+            "function": "harness::observers::list",
             "grade": "unknown"
           }
         }
@@ -3717,7 +4025,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::observers::list` does",
+          "nobody says what `harness::observers::list` does"
         ]
       },
       "grade": "declared",
@@ -3757,7 +4066,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::observers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::observers::list",
           "evidence": "in code"
         },
         {
@@ -3770,9 +4084,17 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::observers::list",
           "from": {
-            "function": "*",
+            "function": "engine::observers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::observers::list",
+          "from": {
+            "function": "harness::observers::list",
             "grade": "unknown"
           }
         }
@@ -4664,7 +4986,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::observers::list` does",
+          "nobody says what `harness::observers::list` does"
         ]
       },
       "grade": "declared",
@@ -4688,7 +5011,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::observers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::observers::list",
           "evidence": "in code"
         },
         {
@@ -4709,9 +5037,17 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::observers::list",
           "from": {
-            "function": "*",
+            "function": "engine::observers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::observers::list",
+          "from": {
+            "function": "harness::observers::list",
             "grade": "unknown"
           }
         }
@@ -5618,6 +5954,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -5727,7 +6072,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
           "evidence": "in code"
         },
         {
@@ -5736,11 +6086,31 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "harness::schedules::release",
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "cron:Unreadable",
           "place": {
             "memory": "Unreadable"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
           "evidence": "in code"
         },
         {
@@ -5761,10 +6131,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -6327,7 +6789,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::observers::list` does",
+          "nobody says what `harness::observers::list` does"
         ]
       },
       "grade": "declared",
@@ -6335,7 +6798,12 @@
       "effects": [
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::observers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::observers::list",
           "evidence": "in code"
         },
         {
@@ -6364,9 +6832,17 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::observers::list",
           "from": {
-            "function": "*",
+            "function": "engine::observers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::observers::list",
+          "from": {
+            "function": "harness::observers::list",
             "grade": "unknown"
           }
         }
@@ -7218,6 +7694,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -7327,7 +7812,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
           "evidence": "in code"
         },
         {
@@ -7336,11 +7826,31 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "harness::schedules::release",
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "cron:Unreadable",
           "place": {
             "memory": "Unreadable"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
           "evidence": "in code"
         },
         {
@@ -7361,10 +7871,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -7761,6 +8363,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -7880,11 +8491,41 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "cron:Unreadable",
           "place": {
             "memory": "Unreadable"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::release",
           "evidence": "in code"
         },
         {
@@ -7896,6 +8537,16 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "cron:Keys",
           "place": {
@@ -7904,10 +8555,87 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -8765,6 +9493,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -8831,7 +9568,7 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "cron::state::compare-and-set",
           "evidence": "in code"
         },
         {
@@ -8840,6 +9577,16 @@
           "place": {
             "memory": "Unreadable"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
           "evidence": "in code"
         },
         {
@@ -8856,6 +9603,11 @@
           "place": {
             "memory": "Unreadable"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
           "evidence": "in code"
         },
         {
@@ -8900,6 +9652,16 @@
         },
         {
           "kind": "call",
+          "function": "harness::schedules::release",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "name": "namespace:*",
           "function": "*",
           "place": {
@@ -8908,10 +9670,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -9904,6 +10758,15 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
       },
@@ -10013,7 +10876,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
           "evidence": "in code"
         },
         {
@@ -10022,11 +10890,31 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "harness::schedules::release",
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "cron:Unreadable",
           "place": {
             "memory": "Unreadable"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
           "evidence": "in code"
         },
         {
@@ -10047,10 +10935,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -10434,7 +11414,12 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "state::claim-namespace",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
           "evidence": "in code"
         },
         {
@@ -10462,6 +11447,16 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::get",
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "cron:Keys",
           "place": {
@@ -10503,7 +11498,17 @@
         },
         {
           "kind": "call",
+          "function": "harness::schedules::release",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "cron::on-run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
           "evidence": "in code"
         },
         {
@@ -10516,10 +11521,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::schedules::fire",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::get",
+          "from": {
+            "function": "cron::state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::fire",
+          "from": {
+            "function": "harness::schedules::fire",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::schedules::release",
+          "from": {
+            "function": "harness::schedules::release",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "state::claim-namespace",
             "grade": "unknown"
           }
         }
@@ -10531,8 +11628,52 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `cron::state::compare-and-set` does",
+          "nobody says what `cron::state::get` does",
+          "nobody says what `cron::state::list` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `harness::schedules::fire` does",
+          "nobody says what `harness::schedules::release` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
         ]
+      }
+    },
+    "stop": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cron:Saved_",
+          "place": {
+            "memory": "Saved_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cron:Courses",
+          "place": {
+            "memory": "Courses"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cron:Courses",
+          "place": {
+            "memory": "Courses"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": []
       }
     }
   },

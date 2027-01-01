@@ -49,19 +49,19 @@ export fn agents as "schedules::agents"(): {
   harness: Bool,
   last: AsWhat?,
 } metadata { title: "List agents and models for a schedule" } {
-  const asked: { id: String, with_: Json }[] = [{ id: "directory::agents::list", with_: {} }, { id: "router::models::list", with_: { capability: "tools" } }, { id: "engine::functions::info", with_: { function_id: "harness::send" } }]
-  // One that is not there answers nothing.
-  const said = asked.at_once(a => answer_of(a.id, a.with_))
+  // One that is not there answers nothing. Each is named where it is called, so this function's effects say which they are.
+  const said = [0, 1, 2].at_once(i => i ?> {
+    0 => call("directory::agents::list", {}) with { timeout: PATIENCE } ?> { Ok(v) => Some(v), Err(_) => None }
+    1 => call("router::models::list", { capability: "tools" }) with { timeout: PATIENCE } ?> { Ok(v) => Some(v), Err(_) => None }
+    _ => call("engine::functions::info", { function_id: "harness::send" }) with { timeout: PATIENCE } ?> { Ok(v) => Some(v), Err(_) => None }
+  })
   const profiles = profiles_in(said[0].or(null))
   const models = models_in(said[1].or(null))
   // What somebody saved last is theirs: an agent is not told.
   const last = if reader() == Anybody { last_of(all_schedules().map(h => h.d)).filter(a => is_offered(a, profiles, models)) } else { None }
   return { profiles, models, harness: said[2] != None, last }
 }
-fn answer_of(id: String, input: Json): Json? {
-  const said: Json = call(id, input) with { timeout: 3000 } ?> { Ok(v) => v, Err(_) => { return None } }
-  return Some(said)
-}
+const PATIENCE = 3000
 
 test "what an agent can run as" {
   const said: Json = { agents: [{ id: "a", model: "m" }, { id: "b" }, { id: "c", model: "m", hidden: true }, { id: " d ", name: " ", model: "x", inheritance_error: "no" }] }

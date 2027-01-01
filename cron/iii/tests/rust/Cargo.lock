@@ -756,6 +756,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
+ "futures-util",
  "iii-cron",
  "iii-function-titles",
  "iii-helpers",
@@ -763,6 +764,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 

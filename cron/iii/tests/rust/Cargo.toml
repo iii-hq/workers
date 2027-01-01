@@ -26,6 +26,8 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 iii-function-titles = { path = "../../../../crates/function-titles" }
 serial_test = "3"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-tungstenite = "0.28"
 
 [[bin]]
 name = "cron"

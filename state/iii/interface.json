@@ -441,7 +441,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::workers::list` does"
         ]
       },
       "grade": "declared",
@@ -449,7 +449,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::workers::list",
           "evidence": "in code"
         },
         {
@@ -534,9 +534,9 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::workers::list",
           "from": {
-            "function": "*",
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -4214,7 +4214,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::observers::list` does"
         ]
       },
       "grade": "declared",
@@ -4238,14 +4238,14 @@
         },
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::observers::list",
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::observers::list",
           "from": {
-            "function": "*",
+            "function": "engine::observers::list",
             "grade": "unknown"
           }
         }
@@ -4510,7 +4510,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "*",
+          "function": "engine::workers::list",
           "evidence": "in code"
         },
         {
@@ -4721,9 +4721,9 @@
         },
         {
           "kind": "unknown",
-          "function": "*",
+          "function": "engine::workers::list",
           "from": {
-            "function": "*",
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -4734,7 +4734,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `engine::workers::list` does"
         ]
       }
     },

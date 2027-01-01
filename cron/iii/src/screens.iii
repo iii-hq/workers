@@ -36,3 +36,6 @@ fn start() {
   show_screens()
   look_for_state()
 }
+/// No run starts any more, and what is running gets a moment to hear its answer: a run that is cut off here is
+/// `interrupted`, though its target did the work.
+fn stop() { let_them_end(1000) }
