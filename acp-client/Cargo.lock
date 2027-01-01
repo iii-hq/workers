@@ -20,6 +20,7 @@ dependencies = [
  "iii-console-ui",
  "iii-helpers",
  "iii-sdk",
+ "iii-worker-paths",
  "libc",
  "portable-pty",
  "process-wrap",
@@ -862,6 +863,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-worker-paths"
+version = "0.1.0"
 
 [[package]]
 name = "indexmap"

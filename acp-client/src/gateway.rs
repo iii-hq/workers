@@ -120,6 +120,8 @@ pub(crate) struct Handed {
     _folder: Option<TempDir>,
     /// By the names the agent lists the models under.
     windows: Vec<(String, u64)>,
+    /// The connections this fx process read at startup, by bare model id.
+    pub(crate) fx_providers: BTreeMap<String, &'static str>,
 }
 
 impl Handed {
@@ -277,6 +279,7 @@ fn handed(pass: Pass, folder: Option<TempDir>, models: &[Model]) -> Handed {
         _pass: pass,
         _folder: folder,
         windows: models.iter().map(window).collect(),
+        fx_providers: BTreeMap::new(),
     }
 }
 

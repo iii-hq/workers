@@ -478,8 +478,8 @@ impl Agent {
     fn begun(&self, method: &str, mut answer: Value) -> Value {
         let opens = matches!(method, "session/new" | "session/load" | "session/resume");
         if opens
-            && std::env::var("FX_PROVIDER").as_deref() == Ok("iii-gateway")
-            && let Some(options) = self.script.get("fx_gateway")
+            && let Ok(provider) = std::env::var("FX_PROVIDER")
+            && let Some(options) = self.script["fx_gateway"].get(provider.as_str())
         {
             answer["result"]["configOptions"] = options.clone();
         }

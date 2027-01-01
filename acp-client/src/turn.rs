@@ -417,10 +417,20 @@ pub(crate) async fn run(
 }
 
 impl Turn {
+    /// Only the ordinary profile speaks for the entry. A whole outcome
+    /// replaces a probe already in flight, a later option update does not.
+    async fn learn(&self, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {
+        if self.fx_model.is_none() {
+            self.manager
+                .write_cache(&self.entry.key, self.sign_ins, outcome, f)
+                .await;
+        }
+    }
+
     fn launch(&self) -> String {
         let fingerprint = self.entry.fingerprint();
         match &self.fx_model {
-            Some(id) => format!("fx-gateway:{fingerprint}:{id}"),
+            Some(_) => format!("fx-gateway:{fingerprint}"),
             None => fingerprint,
         }
     }
@@ -522,7 +532,8 @@ impl Turn {
             return Err(failure);
         }
         let model = if let Some(id) = &self.fx_model {
-            if !crate::gateway::fx::selected(&live.values, id) {
+            let provider = Self::fx_provider(live, id)?;
+            if !crate::gateway::fx::selected(&live.values, provider, id) {
                 return Err(Failure::Other(
                     "fx did not select the requested gateway model.".into(),
                 ));
@@ -710,6 +721,7 @@ impl Turn {
             // Two agents can share a launch, hence a fingerprint.
             left.key == self.entry.key
                 && left.fingerprint == self.launch()
+                && self.fx_model.as_ref().is_none_or(|id| Self::fx_provider(left, id).is_ok())
                 && left.builtin == self.entry.builtin
                 && left.app_server == self.manager.app_server_of(&self.entry)
                 && left.cwd == cwd
@@ -858,7 +870,7 @@ impl Turn {
                 if let Some(id) = &self.fx_model {
                     let offer = self.manager.offer(&self.entry, false).await
                         .ok_or_else(|| Failure::Other("The gateway is unavailable to fx.".into()))?;
-                    return offer.to_fx(&mut env, id).await.map(Some).map_err(Failure::Other);
+                    return offer.to_fx(&mut env, self.manager.fx_home(&self.entry), id).await.map(Some).map_err(Failure::Other);
                 }
                 let path = agent_path.as_deref();
                 let gateway = self.manager.give_gateway(&self.entry, route, path, &mut env, false);
@@ -1036,7 +1048,7 @@ impl Turn {
                     asks_from_start: asks,
                     begun: self.begun,
                     _pi_asks: pi_asks,
-                    _gateway: gateway,
+                    gateway,
                     once_only,
                     folder,
                     note_in_system,
@@ -1113,26 +1125,24 @@ impl Turn {
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
         let v2 = process.rpc.wire() == Wire::V2;
-        if self.fx_model.is_none() && (!direct || self.manager.app_server_of(&self.entry).is_some())
-        {
-            self.manager
-                .record_outcome(&key, self.sign_ins, |c| {
-                    c.absorb_initialize(&init);
-                    c.direct = direct;
-                    // Only an offer of 2 that was taken clears a refusal.
-                    if v2 && !direct {
-                        c.v2_refused = false;
-                    }
-                })
-                .await;
+        if !direct || self.manager.app_server_of(&self.entry).is_some() {
+            self.learn(true, |c| {
+                c.absorb_initialize(&init);
+                c.direct = direct;
+                // Only an offer of 2 that was taken clears a refusal.
+                if v2 && !direct {
+                    c.v2_refused = false;
+                }
+            })
+            .await;
         }
         let left_out = process.check_folder(values.agent_info.as_ref());
         let left_out = left_out.map_err(Failure::Other)?;
         let reopened = match self.row.acp_session_id.clone() {
             None => None,
-            // A temporary profile goes with its process, including its sessions.
+            // Only a change between profiles loses access to the session.
             Some(_)
-                if self.fx_model.is_some() || self.row.fingerprint.starts_with("fx-gateway:") =>
+                if self.fx_model.is_some() != self.row.fingerprint.starts_with("fx-gateway:") =>
             {
                 self.no_resume(
                     "fx starts a new session in another profile without the earlier messages."
@@ -1225,37 +1235,34 @@ impl Turn {
             && habits.start_variable().is_some()
             && values.mode_id().is_some()
             && !takes_it_in_a_session(habits, &values);
-        if self.fx_model.is_none() {
-            self.manager
-                .record_outcome(&key, self.sign_ins, |c| {
-                    if let Some(session) = &new {
-                        let saved = c.mode().and_then(|mode| mode.current);
-                        c.absorb_session(session);
-                        // The mode is this process's alone.
-                        match saved.filter(|_| begun) {
-                            Some(saved) => c.set_current(OptionKind::Mode, &saved),
-                            None if begun => {
-                                let id = c.mode_id().unwrap_or_default();
-                                c.forget_option(&id);
-                            }
-                            None => {}
-                        }
-                    } else if let Some(commands) = &values.available_commands {
-                        c.available_commands = Some(commands.clone());
+        self.learn(true, |c| {
+            if let Some(session) = &new {
+                let saved = c.mode().and_then(|mode| mode.current);
+                c.absorb_session(session);
+                // The mode is this process's alone.
+                match saved.filter(|_| begun) {
+                    Some(saved) => c.set_current(OptionKind::Mode, &saved),
+                    None if begun => {
+                        let id = c.mode_id().unwrap_or_default();
+                        c.forget_option(&id);
                     }
-                    // Reopened with no mode given, it is in the one it starts in.
-                    if new.is_none() && begins_alone {
-                        c.renew_mode(&values);
-                    }
-                    // A session opened, so the agent works now, whatever the
-                    // last probe found.
-                    if own {
-                        c.status = ProbeStatus::Ready;
-                        c.detail = None;
-                    }
-                })
-                .await;
-        }
+                    None => {}
+                }
+            } else if let Some(commands) = &values.available_commands {
+                c.available_commands = Some(commands.clone());
+            }
+            // Reopened with no mode given, it is in the one it starts in.
+            if new.is_none() && begins_alone {
+                c.renew_mode(&values);
+            }
+            // A session opened, so the agent works now, whatever the
+            // last probe found.
+            if own {
+                c.status = ProbeStatus::Ready;
+                c.detail = None;
+            }
+        })
+        .await;
         let modes = Modes::of(&self.entry, [&values]);
         if new.is_some() {
             self.row.acp_session_id = Some(id.clone());
@@ -1475,9 +1482,7 @@ impl Turn {
                 live.values.forget_option(&model.id);
             }
         }
-        if self.fx_model.is_none() {
-            self.apply_provider(live).await?;
-        }
+        self.apply_provider(live).await?;
         let listed = option(&live.values, OptionKind::Model);
         let confirmed = habits.models_come_late
             && listed.is_none_or(|listed| {
@@ -1519,6 +1524,14 @@ impl Turn {
         Ok(())
     }
 
+    fn fx_provider(live: &Live, id: &str) -> Result<&'static str, Failure> {
+        live.gateway
+            .as_ref()
+            .and_then(|given| given.fx_providers.get(id))
+            .copied()
+            .ok_or_else(|| Failure::Other("fx was not given that gateway model.".into()))
+    }
+
     /// Before the model: an agent that offers several providers can list
     /// other models with each, and go to the new one's default.
     async fn apply_provider(&mut self, live: &mut Live) -> Result<(), Failure> {
@@ -1526,11 +1539,17 @@ impl Turn {
         let Some(option) = options.find(|o| o.id == model_options::PROVIDER) else {
             return Ok(());
         };
-        let session_id = self.req.session_id.clone();
-        self.manager.settle_options(&session_id).await;
-        let record = self.manager.chat_record(&session_id, &self.entry.key);
-        let list = self.req.model_options.as_deref();
-        let picked = model_options::provider(list, &record, &self.options_before);
+        // A gateway pick already names its connection. No stored preference
+        // of the person's ordinary profile can choose another one.
+        let picked = if let Some(id) = &self.fx_model {
+            Some(OptionValue::Text(Self::fx_provider(live, id)?.into()))
+        } else {
+            let session_id = self.req.session_id.clone();
+            self.manager.settle_options(&session_id).await;
+            let record = self.manager.chat_record(&session_id, &self.entry.key);
+            let list = self.req.model_options.as_deref();
+            model_options::provider(list, &record, &self.options_before)
+        };
         // One it doesn't have is told with the other options.
         let picked = picked.filter(|value| option.offers(value));
         let Some(value) = picked.filter(|value| option.current.as_ref() != Some(value)) else {
@@ -1544,6 +1563,12 @@ impl Turn {
         };
         let set = self.set(live, "session/set_config_option", params, Some(&option.id));
         if !set.await? {
+            // A gateway connection needs confirmation from fx itself.
+            if self.fx_model.is_some() {
+                return Err(Failure::Other(
+                    "fx did not confirm the gateway connection.".into(),
+                ));
+            }
             live.values.set_option(&option.id, &value);
         }
         Ok(())
@@ -2061,13 +2086,10 @@ impl Turn {
         // Last: setting another option can have moved it too.
         let own = modes.current(&live.values);
         if let Err(failure) = self.asks_enough(fits, own.as_deref()) {
-            if self.begun.is_none() && self.fx_model.is_none() {
+            if self.begun.is_none() {
                 // What it starts in by itself is another than the list says.
                 let values = &live.values;
-                let learned = self
-                    .manager
-                    .record_outcome(&key, self.sign_ins, |c| c.renew_mode(values));
-                learned.await;
+                self.learn(true, |c| c.renew_mode(values)).await;
             }
             return Err(failure);
         }
@@ -2191,14 +2213,13 @@ impl Turn {
         self.read_until(live, true, Some(fence)).await;
         let keep_model = Habits::of(&self.entry).models_come_late;
         let listed = live.values.absorb_set_answer(&answer, keep_model);
-        if listed && self.fx_model.is_none() {
-            self.manager
-                .update_cache(&self.entry.key, self.sign_ins, |c| {
-                    c.keeping_currents(|c| {
-                        c.absorb_set_answer(&answer, keep_model);
-                    });
-                })
-                .await;
+        if listed {
+            self.learn(false, |c| {
+                c.keeping_currents(|c| {
+                    c.absorb_set_answer(&answer, keep_model);
+                });
+            })
+            .await;
         }
         self.read_queued(live, true).await;
         Ok(listed)
@@ -3480,9 +3501,6 @@ impl Turn {
     /// the list of models. Only at the end: before the model's first answer
     /// it can still be that of the model before.
     async fn keep_window(&self, values: &AgentCache) {
-        if self.fx_model.is_some() {
-            return;
-        }
         let model = values.model().and_then(|m| m.current);
         let (Some(model), Some(context)) = (model, self.context) else {
             return;
@@ -3491,11 +3509,10 @@ impl Turn {
         if known.is_some_and(|c| c.window_of(&model) == Some(context.size)) {
             return;
         }
-        self.manager
-            .update_cache(&self.entry.key, self.sign_ins, |c| {
-                c.learn_windows([(model, context.size)]);
-            })
-            .await;
+        self.learn(false, |c| {
+            c.learn_windows([(model, context.size)]);
+        })
+        .await;
     }
 
     /// Closes the transcript and answers the turn's completed report.
@@ -3545,12 +3562,11 @@ impl Turn {
                     .unwrap_or_else(|| AgentCache::new(""))
                     .sign_in_detail(&self.entry.command, &self.entry.args);
                 let detail = text.clone();
-                self.manager
-                    .record_outcome(key, self.sign_ins, move |c| {
-                        c.status = ProbeStatus::SignIn;
-                        c.detail = Some(detail);
-                    })
-                    .await;
+                self.learn(true, move |c| {
+                    c.status = ProbeStatus::SignIn;
+                    c.detail = Some(detail);
+                })
+                .await;
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }

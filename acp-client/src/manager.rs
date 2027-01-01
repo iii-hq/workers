@@ -104,6 +104,8 @@ pub struct ManagerOptions {
     /// The cache folder the files of a person's message are written under
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
+    /// Parent of the fx gateway profiles. Tests give each worker its own.
+    pub fx_profiles: Option<PathBuf>,
     pub sign_in: SignInTimings,
     /// Where Codex keeps the person's own command rules (`rules.rs`). The
     /// default names no folder, so a test never reads the person's.
@@ -663,7 +665,12 @@ impl Manager {
             && let Some(offer) = self.offer(&entry, true).await
         {
             fx_models = offer
-                .probe_fx(&entry, agent_path.as_deref(), &self.options.probe)
+                .probe_fx(
+                    &entry,
+                    self.fx_home(&entry),
+                    agent_path.as_deref(),
+                    &self.options.probe,
+                )
                 .await;
         }
         let ready = cache.status == ProbeStatus::Ready;
@@ -997,17 +1004,6 @@ impl Manager {
         self.write_cache(key, since, false, f).await;
     }
 
-    /// `update_cache` with what a turn's `initialize` or `session/new` found:
-    /// newer than any probe already running, which then stores nothing.
-    pub(crate) async fn record_outcome(
-        &self,
-        key: &str,
-        since: u64,
-        f: impl FnOnce(&mut AgentCache) + Send,
-    ) {
-        self.write_cache(key, since, true, f).await;
-    }
-
     /// Whether the agent's turns, lists and history loads offer ACP v1.
     pub(crate) fn v2_refused(&self, key: &str) -> bool {
         self.lock().caches.get(key).is_some_and(|c| c.v2_refused)
@@ -1039,7 +1035,7 @@ impl Manager {
     }
 
     /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
-    async fn write_cache(
+    pub(crate) async fn write_cache(
         &self,
         key: &str,
         since: u64,
@@ -1107,6 +1103,15 @@ impl Manager {
             return HashSet::new();
         }
         without
+    }
+
+    pub(crate) fn fx_home(&self, entry: &AgentEntry) -> PathBuf {
+        // Entry keys have already passed check_agent (lowercase ids).
+        self.options
+            .fx_profiles
+            .clone()
+            .unwrap_or_else(|| iii_worker_paths::resolve_path("data/acp-client/fx"))
+            .join(&entry.key)
     }
 
     /// An existing model of the person's takes precedence over a name we add.

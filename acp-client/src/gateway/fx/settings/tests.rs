@@ -42,12 +42,10 @@ fn the_efforts_have_the_connections_shape_and_keep_their_order() {
     ] {
         let mut model = example("made/up");
         model.speaks = speaks;
-        let list = connection(&env(home.path()), URL, &[model], speaks)
-            .unwrap()
-            .unwrap();
+        let list = build(&env(home.path()), URL, &[model]).unwrap();
         assert!(list.text.find("\"medium\"") < list.text.find("\"high\""));
         let settings: Value = serde_json::from_str(&list.text).unwrap();
-        let provider = &settings["providers"][PROVIDER];
+        let provider = &settings["providers"][name(speaks)];
         assert_eq!(provider["protocol"], protocol);
         let row = &provider["model_metadata"]["made/up"];
         assert_eq!(row["max_output_tokens"], 16_000);
@@ -60,11 +58,7 @@ fn the_efforts_have_the_connections_shape_and_keep_their_order() {
 #[test]
 fn whole_models_in_id_order_up_to_either_limit() {
     let home = tempfile::tempdir().unwrap();
-    let list = |models: &[Model]| {
-        connection(&env(home.path()), URL, models, Speaks::Responses)
-            .unwrap()
-            .unwrap()
-    };
+    let list = |models: &[Model]| build(&env(home.path()), URL, models).unwrap();
     let mut models: Vec<_> = (0..300)
         .rev()
         .map(|i| {
@@ -82,16 +76,16 @@ fn whole_models_in_id_order_up_to_either_limit() {
     assert_eq!(all.models.len(), 256);
     assert_eq!(all.models[0].id, "m000");
     assert_eq!(all.models[255].id, "m255");
-    let settings = json!({"mine":"x".repeat(63*1024)});
+    let settings = json!({"theme":"x".repeat(63*1024)});
     std::fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
     let few = list(&models);
     assert!(few.text.len() <= BYTES && few.models.len() < 256);
     models.reverse();
     assert_eq!(few.text, list(&models).text);
     let given: Value = serde_json::from_str(&few.text).unwrap();
-    assert_eq!(given["mine"], settings["mine"]);
+    assert_eq!(given["theme"], settings["theme"]);
     assert_eq!(
-        given["providers"][PROVIDER]["model_metadata"]
+        given["providers"][name(Speaks::Responses)]["model_metadata"]
             .as_object()
             .unwrap()
             .len(),
@@ -100,12 +94,55 @@ fn whole_models_in_id_order_up_to_either_limit() {
 }
 
 #[test]
-fn never_replace_a_persons_connection_or_unreadable_settings() {
+fn personal_routes_and_sign_in_preferences_stay_out_even_in_a_workspace() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("settings.json");
-    for text in ["{", r#"{"providers":{"iii-gateway":{}}}"#] {
-        std::fs::write(&path, text).unwrap();
-        assert!(connection(&env(home.path()), URL, &[example("m")], Speaks::Responses).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let own = json!({
+        "permission_mode":"ask","permission":{"deny":["keep"]},
+        "providers":{"iii-gateway-responses":{"auth":{"env":"OWN_SECRET"}}},
+        "provider":"mine","models":{"mine":"own/model"},"gateway_endpoint":{"key_file":"own.key"},
+        "credential_source":"mine","context_limits":{"max":12},
+        "workspaces":{"/work":{"provider":"mine","providers":{"mine":{}},"permission_mode":"auto"}}
+    });
+    std::fs::write(&path, own.to_string()).unwrap();
+    let list = build(&env(home.path()), URL, &[example("new")]).unwrap();
+    let given: Value = serde_json::from_str(&list.text).unwrap();
+    for name in ["mine", "own.key", "OWN_SECRET", "own/model"] {
+        assert!(!list.text.contains(name));
     }
+    assert_eq!(given["permission"], own["permission"]);
+    assert_eq!(given["context_limits"], own["context_limits"]);
+    assert_eq!(
+        given["workspaces"]["/work"],
+        json!({"permission_mode":"auto"})
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), own.to_string());
+    std::fs::write(&path, "{").unwrap();
+    assert!(build(&env(home.path()), URL, &[example("new")]).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+}
+
+#[test]
+fn all_connections_share_one_size_limit_with_a_default_per_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let mut models: Vec<_> = (0..600)
+        .map(|i| {
+            let mut m = example(&format!("m{i:03}"));
+            m.speaks = [Speaks::Chat, Speaks::Responses, Speaks::Messages][i % 3];
+            m
+        })
+        .collect();
+    let list = build(&env(home.path()), URL, &models).unwrap();
+    assert!(list.text.len() <= BYTES && list.models.len() < models.len());
+    let given: Value = serde_json::from_str(&list.text).unwrap();
+    for model in &models[..3] {
+        let key = name(model.speaks);
+        assert_eq!(given["models"][key], model.id);
+        assert!(given["providers"][key]["model_metadata"][&model.id].is_object());
+    }
+    models.reverse();
+    assert_eq!(
+        list.text,
+        build(&env(home.path()), URL, &models).unwrap().text
+    );
 }

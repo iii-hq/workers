@@ -1,5 +1,5 @@
-//! Native fx reads connections only from its profile. Keep the person's
-//! settings in their order within each value (including their effort lists).
+//! The three gateway connections in one fx profile. Preserve the order
+//! within permission rules and the gateway's order of effort levels.
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
@@ -8,14 +8,14 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
-use super::super::{Model, PROVIDER, Speaks, WORD};
+use super::super::{Model, Speaks, WORD};
 
 const BYTES: usize = 64 * 1024;
 const MODELS: usize = 256;
 const LEVELS: usize = 16;
 type Object = BTreeMap<String, Box<RawValue>>;
 
-fn profile(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+pub(super) fn profile(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(root) = env.get("FX_HOME").filter(|root| !root.is_empty()) {
         return Some(PathBuf::from(root));
     }
@@ -103,87 +103,180 @@ fn metadata(model: &Model) -> Option<Box<RawValue>> {
     to_raw_value(&row).ok()
 }
 
-pub(super) struct Connection {
+/// Keep the person's behavior and permission rules, including workspace
+/// overrides. A lasting profile must not inherit endpoints, credentials,
+/// saved routes or models, even inside a workspace.
+fn preferences(mut settings: Object) -> Result<Object, String> {
+    let workspaces = settings.remove("workspaces");
+    let retain = |obj: &mut Object| {
+        obj.retain(|name, _| {
+            matches!(
+                name.as_str(),
+                "additional_directories"
+                    | "auto_compact_percent"
+                    | "auto_upgrade"
+                    | "cache_warming"
+                    | "collapse_tool_calls"
+                    | "context"
+                    | "context_limits"
+                    | "disabledMcpjsonServers"
+                    | "effort"
+                    | "enableAllProjectMcpServers"
+                    | "enabledMcpjsonServers"
+                    | "env_allow"
+                    | "experimental"
+                    | "fast_mode"
+                    | "fast_mode_model_bound"
+                    | "first_call_tool_choice"
+                    | "max_agent_steps"
+                    | "max_tool_result_bytes"
+                    | "message_background"
+                    | "notifications"
+                    | "permission"
+                    | "permission_mode"
+                    | "prompt_history"
+                    | "rex_resume_rule"
+                    | "rex_session_rename"
+                    | "sandbox_project"
+                    | "sandbox_team"
+                    | "session_titles"
+                    | "skill_match_fuzzy"
+                    | "skill_symlink_authorities"
+                    | "slash_menu_categories"
+                    | "sound"
+                    | "statusLine"
+                    | "status_line"
+                    | "theme"
+                    | "tool_placement"
+                    | "ultrafast_mode"
+                    | "update_channel"
+                    | "yolo_acknowledged"
+            )
+        })
+    };
+    retain(&mut settings);
+    if let Some(raw) = workspaces {
+        let mut overrides: BTreeMap<String, Object> = serde_json::from_str(raw.get())
+            .map_err(|_| "fx's workspace settings are no object.")?;
+        overrides.values_mut().for_each(retain);
+        settings.insert(
+            "workspaces".into(),
+            to_raw_value(&overrides).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(settings)
+}
+
+pub(super) fn name(speaks: Speaks) -> &'static str {
+    match speaks {
+        Speaks::Chat => "iii-gateway-chat",
+        Speaks::Responses => "iii-gateway-responses",
+        Speaks::Messages => "iii-gateway-messages",
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Provider {
+    protocol: &'static str,
+    base_url: String,
+    auth: Value,
+    model_metadata: Object,
+}
+
+impl Provider {
+    fn new(url: &str, speaks: Speaks) -> Self {
+        let protocol = match speaks {
+            Speaks::Chat => "openai-chat-completions",
+            Speaks::Responses => "openai-responses",
+            Speaks::Messages => "anthropic-messages",
+        };
+        Self {
+            protocol,
+            base_url: format!("{url}/v1"),
+            auth: json!({"type":"bearer","env":WORD}),
+            model_metadata: Object::new(),
+        }
+    }
+}
+
+pub(super) struct Profile {
     pub text: String,
     pub models: Vec<Model>,
 }
 
-/// One connection per process: fx lists only the selected provider's models.
-pub(super) fn connection(
+/// fx switches to a configured connection only when `models` gives it a
+/// starting model. Count those ids and all three connections in the one file.
+pub(super) fn build(
     env: &BTreeMap<String, String>,
     url: &str,
     models: &[Model],
-    speaks: Speaks,
-) -> Result<Option<Connection>, String> {
-    let mut settings = read(env)?;
-    let mut providers: Object = match settings.get("providers") {
-        None => Object::new(),
-        Some(raw) => {
-            serde_json::from_str(raw.get()).map_err(|_| "fx's providers are no object.")?
-        }
-    };
-    if providers.len() >= 32 || providers.contains_key(PROVIDER) {
-        return Err("fx has no place for another provider named iii-gateway.".into());
-    }
-    let protocol = match speaks {
-        Speaks::Chat => "openai-chat-completions",
-        Speaks::Responses => "openai-responses",
-        Speaks::Messages => "anthropic-messages",
-    };
-    let mut provider = Object::new();
+) -> Result<Profile, String> {
+    let mut settings = preferences(read(env)?)?;
     let failed = |e: serde_json::Error| e.to_string();
-    for (name, value) in [
-        ("protocol", json!(protocol)),
-        ("base_url", json!(format!("{url}/v1"))),
-        ("auth", json!({"type":"bearer","env":WORD})),
-    ] {
-        provider.insert(name.into(), to_raw_value(&value).map_err(failed)?);
-    }
-    let mut write = |rows: &Object| -> Result<String, String> {
-        provider.insert("model_metadata".into(), to_raw_value(rows).map_err(failed)?);
-        providers.insert(PROVIDER.into(), to_raw_value(&provider).map_err(failed)?);
-        settings.insert(
-            "providers".into(),
-            to_raw_value(&providers).map_err(failed)?,
-        );
+    let mut providers: BTreeMap<&str, Provider> = BTreeMap::new();
+    let mut defaults = BTreeMap::new();
+    let mut write = |providers: &BTreeMap<&str, Provider>,
+                     defaults: &BTreeMap<&str, &str>|
+     -> Result<String, String> {
+        settings.insert("providers".into(), to_raw_value(providers).map_err(failed)?);
+        settings.insert("models".into(), to_raw_value(defaults).map_err(failed)?);
         serde_json::to_string(&settings).map_err(failed)
     };
-    let mut rows = Object::new();
-    let mut size = write(&rows)?.len();
-    let mut candidates: Vec<_> = models.iter().filter(|m| m.speaks == speaks).collect();
+    let mut size = write(&providers, &defaults)?.len();
+    let mut candidates: Vec<_> = models.iter().collect();
     candidates.sort_by(|a, b| a.id.cmp(&b.id));
-    let mut kept = Vec::new();
-    for model in &candidates {
-        if rows.len() == MODELS {
-            break;
-        }
-        let Some(row) = metadata(model) else { continue };
-        // Quoted id, colon, value, and a comma after the first row.
-        let extra = serde_json::to_string(&model.id).map_err(failed)?.len()
-            + 1
-            + row.get().len()
-            + usize::from(!rows.is_empty());
-        if size + extra > BYTES || rows.contains_key(&model.id) {
+    let mut kept: Vec<Model> = Vec::new();
+    for model in candidates {
+        let key = name(model.speaks);
+        if providers
+            .get(key)
+            .is_some_and(|p| p.model_metadata.len() == MODELS)
+            || kept.last().is_some_and(|last| last.id == model.id)
+        {
             continue;
         }
-        rows.insert(model.id.clone(), row);
+        let Some(row) = metadata(model) else { continue };
+        let quoted = serde_json::to_string(&model.id).map_err(failed)?.len();
+        let mut extra = quoted + 1 + row.get().len();
+        let separator = usize::from(!providers.is_empty());
+        let provider = match providers.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let provider = Provider::new(url, model.speaks);
+                // The same quoted name and colon in both maps, plus the two values.
+                extra += 2 * (key.len() + 3 + separator)
+                    + serde_json::to_vec(&provider).map_err(failed)?.len()
+                    + quoted;
+                if size + extra > BYTES {
+                    continue;
+                }
+                defaults.insert(key, model.id.as_str());
+                entry.insert(provider)
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                extra += 1; // comma between models
+                if size + extra > BYTES {
+                    continue;
+                }
+                entry.into_mut()
+            }
+        };
+        provider.model_metadata.insert(model.id.clone(), row);
         size += extra;
-        kept.push((*model).clone());
+        kept.push(model.clone());
     }
-    let omitted = candidates.len() - kept.len();
+    let omitted = models.len() - kept.len();
     if omitted > 0 {
         tracing::warn!(
             omitted,
-            protocol,
             "gateway models left out of fx: incomplete limits or more than fx takes (256 models, 64 KiB, 16 efforts)"
         );
     }
     if kept.is_empty() {
-        return Ok(None);
+        return Err("No gateway model fits in fx's settings.".into());
     }
-    let text = write(&rows)?;
+    let text = write(&providers, &defaults)?;
     debug_assert_eq!(text.len(), size);
-    Ok(Some(Connection { text, models: kept }))
+    Ok(Profile { text, models: kept })
 }
 
 #[cfg(test)]

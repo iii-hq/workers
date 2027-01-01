@@ -1,7 +1,13 @@
 use std::path::Path;
 
 use super::*;
-use crate::support::ask_open_echo;
+use crate::support::{ask_open_echo, boot_with_options, options};
+use acp_client::manager::{Manager, ManagerOptions};
+use std::os::unix::fs::PermissionsExt;
+
+const RESPONSES: &str = "iii-gateway-responses";
+const MESSAGES: &str = "iii-gateway-messages";
+const CHAT: &str = "iii-gateway-chat";
 
 const OWN: &str = r#"{"permission_mode":"full-access","providers":{"mine":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:9/v1","auth":{"type":"none"}}}}"#;
 
@@ -19,28 +25,47 @@ fn script(provider: &str) -> Value {
         json!({"id":id,"category":category,"name":id,"type":"select","currentValue":current,"options":values})
     };
     let mode = select("mode", "full-access", &["ask", "auto", "full-access"]);
-    let connection = |now: &str| select("provider", now, &["mine", "iii-gateway"]);
+    let connection = |now: &str| select("provider", now, &[RESPONSES, MESSAGES, CHAT]);
     json!({
         "answers":{
-            "initialize":{"result":{"protocolVersion":1,"agentCapabilities":{}}},
+            "initialize":{"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}},
             "session/new":{"result":{"sessionId":"fake-1","configOptions":[
                 select("model","own/m",&["own/m"]),mode,select("provider","mine",&["mine"])
             ]}}
         },
-        "fx_gateway":[connection(provider),select("model","gpt-6.3-astra",&["gpt-6.3-astra"]),
-            select("effort","low",&["auto","low","high"]),mode],
+        "fx_gateway":{
+            (RESPONSES):[connection(provider),select("model","gpt-6.3-astra",&["gpt-6.3-astra"]),
+                select("effort","low",&["auto","low","high"]),mode],
+            (MESSAGES):[connection(MESSAGES),select("model","anthropic/m",&["anthropic/m"]),mode],
+            (CHAT):[connection(CHAT),select("model","chat/m",&["chat/m"]),mode],
+        },
         "prompts":[{"updates":[{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}]}]
     })
 }
 
 async fn start_fx(script: Value, gateway: Value) -> (tempfile::TempDir, Started) {
+    start_with(script, gateway, fast_run()).await
+}
+
+fn worker(dir: &Path, run: RunTimings) -> ManagerOptions {
+    ManagerOptions {
+        fx_profiles: Some(dir.join("profiles")),
+        ..options(run, None)
+    }
+}
+
+async fn start_with(
+    script: Value,
+    gateway: Value,
+    run: RunTimings,
+) -> (tempfile::TempDir, Started) {
     let (dir, mut entry) = as_program("fx");
     entry["args"] = json!(["acp"]);
     entry["env"] = json!({"FX_HOME":dir.path()});
     std::fs::write(dir.path().join("settings.json"), OWN).unwrap();
     std::fs::write(dir.path().join("auth.json"), "own sign-in").unwrap();
     let top = json!({"gateway":gateway,"auto_allow":"chat","protocol_v2":false});
-    let s = boot_with(script, entry, top, fast_run(), None).await;
+    let s = boot_with_options(script, entry, top, worker(dir.path(), run)).await;
     s.host.answer_with(GATE, |_| {
         Ok(json!({"settings":{"mode":"manual"},"source":"stored"}))
     });
@@ -48,8 +73,8 @@ async fn start_fx(script: Value, gateway: Value) -> (tempfile::TempDir, Started)
 }
 
 #[tokio::test]
-async fn only_a_gateway_turn_uses_the_temporary_profile_and_manual_still_asks() {
-    let mut script = script("iii-gateway");
+async fn only_a_gateway_turn_uses_the_private_profile_and_manual_still_asks() {
+    let mut script = script(RESPONSES);
     script["prompts"][0]["permission"] = json!({"toolCall":{"toolCallId":"call","title":"Run ls"},
         "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},
                    {"optionId":"reject","name":"Reject","kind":"reject_once"}]});
@@ -72,7 +97,7 @@ async fn only_a_gateway_turn_uses_the_temporary_profile_and_manual_still_asks() 
     .await;
     let env = chat_env(&s);
     assert_eq!(env["FX_PERMISSION_MODE"], "ask");
-    assert_eq!(env["FX_PROVIDER"], "iii-gateway");
+    assert_eq!(env["FX_PROVIDER"], RESPONSES);
     assert_eq!(env["FX_MODEL"], "gpt-6.3-astra");
     assert!(env[WORD].as_str().unwrap().starts_with("iii-"));
     assert!(env.get(KEY_ENV).is_none());
@@ -84,8 +109,12 @@ async fn only_a_gateway_turn_uses_the_temporary_profile_and_manual_still_asks() 
     assert!(!text.contains(KEY) && !text.contains(env[WORD].as_str().unwrap()));
     let settings: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(settings["permission_mode"], "full-access");
-    assert!(settings["providers"]["mine"].is_object());
-    let ours = &settings["providers"]["iii-gateway"];
+    assert!(settings["providers"].get("mine").is_none());
+    assert_eq!(home, dir.path().join("profiles/fake"));
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(home), 0o700);
+    assert_eq!(mode(&home.join("settings.json")), 0o600);
+    let ours = &settings["providers"][RESPONSES];
     assert_eq!(ours["auth"], json!({"type":"bearer","env":WORD}));
     assert!(
         ours["base_url"]
@@ -109,7 +138,7 @@ async fn only_a_gateway_turn_uses_the_temporary_profile_and_manual_still_asks() 
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert_eq!(s.manager.models("fake").await.unwrap(), listed);
     s.manager.shutdown().await;
-    assert!(!home.exists());
+    assert!(home.exists());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("settings.json")).unwrap(),
         OWN
@@ -127,7 +156,7 @@ async fn an_ordinary_chat_keeps_the_persons_own_profile() {
         json!({"url":"http://127.0.0.1:9","key_env":KEY_ENV}),
         json!({"url":"http://127.0.0.1:9","key_env":"NOBODY_HAS_SET_THIS"}),
     ] {
-        let (dir, s) = start_fx(script("iii-gateway"), gate.clone()).await;
+        let (dir, s) = start_fx(script(RESPONSES), gate.clone()).await;
         assert_eq!(run(&s).await["status"], "completed");
         let env = chat_env(&s);
         assert_eq!(env["FX_HOME"], json!(dir.path()));
@@ -163,7 +192,7 @@ async fn fx_that_did_not_take_the_connection_gets_no_gateway_prompt() {
 
 #[tokio::test]
 async fn switching_back_to_an_own_model_leaves_the_gateway_profile() {
-    let (dir, s) = start_fx(script("iii-gateway"), gateway()).await;
+    let (dir, s) = start_fx(script(RESPONSES), gateway()).await;
     for turn in ["t1", "t2"] {
         s.turn("s1", turn, json!({"model":ASTRA})).await.unwrap();
         assert_eq!(s.completed("s1", turn).await["status"], "completed");
@@ -181,10 +210,13 @@ async fn switching_back_to_an_own_model_leaves_the_gateway_profile() {
     );
     s.turn("s1", "t3", json!({"model":"own/m"})).await.unwrap();
     assert_eq!(s.completed("s1", "t3").await["status"], "completed");
-    assert!(!home.exists());
+    assert!(home.exists());
     let own = chat_env(&s);
     assert_eq!(own["FX_HOME"], json!(dir.path()));
     assert!(own.get(WORD).is_none());
-    assert!(!s.log().iter().any(|f| f["method"] == "session/load"));
+    assert!(!s.log().iter().any(|f| f["method"] == "session/resume"));
     s.manager.shutdown().await;
 }
+
+#[path = "fx_sessions.rs"]
+mod sessions;

@@ -34,6 +34,10 @@ fn gateway() -> Value {
 /// A gateway with a model to chat with and one for pictures. It answers as
 /// long as the test runs, while it is `up`.
 fn gateway_while(up: Arc<AtomicBool>) -> Value {
+    gateway_models(up, false)
+}
+
+fn gateway_models(up: Arc<AtomicBool>, multiple: bool) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -54,13 +58,25 @@ fn gateway_while(up: Arc<AtomicBool>) -> Value {
                 .collect();
             let head = head.join("\n").to_ascii_lowercase();
             assert!(head.contains("authorization: bearer acp-client"), "{head}");
-            let body = match head.contains("client_version=") {
+            let mut body = match head.contains("client_version=") {
                 true => {
                     json!({"models": [model("gpt-6.3-astra", "list"), model("gpt-image", "hide")]})
                 }
                 false => json!({"data": [{"id": "gpt-6.3-astra", "owned_by": "openai",
                     "reasoning_efforts": [{"value": "low"}, {"value": "high"}]}]}),
             };
+            if multiple {
+                for (id, owner) in [("anthropic/m", "anthropic"), ("chat/m", "another")] {
+                    if let Some(list) = body["models"].as_array_mut() {
+                        list.push(model(id, "list"));
+                    } else {
+                        body["data"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"id":id,"owned_by":owner}));
+                    }
+                }
+            }
             let body = body.to_string();
             let length = body.len();
             write!(

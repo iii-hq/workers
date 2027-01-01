@@ -127,9 +127,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   one process, and nothing is written into the agents' own files. The key stays
   with the worker: the agents ask through it.
 - **fx offers your gateway's models beside its own.** With `gateway` set,
-  pick an `iii-gateway/` model to run fx with that connection for one process.
-  Your own sign-ins and settings stay where they are. Once the process ends,
-  a new session gets the earlier messages as text where available.
+  pick an `iii-gateway/` model to use a separate fx profile that keeps the
+  session across gateway model changes, idle stops and worker restarts.
+  Your own sign-ins and settings stay where they are.
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and
