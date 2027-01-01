@@ -5616,13 +5616,10 @@ export function useConversations(
     (id: string) => {
       const chat = conversationsRef.current.find((c) => c.id === id)
       if (!chat || chat.draft) return null
-      const held = () => ({
-        text: getDraftText(id) ?? '',
-        files:
-          draftAttachmentsRef.current.get(id) ??
-          conversationsRef.current.find((c) => c.id === id)?.draftAttachments ??
-          [],
-      })
+      const held = () => {
+        const text = getDraftText(id) ?? ''
+        return { text, files: placedDraft(id, text) }
+      }
       const { text, files } = held()
       if (!text.trim() && files.length === 0) return null
       const fill = (words: string, chips: Attachment[]) => {
@@ -5647,16 +5644,32 @@ export function useConversations(
           if (isEmpty()) return fill(text, files)
           // Something was written there since: it stays, after what comes back.
           const now = held()
-          const back = [{ id, text, attachments: files }]
+          const placing = carriedPlacing(
+            { text, places: placesOf(files) },
+            text.trim(),
+          )
+          const back = [
+            {
+              id,
+              text,
+              attachments: placedChips(files, placing?.places ?? new Map()),
+            },
+          ]
           fill(
             draftWithPulledBack(now.text, back),
-            filesWithPulledBack(now.files, back),
+            filesWithPulledBack(now.files, back, now.text),
           )
         },
         commit: release,
       }
     },
-    [serverEnabled, getDraftText, setDraftText, setDraftAttachments],
+    [
+      serverEnabled,
+      getDraftText,
+      placedDraft,
+      setDraftText,
+      setDraftAttachments,
+    ],
   )
   const discardUnsent = useCallback(
     (id: string) => discardDraft(id) ?? emptyComposer(id),

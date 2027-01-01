@@ -1723,19 +1723,24 @@ describe('something unsent in a chat that was started', () => {
   it('comes back ahead of what was written there since', async () => {
     const refill = vi.fn()
     const off = onDraftReplaced('s1', refill)
+    await act(async () => {
+      const [file] = api.getDraftAttachments('s1') ?? []
+      api.setDraftAttachments('s1', [{ ...file, offset: 4 }])
+    })
     const discarded = await discard()
     await act(async () => {
       api.setDraftText('s1', 'something new')
       api.setDraftAttachments('s1', [
-        { id: 'new', name: 'new.txt', size: 1, type: 'text/plain', offset: 0 },
+        { id: 'new', name: 'new.txt', size: 1, type: 'text/plain', offset: 5 },
       ])
     })
     await act(async () => discarded.undo())
     expect(api.getDraftText('s1')).toBe('and then rename it\n\nsomething new')
     expect(names()).toEqual(['plan.txt', 'new.txt'])
+    expect(api.getDraftAttachments('s1')?.[0].offset).toBe(4)
     // The new file stays with the new words.
     expect(api.getDraftAttachments('s1')?.[1].offset).toBe(
-      'and then rename it\n\n'.length,
+      'and then rename it\n\n'.length + 5,
     )
     // The words in an open composer follow, and no stored file is let go.
     expect(refill).toHaveBeenCalledTimes(2)
