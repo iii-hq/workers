@@ -1621,6 +1621,12 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
         );
         let own = ["read-only", LOCKED].contains(&start);
         assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
+        let says = view["manual_says"].as_str().unwrap_or_default();
+        assert_eq!(
+            says.contains("asks before it leaves the chat's folder"),
+            !own,
+            "{chat}, {start}"
+        );
         assert_eq!(view["chosen"], false);
     }
 }

@@ -78,6 +78,13 @@ describe('parseAgentOptions', () => {
     expect(view?.autoAllow).toBe(true)
     // An older acp-client doesn't say.
     expect(view?.modeFollows).toBe(false)
+    expect(view?.manualSays).toBeUndefined()
+  })
+
+  it('reads what Manual means for the agent', () => {
+    const says = 'Codex asks before it leaves the folder.'
+    const view = parseAgentOptions({ rev: 0, options: [], manual_says: says })
+    expect(view?.manualSays).toBe(says)
   })
 
   it('reads the level acp-client allows on its own', () => {

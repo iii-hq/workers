@@ -1,6 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { PermissionModePicker } from './PermissionModePicker'
+import {
+  PermissionModePicker,
+  PermissionModePickerPanel,
+} from './PermissionModePicker'
 
 vi.mock('@/hooks/use-media-query', () => ({
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
@@ -24,5 +27,21 @@ describe('PermissionModePicker', () => {
     )
     expect(html).toContain('Auto')
     expect(html).toContain(GEAR)
+  })
+
+  it('says what Manual means for the agent', () => {
+    const panel = (manualSays?: string) =>
+      renderToStaticMarkup(
+        <PermissionModePickerPanel
+          value="manual"
+          onChange={() => {}}
+          onRequestFull={() => {}}
+          manualSays={manualSays}
+        />,
+      )
+    expect(panel()).toContain('Asks before each function.')
+    const says = 'Codex asks before it leaves the folder.'
+    expect(panel(says)).toContain(says)
+    expect(panel(says)).not.toContain('Asks before each function.')
   })
 })

@@ -36,6 +36,8 @@ export interface AgentOptionsView {
   autoAllow: boolean | 'edits' | 'chat'
   /** The chat's permission mode sets the agent's mode too, while none is picked. */
   modeFollows: boolean
+  /** What the permission mode Manual means for this agent, where it isn't a card for each function. */
+  manualSays?: string
 }
 
 /** `<harness><suffix>`: `acp-codex::harness::options::get`, … */
@@ -104,6 +106,7 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
         ? r.auto_allow_level
         : r.auto_allow === true,
     modeFollows: r.mode_follows === true,
+    manualSays: str(r.manual_says) ?? undefined,
   }
 }
 

@@ -1894,6 +1894,7 @@ export function Composer({
                 >
                   <PermissionModePicker
                     value={permissionMode}
+                    manualSays={agentOptions?.view.manualSays}
                     onChange={onPermissionModeChange}
                     disabled={optionsDisabled || !!permissionModeLoading}
                   />

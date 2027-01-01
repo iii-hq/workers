@@ -192,7 +192,7 @@ fn view(
         AutoAllow::Unread => AutoAllow::Off,
         level => level,
     };
-    json!({
+    let mut view = json!({
         "rev": record.rev,
         "options": options,
         "mode_follows": follows,
@@ -202,7 +202,15 @@ fn view(
         // any request alone, so it never shows that level as asking for each.
         "auto_allow": now != AutoAllow::Off,
         "auto_allow_level": setting.to_json(),
-    })
+    });
+    if follows {
+        // `workspace-write` asks less than "before each function".
+        view["manual_says"] = json!(format!(
+            "{} asks before it leaves the chat's folder or uses the internet. Inside the folder it works without asking.",
+            entry.name
+        ));
+    }
+    view
 }
 
 /// The strictest of Codex's modes where the chat's option `id` has it: of a

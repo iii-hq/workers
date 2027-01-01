@@ -395,6 +395,7 @@ export function ChatSettingsSheet({
           >
             <PermissionModePickerPanel
               value={permissionMode}
+              manualSays={agentOptions?.view.manualSays}
               disabled={disabled || permissionModeLoading}
               onRequestFull={() => navigation.push('full-permissions')}
               onChange={(next) => {
