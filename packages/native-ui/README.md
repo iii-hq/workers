@@ -133,11 +133,11 @@ for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what). Three fail instead
-(`unsupported`): a file given to a request, which needs 7 both declared and
-drawn; a `text` given to `iii.chat.open`, in an iii app that draws less than 9;
-and `iii.files.pick`, in one that draws less than 11. The last two ask nothing
-of what the app declared. An app that needs none of it keeps 1, as the browser
-does, and runs on older apps too.
+(`unsupported`): a file given to a request, in an iii app that draws less than
+7; a `text` given to `iii.chat.open`, in one that draws less than 9; and
+`iii.files.pick`, in one that draws less than 11. They ask nothing of what the
+app declared. An app that needs none of it keeps 1, as the browser does, and
+runs on older apps too.
 
 **Or keep running on older apps and ask.** `iii.env.catalog` is the catalogue
 the iii app draws. An app that has another way where a piece is missing goes on
@@ -152,7 +152,7 @@ const under = () => iii.env.catalog >= 9
 An app that asks isn't warned where the app draws the piece, and is where it
 uses one that the app doesn't. A host does what a catalogue added for every
 app, whatever it declares, where this README says so: catalogues 9 and 11, all
-of them.
+of them, and, of catalogue 7, a file given to a request.
 Read it in a component or a handler: as the bundle loads, the app hasn't said
 it yet and it is 1.
 
@@ -887,8 +887,9 @@ its own.
 
 ### Catalogue 7: a surface of boards, before and after, a page at its own width
 
-All of these need `defineApp({ catalog: 7, … })`. The rules every host
-follows are in `catalog.json`, `surface`, then in each type's and prop's docs.
+All of these need `defineApp({ catalog: 7, … })`, but for a file given to a
+request (`iii.clipboard.writeFile`, below). The rules every host follows are in
+`catalog.json`, `surface`, then in each type's and prop's docs.
 [`examples/catalog7`](examples/catalog7) has a page per piece.
 
 **`Canvas`**: pictures at their places on a surface the person moves and
