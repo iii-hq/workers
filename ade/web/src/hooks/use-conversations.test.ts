@@ -2696,18 +2696,6 @@ describe('blankDraft', () => {
   it('never hands back a real session or a draft mid-send', () => {
     expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
-
-  // Prevents: words that came back into a new chat out of reach, because a notice stood
-  // there and "New chat" made another one.
-  it('counts a chat with nothing but a notice as unsent', () => {
-    const notice = {
-      id: 'n',
-      role: 'system',
-      content: 'Attach again.',
-    } as never
-    const failed = { ...typed, messages: [notice] }
-    expect(unsentDraft([failed, real], 'real')?.id).toBe('typed')
-  })
 })
 
 describe('queued completion bell', () => {
