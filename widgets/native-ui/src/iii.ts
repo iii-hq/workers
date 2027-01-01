@@ -142,7 +142,10 @@ export function useCall<T>(
   let puts = 0
   // The read on its way is one that nobody asked for, and nobody waited for one before it.
   const [quiet, setQuiet] = createSignal(false)
-  const fetched = async ({ given }: { given: JsonValue }, info: { refetching: unknown }): Promise<Known<T>> => {
+  const fetched = async (
+    { given }: { given: JsonValue },
+    info: { value?: Known<T>; refetching: unknown },
+  ): Promise<Known<T>> => {
     clearTimeout(waits)
     const mayBeQuiet = info.refetching === BACK && (quiet() || !resource.loading)
     setQuiet(mayBeQuiet)
@@ -160,9 +163,9 @@ export function useCall<T>(
     if (retryMs !== undefined) waits = setTimeout(() => refetch(mayBeQuiet ? BACK : undefined), retryMs)
     if (last && puts !== before) return { value: last.value }
     if ('value' in read) last = { to, value: read.value }
-    if (last?.to !== to) return read
-    if (retryMs !== undefined) return { value: last.value }
-    return mayBeQuiet ? { ...read, value: last.value } : read
+    // Nobody asked for it: what is there stays, be it nothing.
+    else if (mayBeQuiet) return retryMs === undefined ? { ...read, value: info.value?.value } : (info.value ?? read)
+    return retryMs !== undefined && last?.to === to ? { value: last.value } : read
   }
   const [resource, { refetch, mutate }] = createResource<Known<T>, { given: JsonValue }, unknown>(source, fetched)
   // What happened while it was away came as no event, and the last one ("done") has none after it.

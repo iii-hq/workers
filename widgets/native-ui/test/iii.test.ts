@@ -322,10 +322,18 @@ test('a read of its return that fails leaves what is shown, and says so', async 
   // One that was asked for is as it was: only the failure is there.
   await press('Read again')
   expect([text('orders'), text('fails')]).toEqual(['orders: reading', 'fails: shop_shut'])
-  answers['orders::count'] = orders(14)
+  // Nothing is shown now, and nothing of before comes back with another that fails, or comes too soon.
+  answers['orders::count'] = { outcome: 'failed', code: 'shop_gone', message: 'Gone.' }
   await host.env({ online: false })
   await host.env(BACK)
-  expect([text('orders'), text('fails')]).toEqual(['orders: 14', 'fails: no'])
+  expect([text('orders'), text('fails')]).toEqual(['orders: reading', 'fails: shop_gone'])
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await host.env({ online: false })
+  await host.env(BACK)
+  expect([text('orders'), text('fails')]).toEqual(['orders: reading', 'fails: shop_gone'])
+  answers['orders::count'] = orders(14)
+  await host.tick(9_000)
+  expect([text('orders'), text('fails'), text('loads')]).toEqual(['orders: 14', 'fails: no', 'loads: 2'])
   expect(host.errors).toEqual([])
 })
 
