@@ -40,7 +40,7 @@ describe('loadDiffContents', () => {
   it('reads HEAD and the index for a staged diff, treating an unborn HEAD as empty', async () => {
     const { host } = hostWith({
       'shell::exec': ({ args }) => {
-        const spec = (args as string[])[1]
+        const spec = (args as string[])[2]
         if (spec.startsWith('HEAD:')) return exec({ exit_code: 128, stderr: "fatal: invalid object name 'HEAD'" })
         return exec({ stdout: 'indexed\n' })
       },
@@ -68,7 +68,7 @@ describe('loadDiffContents', () => {
       'shell::exec': ({ args }) =>
         exec({
           exit_code: 128,
-          stderr: `fatal: ambiguous argument '${(args as string[])[1]}': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'`,
+          stderr: `fatal: ambiguous argument '${(args as string[])[2]}': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'`,
         }),
       'coder::read-file': () => ({ content: 'new body', revision: 'r1' }),
     })
@@ -82,7 +82,7 @@ describe('loadDiffContents', () => {
   it('reads a staged deletion as removed: HEAD has the body, the index answers "ambiguous"', async () => {
     const { host } = hostWith({
       'shell::exec': ({ args }) => {
-        const spec = (args as string[])[1]
+        const spec = (args as string[])[2]
         if (spec.startsWith('HEAD:')) return exec({ stdout: 'was here\n' })
         return exec({ exit_code: 128, stderr: `fatal: ambiguous argument '${spec}': unknown revision or path not in the working tree.` })
       },
@@ -150,7 +150,7 @@ describe('loadDiffContents', () => {
     const specs: string[] = []
     const { host } = hostWith({
       'shell::exec': ({ args }) => {
-        const spec = (args as string[])[1]
+        const spec = (args as string[])[2]
         specs.push(spec)
         if (spec === 'p1:old/a.ts') return exec({ stdout: 'before\n' })
         if (spec === 'c1:./a.ts') return exec({ stdout: 'after\n' })
@@ -184,14 +184,14 @@ describe('loadRevisionFile', () => {
   it('reads the file at the commit from the root, and says when the commit lacks it', async () => {
     const { host, call } = hostWith({
       'shell::exec': ({ args }) =>
-        (args as string[])[1] === 'abc1234:./../lib/x.ts'
+        (args as string[])[2] === 'abc1234:./../lib/x.ts'
           ? exec({ stdout: 'then\n' })
           : exec({ exit_code: 128, stderr: "fatal: path 'gone.ts' does not exist in 'abc1234'" }),
     })
     expect(await loadRevisionFile(host, '/r/app', '../lib/x.ts', 'abc1234')).toBe('then\n')
     expect(call).toHaveBeenCalledWith(
       'shell::exec',
-      expect.objectContaining({ args: ['show', 'abc1234:./../lib/x.ts'], cwd: '/r/app' }),
+      expect.objectContaining({ args: ['--no-optional-locks', 'show', 'abc1234:./../lib/x.ts'], cwd: '/r/app' }),
     )
     await expect(loadRevisionFile(host, '/r/app', 'gone.ts', 'abc1234')).rejects.toThrow('not in abc1234')
   })
@@ -283,7 +283,7 @@ describe('commit-panel diff sources', () => {
     const specs: string[] = []
     const { host } = hostWith({
       'shell::exec': (payload) => {
-        specs.push((payload.args as string[])[1])
+        specs.push((payload.args as string[])[2])
         return exec({ stdout: 'old\n' })
       },
       'coder::read-file': () => ({ content: 'new\n', is_utf8: true, more_lines: false }),
@@ -296,7 +296,7 @@ describe('commit-panel diff sources', () => {
   it('revision reads both sides from git, an absent side as empty', async () => {
     const { host } = hostWith({
       'shell::exec': (payload) => {
-        const spec = (payload.args as string[])[1]
+        const spec = (payload.args as string[])[2]
         return spec.startsWith('p:')
           ? exec({ exit_code: 128, stderr: "fatal: path 'a.ts' does not exist in 'p'" })
           : exec({ stdout: 'added\n' })

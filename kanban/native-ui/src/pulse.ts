@@ -19,15 +19,21 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type AgentsChange, kanban, pause } from './api'
+import { type AgentsChange, kanban, pause, type Which } from './api'
+import { which } from './boards'
 import { view } from './choices'
 import { last, plural } from './format'
 import { type Need, type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
 import { alike, shared } from './read'
-import { filters, heard, OFFLINE, onChange, online, readable, toast, unsure } from './state'
+import { filters, heard, OFFLINE, onChange, online, onSwitch, readable, toast, unsure } from './state'
 
-/** The last answer for each project looked at, and for all of them (`''`): one that comes back is there at once. */
+/** What stands for every project of the team's board; `''` stands for the ones of this machine's. No id is like it. */
+const TEAM = '@team'
+/** The key of the answer for every project of a board, the one on screen unless it says which. */
+export const every = (board: Which = which()): string => (board === 'team' ? TEAM : '')
+
+/** The last answer for each project looked at, and for all of a board (`every`): one that comes back is there at once. */
 const [answers, setAnswers] = createSignal<ReadonlyMap<string, Overview>>(new Map())
 /** The last read of the root's that failed, whose it was, and why. */
 const [notRead, setNotRead] = createSignal<{ key: string; why: string } | null>(null)
@@ -63,8 +69,9 @@ export function hold(key: string): () => void {
     else held.delete(key)
   }
 }
-/** What is known of a project, or of all of them (`''`). */
-export const known = (key: string): Overview | undefined => answers().get(key) ?? partOf(answers().get(''), key)
+/** What is known of a project, or of all of a board (`every`). */
+export const known = (key: string): Overview | undefined =>
+  answers().get(key) ?? partOf(answers().get(''), key) ?? partOf(answers().get(TEAM), key)
 
 const NO_ZONE: Overview['offsets'] = [[0, 0]]
 
@@ -84,7 +91,9 @@ export const subject = (): string | null => {
   const { projects } = filters()
   return projects.length === 1 ? projects[0] || null : ''
 }
-const onRoot = createRoot(() => createMemo((): Overview | undefined => known(subject() ?? '')))
+/** The key of the answer for what is on the root. */
+const onRootKey = (): string | null => (subject() === null ? null : subject() || every())
+const onRoot = createRoot(() => createMemo((): Overview | undefined => known(onRootKey() ?? every())))
 /** The answer for what is on screen, or undefined until there is one. */
 export const overview = (): Overview | undefined => {
   const own = useContext(OwnProject)
@@ -95,12 +104,13 @@ export const failed = (): string | null => {
   const own = useContext(OwnProject)
   if (own) return own.failed()
   const it = notRead()
-  return it && it.key === subject() ? it.why : null
+  return it && it.key === onRootKey() ? it.why : null
 }
+const reads = (key: string | null) => key !== null && key === onRootKey()
 /** What is on screen is being read right now. */
 export const reading = (): boolean => {
   const own = useContext(OwnProject)
-  return own ? own.reading() : onScreen.reading() === subject()
+  return own ? own.reading() : reads(onScreen.reading())
 }
 /** The days of an answer: the same object until the day or the zone changes. */
 export function daysOf(of: () => Pick<Overview, 'offsets' | 'now'> | undefined): Accessor<When> {
@@ -160,7 +170,7 @@ export const watching = () => view() === 'pulse' || view() === 'timeline'
 const readers = new Set<(key: string, read: Overview, turn: number) => void>()
 
 /**
- * Keeps the answer for `keyOf()` (a project, `''` for all of them, null for nothing to read): one read for a burst of
+ * Keeps the answer for `keyOf()` (a project, all of a board, null for nothing to read): one read for a burst of
  * events, never two at once, and the newest one is the one that counts. `wait`: how long after the first event.
  */
 export function reader(
@@ -191,7 +201,8 @@ export function reader(
     try {
       // Not followed: a page asks for this where it draws, and would ask again at each answer.
       const before = untrack(answers).get(key)
-      const answer = await kanban.overview(key || null, undefined, before)
+      const all = key === '' || key === TEAM
+      const answer = await kanban.overview(all ? null : key, undefined, before, key === TEAM ? 'team' : 'local')
       // Of many projects, what the screens make of them is a step of its own.
       if (answer.projects.length > MANY) await pause()
       // A widget and a page read the same thing: what was asked for later is already here.
@@ -237,7 +248,7 @@ const tryAgain = (key: string, read: Overview) => {
 }
 
 const onScreen = reader(
-  subject,
+  onRootKey,
   (key, read, turn) => {
     setNotRead(null)
     setGone(null)
@@ -254,6 +265,11 @@ const onScreen = reader(
     }),
 )
 export const readPulse = onScreen.read
+onSwitch(() => {
+  setNotRead(null)
+  setGone(null)
+  endTrial()
+})
 
 /** Who reads again what the events change, or a write of this app did. */
 const followers = new Set<() => Promise<void>>()
@@ -273,7 +289,7 @@ export const readAgain = (): Promise<unknown> => Promise.all([...followers].map(
 /** Follows the board while the app is on screen. */
 export const followPulse = (): (() => void) => follows(onScreen.read, onScreen.soon)
 
-/** Keeps the answer for the project of a page of its own, `''` for all of them. */
+/** Keeps the answer for the project of a page of its own, or for all of a board (`every`). */
 export function followProject(id: string) {
   let live = true
   const [failed, setFailed] = createSignal<string | null>(null)

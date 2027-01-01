@@ -278,7 +278,7 @@ describe('MessageList function-call groups', () => {
       'Execution is paused until you approve or deny this call in namespace laptop.',
     )
     expect(html).toContain(
-      'title="approve and stop asking for this function in namespace laptop this session"',
+      'title="approve and stop asking for state::list in namespace laptop in the chat that made this call"',
     )
   })
 

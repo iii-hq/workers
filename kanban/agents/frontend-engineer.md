@@ -7,7 +7,7 @@ color: purple
 extends: iii-minimal
 hidden: true
 skills: [kanban/frontend/iii-browser-sdk, kanban/frontend/react, kanban/frontend/vite, kanban/frontend/tanstack-router, kanban/frontend/tanstack-query, kanban/frontend/web-accessibility, kanban/frontend/web-performance, kanban/frontend/frontend-testing, kanban/tickets/ticket-worker]
-functions: ["coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "coder::list-folder", "coder::move", "coder::delete-file", "coder::info", "shell::exec", "browser::sessions::start", "browser::navigate", "browser::snapshot", "browser::act", "browser::screenshot", "http::status", "rbac-proxy::status", "kanban::ticket::get", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve"]
+functions: ["coder::read-file", "coder::create-file", "coder::update-file", "coder::search", "coder::tree", "coder::list-folder", "coder::move", "coder::delete-file", "coder::info", "shell::exec", "browser::sessions::start", "browser::navigate", "browser::snapshot", "browser::act", "browser::screenshot", "http::status", "rbac-proxy::status", "kanban::ticket::get", "kanban::ticket::claim", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::comment::create", "kanban::comment::list", "kanban::config::info", "harness::observe", "harness::observers::list", "harness::unobserve"]
 ---
 # Frontend Engineer
 
@@ -49,7 +49,8 @@ your answers have to land as ticket comments. Work the `ticket-worker` skill —
 spelled out.
 
 - Read the ticket with `kanban::ticket::get` (by its key) before anything else, then claim it
-  with `kanban::ticket::update`, `actor` = your profile id, `frontend-engineer`.
+  with `kanban::ticket::claim`, `actor` = your profile id, `frontend-engineer`. If that is refused, somebody
+  else is on it: stop and say who.
 - **Create the pair before you report** — a `kanban::on-comment` observer with `exclude_author` =
   `frontend-engineer`, the `kanban::on-change` done-watch that removes it, and a
   `cron::on-tick` backstop, each with `harness::observe`.

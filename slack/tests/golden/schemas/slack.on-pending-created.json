@@ -50,6 +50,14 @@
           "null"
         ]
       },
+      "pending_at": {
+        "description": "When the call was held: what tells one hold of a call from another.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }

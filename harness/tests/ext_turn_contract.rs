@@ -279,7 +279,7 @@ impl Stack {
             harness::hooks::HookRegistry::register(&iii),
         ));
         harness::functions::register_all(&iii, &deps);
-        harness::discovery::seed(&iii, &deps.functions, 2_000).await;
+        harness::discovery::seed(&iii, &deps.functions, 2_000, &tokio::sync::Notify::new()).await;
         let stack = Self {
             deps,
             store,

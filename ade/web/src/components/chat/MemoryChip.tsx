@@ -83,7 +83,7 @@ export function MemoryChip({ memory }: MemoryChipProps) {
 
   const label = `Memory fed this reply: ${counts.join(', ')} from ${memory.bank}`
   const chipClass =
-    'inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-sm bg-surface pr-1 pl-1.5 font-sans text-xs text-ink-faint outline-none transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-active hover:text-ink focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-surface-selected aria-expanded:text-ink'
+    'inline-flex h-5 min-w-0 max-w-full items-center gap-1.5 rounded-sm bg-surface pr-1 pl-1.5 font-sans text-xs text-ink-faint transition-colors duration-[var(--motion-duration-control)] hover:bg-surface-active hover:text-ink aria-expanded:bg-surface-selected aria-expanded:text-ink'
   const chip = (
     <>
       <Brain aria-hidden className="size-4 shrink-0" />
@@ -135,9 +135,11 @@ export function MemoryChip({ memory }: MemoryChipProps) {
     )
   }
 
+  const control = <Pressable className={chipClass} />
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger data-memory-chip aria-label={label} className={chipClass}>
+      <PopoverTrigger data-memory-chip aria-label={label} render={control}>
         {chip}
       </PopoverTrigger>
       <PopoverContent
@@ -145,7 +147,7 @@ export function MemoryChip({ memory }: MemoryChipProps) {
         sideOffset={6}
         collisionPadding={12}
         aria-label="Memories that fed this reply"
-        className="max-h-[min(28rem,var(--available-height))] w-[min(26rem,calc(100vw-24px))] gap-3 overflow-y-auto overscroll-contain p-3"
+        className="max-h-[min(28rem,var(--available-height))] w-[min(26rem,calc(100vw-24px))] overflow-y-auto overscroll-contain"
       >
         <MemoryChipPanel
           bank={memory.bank}

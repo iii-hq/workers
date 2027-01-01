@@ -142,7 +142,7 @@ skills_folder: skills                  # under III_COMPOSE_DIR, or the process c
 local_skills_folder: skills/iii        # project-scoped overrides (whole-namespace local-wins)
 agents_folder: agents                  # direct <id>.md agent profiles
 agents_skills_folder: .agents/skills   # READ-ONLY agent skills, with the same relative-path base
-auto_download: true                   # boot reconcile, rerun whenever a worker connects (observed), and the base kit (iii/base) by itself
+auto_download: true                   # boot reconcile of the workers installed from the registry, rerun whenever a worker connects (observed), and the base kit (iii/base) by itself
 # function_search_model_path: ~/.cache/iii/all-MiniLM-L6-v2-<revision> # pinned Hybrid bundle, also router::embed's local fallback (loads on first use in every mode); null disables both
 function_search_model_download: true   # download the pinned bundle at boot in Hybrid mode
 
@@ -257,6 +257,12 @@ The automatic download writes a worker's bundle again when Compose runs another
 version than the marker records, or the marker records none. The engine's own
 `iii` skill is compared with the registry's `latest` at each boot. A bundle
 whose version is already on disk is not written again.
+
+The automatic download asks nothing for a worker that runs from a folder
+(`worker: path://…`): a registry package of the same name may be another
+worker. Put that worker's own guide in `<local_skills_folder>/<name>/`. If it is
+your own build of a published worker, `directory::skills::download` fetches the
+published bundle by name.
 
 After every successful download the worker calls
 `directory::skills::on-change`, `directory::system-prompts::on-change`,
@@ -430,7 +436,7 @@ A few rules:
   or an empty or whitespace entry makes the profile invalid (a scan skips it,
   a write is refused). `get` serves it as `functions_policy` (omitted when
   no profile in the chain sets it). See the harness README for how it is
-  enforced, and why an allow-list with `shell::*` or `fp::*` is not read-only.
+  enforced, and why an allow-list with `shell::*` is not read-only.
 - **Agent profiles inherit.** `extends: <id>` names one parent profile
   (chains allowed, at most 8 hops). The resolved system prompt served by
   `get` is the parent's resolved prompt followed by a blank line and this

@@ -430,11 +430,17 @@ pub struct ResolveRequest {
     /// call held in another namespace.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// The `pending_at` of the record the person was shown: the answer
+    /// settles that hold only. Omitted, it settles the one held now.
+    #[serde(default)]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ResolveResponse {
-    /// false: unknown/already-resolved pending call.
+    /// false: unknown/already-resolved pending call, or one held at another
+    /// `pending_at` than the request's. With a `pending_at`, also a call the
+    /// harness no longer waits on.
     pub resolved: bool,
     /// Passthrough from harness::function::resolve.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -83,6 +83,12 @@ pub struct WorkerConfig {
     /// function instead of the target; its return value becomes the result.
     #[serde(default)]
     pub middleware_function_id: Option<String>,
+    /// What a browser that opens `/` sees: this function is called with `{}`
+    /// and answers `{ status_code?, headers?, body }`. Anybody who reaches the
+    /// port gets the page, before any authentication. Unset: `/` answers
+    /// `426` to whoever does not ask for a WebSocket.
+    #[serde(default)]
+    pub page_function_id: Option<String>,
     /// Strip operational identity (`pid`, `ip_address`, `isolation`,
     /// `internal`, `latest_metrics`) from `engine::workers::*` results.
     /// `false` (strip) is the multi-tenant-safe default.
@@ -101,6 +107,7 @@ impl Default for WorkerConfig {
             port: default_port(),
             engine_url: default_engine_url(),
             middleware_function_id: None,
+            page_function_id: None,
             expose_worker_internals: false,
             rbac: RbacConfig::default(),
         }
@@ -162,13 +169,13 @@ impl WorkerConfig {
         v
     }
 
-    /// The ids the proxy calls with a session's payload or context
-    /// (middleware, auth function, registration hooks): no session may host
-    /// them. The engine cannot refuse them: to it the proxy's connections are
-    /// trusted workers.
-    pub fn called_ids(&self) -> [Option<&str>; 4] {
+    /// The ids the proxy calls itself (middleware, auth function, registration
+    /// hooks, the page a browser sees): no session may host them. The engine
+    /// cannot refuse them: to it the proxy's connections are trusted workers.
+    pub fn called_ids(&self) -> [Option<&str>; 5] {
         [
             self.middleware_function_id.as_deref(),
+            self.page_function_id.as_deref(),
             self.rbac.auth_function_id.as_deref(),
             self.rbac.on_function_registration_function_id.as_deref(),
             self.rbac.on_observer_registration_function_id.as_deref(),
