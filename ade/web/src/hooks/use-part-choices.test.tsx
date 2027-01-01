@@ -9,7 +9,7 @@ import { PartChoices } from './use-part-choices'
 const engine = vi.hoisted(() => ({
   value: null as string | null,
   /** What an observer of the entry is told to do at a change. */
-  changed: () => {},
+  changed: undefined as (() => void) | undefined,
   /** Lets the page's own save come back. */
   saved: () => {},
 }))
@@ -43,8 +43,12 @@ it('follows a choice another device made while its own was being stored', async 
   for (const key of ['ade:one', 'ade:two', 'ade:three'])
     kind.offer({ key, title: key })
   const root = createRoot(document.createElement('div'))
-  const settle = () =>
-    act(async () => void (await new Promise((done) => setTimeout(done, 20))))
+  /** Until the page is there, however long the machine takes. */
+  const until = (there: () => void) =>
+    vi.waitFor(async () => {
+      await act(async () => undefined)
+      there()
+    })
   await act(async () =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
@@ -52,16 +56,15 @@ it('follows a choice another device made while its own was being stored', async 
       </QueryClientProvider>,
     ),
   )
-  await settle()
+  await until(() => expect(engine.changed).toBeDefined())
   act(() => kind.choose('ade:two'))
-  expect(engine.value).toBe('ade:two')
+  await until(() => expect(engine.value).toBe('ade:two'))
   // The other device's choice is the later one, and its news comes first.
   engine.value = 'ade:three'
   await act(async () => {
-    engine.changed()
+    engine.changed?.()
     engine.saved()
   })
-  await settle()
-  expect(kind.view().wanted).toBe('ade:three')
+  await until(() => expect(kind.view().wanted).toBe('ade:three'))
   act(() => root.unmount())
 })
