@@ -5,9 +5,12 @@ import { expect, it, vi } from 'vitest'
 import { liveDraftText, onDraftReplaced, replaceLiveDraft } from './live-drafts'
 
 function Composer() {
-  const [generation, setGeneration] = useState(0)
-  useEffect(() => onDraftReplaced('a', () => setGeneration((g) => g + 1)), [])
-  return <p key={generation}>{liveDraftText('a') ?? 'old'}</p>
+  const [text, setText] = useState('old')
+  useEffect(
+    () => onDraftReplaced('a', () => setText(liveDraftText('a') ?? 'old')),
+    [],
+  )
+  return <p>{text}</p>
 }
 
 it('shows a replaced draft before the next key can be pressed', async () => {
