@@ -2,8 +2,8 @@
  * When turns that no user message started began, by harness turn id: the
  * turns `harness::retry` runs (the limit card's "Continue in", "Try again"),
  * timed by this tab as it asks for them. The transcript keeps no turn start,
- * so a re-run reply's duration reads it here; a re-run this tab didn't ask
- * for (another client, or before a reload) has none, and its reply shows no
+ * so a re-run turn's duration reads it here; a re-run this tab didn't ask
+ * for (another client, or before a reload) has none, and the turn shows no
  * duration rather than one measured from the failed turn's message.
  */
 

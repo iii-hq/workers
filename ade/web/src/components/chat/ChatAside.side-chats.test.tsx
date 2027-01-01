@@ -414,16 +414,6 @@ describe('ChatAside with the engine side chats', () => {
     })
   })
 
-  it('forks at the reply a "Side chat" action names', async () => {
-    mocks.call.mockResolvedValue({ session_id: 'why', meta: {} })
-    render({ seq: 1, tab: 'side-chat', fork: { entryId: 'e1' } })
-    await settle()
-    expect(mocks.call).toHaveBeenCalledWith('harness::side-chat::open', {
-      session_id: 'main',
-      entry_id: 'e1',
-    })
-  })
-
   it('keeps one as a conversation through harness::side-chat::keep', async () => {
     mocks.call.mockResolvedValue({ meta: {} })
     render()

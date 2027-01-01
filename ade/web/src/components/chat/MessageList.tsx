@@ -11,6 +11,7 @@ import {
   type TouchEvent,
   type UIEvent,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -71,8 +72,9 @@ import {
 } from '@/lib/sessions/entry-mapper'
 import {
   assistantHeaderIds,
-  changedFilesFromCalls,
-  turnDurationMs,
+  formatTurnDuration,
+  type TurnTimes,
+  turnTimes,
 } from '@/lib/turn-summary'
 import { cn } from '@/lib/utils'
 import type {
@@ -96,6 +98,11 @@ import {
   questionCardNode,
   useOffscreenQuestions,
 } from './question-jump'
+import {
+  type ComposerSays,
+  composerNames,
+  ReplyHarnessContext,
+} from './reply-harness'
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
@@ -155,6 +162,8 @@ interface MessageListProps {
   waitingOnPerson?: boolean
   /** Current protocol-derived phase; presence animations never own this. */
   turnVisualPhase?: TurnVisualPhase
+  /** A Stop was pressed and the agent still works: the chat looks idle, but the turn isn't over yet. */
+  stopping?: boolean
   /** User message that began the active turn; keeps elapsed time across gaps. */
   turnKey?: string
   density?: 'route' | 'dock'
@@ -247,6 +256,11 @@ interface MessageListProps {
    */
   history?: Conversation['history']
   onLoadOlder?: () => void
+  /**
+   * The composer under the list. Absent where there is none (a read-only
+   * chat): then the first reply names who wrote it.
+   */
+  composer?: ComposerSays
   /**
    * Fetch whole entries for placeholder calls a paged read left behind, so a
    * group can show them when expanded, a single card can show them when
@@ -550,6 +564,11 @@ export function resolveRegistrations(
   return out
 }
 
+/** A message or a reply; not a slash command's row, which no turn follows. */
+function isTurnText(m: MessageType): boolean {
+  return m.role === 'assistant' || (m.role === 'user' && !m.command)
+}
+
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
@@ -557,6 +576,7 @@ export function MessageList({
   thinkingDetail,
   waitingOnPerson = false,
   turnVisualPhase = 'idle',
+  stopping = false,
   turnKey,
   density = 'route',
   header,
@@ -583,6 +603,7 @@ export function MessageList({
   onQuestionsOffscreen,
   history,
   onLoadOlder,
+  composer,
   onLoadActivityEntries,
   onShowObservers,
 }: MessageListProps) {
@@ -632,11 +653,47 @@ export function MessageList({
     () => functionCallsByAssistant(rawMessages),
     [rawMessages],
   )
-  // A turn names its agent and model once, on its first reply.
+  // A reply names its agent and model only where they change, the first one
+  // where the composer doesn't say them. A picked model counts once the chat
+  // goes on with it: trying models in the picker moves nothing here.
+  let newest = messages.length - 1
+  while (newest >= 0 && !isTurnText(messages[newest])) newest--
+  const sentKey = `${sessionId}|${messages[newest]?.id}`
+  const pickedModel = composer?.model ?? null
+  const [sent, setSent] = useState({ key: sentKey, model: pickedModel })
+  if (sent.key !== sentKey || (sent.model === null && pickedModel !== null)) {
+    setSent({ key: sentKey, model: pickedModel })
+  }
+  const replyHarness = useContext(ReplyHarnessContext)
+  const firstReply = messages.find((m) => m.role === 'assistant')
+  const nameFirst =
+    firstReply !== undefined &&
+    !(
+      composer &&
+      composerNames(
+        { agent: composer.agent, model: sent.model },
+        firstReply,
+        replyHarness,
+      )
+    )
   const headerIds = useMemo(
-    () => assistantHeaderIds(messages, agentName),
-    [messages, agentName],
+    () => assistantHeaderIds(messages, agentName, nameFirst),
+    [messages, agentName, nameFirst],
   )
+  const idle = turnVisualPhase === 'idle' && !stopping
+  const endedTurnsRef = useRef(new Set<string>())
+  const times = useMemo(
+    () =>
+      turnTimes(messages, {
+        idle,
+        partial: history?.hasMore,
+        ended: endedTurnsRef.current,
+      }),
+    [messages, idle, history?.hasMore],
+  )
+  useLayoutEffect(() => {
+    if (idle && times.lastTurn) endedTurnsRef.current.add(times.lastTurn)
+  }, [idle, times.lastTurn])
   const rows = useMemo(
     () =>
       mergeThoughtRuns(
@@ -1733,6 +1790,7 @@ export function MessageList({
             reducedMotion={reducedMotion}
             livePhaseChildKeys={livePresentationKeys}
             groupKey={flat.key}
+            turnsWorked={times.worked}
             expandedGroups={expandedGroupsRef.current}
             agentMovedOn={agentMovedPast(
               flatRows,
@@ -1778,8 +1836,6 @@ export function MessageList({
             copyText={copyText}
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
-            turnDurationMs={turnDurationMs(messages, summary.id)}
-            changedFiles={changedFilesFromCalls(calls ?? [])}
             revealOnMount={
               !reducedMotion && livePresentationKeys.has(summary.id)
             }
@@ -1831,14 +1887,6 @@ export function MessageList({
           waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}
           copyText={copyText}
-          turnDurationMs={
-            m.role === 'assistant' ? turnDurationMs(messages, m.id) : null
-          }
-          changedFiles={
-            m.role === 'assistant'
-              ? changedFilesFromCalls(calls ?? [])
-              : undefined
-          }
           revealOnMount={
             !reducedMotion &&
             m.role === 'assistant' &&
@@ -2050,9 +2098,11 @@ const HistoryEdgeRow = forwardRef<
           ) : null}
         </span>
       ) : state === 'beginning' ? (
-        <span className="truncate" title={startedBy}>
-          {startedBy ?? 'beginning of conversation'}
-        </span>
+        startedBy ? (
+          <span className="truncate" title={startedBy}>
+            {startedBy}
+          </span>
+        ) : null
       ) : onLoadOlder ? (
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on
@@ -2073,6 +2123,8 @@ interface FunctionCallGroupProps {
   livePhaseChildKeys: ReadonlySet<string>
   /** This row's key in the window, stable as older calls merge into it. */
   groupKey: string
+  /** How long each turn took, by its first call (`turnTimes`). */
+  turnsWorked: TurnTimes['worked']
   /** The reader's choices by group key, outliving this group's mount. */
   expandedGroups: Map<string, boolean>
   /** The turn ended, or something other than a thought came after this batch. */
@@ -2181,6 +2233,7 @@ function FunctionCallGroup({
   reducedMotion,
   livePhaseChildKeys,
   groupKey,
+  turnsWorked,
   expandedGroups,
   agentMovedOn,
   readerIsIn,
@@ -2221,6 +2274,16 @@ function FunctionCallGroup({
     : row.items.length === 1
       ? 'function'
       : 'functions'
+  // Said on the turn's first batch. Turns that observers started can share
+  // one: their times add up, once all of them are known.
+  const turnMs = row.items.flatMap((item) => {
+    const ms = turnsWorked.get(item.message.id)
+    return ms === undefined ? [] : [ms]
+  })
+  const worked =
+    turnMs.length > 0 && !turnMs.includes(null)
+      ? `Worked for ${formatTurnDuration(turnMs.reduce<number>((sum, ms) => sum + (ms ?? 0), 0))}`
+      : null
   const failedCount = row.items.filter(
     (item) =>
       item.kind === 'function-call' &&
@@ -2518,7 +2581,7 @@ function FunctionCallGroup({
       <Pressable
         aria-expanded={expanded}
         aria-disabled={!canCollapse || undefined}
-        aria-label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun} · ${expanded ? 'show latest' : 'show all'}`}
+        aria-label={`${observedOnly ? 'Observed' : 'Agent called'} ${row.items.length} ${noun}${worked ? ` · ${worked}` : ''} · ${expanded ? 'show latest' : 'show all'}`}
         aria-controls={contentId}
         onClick={canCollapse ? toggleExpanded : undefined}
         tabIndex={canCollapse ? undefined : -1}
@@ -2540,6 +2603,11 @@ function FunctionCallGroup({
           {/* iii has functions, not "tools": the batch says what it called. */}
           <span>{noun}</span>
         </span>
+        {worked ? (
+          <span className="chat-tool-group__worked" data-turn-worked="">
+            {worked}
+          </span>
+        ) : null}
         {failedCount > 0 ? (
           <span
             className="chat-tool-group__failed"

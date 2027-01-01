@@ -1,0 +1,9 @@
+{
+  "about": "The entry ids a client may read a turn from. The harness and claude-code write them, the ADE's lib/turn-summary.ts reads them; the tests of all three use this file. See 'Entry ids a client may read' in harness/README.md.",
+  "reply": { "turn_id": "t_1a2b", "step": 3, "entry_id": "e_t_1a2b_3_assistant" },
+  "sent": [
+    { "idempotency_key": "cc_wake_0b1c-9f", "entry_id": "e_idem_cc_wake_0b1c-9f" },
+    { "queued_id": "q_9f3c", "entry_id": "e_q_9f3c" }
+  ],
+  "claude_code_child": { "prefix": "cc-" }
+}

@@ -78,6 +78,9 @@ type Draft = {
   /** The final output count from the stream's message_delta; the SDK's own
    *  usage is a snapshot from the start of the message. */
   outputTokens?: number;
+  /** When the message was complete. Its entry has the time it began until
+   *  then, and this one after, as the harness's own replies do. */
+  finishedAt?: number;
 };
 
 type StreamEvent = {
@@ -174,6 +177,8 @@ export class ChildTranscript implements TurnSink {
     } else if (event.type === 'message_delta') {
       if (typeof event.usage?.output_tokens !== 'number') return;
       draft.outputTokens = event.usage.output_tokens;
+      // Goes with the write a changed count causes, never with one of its own.
+      draft.finishedAt = Date.now();
     } else if (event.type === 'message_stop') {
       draft.streaming = false;
       this.current = undefined;
@@ -314,7 +319,8 @@ export class ChildTranscript implements TurnSink {
     ) {
       return;
     }
-    draft.entry.message = { ...before, content, usage: message.usage };
+    const timestamp = draft.finishedAt ?? before.timestamp;
+    draft.entry.message = { ...before, content, usage: message.usage, timestamp };
     draft.entry.dirty = true;
     if (schedule) this.schedule();
   }
@@ -409,6 +415,7 @@ export class ChildTranscript implements TurnSink {
           session_id: this.sessionId,
           entry_id: entry.entryId,
           content: entry.message.content,
+          timestamp: entry.message.timestamp,
           ...(usage ? { usage } : {}),
         },
         timeoutMs: TIMEOUT_MS,

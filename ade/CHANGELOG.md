@@ -61,6 +61,12 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A reply shows the reply.** The agent and model head a reply only where either changes, no longer
+  a first one the composer already speaks for, and by name ("Codex", "GPT-6.0 Astra") instead of by id. Under a reply are copy and the time, on hover or keyboard focus and always on a
+  touch screen. How long the turn worked moved to its first batch of calls ("Worked for 39s").
+  Gone: the side chat button (select text, or New under Sidechats in the context pane), "Download
+  as Markdown", the ⋯ menu, the changed-file chips (the calls and the context pane's Changes name
+  the files) and the words "beginning of conversation".
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.

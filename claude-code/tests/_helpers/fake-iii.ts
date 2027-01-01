@@ -241,7 +241,7 @@ export function fakeIii(): FakeIii {
         return { created, meta: state.get(sessionKey), session_id: payload.session_id };
       }
       // The transcript: `append` returns the entry id, `update-message`
-      // replaces an entry's content (and usage), as session-manager does.
+      // replaces an entry's content (usage and time too), as session-manager does.
       if (req.function_id === 'session::append') {
         const sid = String(payload.session_id);
         const list = transcripts.get(sid) ?? [];
@@ -265,6 +265,7 @@ export function fakeIii(): FakeIii {
           ...entry.message,
           content: structuredClone(payload.content),
           ...(payload.usage !== undefined ? { usage: structuredClone(payload.usage) } : {}),
+          ...(payload.timestamp !== undefined ? { timestamp: payload.timestamp } : {}),
         };
         entry.revision += 1;
         return { updated: true, revision: entry.revision };

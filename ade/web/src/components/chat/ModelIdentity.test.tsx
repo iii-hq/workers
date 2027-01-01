@@ -1,13 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ProviderAccount } from '@/lib/provider-accounts'
-import { replyModelName } from './Message'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { flattenSearchGroups } from './model-picker-catalog'
 import {
   getModelPresentation,
   modelNameFromId,
 } from './model-picker-presentation'
+import { replyModelName } from './reply-harness'
 
 const WORK: ProviderAccount = {
   label: 'Work',

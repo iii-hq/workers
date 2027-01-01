@@ -179,7 +179,9 @@ independently, and `seq` advances for every frame, observed or not. The feeds
 are ephemeral: nothing is stored or replayed, and an observer added after a
 frame was published never sees it. The durable history is the session record
 (`claude::status`, `claude::sessions::list`), the turn's return value, and the
-session-manager transcript (`session::messages`) the console renders. A
+session-manager transcript (`session::messages`) the console renders. Its
+entries are named `cc-<uuid>` and each turn opens with its prompt; the ADE
+tells a turn from that (harness's README, "Entry ids a client may read"). A
 consumer that fails or disappears never fails the turn.
 
 The feeds do not use iii-stream (see the guide "Migrate from iii-stream and

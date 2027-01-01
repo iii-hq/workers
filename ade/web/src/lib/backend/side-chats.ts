@@ -28,11 +28,8 @@ export interface SideChatOpenQuote {
 }
 
 export interface SideChatOpenInput {
-  /** The conversation to fork. */
+  /** The conversation to fork, at its last user or assistant message. */
   sessionId: string
-  /** The conversation's entry to fork at; the engine's default is its last
-   *  user or assistant message. */
-  entryId?: string
   quote?: SideChatOpenQuote
 }
 
@@ -47,7 +44,6 @@ export async function openSideChat(
   const client = await getIiiClient()
   return client.call<SideChatOpened>(SIDE_CHAT_FUNCTIONS.open, {
     session_id: input.sessionId,
-    ...(input.entryId ? { entry_id: input.entryId } : {}),
     ...(input.quote
       ? {
           quote: {

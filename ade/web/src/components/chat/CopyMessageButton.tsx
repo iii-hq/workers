@@ -1,18 +1,11 @@
-import { Copy, Download, MessageSquareQuote } from '@iii-workers/icons'
+import { Copy } from '@iii-workers/icons'
 import { motion, useReducedMotion } from 'motion/react'
-import { forwardRef, useContext, useRef, useState } from 'react'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/shadcn/tooltip'
+import { forwardRef, useState } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { copyPromptWithAttachments } from '@/lib/attachments/prompt-clipboard'
-import { AskInSideChatContext } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { messagesToMarkdown, startMarkdownDownload } from '@/lib/export-session'
 import { cn } from '@/lib/utils'
-import type { AssistantMessage, Attachment } from '@/types/chat'
+import type { Attachment } from '@/types/chat'
 import { DrawnCheck } from './ChatGlyphs'
 
 const actionClassName =
@@ -85,111 +78,5 @@ export const CopyMessageButton = forwardRef<
         <Copy className="size-4 shrink-0" aria-hidden />
       )}
     </MotionPressable>
-  )
-})
-
-/** Text selected inside the message `button` belongs to, if any. */
-function selectionWithin(button: HTMLElement): string {
-  const selection = window.getSelection()
-  const article = button.closest('article')
-  if (!selection || selection.isCollapsed || !article) return ''
-  // Both ends: a selection running on into the next message is not this one's.
-  const inside = (node: Node | null) => node !== null && article.contains(node)
-  return inside(selection.anchorNode) && inside(selection.focusNode)
-    ? selection.toString()
-    : ''
-}
-
-/**
- * "Ask in side chat" for a message: quotes the text selected inside it, or
- * the whole message, into the chat's side chat. Renders nothing where the
- * chat has no side panel.
- */
-export function AskInSideChatButton({
-  text,
-  messageId,
-  agent,
-  className,
-}: {
-  text: string
-  /** The message's transcript row id: where the side chat's card leads back. */
-  messageId: string
-  agent?: string
-  className?: string
-}) {
-  const sideChat = useContext(AskInSideChatContext)
-  // Pressing the button can collapse the selection before the click lands.
-  const pressedSelection = useRef('')
-  if (!sideChat) return null
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Pressable
-            data-message-action="ask-side-chat"
-            onPointerDown={(event) => {
-              pressedSelection.current = selectionWithin(event.currentTarget)
-            }}
-            onClick={(event) => {
-              const quote =
-                pressedSelection.current || selectionWithin(event.currentTarget)
-              pressedSelection.current = ''
-              sideChat.ask({ messageId, text: quote || text, agent })
-            }}
-            className={cn(actionClassName, className)}
-            aria-label="Ask in side chat"
-          >
-            <span
-              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-            <MessageSquareQuote className="size-4 shrink-0" aria-hidden />
-          </Pressable>
-        }
-      />
-      <TooltipContent side="top">Ask in side chat</TooltipContent>
-    </Tooltip>
-  )
-}
-
-/** Save one reply as a Markdown file, named after its id and the moment. */
-export function downloadReply(message: AssistantMessage): void {
-  const stamp = new Date(message.createdAt || Date.now())
-    .toISOString()
-    .slice(0, 16)
-    .replace(/[:T]/g, '-')
-  startMarkdownDownload(
-    messagesToMarkdown([message]),
-    `iii-reply-${message.id.slice(0, 8)}-${stamp}.md`,
-  )
-}
-
-export const DownloadMessageButton = forwardRef<
-  HTMLButtonElement,
-  { message: AssistantMessage; className?: string }
->(function DownloadMessageButton({ message, className }, ref) {
-  const reduceMotion = useReducedMotion()
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <MotionPressable
-            ref={ref}
-            whileTap={reduceMotion ? undefined : { scale: 0.9 }}
-            data-message-action="download"
-            onClick={() => downloadReply(message)}
-            className={cn(actionClassName, className)}
-            aria-label="Download reply as Markdown"
-          >
-            <span
-              className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-            <Download className="size-4 shrink-0" aria-hidden />
-          </MotionPressable>
-        }
-      />
-      <TooltipContent side="top">Download as Markdown</TooltipContent>
-    </Tooltip>
   )
 })
