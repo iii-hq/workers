@@ -13,6 +13,8 @@ const result = await buildNativeUi({
   entry: join(here, 'src/app.tsx'),
   outfile: join(dist, 'catalog8.js'),
   ns: 'catalog8',
+  // Every piece of catalogue 8 is in it, and it stays under limits.bundleWarnBytes.
+  shortChildren: true,
   watch: process.argv.includes('--watch'),
 })
 
