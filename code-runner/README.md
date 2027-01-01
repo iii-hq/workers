@@ -320,6 +320,20 @@ observer target, those four and `harness::send` are refused, because this worker
 never sees what they would get: target a function of your own that writes the
 value.
 
+**A script registers functions under a name of its own**, never a worker's.
+`code-runner::register_function` refuses, in both languages, a `function_id`
+whose namespace is one that iii's engine, workers or apps answer under
+(`approval::`, `shell::`, `code-runner::` itself), or the name of a worker in the
+project's compose file: its container, or the package or folder it runs. It does
+so whether that worker is running or not, and for free names in the namespace
+too. A worker of the compose file is known by those names only, not by another
+prefix it answers under, nor by a package or folder name that the file writes
+with a variable (`path://${DIR}`) or that stands above one (`path://${DIR}/..`). A worker that is neither iii's nor in the
+compose file is not known at all. In both cases a name is refused only while its
+worker is connected and holds it. While the project's compose file can't be
+read, or is not YAML, nothing is registered and the answer names the file
+(`code-runner::engine`).
+
 The checks apply before dispatch, including queued and fire-and-forget calls,
 calls through an observer to its target, and observers: an observer can
 neither observe nor target one of them. Guests share this worker's one engine
@@ -519,7 +533,8 @@ Four things worth knowing:
   only way to remove one.
 - **The namespace is shared with node.** Function ids are claimed in one
   registry, so `my-app::greet` cannot exist in both languages, and the same
-  charset rule applies to the namespace in both.
+  rules apply to the namespace in both: its charset, and that it is no
+  worker's.
 - **Schemas are optional but shown.** `request_format` / `response_format`
   (JSON Schema objects, max 16 KiB, must actually constrain something) ride
   the registration in either language, and `engine::functions::info` shows
