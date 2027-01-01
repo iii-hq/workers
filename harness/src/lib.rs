@@ -66,6 +66,7 @@ pub mod observed;
 pub mod observers;
 pub(crate) mod persons_client;
 pub mod policy;
+pub mod private_form;
 pub mod project_worktrees;
 pub mod projects;
 pub mod prompt;

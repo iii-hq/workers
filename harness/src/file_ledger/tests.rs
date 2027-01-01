@@ -319,6 +319,7 @@ impl Data {
                 .map(|meta| json!({ "meta": meta }))
                 .unwrap_or(Value::Null),
             "session::append" => json!({ "entry_id": p["entry_id"] }),
+            "secrets::form::scrub" => json!({ "value": p["value"], "cut": 0, "any": false }),
             "coder::read-file" => {
                 let results: Vec<Value> = p["paths"]
                     .as_array()

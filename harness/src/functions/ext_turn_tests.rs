@@ -89,6 +89,9 @@ pub(crate) struct Data {
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
+    /// What `secrets` keeps, and whether it fails to cut it.
+    pub(crate) private: Option<&'static str>,
+    pub(crate) fail_scrub: bool,
 }
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
@@ -303,6 +306,8 @@ impl Data {
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
             "session::append" if self.fail_append => Err("store unavailable".into()),
+            "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
+            "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
@@ -1182,6 +1187,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
             None,
         )
     };

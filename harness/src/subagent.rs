@@ -1032,6 +1032,13 @@ async fn seed_child(
         child_scope = Some(fs_scope_metadata(folder));
         options.set_filesystem_root(folder);
     }
+    // No turn starts it, and the parent it names is only the word of who calls: a worker for a
+    // conversation, or nobody that can be named.
+    if parent.is_none() && previous_child.is_none() {
+        let by = send::sent_for();
+        let by = by.as_deref().unwrap_or(crate::private_form::NOBODY);
+        crate::private_form::opened(deps, &child_session_id, by).await?;
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if worktree.is_none() && keeps_own_root(explicit_root, previous_child.as_ref()) {

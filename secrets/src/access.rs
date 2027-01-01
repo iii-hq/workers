@@ -74,6 +74,13 @@ pub fn parse_workers(list: &Value) -> HashMap<String, WorkerIdentity> {
         .collect()
 }
 
+/// The namespace this worker is in.
+pub fn own_namespace(iii: &IIIClient) -> String {
+    iii.namespace()
+        .filter(|namespace| !namespace.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned())
+}
+
 /// The name a caller is authorized as: its worker name, provided it lives in
 /// `own_namespace` (an engine that reports no namespace is trusted as-is).
 pub fn authorized_name<'a>(identity: &'a WorkerIdentity, own_namespace: &str) -> Option<&'a str> {
@@ -92,13 +99,9 @@ pub struct CallerDirectory {
 
 impl CallerDirectory {
     pub fn new(iii: Arc<IIIClient>) -> Self {
-        let own_namespace = iii
-            .namespace()
-            .filter(|namespace| !namespace.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
         Self {
+            own_namespace: own_namespace(&iii),
             iii,
-            own_namespace,
             cache: RwLock::new(HashMap::new()),
         }
     }
