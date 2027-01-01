@@ -200,6 +200,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. From a [widget](/widget) the three questions are \`forbidden\`. |
 | \`iii.chat\` | \`start(text)\`, \`open(session, { text? })\`: the app's Chat (catalogue 6; the \`text\` of \`open\`, 9). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
+| \`iii.files\` | \`pick({ accept?, max?, maxBytes?, preview? })\`: the person's own photos and files, each sent in pieces to a function of the worker (catalogue 11). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
 | \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box, from 7 the hinge. \`iii.env.catalog\`: the catalogue the app draws, for an app that also runs on older ones. |
 | \`iii.clipboard\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard (\`writeText\`; \`writeFile\` from catalogue 7), browser, share sheet and files. From a [widget](/widget) all but \`writeText\` are \`forbidden\`. |
@@ -295,6 +296,32 @@ const { reason, seconds } = await recording.done // resolves however it ended, o
 api-mic
 \`\`\`
 
+## The person's files
+
+Catalogue 11, for an app that declares any: ask \`iii.env.catalog >= 11\`. \`iii.files.pick\` lets the person choose photos, videos and files in the system's own way, and **a file goes from the app to a function of the worker, never to the script**, which hears its name, its type and its size:
+
+\`\`\`tsx
+const { files, refused } = await iii.files.pick({ accept: ['image/*', '.pdf'], max: 10, preview: true })
+for (const file of files) {
+  await file.sendTo(
+    {
+      fn: 'notes::file::add',
+      args: { upload, name: '$name', size: '$size', data: '$data', offset: '$offset', more: '$more' },
+    },
+    { onProgress: (part) => setPart(file.id, part) }, // 0 to 1
+  )
+}
+\`\`\`
+
+- It needs a touch of the person of the last 5 s on a page, by the rule of \`iii.mic.start\` above, and uses it up. From a [widget](/widget) it is \`forbidden\`; with a choice open already \`busy\`; in an iii app of an older catalogue \`unsupported\`, with nothing asked.
+- \`accept\` has types (\`image/png\`), kinds (\`image/*\`) and endings (\`.pdf\`). \`max\` is 1 by default and at most ${catalog.limits.maxFilesPicked}; \`maxBytes\` ${catalog.limits.maxFileBytes / 1024 / 1024} MiB by default and at most. With \`preview\`, a picture has a small JPEG for an [Image](/image)'s \`src\`.
+- Nothing chosen is no error: both lists are empty. \`refused\` says of each file that can't be taken \`why\`: \`too_many\`, \`type\`, \`too_big\` or \`unreadable\`.
+- In \`args\`, \`$data\` is the piece (base64 of at most ${catalog.limits.fileChunkBytes / 1024} KiB), \`$offset\` where it begins, \`$more\` whether another follows, \`$last\` whether it is the last, and \`$name\`, \`$mime\`, \`$size\`, \`$width\` and \`$height\` the file's. \`sendTo\` resolves with what the function answered to the last piece.
+- After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` to the same \`fn\` and \`args\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
+- \`file.drop()\` lets one go, also while it is sent (\`cancelled\`). The app keeps ${catalog.limits.maxFilesKept} files or ${catalog.limits.maxFilesKeptBytes / 1024 / 1024 / 1024} GiB for a worker at most, then \`pick\` is \`quota\`.
+
+**Files dropped on a page** are another thing. \`filesTo\` (catalogue 12), on any node, says where they go, and the iii app sends them with its own upload for Storage: whole folders, files over 100 MB, a question for each name that is there, and it goes on after the page is closed. So the address is one of Storage's, \`iii://storage/<bucket>/<folder>/\`, and \`iii.env.sendsFiles\` says whether this worker has it here. Every other worker uses \`iii.files\`.
+
 ## Storage
 
 \`iii.storage\` keeps JSON on the device, per environment and worker: \`get\`, \`set\`, \`remove\`, \`keys\`. Keys up to ${catalog.limits.maxStorageKeyChars} characters, values up to ${catalog.limits.maxStorageValueBytes / 1024} KiB, ${catalog.limits.maxStorageBytesPerWorker / 1024} KiB in all (\`quota\`). In the previews it lives in memory.
@@ -319,7 +346,7 @@ api-env
 api-clipboard-url
 \`\`\`
 
-**A file the worker has** (catalogue 7) goes there by itself, and the script never holds it. \`iii.clipboard.writeFile(file, 'image')\` puts a PNG, JPEG or WebP on the clipboard as a picture, \`writeFile(file, 'text')\` a text, as a page's HTML. It resolves when the file is there: say "Copied" then. \`iii.share({ file, filename })\` and \`iii.saveFile({ file, filename })\` take \`file\` in place of \`data\`, up to ${catalog.limits.maxFileBytes / 1024 / 1024} MiB. \`share\` resolves when the system's sheet is shown, whatever the person does there: never say "Sent". \`file\` is \`{ fn, payload?, key? }\`, as an [Image](/image#notes)'s. All three need a touch of the person on a page of the app in the last 60 s, so the worker may draw the picture first; else they are \`forbidden\`. An iii app that draws an older catalogue, or an app that declares one, gets \`unsupported\` at once. They reject with \`cancelled\` when the person stopped one, or a newer copy took its place (nothing happened: say nothing), and with \`too_big\`, \`unsupported\` or what the function failed with.
+**A file the worker has** (catalogue 7) goes there by itself, and the script never holds it. \`iii.clipboard.writeFile(file, 'image')\` puts a PNG, JPEG or WebP on the clipboard as a picture, \`writeFile(file, 'text')\` a text, as a page's HTML. It resolves when the file is there: say "Copied" then. \`iii.share({ file, filename })\` and \`iii.saveFile({ file, filename })\` take \`file\` in place of \`data\`, up to ${catalog.limits.maxFileBytes / 1024 / 1024} MiB. \`share\` resolves when the system's sheet is shown, whatever the person does there: never say "Sent". \`file\` is \`{ fn, payload?, key? }\`, as an [Image](/image#notes)'s. All three need a touch of the person on a page of the app in the last 60 s, so the worker may draw the picture first; else they are \`forbidden\`. An iii app that draws an older catalogue answers \`unsupported\` at once; what your app declares doesn't matter, so ask \`iii.env.catalog >= 7\` first. Some iii apps for Android (catalogues 7 to 9) still answer it to an app that declares less than 7: say what the person can do then. They reject with \`cancelled\` when the person stopped one, or a newer copy took its place (nothing happened: say nothing), and with \`too_big\`, \`unsupported\` or what the function failed with.
 
 \`\`\`example
 api-files
