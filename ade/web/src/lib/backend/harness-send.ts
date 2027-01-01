@@ -362,3 +362,6 @@ export function getTurnStatus(
     verbose: true,
   })
 }
+
+/** The words of a message that has only files: the harness takes no empty one. */
+export const ATTACHMENTS_ONLY = '(attachments only)'

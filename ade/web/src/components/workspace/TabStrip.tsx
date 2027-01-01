@@ -935,6 +935,7 @@ function TabContextMenu({
     <div
       ref={menuRef}
       role="menu"
+      data-open=""
       style={{
         position: 'fixed',
         top: Math.min(y, window.innerHeight - 96),

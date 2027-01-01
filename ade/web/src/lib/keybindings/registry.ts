@@ -37,6 +37,8 @@ export type KeybindingActionId =
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'composer.stash'
+  | 'composer.toggleSendLock'
   | 'chat.undo'
   | 'project.add'
   | 'page.chat'
@@ -277,6 +279,28 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // Handled by the composer (stash/use-composer-stash): a page that saves with
+  // the same keys keeps them while the focus is in it.
+  {
+    id: 'composer.stash',
+    title: 'Stash the prompt, or get one back (rich text composer)',
+    group: 'Chat',
+    scope: 'global',
+    bindings: ['Mod+S'],
+    firesWhileTyping: true,
+    keywords: ['stash', 'save', 'aside', 'draft', 'prompt', 'composer'],
+  },
+  // Handled by the composer the focus is in (send-lock/SendLockLatch): two
+  // chats side by side each have a lock.
+  {
+    id: 'composer.toggleSendLock',
+    title: 'Lock or unlock sending',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+L'], other: ['Alt+L'] },
+    firesWhileTyping: true,
+    keywords: ['lock', 'send', 'enter', 'composer'],
   },
   {
     id: 'chat.undo',

@@ -55,6 +55,8 @@ describe('one set of logos', () => {
         'components/chat/ChatGlyphs.tsx',
         'components/chat/RingGauge.tsx',
         'components/chat/UsageRing.tsx',
+        // The padlock's shackle on the send button.
+        'components/chat/composer/send-lock/SendLockLatch.tsx',
         'components/projects/ProjectDot.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',

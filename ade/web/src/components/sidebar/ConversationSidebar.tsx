@@ -435,7 +435,10 @@ export function ConversationSidebar({
     | null
   >(null)
   const onListDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (drag) event.preventDefault()
+    if (!drag) return
+    event.preventDefault()
+    // A row's drag may also be a copy, into a chat; in the list it is a move.
+    event.dataTransfer.dropEffect = 'move'
   }
   const onListDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!drag) return

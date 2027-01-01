@@ -503,6 +503,29 @@ reconnect.
 | Size cap | 8 MiB per asset — a larger asset's observer is rejected (the driver fails first) |
 | Reload | a new observer of the same path with a changed content hash replaces the asset (the old observer is rejected as `UI_ASSET_SUPERSEDED`); unchanged content is a no-op |
 
+### Keys and pastes in the chat's pane
+
+A letter or a paste that no field takes goes to the end of the chat's draft, when the chat's pane was
+the one used last. The console leaves alone what is typed in a field, a list, a menu, a dialog or a
+frame, a key somebody has called `preventDefault()` on, and everything in another pane. So only UI
+that a worker renders inside the chat's pane (a tool call, a composer control, a card) has to say
+what is its own:
+
+| On an element | Keeps |
+|---|---|
+| `data-page-keys="1 2 3"` | these keys, wherever the focus is, while the element is visible. For answers picked by number or letter |
+| `aria-keyshortcuts="j k"` | these keys, while the focus is inside the element |
+| `data-private-entry` | everything typed or pasted inside it; and while it shows a field, everything typed beside it too |
+
+Names are `KeyboardEvent.key` values, separated by spaces, in any case. Put `data-private-entry` on
+every card that asks for a secret: someone who misses the field would otherwise write the secret into
+a draft, which is saved. A visible `input[type="password"]` has the same effect without it.
+
+A field for text needs no mark: while a worker's part shows one in the chat's pane, nothing typed or
+pasted beside it goes to the draft. A field in a frame, a shadow root or a portal of your own isn't
+seen. A part without a field that reads single keys has to act: call `preventDefault()` on them, or
+name them as above. Else the letter is written into the draft as well.
+
 ## The dev loop (hot reload)
 
 Rebuild-on-save stays in the build tool; re-observing stays in the worker

@@ -101,6 +101,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
+import { settleStashedIn } from '@/lib/prompt-stash'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -164,6 +165,7 @@ import {
 import {
   isUnsent,
   loadLegacyUnsentText,
+  loadUnsentChat,
   loadUnsentChats,
   unsentConversation,
 } from '@/lib/unsent-chats'
@@ -4225,6 +4227,33 @@ export function useConversations(
   const handToSessionRef = useRef(
     async (_id: string, _text: string, _files: Attachment[]) => {},
   )
+  /** New chats whose session is being made, or was: what is kept of them here
+      is handed to that, and only then it is safe. */
+  const gettingSessionRef = useRef(new Set<string>())
+  /** What is in a chat's box: as typed here, or as the chat was loaded. */
+  const wordsIn = useCallback(
+    (id: string) =>
+      draftTextsRef.current.get(id) ??
+      conversationsRef.current.find((c) => c.id === id)?.draftText ??
+      '',
+    [],
+  )
+  /** The stash lets go of a prompt that is back in an unsent chat once this
+      browser has the chat's words and every file. */
+  const settleStashedHere = useCallback(
+    (id: string) => {
+      if (gettingSessionRef.current.has(id)) return
+      settleStashedIn(id, () => {
+        const kept = loadUnsentChat(id)
+        const files = draftAttachmentsRef.current.get(id) ?? []
+        return (
+          (kept?.text ?? '') === wordsIn(id) &&
+          files.every((file) => kept?.files?.some(({ id }) => id === file.id))
+        )
+      })
+    },
+    [wordsIn],
+  )
   const {
     isWritten,
     keepText: keepUnsentText,
@@ -4246,6 +4275,7 @@ export function useConversations(
       [],
     ),
     isOpen: useCallback((id: string) => watchCountsRef.current.has(id), []),
+    onFilesKept: settleStashedHere,
     notice: useCallback(
       (id: string, content: string) =>
         patchConversation(id, (c) => ({
@@ -5168,6 +5198,7 @@ export function useConversations(
       const harness = getChatCapabilities().harnesses
         ? (conv.harness ?? getHarnessCatalog().default)
         : DEFAULT_HARNESS_ID
+      gettingSessionRef.current.add(id)
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -5222,6 +5253,7 @@ export function useConversations(
           hydrated: false,
         }))
       } catch (err) {
+        gettingSessionRef.current.delete(id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] session::ensure failed', err)
         }
@@ -5234,6 +5266,25 @@ export function useConversations(
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
+  /** The stash lets go of a prompt only once all of it is saved here, and no
+      other save is on its way that could take it away again. */
+  const settleStashed = useCallback(
+    (id: string) => {
+      if (pendingDraftRef.current?.id === id) return
+      const saved = lastSavedDraftRef.current.get(id)
+      const files = draftAttachmentsRef.current.get(id) ?? []
+      settleStashedIn(
+        id,
+        () =>
+          saved?.text === wordsIn(id) &&
+          files.every(
+            ({ attachmentId }) =>
+              attachmentId && saved.attachmentIds?.includes(attachmentId),
+          ),
+      )
+    },
+    [wordsIn],
+  )
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
@@ -5248,8 +5299,10 @@ export function useConversations(
     if (
       !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    )
+    ) {
+      settleStashed(pending.id)
       return
+    }
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -5278,10 +5331,12 @@ export function useConversations(
         }
       })
       .finally(() => {
-        if (chain.get(pending.id) === tail) chain.delete(pending.id)
+        if (chain.get(pending.id) !== tail) return
+        chain.delete(pending.id)
+        settleStashed(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [settleStashed])
 
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
@@ -5326,13 +5381,21 @@ export function useConversations(
       if (conv) keepUnsentText(id, text)
       // After it was kept: a row says so when the browser has no room for it.
       publishLiveDraft(id, text)
+      if (conv?.draft) settleStashedHere(id)
       if (!serverEnabled) return
       if (!conv || conv.draft) return
       // A composer also reports a draft it was only filled with.
       if (!isChanged && !savesDraft(id)) return
       queueDraftSave(id, { text })
     },
-    [serverEnabled, noteWritten, savesDraft, queueDraftSave, keepUnsentText],
+    [
+      serverEnabled,
+      noteWritten,
+      savesDraft,
+      queueDraftSave,
+      keepUnsentText,
+      settleStashedHere,
+    ],
   )
 
   // Words that were still in a chat when it got its session (typed while its

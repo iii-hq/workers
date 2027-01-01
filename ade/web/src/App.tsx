@@ -96,6 +96,7 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { typeToCompose } from '@/lib/type-to-compose'
 import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
@@ -237,6 +238,7 @@ export function App({
   const [themePreference, setThemePreference] = useThemePreference()
   const [theme] = useTheme()
   useEffect(() => armCompletionBell(), [])
+  useEffect(() => typeToCompose(), [])
   const { setDirty: setSettingsDirty, tryNavigate: trySettingsNavigation } =
     useUnsavedGuard({ guardHashNavigation: true })
   const [view] = useHashRoute()

@@ -91,6 +91,15 @@ export function handoffTranscript(messages: readonly Message[]): string {
 /** The function the new agent can call to read the earlier chat in full. */
 export const HANDOFF_READ_FUNCTION = 'session::messages'
 
+const HANDOFF_OPENING = 'Continuing from an earlier chat'
+
+/** Written by the app, although the person's chat sent it. */
+export function isHandoffMessage(text: string): boolean {
+  return (
+    text.startsWith(HANDOFF_OPENING) && text.includes(HANDOFF_READ_FUNCTION)
+  )
+}
+
 /**
  * The new chat's first message, sent as soon as the chat can: it names the
  * earlier chat (title and session id, so the agent can read it with
@@ -113,7 +122,7 @@ export function handoffMessage(
   const named = title ? ` ${JSON.stringify(title)}` : ''
   const lookup = `${HANDOFF_READ_FUNCTION} ${JSON.stringify({ session_id: from.sessionId })}`
   return [
-    `Continuing from an earlier chat${named}. Here is a summary of it:`,
+    `${HANDOFF_OPENING}${named}. Here is a summary of it:`,
     body,
     `If you need more than this summary, read that chat with ${lookup}. Carry on from where it left off.`,
   ].join('\n\n')

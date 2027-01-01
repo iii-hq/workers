@@ -236,8 +236,12 @@
 
 /* ── rearranging pins, projects and a project's chats ─────────────── */
 
+/* Every chat can be dragged into a message; only what also moves in the list
+   says so, by its grip. */
 .conversation-tree
-:is(.iii-ui-tree-item, .conversation-project-header)[draggable="true"] {
+:is(.iii-ui-tree-item, .conversation-project-header)[draggable="true"]:has(
+  > .reorder-grip
+) {
   cursor: grab;
 }
 
