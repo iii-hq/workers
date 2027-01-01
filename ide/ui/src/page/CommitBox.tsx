@@ -80,7 +80,12 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
   const [kept] = useState(() => (draftKey === null ? undefined : commitDrafts.read(draftKey)))
   const [versions, setVersions] = useState(kept?.versions ?? NO_MESSAGE)
   const message = versions.text
-  const setMessage = (text: string) => setVersions((current) => typed(current, text))
+  /** The model that wrote what stands in the field: it got the changes. */
+  const [writer, setWriter] = useState<string | null>(null)
+  const setMessage = (text: string) => {
+    setVersions((current) => typed(current, text))
+    setWriter(null)
+  }
   const [amend, setAmend] = useState(kept?.amend ?? false)
   const [amendSeed, setAmendSeed] = useState<string | null>(kept?.amendSeed ?? null)
   const [signOff, setSignOff] = useState(kept?.signOff ?? false)
@@ -172,12 +177,14 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
     if (out === null) return
     if (away.current) return keepForReturn(out.message)
     setVersions((current) => written(current, out.message))
+    setWriter(out.model || null)
     setSaid('Message written')
   }
 
   const undo = (button: HTMLButtonElement) => {
     const back = stepBack(versions)
     setVersions(back)
+    setWriter(null)
     setSaid(back.own ? 'Your own text is back' : `Earlier version is back, ${back.earlier.length} more to undo`)
     // Undo leaves with the last step, and must not take the focus with it.
     if (back.earlier.length === 0) button.form?.querySelector('textarea')?.focus()
@@ -188,6 +195,7 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
     const ok = await scm.commit({ message, amend, signOff, noVerify: !runHooks, author, push })
     if (ok) {
       setVersions(NO_MESSAGE)
+      setWriter(null)
       setAmend(false)
       setAmendSeed(null)
     }
@@ -383,6 +391,8 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
           {writing ? 'Writing a message' : said}
         </span>
       </div>
+
+      {writer !== null && !writing ? <p className="shui-commit-writer">Written by {writer}</p> : null}
 
       {scm.note ? (
         <div className="shui-commit-note" data-failed={scm.note.failed || undefined} role="status">

@@ -230,6 +230,62 @@ it('hides settling on an older engine and pins each member through the engine', 
   expect(calls).toEqual([])
 })
 
+it('pins the one still at work in a group that was settled', async () => {
+  renderGroupList(root, [
+    member('done', { settled: { at: 1 } }),
+    member('busy', { settled: { at: 1 }, status: 'working' }),
+  ])
+  await groupMenu()
+  await click(line('Pin group'))
+  expect(pin.mock.calls).toEqual([['busy', {}]])
+})
+
+it('unpins a settled chat that its pin keeps in the list', async () => {
+  renderGroupList(
+    root,
+    [member('kept', { settled: { at: 1 } }), member('open')],
+    { pins: ['kept'] },
+  )
+  await groupMenu()
+  await click(line('Unpin group'))
+  expect(pin.mock.calls).toEqual([['kept', null]])
+})
+
+it('also pins one at work that the kind filter hides', async () => {
+  renderGroupList(root, [
+    member('open'),
+    member('hidden', {
+      kind: 'automation',
+      settled: { at: 1 },
+      status: 'working',
+    }),
+    member('done', { kind: 'automation', settled: { at: 1 } }),
+  ])
+  await groupMenu()
+  await click(line('Pin group'))
+  expect(pin.mock.calls).toEqual([
+    ['open', {}],
+    ['hidden', {}],
+  ])
+})
+
+it('leaves the chats of an archived project alone', async () => {
+  localStorage.setItem(
+    'iii-chat-arrangement',
+    JSON.stringify({ archivedGroups: ['project:/old'] }),
+  )
+  renderGroupList(root, [
+    member('here', { workingDir: '/new' }),
+    member('there', { workingDir: '/old' }),
+  ])
+  await groupMenu()
+  await click(line('Pin group'))
+  expect(pin.mock.calls).toEqual([['here', {}]])
+  await groupMenu()
+  await click(line('Settle group'))
+  expect(calls.map(([id]) => id)).not.toContain('there')
+})
+
 it('puts a valid tint behind the heading and rows, including the open row', () => {
   renderGroupList(
     root,

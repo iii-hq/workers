@@ -97,6 +97,10 @@ import { ConversationSkeleton } from './ConversationSkeleton'
 import { CustomSnoozeDialogHost } from './CustomSnoozeDialog'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
 import { SnoozedLine } from './SnoozeMenu'
+import {
+  TerminalSessionsButton,
+  TerminalSessionsNotice,
+} from './TerminalSessionsNotice'
 import { useGoOn } from './use-go-on'
 import { useGroupActions } from './use-group-actions'
 import { useLeaveArchived } from './use-leave-archived'
@@ -989,14 +993,20 @@ export function ChatPanel({
                starts at the top instead of under an empty band. */
             headerRow={false}
             collapsedActions={
-              <IconButton
-                label="New chat"
-                tooltipSide={panelSide === 'left' ? 'right' : 'left'}
-                onClick={openNewChat}
-                size="sm"
-              >
-                <SquarePen aria-hidden />
-              </IconButton>
+              <>
+                <IconButton
+                  label="New chat"
+                  tooltipSide={panelSide === 'left' ? 'right' : 'left'}
+                  onClick={openNewChat}
+                  size="sm"
+                >
+                  <SquarePen aria-hidden />
+                </IconButton>
+                <TerminalSessionsButton
+                  side={panelSide === 'left' ? 'right' : 'left'}
+                  onOpened={handleSelect}
+                />
+              </>
             }
           >
             <ConversationSidebar
@@ -1028,6 +1038,12 @@ export function ChatPanel({
               onAddProject={() => setAddProjectOpen(true)}
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
+              notice={
+                <TerminalSessionsNotice
+                  narrow={narrow}
+                  onOpened={handleSelect}
+                />
+              }
               onSelect={handleSelect}
               onDropFiles={(id, files) => {
                 // Open in another pane, it has them there: a second composer
