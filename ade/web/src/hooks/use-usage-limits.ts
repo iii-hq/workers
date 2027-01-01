@@ -116,14 +116,24 @@ function follow(): () => void {
   }
 }
 
-/** The accounts of `id` and their figures, read now. */
-async function readFigures(id: string): Promise<void> {
+/** When each account of `family` was last read. */
+const agesOf = (family: AccountFamily): Ages =>
+  new Map(family.accounts.map(({ id, usage }) => [id, usage?.asOfMs ?? 0]))
+
+/** The accounts of `opened` and their figures, read now. `before` is told
+ *  how old they were, once the list has come. */
+async function readFigures(
+  opened: AccountFamily,
+  before: (ages: Ages) => void,
+): Promise<void> {
+  const { id } = opened
   const client = await getIiiClient()
   await readList()
   const family = families?.find((known) => known.id === id)
-  if (!family || family.accounts.length === 0) {
+  if (!family || family.accounts.length === 0 || standsIn(family, opened)) {
     throw new Error('Nobody knows these accounts just now.')
   }
+  before(agesOf(family))
   const usage = await readUsageNow(client, family)
   // Onto the accounts as they are by now: the list may have been read again.
   const next = (families ?? []).map((now) =>
@@ -143,11 +153,15 @@ function subscribe(listener: () => void): () => void {
 }
 const getFamilies = () => families
 
+/** By account, as its worker stamped it; 0: never. */
+type Ages = ReadonlyMap<string, number>
+
 export interface OpenUsageLimits {
   family: AccountFamily
   reading: boolean
-  /** When the reading it was opened with didn't come. Newer figures can. */
-  failedAt: number | null
+  /** The reading it was opened with didn't come, or not for all: how old the
+   *  figures were before it. Newer ones are not what failed. */
+  failed: Ages | null
 }
 
 /** `runsOn`: the harness of a chat, or the provider in iii's own loop. */
@@ -183,7 +197,7 @@ export function useUsageLimits(
     family: AccountFamily
     opening: number
     reading: boolean
-    failedAt: number | null
+    failed: Ages | null
   } | null>(null)
   // What is open follows the list. It closes when another model or harness was
   // picked: those limits are not this chat's.
@@ -201,14 +215,18 @@ export function useUsageLimits(
     if (!family) return null
     return () => {
       const opening = ++openings
-      setState({ runsOn, family, opening, reading: true, failedAt: null })
-      const ended = (failedAt: number | null) =>
+      setState({ runsOn, family, opening, reading: true, failed: null })
+      const ended = (failed: Ages | null) =>
         setState((now) =>
-          now?.opening === opening ? { ...now, reading: false, failedAt } : now,
+          now?.opening === opening ? { ...now, reading: false, failed } : now,
         )
-      void readFigures(family.id).then(
+      let ages = agesOf(family)
+      const reading = readFigures(family, (before) => {
+        ages = before
+      })
+      void reading.then(
         () => ended(null),
-        () => ended(Date.now()),
+        () => ended(ages),
       )
     }
   }, [runsOn, family])

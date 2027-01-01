@@ -60,7 +60,7 @@ vi.mock('@/hooks/use-usage-limits', () => ({
   useUsageLimits: () => {
     const [open, setOpen] = useState(true)
     return {
-      shown: open ? { family: FAMILY, reading: false, failedAt: null } : null,
+      shown: open ? { family: FAMILY, reading: false, failed: null } : null,
       open: null,
       pending: false,
       close: useCallback(() => setOpen(false), []),

@@ -201,7 +201,8 @@ describe('usage limits', () => {
     await show('acp-codex')
     await act(async () => limits.open?.())
     expect(accounts()[0]).toContain('77%')
-    expect(host.textContent).toContain('Couldn’t be read just now')
+    expect(accounts()[0]).not.toContain('Couldn’t be read')
+    expect(accounts()[1]).toContain('Couldn’t be read just now')
   })
 
   // Prevents: known figures give way to "nobody has read its limits yet".
@@ -446,6 +447,26 @@ describe('usage limits', () => {
     listed = async () => own
     await act(async () => changed?.())
     expect(accounts()).toHaveLength(1)
+  })
+
+  // Prevents: old figures that look read just now, because tmux answered for an
+  // account of its own.
+  it('says so when it is opened while tmux stands in', async () => {
+    const own = list()
+    Object.assign(own.harnesses[0], { owner: 'provider-openai-codex' })
+    listed = async () => own
+    await show('acp-codex')
+    const tmux = list()
+    Object.assign(tmux.harnesses[0], {
+      owner: 'tmux',
+      accounts: [{ id: 'default', name: 'Default', usage: usage(3) }],
+    })
+    listed = async () => tmux
+    await act(async () => limits.open?.())
+    expect(accounts()).toHaveLength(2)
+    expect(accounts()[0]).toContain('40%')
+    expect(accounts()[0]).toContain('Couldn’t be read just now')
+    expect(host.textContent).not.toContain('reading…')
   })
 
   // Prevents: "couldn't be read" beside figures that came after that.
