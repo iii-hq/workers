@@ -26,6 +26,15 @@ def test_codex_backend_documentation_does_not_run_contracts() -> None:
     ) == []
 
 
+def test_a_worker_before_its_first_release_is_tested_and_a_deprecated_one_is_not() -> None:
+    tested = discover.tested_workers(SCRIPTS.parents[1])
+    assert discover._lib.UNRELEASED_WORKERS <= tested.keys()
+    assert not any(tested[worker].publish for worker in discover._lib.UNRELEASED_WORKERS), (
+        "a published worker is tested anyway: take it out of UNRELEASED_WORKERS"
+    )
+    assert "lsp" not in tested
+
+
 def harness_changed(files: list[str]) -> bool:
     return discover.suite_changed(
         files,

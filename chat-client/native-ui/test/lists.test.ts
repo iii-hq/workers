@@ -66,9 +66,9 @@ describe('the list as the person arranged it', () => {
       return menu.actions.findIndex((a) => a.label === 'Unread only')
     }
     const { host, say } = await open(w, { actionMenu })
-    await host.press('list-options')
+    await host.press('me')
     await host.tick(20)
-    expect(menus[0].actions.filter((a) => a.checked).map((a) => a.label)).toEqual(['All conversations', 'Recent first'])
+    expect(menus[0].actions.filter((a) => a.checked).map((a) => a.label)).toEqual(['Recent first'])
     expect(host.keys('conversations')).toEqual(['part s1', 'qa'])
     await host.itemPress('conversations', 'qa')
     await host.tick(20)

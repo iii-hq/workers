@@ -86,10 +86,41 @@ describe('a second press while the first is on its way does nothing', () => {
   })
 })
 
+describe('a message whose answer was lost', () => {
+  const lost = () => {
+    throw new HostError('timeout', "The engine didn't answer in time")
+  }
+  const sending = async () => {
+    const { host, did } = await open(world(), {}, { 'message::send': lost })
+    await into(host)
+    await type(host, 'on my way')
+    await press(host, 'send')
+    return { host, sent: () => did('message::send').map((p) => p.id) }
+  }
+
+  test('is the same one when it is sent again, for it may have gone', async () => {
+    const { host, sent } = await sending()
+    expect(host.prop('message', 'value')).toBe('on my way')
+    // Also after another conversation.
+    await into(host, 'secret')
+    await into(host)
+    await press(host, 'send')
+    expect([sent().length, typeof sent()[0], sent()[1]]).toEqual([2, 'string', sent()[0]])
+  })
+
+  test('is another one once something was written', async () => {
+    const { host, sent } = await sending()
+    await type(host, '')
+    await type(host, 'on my way')
+    await press(host, 'send')
+    expect([sent().length, sent()[1] === sent()[0]]).toEqual([2, false])
+  })
+})
+
 describe('when the chat on this machine is not running', () => {
   test('it is said so, over the list and where one writes, and it goes on by itself', async () => {
     const w = world()
-    w.people[0] = person(ana, { active_now: true })
+    w.people[1] = person(bia, { active_now: true })
     let runs = true
     const { host } = await open(
       w,
@@ -100,7 +131,8 @@ describe('when the chat on this machine is not running', () => {
         'draft::set': () => (runs ? { ok: true } : away()),
       },
     )
-    expect(host.prop('me', 'status')).toBe('ok')
+    const here = () => (host.items('conversations').at(-1) as { active: unknown }).active !== null
+    expect(here()).toBe(true)
     await into(host)
     runs = false
     await type(host, 'Words that must stay')
@@ -108,13 +140,13 @@ describe('when the chat on this machine is not running', () => {
     expect(host.toasts.at(-1)?.text).toBe('The chat on this machine is not running. Your words stay here.')
     expect(host.prop('message', 'value')).toBe('Words that must stay')
     expect(host.prop('offline', 'headline')).toBe('The chat on this machine is not running.')
-    expect(host.prop('me', 'status') ?? null).toBeNull()
+    expect(here()).toBe(false)
     // What was read before is still there to read.
     expect(host.keys('messages')).toContain('a')
     runs = true
     await host.tick(5_100)
     expect(host.findAll('offline')).toHaveLength(0)
-    expect(host.prop('me', 'status')).toBe('ok')
+    expect(here()).toBe(true)
   })
 
   test('at the start it says that, and not what the engine said', async () => {
@@ -275,6 +307,44 @@ describe('a half-done edit', () => {
     expect(did('message::edit')).toEqual([{ message: 'c', text: 'as it could be' }])
   })
 
+  test('goes on in a window that is made narrower, and nothing is asked', async () => {
+    const at = (windowClass: 'compact' | 'wide', width: number) => ({
+      windowClass,
+      platform: 'web' as const,
+      width,
+      height: 900,
+    })
+    const w = world()
+    const mine = { person: ana, mine: true }
+    const replies = { count: 1, unread: 0, last_at: 2, people: w.people }
+    w.messages = [
+      message('c', 1, 'as it was', { ...mine, replies }),
+      message('r', 2, 'a reply', { ...mine, thread: 'c' }),
+    ]
+    const { host } = await open(w, { actionMenu: pick('Edit', 'Edit') })
+    await into(host)
+    await host.env(at('wide', 1368))
+    await host.tick(20)
+    await host.itemPress('messages', 'c', { testTag: 'answers' })
+    await host.tick(20)
+    await host.itemPress('messages', 'c', 'menu')
+    await host.itemPress('replies', 'r', 'menu')
+    await host.tick(20)
+    await type(host, 'as it could be')
+    await type(host, 'a better reply', 'reply')
+    await host.env(at('compact', 390))
+    await host.tick(3_000)
+    // The thread stands over its conversation now.
+    expect([host.prop('reply', 'value'), host.prop('message', 'value'), host.dialogs]).toEqual([
+      'a better reply',
+      'as it could be',
+      [],
+    ])
+    await host.back()
+    await host.tick(20)
+    expect((host.dialogs[0] as { title: string }).title).toBe('Discard your changes?')
+  })
+
   test('goes when one says so, and nothing is asked when nothing was changed', async () => {
     const { host } = await editing(true)
     await press(host, 'cancel-edit')
@@ -291,7 +361,7 @@ test('of a channel that somebody archives it is told where the words are', async
   w.conversations = w.conversations.map((c) => (c.id === 'secret' ? { ...c, archived: true } : c))
   await say({ type: 'lists' })
   await host.tick(20)
-  expect(host.prop('closed', 'detail')).toBe('It can be read, not written in. What you wrote is in Drafts & sent.')
+  expect(host.prop('closed', 'detail')).toBe('It can be read, not written in. What you wrote is in Drafts and sent.')
 })
 
 describe('somebody took the person out', () => {
@@ -303,7 +373,7 @@ describe('somebody took the person out', () => {
     w.conversations = w.conversations.filter((c) => c.id !== 'secret')
     await say({ type: 'lists' })
     await host.tick(20)
-    expect(host.toasts.at(-1)?.text).toBe('You are not in #secret any more. What you wrote is in Drafts & sent.')
+    expect(host.toasts.at(-1)?.text).toBe('You are not in #secret any more. What you wrote is in Drafts and sent.')
     expect(host.findAll('conversation')).toHaveLength(0)
     expect(did('draft::set')).toEqual([{ conversation: 'secret', text: 'nearly done' }])
     // The drafts were read before that: the list knows better.
