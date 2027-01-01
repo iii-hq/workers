@@ -271,6 +271,10 @@
   above the composer, on its card and on its task. They kept the name it was spawned with.
 - **No empty space above a reply that was fed no memory.** The memory worker notes the bank also when
   it recalled nothing, and the reply got a header line with nothing in it.
+- **Running times are right on a device whose clock is off.** How long a thought took and how long a
+  sub-agent has been running were counted from the host's start time to the device's own clock, so on a
+  phone three minutes ahead both were three minutes too long. The console now learns the host's clock
+  from the events that arrive anyway.
 - **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
   rejects a key by answering with no models; when its `refresh_models` fails instead
   (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"

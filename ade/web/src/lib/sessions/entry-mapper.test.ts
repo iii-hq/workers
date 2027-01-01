@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { forgetHostTimeForTests, noteHostTime } from '@/lib/host-clock'
 import type {
   Attachment,
   FunctionCallMessage,
@@ -3167,8 +3168,12 @@ describe('queuedRowText', () => {
    watches stream. An assistant entry's timestamp is when the model call
    began, which is when a thought that opens the reply began too. */
 describe('thought timing', () => {
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    forgetHostTimeForTests()
+  })
 
+  const HOST = 1_800_000_000_000
   const thinking = { type: 'thinking' as const, text: 'pondering' }
   const text = { type: 'text' as const, text: 'first, a word' }
   const call = {
@@ -3239,6 +3244,25 @@ describe('thought timing', () => {
     const stale = applyEntryUpsert([], reply([thinking], -3_600_000), live)
     expect(thoughtOf(stale)?.startedAt).toBe(10_000)
   })
+
+  it.each([3 * 60_000, -3 * 60_000])(
+    'times it right on a device that is %i ms off',
+    (off) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(HOST + off)
+      noteHostTime(HOST)
+      const calledAt = HOST - 1_000
+      let messages = applyEntryUpsert([], reply([thinking], calledAt), live)
+      expect(thoughtOf(messages)?.startedAt).toBe(calledAt)
+      vi.setSystemTime(HOST + off + 4_500)
+      messages = applyEntryUpsert(
+        messages,
+        reply([thinking, call], calledAt),
+        live,
+      )
+      expect(thoughtOf(messages)?.durationMs).toBe(5_500)
+    },
+  )
 
   it('leaves a thought it never saw stream without a duration', () => {
     const messages = transcriptToMessages([reply([thinking, call])])

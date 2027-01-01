@@ -40,6 +40,7 @@ import {
 import { Pressable } from '@/components/ui/Pressable'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { hostNow } from '@/lib/host-clock'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import {
@@ -291,7 +292,7 @@ export function subagentStatusText(
   status: string,
   startedAtMs: number | undefined,
   endedAtMs: number | undefined,
-  now = Date.now(),
+  now = hostNow(),
 ): string {
   const running = /running|working|queued|waiting|started/.test(status)
   const failed = /fail|error|cancel/.test(status)

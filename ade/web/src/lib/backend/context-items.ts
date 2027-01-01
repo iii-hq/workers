@@ -12,6 +12,7 @@
  * visible (pull request states; the engine caches each for 120 s).
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { noteHostTime } from '@/lib/host-clock'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const CONTEXT_ITEMS_FUNCTION_ID = 'harness::context-items'
@@ -238,9 +239,11 @@ export async function fetchContextItems(
   sessionId: string,
 ): Promise<ContextItems> {
   const client = await getIiiClient()
-  return parseContextItems(
+  const items = parseContextItems(
     await client.call(CONTEXT_ITEMS_FUNCTION_ID, { session_id: sessionId }),
   )
+  noteHostTime(items.generated_at_ms)
+  return items
 }
 
 /**

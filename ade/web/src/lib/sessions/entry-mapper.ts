@@ -40,6 +40,7 @@ import {
   parseCompactionFacts,
 } from '@/lib/autocompact'
 import { attachedFileLabel, parseAttachedFileHeader } from '@/lib/file-mentions'
+import { hostNow } from '@/lib/host-clock'
 import { parseMemoryNote } from '@/lib/memory-note'
 import { isProvidersNote, parseMentionsNote } from '@/lib/mentions/notes'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
@@ -1732,12 +1733,12 @@ const THOUGHT_ANCHOR_MAX_MS = 10 * 60_000
  * first frame that shows it is not when it began. A thought that opens its
  * reply (block 0) began with the model call, which is the entry's timestamp;
  * that is the start, unless the two clocks disagree past belief. Any other
- * thought starts when the window first saw it.
+ * thought starts when the window first saw it. Both on the host's clock.
  */
 export function timeThought(
   next: ThoughtMessage,
   prior: ThoughtMessage | undefined,
-  now = Date.now(),
+  now = hostNow(),
 ): ThoughtMessage {
   const { startedAt: _dropped, ...settled } = next
   if (next.durationMs > 0) return settled
