@@ -1,14 +1,9 @@
 /** "Remind me", of a message or of something in Later: a submenu, and a dialog for any other time. */
 
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from '@iii-dev/console-ui'
+import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger } from '@iii-dev/console-ui'
 import { Clock } from '@iii-workers/icons'
 import type { Moment } from './api'
+import { SubMenu } from './menu'
 import { useScreen } from './screen'
 import { PickTime, WhenItems } from './when'
 
@@ -23,9 +18,9 @@ export function RemindMenu({ about, at }: { about: About; at: number | null }) {
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
-        <Clock size={16} /> Remind me
+        <Clock size={18} /> Remind me…
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="tc-menu tc-menu--sub">
+      <SubMenu>
         <WhenItems
           onChoose={(moment) => moment && void act(() => set(moment))}
           onPick={() =>
@@ -52,7 +47,7 @@ export function RemindMenu({ about, at }: { about: About; at: number | null }) {
             </DropdownMenuItem>
           </>
         ) : null}
-      </DropdownMenuSubContent>
+      </SubMenu>
     </DropdownMenuSub>
   )
 }

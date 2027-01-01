@@ -483,7 +483,10 @@ pub async fn invoke(
         caller_holds_session_lock,
     );
     let (mut result, outcome_unknown) = if let Some(request) = send {
-        (intercept_send(deps, request, session_id).await, false)
+        (
+            intercept_send(deps, engine, request, session_id).await,
+            false,
+        )
     } else {
         match function_id {
             OBSERVE_ID => (
@@ -642,11 +645,24 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
+        // The person's app draws, keeps and reports a widget with these, by its
+        // id alone; the last two take what the engine tells `widgets`.
+        || matches!(
+            function_id,
+            "widgets::open"
+                | "widgets::keep"
+                | "widgets::report"
+                | "widgets::on-event"
+                | "widgets::on-conversation-deleted"
+        )
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
+        // What the workers know of any conversation it is asked about, for the
+        // person's Context.
+        || function_id == crate::context_widgets::LIST_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
@@ -658,6 +674,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What is called for a conversation outside its turns, and the
+            // person's yes to it.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name.
+            "widget::",
             // What the gate asks the person, and how. It refuses these to
             // agents too, but a call typed in a shell doesn't pass there.
             "approval::",
@@ -805,11 +826,13 @@ fn send_invocation_context(
 
 async fn intercept_send(
     deps: &Deps,
+    engine: &EngineClient,
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id).await;
     match boxed(|| {
-        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true)
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender)
     })
     .await
     {
@@ -1194,24 +1217,7 @@ async fn handle(
         let functions = caller.and_then(|caller| caller.functions);
         return observe_post_turn(deps, req, session_id, policy, functions).await;
     }
-    reject_forbidden_source(&req.function_id)?;
-    // An observer reads the calls of its source that other workers make, and
-    // its own session's and descendants': what no agent may call (credential
-    // and private state accessors), no agent observes, and an agent observes
-    // only what its policy allows.
-    if agent_call_forbidden(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "`{}` is not available to agents, including as an observed function",
-            req.function_id
-        )));
-    }
-    if crate::bindings::is_unobservable_source(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "`{}` is not observable: the router relays every session's model call to it",
-            req.function_id
-        )));
-    }
-    authorize_source(policy, explicit_namespace(&req), &req.function_id)?;
+    may_observe(policy, explicit_namespace(&req), &req.function_id)?;
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
@@ -1291,12 +1297,7 @@ async fn handle(
     let mut binding = Binding {
         id: format!("sub_{}", uuid::Uuid::new_v4().simple()),
         observer_id: None,
-        source: Some(SourceSpec {
-            function_id: req.function_id.clone(),
-            namespace: host.namespace.clone(),
-            args: (!req.args.is_null()).then(|| req.args.clone()),
-            filters: (!req.filters.is_null()).then(|| req.filters.clone()),
-        }),
+        source: Some(source_at(&req, host.namespace.clone())),
         owner: OwnerScope {
             session_id: session_id.to_string(),
             root_session_id: None,
@@ -2209,7 +2210,7 @@ pub(crate) async fn approval_denies(
 }
 
 /// What the approval gate would decide, without a pending record.
-enum Verdict {
+pub(crate) enum Verdict {
     /// `allow`, or the project has no approval gate.
     Allow,
     Withheld {
@@ -2220,7 +2221,7 @@ enum Verdict {
 
 /// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
 /// no gate; an undetermined verdict is an `Err`, which callers fail closed.
-async fn approval_verdict(
+pub(crate) async fn approval_verdict(
     deps: &Deps,
     target: &str,
     namespace: Option<&str>,
@@ -2378,6 +2379,53 @@ impl SourceHost {
              running (e.g. the state worker for `state::on-changed`), start it.",
             self.unhosted_in.join(", ")
         ))
+    }
+}
+
+/// An observer reads the calls of its source that other workers make, and its own
+/// session's and descendants': what no agent may call (credential and private
+/// state accessors), no agent observes, and an agent observes only what its
+/// policy allows.
+fn may_observe(
+    policy: &CompiledPolicy,
+    namespace: Option<&str>,
+    function_id: &str,
+) -> Result<(), HarnessError> {
+    reject_forbidden_source(function_id)?;
+    if agent_call_forbidden(function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{function_id}` is not available to agents, including as an observed function"
+        )));
+    }
+    if crate::bindings::is_unobservable_source(function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{function_id}` is not observable: the router relays every session's model call to it"
+        )));
+    }
+    authorize_source(policy, namespace, function_id)
+}
+
+/// Where a conversation with `policy` observes the source of `req`, by the same
+/// rules, or why it doesn't.
+pub(crate) async fn source_of(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    req: &ObserveRequest,
+) -> Result<SourceSpec, HarnessError> {
+    validate_object("args", &req.args)?;
+    validate_object("filters", &req.filters)?;
+    may_observe(policy, explicit_namespace(req), &req.function_id)?;
+    let host = resolve_source_namespace(deps, req).await;
+    authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+    Ok(source_at(req, host.namespace))
+}
+
+fn source_at(req: &ObserveRequest, namespace: Option<String>) -> SourceSpec {
+    SourceSpec {
+        function_id: req.function_id.clone(),
+        namespace,
+        args: (!req.args.is_null()).then(|| req.args.clone()),
+        filters: (!req.filters.is_null()).then(|| req.filters.clone()),
     }
 }
 
@@ -3489,6 +3537,19 @@ pub(crate) mod tests {
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,
         crate::chat_key::CHECK_ID,
+        crate::functions::outside::CALL_ID,
+        crate::functions::outside::JUDGE_ID,
+        crate::functions::outside::ASKED_ID,
+        crate::functions::outside::ANSWER_ID,
+        crate::functions::outside::feed::FEED_ID,
+        crate::functions::outside::feed::ON_EVENT_ID,
+        "widget::call",
+        "widget::feed",
+        "widgets::open",
+        "widgets::keep",
+        "widgets::report",
+        "widgets::on-event",
+        "widgets::on-conversation-deleted",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3798,6 +3859,7 @@ pub(crate) mod tests {
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::context-widgets",
             "acp-client::agents::probe",
             "acp-client::sessions::preview",
             "claude-code::sessions::list",

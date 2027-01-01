@@ -1,10 +1,11 @@
 /** Somebody took the person out of a conversation: that is said where they were in it, with what they were writing. */
 
 import { EmptyState, IconButton, StatusPanel } from '@iii-dev/console-ui'
-import { ArrowLeft, CircleAlert, LogOut, X } from '@iii-workers/icons'
+import { CircleAlert, Lock, LogOut, X } from '@iii-workers/icons'
 import type { Conversation } from './api'
-import { CopyTextButton } from './bits'
+import { CopyTextButton, Tile } from './bits'
 import { useBegunIn } from './drafts'
+import { Head } from './head'
 import { useChat } from './model'
 import { type Screen, useScreen } from './screen'
 
@@ -32,7 +33,7 @@ export function Words({
         <p>
           It is in{' '}
           <button className="tc-link" onClick={() => show({ is: 'drafts', tab: 'drafts' })} type="button">
-            Drafts & sent
+            Drafts and sent
           </button>
           , too.
         </p>
@@ -46,16 +47,16 @@ export function TakenOut({ conversation: c, onBack }: { conversation: Conversati
   const { narrow, model, show } = useScreen()
   return (
     <section aria-label={`#${c.title}`} className="tc-talk">
-      <header className="tc-bar">
-        {narrow ? (
-          <IconButton label="Back to conversations" onClick={onBack} size="md">
-            <ArrowLeft size={16} />
-          </IconButton>
-        ) : null}
-        <span className="tc-bar__title">
-          <strong>{c.title}</strong>
-        </span>
-      </header>
+      <Head
+        back={narrow ? { label: 'Back to conversations', onClick: onBack } : undefined}
+        glyph={
+          <Tile own>
+            <Lock size={18} />
+          </Tile>
+        }
+        level="h1"
+        title={`#${c.title}`}
+      />
       <div className="tc-out" role="status">
         <EmptyState compact description="Somebody in it can add you again." icon={LogOut} title={notIn(c)} />
         <Words conversation={c} model={model} show={show} />

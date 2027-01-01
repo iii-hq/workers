@@ -44,6 +44,8 @@ pub struct Touched {
     pub emoji: bool,
     /// Messages of other conversations that show it, each with its conversation.
     pub copies: Vec<(String, String)>,
+    /// Where words that waited for the person to send them went with it: the conversation, and the thread.
+    pub held: Vec<(String, Option<String>)>,
 }
 
 impl Touched {
@@ -244,6 +246,7 @@ impl Core {
         })?;
         Ok(Touched {
             copies: self.store.empty_copies(id)?,
+            held: self.store.drop_answers(id)?,
             ..Touched::message(id)
         })
     }
@@ -344,9 +347,10 @@ impl Core {
     pub(crate) fn read_content(
         &self,
         checked: &Checked,
-        content: Content,
+        mut content: Content,
         plain: Option<&str>,
     ) -> Res<Touched> {
+        content.tidy();
         content.check()?;
         content.fits(checked.conversation)?;
         if let Some(doubt) = checked.doubt
@@ -463,6 +467,10 @@ impl Core {
             more: More {
                 me: text.me,
                 here: text.here,
+                // The answers to a question are where it was asked.
+                ask: text.ask.filter(|_| text.forward.is_none()),
+                things: text.things,
+                voice: text.voice,
                 forward: text.forward,
                 app: text.app,
             },
@@ -539,6 +547,7 @@ impl Core {
         }
         Ok(Touched {
             copies: self.store.empty_copies(target)?,
+            held: self.store.drop_answers(target)?,
             ..Touched::message(target)
         })
     }
