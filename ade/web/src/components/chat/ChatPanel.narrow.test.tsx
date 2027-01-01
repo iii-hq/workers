@@ -50,9 +50,9 @@ import { requestChatShown } from '@/lib/chat-requests'
 import { ChatPanel } from './ChatPanel'
 
 // A fresh element each time, so a re-render reads the mocked context again.
-const panel = () => (
+const panel = (visible = true) => (
   <TooltipProvider>
-    <ChatPanel density="dock" />
+    <ChatPanel density="dock" visible={visible} />
   </TooltipProvider>
 )
 
@@ -158,6 +158,20 @@ describe('ChatPanel in a narrow desktop pane', () => {
     await rerender(['older'], null)
     await rerender(['older'], 'older')
     expect(host.querySelector('[data-chat-conversation-id]')).toBeNull()
+  })
+
+  it('leaves a failure unseen until its pane tab is shown', async () => {
+    localStorage.clear()
+    const context = ctx(['behind'], 'behind')
+    context.conversations[0].status = 'error'
+    mocks.useConversationsCtx.mockReturnValue(context)
+    const seen = () =>
+      JSON.parse(localStorage.getItem('iii-chat-seen-failures') ?? '{}')
+    await act(async () => root?.render(panel(false)))
+    expect(shown('behind')).toBe(true)
+    expect(seen()).not.toHaveProperty('behind')
+    await act(async () => root?.render(panel(true)))
+    expect(seen()).toHaveProperty('behind', 1)
   })
 
   it('counts neither a failure nor a reply as seen while the list covers the chat', async () => {

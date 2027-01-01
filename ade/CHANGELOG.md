@@ -53,7 +53,8 @@
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
   opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
   a draft there, so that a click on its middle always opens the chat; on touch a card's draft is
-  discarded from the menu too.
+  discarded from the menu too. On touch, unpin from the menu. Pinning or unpinning with
+  the keyboard moves focus to Undo.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"): the status stands beside
   the title there, sign and word, as it does for an archived chat. A sub-agent's row has the sign alone. The words replace the dot glyph.
@@ -155,10 +156,6 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
-- **"Needs you" in the chat list,** in indigo and with T3 Code's icon, for a chat that waits for
-  something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
-  approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
-  `harness::waiting::needs-person`.
 - **Chats have no description any more.** Conversation details no longer edits one, its recent ones
   or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
   only. Names work as before, and a chat that has a description keeps it in the store, unread.

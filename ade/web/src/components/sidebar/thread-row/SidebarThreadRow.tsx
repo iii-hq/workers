@@ -171,9 +171,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       <SquarePen aria-hidden className="size-4" />
     </CompactIcon>
   ) : null
-  // Only a mark on one line, where the middle of the row belongs to its title:
-  // Unpin is in the menu.
-  const canUnpin = variant === 'card' && props.onUnpin !== undefined
+  // On touch and on one line the pin is a mark. Unpin is in the menu.
+  const canUnpin = !touch && variant === 'card' && props.onUnpin !== undefined
   const pinIndicator = !isPinned ? null : canUnpin ? (
     <RowButton
       name={`unpin ${thread.title}`}

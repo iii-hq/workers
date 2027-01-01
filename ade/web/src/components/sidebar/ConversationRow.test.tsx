@@ -727,6 +727,29 @@ describe('ConversationRow gestures', () => {
     ])
   })
 
+  it('shows a plain pin on touch and unpins from the menu', () => {
+    const onTogglePin = vi.fn()
+    const row = mount({
+      view: { ...CARD, touch: true },
+      pinned: true,
+      onTogglePin,
+    })
+    expect(row.querySelector('[aria-label="Pinned"]')).not.toBeNull()
+    expect(row.querySelector('[aria-label="unpin Mobile chat"]')).toBeNull()
+    send(
+      row,
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    const item = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((entry) => entry.textContent === 'Unpin')
+    send(
+      item as HTMLElement,
+      new MouseEvent('click', { bubbles: true, detail: 1 }),
+    )
+    expect(onTogglePin).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
   it("discards from the menu on touch, not from a card's middle", () => {
     const onDiscardDraft = vi.fn()
     const row = mount({

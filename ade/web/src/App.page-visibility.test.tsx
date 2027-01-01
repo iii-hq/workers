@@ -13,7 +13,11 @@ import { ExtPage } from '@/pages/Ext'
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => ({ conversations: [] }),
 }))
-vi.mock('@/components/chat/ChatPanel', () => ({}))
+vi.mock('@/components/chat/ChatPanel', () => ({
+  ChatPanel: ({ visible }: { visible: boolean }) => (
+    <span data-chat>{String(visible)}</span>
+  ),
+}))
 vi.mock('@/components/chat/decision/DecisionSideChat', () => ({}))
 vi.mock('@/components/PaletteHost', () => ({}))
 vi.mock('@/components/workspace/WorkspaceHeader', () => ({}))
@@ -64,6 +68,7 @@ it('updates mounted pages when their tab, column or layout changes', async () =>
         left: [
           { id: 'left', screen: 'ext:one' },
           { id: 'other', screen: 'ext:two' },
+          { id: 'chat', screen: 'chat' },
         ],
       },
     }
@@ -92,7 +97,12 @@ it('updates mounted pages when their tab, column or layout changes', async () =>
     await show('ext:one', 0)
     const first = pages()[0]
     expect(states()).toEqual(['true', 'false', 'true'])
+    const chat = () => container.querySelector('[data-chat]')?.textContent
+    expect(chat()).toBe('false')
+    await show('chat', 0)
+    expect(chat()).toBe('true')
     await show('ext:two', 0)
+    expect(chat()).toBe('false')
     expect(states()).toEqual(['false', 'true', 'true'])
     await act(() => {
       phone.matches = true
