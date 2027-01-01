@@ -104,3 +104,25 @@ async fn the_last_look_is_before_the_deadline() {
     // 31 looks through 28:15, then nine closer together as time runs out.
     assert_eq!(looks(&harness), 40);
 }
+
+/// Prevents: a run over while the chat's next turn is just about to start,
+/// because two events came right behind each other.
+#[tokio::test(start_paused = true)]
+async fn the_second_look_at_a_turn_that_is_over_keeps_its_distance() {
+    let old = json!({ "observer_id": "o1", "created_at": 1 });
+    let over = json!({
+        "status": "completed", "turn_id": "t-1", "observing": true, "observers": [old],
+    });
+    let harness = Harness::with(&[over]);
+    let saved = schedule(Some("chat"), None);
+    let mut run = std::pin::pin!(run(&harness, &saved));
+    let moment = Duration::from_millis(100);
+    assert!(tokio::time::timeout(moment, &mut run).await.is_err());
+    harness.changes.signal("chat", crate::chats::TURN_COMPLETED);
+    assert!(tokio::time::timeout(moment, &mut run).await.is_err());
+    harness.changes.signal("chat", crate::chats::TURN_COMPLETED);
+    let nearly = FIRST_LOOK - 3 * moment;
+    assert!(tokio::time::timeout(nearly, &mut run).await.is_err());
+    let outcome = tokio::time::timeout(3 * moment, run).await;
+    assert_eq!(outcome.unwrap(), Outcome::Ok);
+}

@@ -98,6 +98,7 @@ impl ChatChanges {
             session_id: session_id.to_owned(),
             changes,
             delay: FIRST_LOOK,
+            at_least: false,
         }
     }
 }
@@ -107,6 +108,8 @@ pub(crate) struct ChatWait {
     pub(crate) session_id: String,
     changes: Arc<Listener>,
     delay: Duration,
+    /// The next wait lasts its time, whatever is heard meanwhile.
+    at_least: bool,
 }
 
 impl Drop for ChatWait {
@@ -127,6 +130,13 @@ impl ChatWait {
         self.delay = delay;
     }
 
+    /// For a second look that is there to see what begins after the first: an
+    /// event right behind it must not bring the two together.
+    pub(crate) fn not_before(&mut self, delay: Duration) {
+        self.delay = delay;
+        self.at_least = true;
+    }
+
     /// A lost event or an older harness can cost at most a minute. Leave
     /// time for the answer even on a short run. A carried turn has no deadline.
     pub(crate) async fn wait(&mut self, deadline: Option<Instant>) {
@@ -136,6 +146,12 @@ impl ChatWait {
             wait = wait
                 .min((left / 2).max(Duration::from_millis(250)))
                 .min(left);
+        }
+        if std::mem::take(&mut self.at_least) {
+            // What is heard meanwhile leads to one more look after this one.
+            tokio::time::sleep(wait).await;
+            self.delay = FIRST_LOOK;
+            return;
         }
         self.delay = if tokio::time::timeout(wait, self.changes.changed.notified())
             .await

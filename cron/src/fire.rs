@@ -703,7 +703,7 @@ impl Firing<'_> {
                 // It may be starting just now.
                 (None, Some(_)) if tries > 1 => {
                     tries -= 1;
-                    changes.next_in(FIRST_LOOK);
+                    changes.not_before(FIRST_LOOK);
                     waiting = waited;
                     continue;
                 }
@@ -1021,7 +1021,7 @@ async fn follow(
             let turn = Some(seen["turn_id"].clone());
             if over != turn {
                 over = turn;
-                changes.next_in(FIRST_LOOK);
+                changes.not_before(FIRST_LOOK);
                 continue;
             }
         }
