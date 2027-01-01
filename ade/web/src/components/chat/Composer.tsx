@@ -595,6 +595,17 @@ interface ComposerProps {
   editQueuedRequest?: { id: string; nonce: number }
 }
 
+/**
+ * `attachment` as an undo brings it back: its stored copy goes with the chip,
+ * so its bytes are stored anew. Without bytes only the old id is left.
+ */
+function withoutCopy(attachment: Attachment): Attachment {
+  if (!attachment.file) return attachment
+  const { attachmentId: _, ...rest } = attachment
+  void _
+  return rest
+}
+
 /** Where each chip stands in the text the editor holds, the first place of one
  * that stands twice. */
 function chipPlaces(editor: LexicalEditor | null): DraftPlaces | undefined {
@@ -1157,7 +1168,11 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          // A queued message being edited keeps its copies.
+          graveyardRef.current.set(
+            id,
+            browseIdRef.current === null ? withoutCopy(chip) : chip,
+          )
           next = next.filter((a) => a.id !== id)
           dropped = true
         }

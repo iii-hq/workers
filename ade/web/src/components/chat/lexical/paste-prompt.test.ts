@@ -19,6 +19,7 @@ import {
 } from './AttachmentNode'
 import {
   $exportComposerMarkdownWithChips,
+  $fillComposerMarkdown,
   COMPOSER_MARKDOWN_NODES,
 } from './composer-markdown'
 import {
@@ -229,6 +230,29 @@ describe('$fillPromptWithChips', () => {
       text: 'compare with that',
       chips: [{ id: 'a', offset: 8 }],
     })
+  })
+
+  it('a skill at the end of one line is one again', () => {
+    const editor = headless()
+    const text = 'compare  with /skill:tidy'
+    editor.update(() => $fillPromptWithChips(text, [file(8)]), {
+      discrete: true,
+    })
+    expect(measure(editor)).toMatchObject({
+      text,
+      chips: [{ id: 'a', offset: 8 }],
+    })
+    const last = editor
+      .getEditorState()
+      .read(() => $getRoot().getLastDescendant()?.getType())
+    const filled = headless()
+    filled.update(() => $fillComposerMarkdown(text), { discrete: true })
+    expect(last).not.toBe('text')
+    expect(last).toBe(
+      filled
+        .getEditorState()
+        .read(() => $getRoot().getLastDescendant()?.getType()),
+    )
   })
 
   it.each([
