@@ -90,6 +90,8 @@ const EACH_TIME: &[&str] = &[
     "provider::*",
     "harness::spawn",
     "harness::run",
+    // It starts the other chat's agent when that is free.
+    "harness::tell",
     "claude::run",
     "codex::run",
     "codex::start",
@@ -604,6 +606,7 @@ mod tests {
             ("tmux::panes::split", "ask each time"),
             ("voice::dictation::start", "ask each time"),
             ("harness::spawn", "ask each time"),
+            ("harness::tell", "ask each time"),
             ("kanban::ticket::delete", "ask each time"),
             ("database::deleteConnection", "ask each time"),
             ("storage::deleteObjects", "ask each time"),
