@@ -54,6 +54,7 @@ import {
   carriedPlacing,
   createDraftAttachmentStore,
   type DraftAttachmentChange,
+  type DraftAttachmentStore,
   type DraftPlaces,
   type DraftPlacing,
   draftAttachmentIds,
@@ -4257,6 +4258,46 @@ export function useConversations(
   const handToSessionRef = useRef(
     async (_id: string, _text: string, _files: Attachment[]) => {},
   )
+  const getDraftText = useCallback((id: string): string | undefined => {
+    const live = draftTextsRef.current.get(id)
+    if (live !== undefined) return live || undefined
+    return conversationsRef.current.find((c) => c.id === id)?.draftText
+  }, [])
+
+  /** The draft's chips where they stand in `text`: as the composer counted
+      them in just these words, else as the session has them in these. */
+  const placedDraft = useCallback((id: string, text: string): Attachment[] => {
+    const conv = conversationsRef.current.find((c) => c.id === id)
+    const known = conv?.draftAttachments ?? []
+    const chips = draftAttachmentsRef.current.get(id) ?? known
+    const placing = draftPlacingRef.current.get(id)
+    if (placing?.text === text) return placedChips(chips, placing.places)
+    const same = (conv?.draftText ?? '') === text
+    return placedChips(chips, placesOf(same ? known : []))
+  }, [])
+
+  /** The chips for the record of an unsent chat, which has no marks: each says
+      where it stands in the words of now. */
+  const placedFilesRef = useMemo(
+    (): { current: DraftAttachmentStore } => ({
+      current: {
+        get: (id) =>
+          draftAttachmentsRef.current.get(id) &&
+          placedDraft(id, getDraftText(id) ?? ''),
+        set: (id, chips) => {
+          const text = getDraftText(id) ?? ''
+          draftPlacingRef.current.set(id, { text, places: placesOf(chips) })
+          return draftAttachmentsRef.current.set(id, chips.map(withoutPlace))
+        },
+        patch: (...change) => draftAttachmentsRef.current.patch(...change),
+        delete: (id) => {
+          draftPlacingRef.current.delete(id)
+          draftAttachmentsRef.current.delete(id)
+        },
+      },
+    }),
+    [getDraftText, placedDraft],
+  )
   const {
     isWritten,
     keepText: keepUnsentText,
@@ -4270,7 +4311,7 @@ export function useConversations(
     conversationsRef,
     setConversations,
     draftTextsRef,
-    draftAttachmentsRef,
+    draftAttachmentsRef: placedFilesRef,
     blank: useCallback(() => startChatRef.current(), []),
     handToSession: useCallback(
       (id: string, text: string, files: Attachment[]) =>
@@ -5270,18 +5311,6 @@ export function useConversations(
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
-  /** The draft's chips where they stand in `text`: as the composer counted
-      them in just these words, else as the session has them in these. */
-  const placedDraft = useCallback((id: string, text: string): Attachment[] => {
-    const conv = conversationsRef.current.find((c) => c.id === id)
-    const known = conv?.draftAttachments ?? []
-    const chips = draftAttachmentsRef.current.get(id) ?? known
-    const placing = draftPlacingRef.current.get(id)
-    if (placing?.text === text) return placedChips(chips, placing.places)
-    const same = (conv?.draftText ?? '') === text
-    return placedChips(chips, placesOf(same ? known : []))
-  }, [])
-
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
@@ -5373,12 +5402,6 @@ export function useConversations(
     },
     [flushDraft],
   )
-
-  const getDraftText = useCallback((id: string): string | undefined => {
-    const live = draftTextsRef.current.get(id)
-    if (live !== undefined) return live || undefined
-    return conversationsRef.current.find((c) => c.id === id)?.draftText
-  }, [])
 
   const setDraftText = useCallback(
     (id: string, text: string, places?: DraftPlaces) => {

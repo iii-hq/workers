@@ -27,11 +27,12 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './paste-prompt'
+import { SlashCommandNode } from './SlashCommandNode'
 
 function headless(): LexicalEditor {
   return createEditor({
     namespace: 'test',
-    nodes: [...COMPOSER_MARKDOWN_NODES, AttachmentNode],
+    nodes: [...COMPOSER_MARKDOWN_NODES, AttachmentNode, SlashCommandNode],
     onError(error) {
       throw error
     },
