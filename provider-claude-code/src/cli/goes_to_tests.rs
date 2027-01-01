@@ -145,7 +145,7 @@ case "$1" in
   --bg) if grep -qxs "$(pwd)" "$R/untrusted"; then echo 'Workspace not trusted'; exit 1; fi
     echo "start in $(pwd): $*" >> "$R/calls"; pwd > "$R/cwd"; touch "$R/runs" "$R/known"
     mkdir -p "$C/jobs/fake1234"; printf '{{"cwd":"%s"}}' "$(pwd)" > "$C/jobs/fake1234/state.json"
-    P="$C/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')"; mkdir -p "$P"; [ -e "$P/$U.jsonl" ] || echo '{{"new":1}}' > "$P/$U.jsonl"
+    P="$C/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"; mkdir -p "$P"; [ -e "$P/$U.jsonl" ] || echo '{{"new":1}}' > "$P/$U.jsonl"
     echo 'backgrounded · fake1234' ;;
   agents) if [ -e "$R/runs" ]; then [ -e "$R/busy" ] && I=busy || I=idle; row "\"pid\":7,\"status\":\"$I\""
     elif [ -e "$R/known" ] && [ "$3" = --all ]; then row '"state":"stopped"'; else echo '[]'; fi ;;
@@ -265,6 +265,37 @@ async fn the_next_turn_goes_on_in_the_chats_new_folder() {
     assert_eq!(yard.calls(), went);
 }
 
+// Prevents: a chat that only hears "No conversation found" from its first message in a
+// folder behind a link on: Claude Code looks for the transcript where the link leads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn behind_a_link_the_transcript_is_where_claude_code_looks() {
+    let yard = Yard::new();
+    std::os::unix::fs::symlink(yard.at("shop.fix"), yard.at("linked")).unwrap();
+    yard.turn(1, "shop", "first").await;
+    std::fs::write(yard.transcript("shop"), "{\"said\":1}\n").unwrap();
+
+    yard.turn(2, "linked", "second").await;
+    let there = yard.transcript("shop.fix");
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "{\"said\":1}\n");
+    assert!(!yard.transcript("linked").exists());
+    assert_eq!(yard.w.jsonl_path("c1"), Some(there));
+    let folders = yard.w.with("c1", |s| (s.cwd.clone(), s.goes_to.clone()));
+    let real = yard.at("shop.fix").to_string_lossy().into_owned();
+    assert_eq!(folders, Some((real, None)));
+
+    // The next turn names the link again: it is there already.
+    let calls = yard.calls();
+    yard.turn(3, "linked", "third").await;
+    assert_eq!(yard.calls(), calls);
+}
+
+// Prevents: a transcript in a folder that Claude Code calls something else.
+#[test]
+fn a_project_folder_is_named_as_claude_code_names_it() {
+    assert_eq!(slug_for("/w/shop.fix_2"), "-w-shop-fix-2");
+    assert_eq!(slug_for("/w/café 🦊"), "-w-caf----");
+}
+
 // Prevents: a Claude Code that is ended for a folder it cannot start in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_ends_for_a_folder_that_is_not_there() {
@@ -300,19 +331,27 @@ async fn one_that_still_runs_goes_nowhere() {
     assert_eq!(still, Some((None, Some(to))));
 }
 
-// Prevents: a Claude Code that is ended for a folder whose path makes a name no
-// disk takes.
+// Prevents: a Claude Code that is ended for a folder whose transcripts it would look
+// for under a shortened name.
 #[test]
 fn a_path_too_long_for_the_transcript_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let mut deep = dir.path().to_path_buf();
-    assert_eq!(no_way(&deep.to_string_lossy()), None);
-    for _ in 0..3 {
-        deep.push("a".repeat(100));
+    let root = dir.path().canonicalize().unwrap();
+    let of_length = |length: usize| {
+        let name = "a".repeat(length - root.to_string_lossy().len() - 1);
+        let folder = root.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    };
+    assert_eq!(no_way(&of_length(200).to_string_lossy()), None);
+    let long = of_length(201);
+    // Where a link leads counts, not how short the link is.
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&long, &link).unwrap();
+    for folder in [long, link] {
+        let why = no_way(&folder.to_string_lossy()).unwrap();
+        assert!(why.contains("too long"), "{why}");
     }
-    std::fs::create_dir_all(&deep).unwrap();
-    let why = no_way(&deep.to_string_lossy()).unwrap();
-    assert!(why.contains("too long"), "{why}");
 }
 
 // Prevents: Claude Code at work in a folder nobody trusted yet, because the chat

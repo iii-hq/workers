@@ -53,17 +53,26 @@ pub(crate) fn sets_out(s: &mut Sess, to: &str, asking: Option<&str>) -> bool {
 
 /// Why Claude Code can't go on in `to`, before anything of it ends.
 pub(crate) fn no_way(to: &str) -> Option<String> {
-    if !Path::new(to).is_dir() {
-        return Some(format!("this chat's folder {to} is not there"));
-    }
+    let real = match leads_to(to) {
+        Ok(real) => real,
+        Err(why) => return Some(why),
+    };
     // The transcript goes into a folder with all of that path in its name.
-    (slug_for(to).len() > LONGEST_NAME).then(|| {
+    (slug_for(&real).len() > LONGEST_NAME).then(|| {
         format!("the path of this chat's folder {to} is too long for Claude Code's transcripts")
     })
 }
 
-/// Of one file or folder, on every system Claude Code runs on.
-const LONGEST_NAME: usize = 255;
+/// The folder `to` with its links resolved: Claude Code looks a session up by that
+/// path, whatever name it was started under.
+fn leads_to(to: &str) -> Result<String, String> {
+    let real = std::fs::canonicalize(to).ok().filter(|real| real.is_dir());
+    real.and_then(|real| real.into_os_string().into_string().ok())
+        .ok_or_else(|| format!("this chat's folder {to} is not there"))
+}
+
+/// Claude Code names a folder with a longer path in a way of its own.
+const LONGEST_NAME: usize = 200;
 
 impl Worker {
     /// Says once in the Chat that Claude Code is at work and goes to `to` later.
@@ -108,6 +117,7 @@ impl Worker {
         to: &str,
         ran_in: Option<&str>,
     ) -> Result<(), String> {
+        let to = leads_to(to)?;
         let Some((bg_id, claude, from)) = self.with(id, |s| {
             (s.bg.clone(), s.claude_session_id.clone(), s.cwd.clone())
         }) else {
@@ -118,7 +128,7 @@ impl Worker {
             self.ended_in(&config, bg_id).await?;
         }
         if let (Some(uuid), Some(source)) = (claude, self.jsonl_path(id)) {
-            let folder = config.config_dir.join("projects").join(slug_for(to));
+            let folder = config.config_dir.join("projects").join(slug_for(&to));
             let carried =
                 tokio::task::spawn_blocking(move || carry_session(&source, &folder, &uuid)).await;
             let carried = carried.map_err(|error| error.to_string());
@@ -136,7 +146,7 @@ impl Worker {
             self.forget_bg(id, &config, bg_id, ran_in).await;
         }
         self.with(id, |s| {
-            s.cwd = to.to_string();
+            s.cwd = to.clone();
             // What the last start recorded is for the old folder: should the next
             // one not come about, the one after passes every flag too.
             if let Some(launch) = s.launch.as_mut() {
