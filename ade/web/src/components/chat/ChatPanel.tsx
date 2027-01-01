@@ -348,8 +348,12 @@ export function ChatPanel({
     [ownKey],
   )
   // Somebody uses the chat a waiting pane shows meanwhile: they stay in it.
+  // A file can arrive after the pane has its own chat back: the composer it was
+  // pasted in is gone then, and the pane stays where it is.
+  const waitingRef = useRef(waiting)
+  waitingRef.current = waiting
   const keepStandIn = useCallback(() => {
-    if (displayedId) showInPane(displayedId)
+    if (waitingRef.current && displayedId) showInPane(displayedId)
   }, [displayedId, showInPane])
 
   // With the engine's side chats, every ending below goes through
@@ -490,13 +494,18 @@ export function ChatPanel({
       // A blank chat takes the open one's place, and gives it back on undo: a
       // phone stays on the list through both.
       stayOnListRef.current = replacement !== null
+      // Nor is it a choice in a pane that waits for its own chat.
+      if (replacement !== null && waitingRef.current)
+        givenIdRef.current = replacement
       offerUndo({
         kind: 'discard-draft',
         summary: (count) =>
           count === 1 ? 'Draft discarded' : `${count} drafts discarded`,
         undo: () => {
-          stayOnListRef.current =
+          const isBack =
             replacement !== null && displayedIdRef.current === replacement
+          stayOnListRef.current = isBack
+          if (isBack && waitingRef.current) givenIdRef.current = id
           discarded.undo()
         },
         commit: discarded.commit,

@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   phone: false,
   /** Whether a view that opens takes the caret, as on a desktop. */
   caret: false,
+  /** What the last view was told to call once somebody uses it. */
+  used: undefined as undefined | (() => void),
+  undo: undefined as undefined | (() => void),
 }))
 
 vi.mock('@/lib/conversations-context', () => ({
@@ -26,9 +29,11 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
   ConversationSidebar: ({
     conversations,
     onSelect,
+    onDiscardDraft,
   }: {
     conversations: Conversation[]
     onSelect: (id: string) => void
+    onDiscardDraft: (id: string, keyboard: boolean) => void
   }) => (
     <div>
       {conversations.map((c) => (
@@ -39,8 +44,18 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
           onClick={() => onSelect(c.id)}
         />
       ))}
+      <button
+        type="button"
+        data-discard
+        onClick={() => onDiscardDraft('draft', false)}
+      />
     </div>
   ),
+}))
+vi.mock('@/lib/undo-offers', () => ({
+  offerUndo: (offer: { undo: () => void }) => {
+    mocks.undo = offer.undo
+  },
 }))
 vi.mock('./ChatView', () => ({
   ChatView: ({
@@ -55,6 +70,7 @@ vi.mock('./ChatView', () => ({
     onUsed?: () => void
   }) => {
     const box = useRef<HTMLTextAreaElement>(null)
+    if (onUsed) mocks.used = onUsed
     useEffect(() => {
       if (mocks.caret && takesCaret) box.current?.focus()
     }, [takesCaret])
@@ -254,6 +270,20 @@ function Booting({ children }: { children: () => React.ReactNode }) {
     createNew: () => {
       select('draft')
       return 'draft'
+    },
+    // The open draft makes room for a blank one, and comes back on undo.
+    discardDraft: () => {
+      const blank = { ...conversation('blank'), draft: true }
+      setList((now) => [...now.filter((c) => c.id !== 'draft'), blank])
+      select('blank')
+      return {
+        replacement: 'blank',
+        undo: () => {
+          setList((now) => [...now.filter((c) => c.id !== 'blank'), draft])
+          select('draft')
+        },
+        commit: () => {},
+      }
     },
     select,
     missingConversationIds: missing,
@@ -467,6 +497,33 @@ describe('a reload', () => {
     // A chat somebody asks for still leaves the list.
     await act(async () => page.select('chat-b'))
     expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+  })
+
+  it('still comes back when the draft that stood in was discarded, also undone', async () => {
+    for (const undone of [false, true]) {
+      await reload({ 'pane-1': 'chat-c' })
+      await act(async () =>
+        host.querySelector<HTMLElement>('[data-discard]')?.click(),
+      )
+      expect(shownIn('tab-a:pane-1')).toBe('blank')
+      if (undone) await act(async () => mocks.undo?.())
+      if (undone) expect(shownIn('tab-a:pane-1')).toBe('draft')
+      await arrive()
+      expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+      await render(null)
+    }
+  })
+
+  it('stays when a file pasted in the chat before it arrives late', async () => {
+    // The pane drawn last is the one whose composer still has a file to come.
+    await reload({ 'pane-2': 'chat-b', 'pane-1': 'chat-c' })
+    const late = mocks.used
+    await press('pane-2')
+    await arrive()
+    await act(async () => late?.())
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(loadPaneChat(chatPaneKey('tab-a', 'pane-1'))).toBe('chat-c')
   })
 
   it('leaves the caret with somebody who is writing elsewhere', async () => {

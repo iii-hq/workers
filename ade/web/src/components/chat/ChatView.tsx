@@ -497,15 +497,6 @@ interface ChatViewProps {
   onUsed?: () => void
 }
 
-/**
- * A draft without what the editor may write differently when nobody typed: the
- * marks that begin a line, those around words, escapes and spaces.
- */
-const withoutMarks = (markdown: string) =>
-  markdown
-    .replace(/^[\s>]*(?:(?:[-*+]|\d+[.)]|#+)\s)?/gm, '')
-    .replace(/[\s\\`*_~]+/g, '')
-
 /** The Judge row while no judge worker's picker is registered. */
 const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
   id: 'judge-setup',
@@ -2669,23 +2660,11 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
-  // What the composer held last. It first reports a restored draft itself,
-  // maybe in other Markdown marks (`* a` as `- a`), which don't count there.
-  const heldTextRef = useRef({
-    text: composerInitialText ?? '',
-    restored: Boolean(composerInitialText),
-  })
   const handleComposerTextChange = useCallback(
     (text: string) => {
-      const { text: before, restored } = heldTextRef.current
-      heldTextRef.current = { text, restored: false }
-      if (
-        onUsed &&
-        (restored
-          ? withoutMarks(text) !== withoutMarks(before)
-          : text !== before)
-      )
-        onUsed()
+      // The composer reports only what somebody changed, never the draft it
+      // was opened with.
+      onUsed?.()
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id, onUsed],
