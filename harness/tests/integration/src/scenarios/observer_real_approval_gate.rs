@@ -23,6 +23,8 @@ const OBSERVE: &str = "harness::observe";
 const SEARCH: &str = "mail::search";
 /// What the gate calls to read a session's settings.
 const STATE_GET: &str = "state::get";
+/// The scope it keeps them in.
+const GATE_SETTINGS: &str = "approval_settings";
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-060";
@@ -131,14 +133,15 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
                 .is_some_and(|note| note.contains("is `needs_approval` for this session")),
         "the entry must say why, and that the observer stays: {held}"
     );
-    // The gate's reads did reach the observer of them, and were known as its own.
-    let set_aside = run
-        .spans_named("execute harness::observer::deliver")
+    // The gate did read them while the agent observed that function, and of all the
+    // reads only the probe's was heard. A delivery's own span keeps no payload.
+    let gate_read = run
+        .spans_named(&format!("execute {STATE_GET}"))
         .into_iter()
-        .filter_map(|span| span.invocation_output())
-        .any(|answer| answer["note"] == "the approval gate's own calls are not delivered");
+        .filter_map(|span| span.invocation_input())
+        .any(|read| read["scope"] == GATE_SETTINGS);
     anyhow::ensure!(
-        set_aside,
+        gate_read,
         "the gate must read the session's settings through `{STATE_GET}`"
     );
     run.expect_no_duplicate_messages()
