@@ -7,7 +7,7 @@ chat watch one thing until it is done.
 
 `cron::on-tick`, `state::on-changed` and `email::on-new-mail` are events, and
 `github::pr::*` is the first watch. They are older than this page and do not
-keep all of it. Among other things, none of the three events has an `event_id`,
+keep all of it. Among other things, `cron` and `state` have no `event_id`,
 `state` and `email` carry content, and `github::pr::on-event` by default also
 reports what needs nobody and the account's own comments, and does not say why
 a watch ended. Follow the rules below, not those details.

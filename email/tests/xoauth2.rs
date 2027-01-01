@@ -353,6 +353,7 @@ async fn smtp_send_configured(
         5_000,
     )
     .await
+    .map(|sent| sent.reply)
 }
 
 #[tokio::test]
@@ -447,4 +448,37 @@ async fn smtp_fails_with_e620_when_the_fresh_token_is_refused_too() {
     );
     assert_eq!(auths.all().len(), 2);
     assert!(delivered.all().is_empty());
+}
+
+#[tokio::test]
+async fn a_sent_mail_carries_the_message_id_the_caller_gets() {
+    let sent_by = |from: &'static str| async move {
+        let (port, _, _) = fake_smtp(Refusal::Direct).await;
+        let cred = Credential::Password {
+            username: "me".into(),
+            password: "pass".into(),
+        };
+        email::provider::smtp::send(from, &smtp_cfg(port), &cred, &message("hi"), 5_000)
+            .await
+            .map_err(|_| "not sent")
+            .unwrap()
+    };
+    let sent = sent_by("Me <me@example.com>").await;
+    assert!(sent.reply.contains("queued"), "{}", sent.reply);
+    let id = &sent.header_message_id;
+    assert!(id.starts_with('<') && id.ends_with("@example.com>"), "{id}");
+    assert_ne!(*id, sent_by("Me <me@example.com>").await.header_message_id);
+
+    for (from, domain) in [
+        ("Me <me@example.com>", "example.com"),
+        ("me@b\u{fc}cher.example", "email.invalid"),
+    ] {
+        let built = email::provider::smtp::build_message(from, &message("hi")).unwrap();
+        let id = built.headers().get_raw("Message-ID").unwrap();
+        assert!(id.ends_with(&format!("@{domain}>")), "{id}");
+        // As the caller gets it, not encoded.
+        let text = String::from_utf8_lossy(&built.formatted()).into_owned();
+        let line = format!("Message-ID: {id}\r\n");
+        assert_eq!(text.matches(&line).count(), 1, "{text}");
+    }
 }

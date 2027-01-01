@@ -33,7 +33,10 @@ pub struct SendReq {
 
 #[derive(Debug, Serialize, JsonSchema)]
 struct SendResp {
+    /// The mail server's answer, often with the id it queued the mail under.
     message_id: String,
+    /// The `Message-ID` header the mail carries, which replies refer to.
+    header_message_id: String,
 }
 
 pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
@@ -98,7 +101,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 }
 
                 let timeout_ms = cfg.limits.send_timeout_ms;
-                let message_id = login_with_refresh(
+                let sent = login_with_refresh(
                     &req.account,
                     "E620",
                     smtp_cfg.credential(),
@@ -114,14 +117,18 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                 )
                 .await?;
 
-                Ok::<_, Error>(SendResp { message_id })
+                Ok::<_, Error>(SendResp {
+                    message_id: sent.reply,
+                    header_message_id: sent.header_message_id,
+                })
             }
         })
         .description(
             "Send an email via the account's SMTP transport; provide `html`, `text` or both. \
              The SMTP login comes from the account's `smtp.username` / `smtp.password` \
              configuration, else from `auth::get_token` under provider key `email::<account>` \
-             (a password, or an OAuth access token sent with XOAUTH2).",
+             (a password, or an OAuth access token sent with XOAUTH2). Returns { message_id, \
+             header_message_id }: the server's answer, and the Message-ID header replies refer to.",
         ),
     );
 }

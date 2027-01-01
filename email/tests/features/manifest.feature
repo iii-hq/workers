@@ -13,7 +13,7 @@ Feature: --manifest emits the registry payload
 
   Scenario: the manifest lists every function id
     When I run `email --manifest`
-    Then the manifest lists exactly 9 functions
+    Then the manifest lists exactly 13 functions
     And  the manifest lists the function "email::send"
     And  the manifest lists the function "email::accounts::list"
     And  the manifest lists the function "email::list"
@@ -23,6 +23,10 @@ Feature: --manifest emits the registry payload
     And  the manifest lists the function "email::move"
     And  the manifest lists the function "email::attachment::get"
     And  the manifest lists the function "email::on-new-mail"
+    And  the manifest lists the function "email::message::watch"
+    And  the manifest lists the function "email::message::unwatch"
+    And  the manifest lists the function "email::message::watch-status"
+    And  the manifest lists the function "email::message::on-event"
 
   Scenario: the manifest declares email::on-new-mail as a private function
     When I run `email --manifest`
@@ -34,6 +38,10 @@ Feature: --manifest emits the registry payload
     And  the manifest default limits.max_recipients is 100
     And  the manifest default limits.send_timeout_ms is 30000
     And  the manifest default limits.imap_connect_timeout_ms is 15000
+    And  the manifest default limits.max_catch_up_messages is 0
+    And  the manifest default limits.poll_interval_ms is 60000
+    And  the manifest default limits.max_watch_days is 30
+    And  the manifest default limits.watch_grace_minutes is 60
 
   Scenario: --help describes the worker
     When I run `email --help`

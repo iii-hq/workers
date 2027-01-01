@@ -12,8 +12,6 @@ pub mod move_;
 pub mod search;
 pub mod send;
 
-pub const REGISTERED_FN_COUNT: usize = 8;
-
 pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
     send::register(iii, &state.cell);
     accounts::register(iii, &state.cell);

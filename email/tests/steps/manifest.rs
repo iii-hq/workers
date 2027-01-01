@@ -104,11 +104,11 @@ fn manifest_lists_function(world: &mut EmailWorld, want: String) {
     );
 }
 
-#[then("the manifest lists exactly 9 functions")]
-fn manifest_function_count(world: &mut EmailWorld) {
+#[then(regex = r"^the manifest lists exactly (\d+) functions$")]
+fn manifest_function_count(world: &mut EmailWorld, want: usize) {
     let m = manifest_value(world);
     let arr = m["functions"].as_array().expect("functions is an array");
-    assert_eq!(arr.len(), 9, "expected 9 functions, got {}", arr.len());
+    assert_eq!(arr.len(), want);
 }
 
 #[then(regex = r#"^the manifest function "([^"]+)" is private$"#)]

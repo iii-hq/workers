@@ -1,0 +1,21 @@
+# Agent permissions for the email worker. First match wins; what no rule
+# names asks a person first.
+#
+# NOTE: the policy a deployment of this repository uses is the repo-root
+# iii-permissions.yaml, which carries the same deny rules. This per-worker copy
+# documents the worker's intended posture for other deployments.
+version: 1
+
+rules:
+  - '!email::on-config-change'
+  - '!email::config-status'
+  # The listeners' marks and the watches, in this worker's private state: they
+  # name logins, addresses and subjects.
+  - '!email::state::*'
+  # email::on-new-mail and email::message::on-event have no rule: a deny would
+  # keep a chat from observing them. They are private, so only this worker calls
+  # them.
+  # Says how a watch goes, without a mail's text, subject or address.
+  # email::message::watch keeps the default, which asks: it tells an agent
+  # whether mail from an address or about a subject has arrived.
+  - email::message::watch-status
