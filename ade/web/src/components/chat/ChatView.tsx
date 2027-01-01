@@ -2096,24 +2096,20 @@ export function ChatView({
   )
 
   /* The context meter reads the harness's own accounting for the last
-   * generate step, once the transcript is ready and again each time a turn
-   * ends; the estimate inside ContextUsage only stands in before the first
-   * generate. Kept across a turn so the bar does not fall back to the
-   * estimate mid-stream. Keyed on the harness too: after a switch the new
+   * generate step, once the transcript is ready (a turn may be running by
+   * then) and again each time a turn starts or ends; the estimate inside
+   * ContextUsage only stands in before the first generate. Kept across a
+   * turn so the bar does not fall back to the estimate mid-stream. Keyed on the harness too: after a switch the new
    * agent has no turn yet, so the old agent's report must not stand. */
   const [contextReport, setContextReport] = useState<{
     id: string
     harness: string | undefined
     report: ContextUsageReport
   } | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a turn that starts or ends asks again.
   useEffect(() => {
     const contextUsage = backend.contextUsage
-    if (
-      !contextUsage ||
-      conversation.draft ||
-      conversation.hydrated === false ||
-      streamingIndicator
-    )
+    if (!contextUsage || conversation.draft || conversation.hydrated === false)
       return
     let alive = true
     void contextUsage(conversation.id)

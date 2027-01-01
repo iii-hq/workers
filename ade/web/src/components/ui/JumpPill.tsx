@@ -27,9 +27,12 @@ export function JumpPill({
       data-tone={tone}
       className={cn(
         buttonVariants({ variant: 'pill', size: 'sm' }),
-        'iii-ui-motion-overlay relative h-9 shrink-0 rounded-full border border-edge bg-popover pr-3.5 pl-3 font-medium text-sm text-ink shadow-raised',
-        tone === 'warn' &&
-          'border-attention-edge bg-attention-surface text-attention',
+        'iii-ui-motion-overlay relative h-9 shrink-0 rounded-full border border-edge pr-3.5 pl-3 font-medium text-sm text-ink shadow-raised',
+        // Said for dark too: the button's own dark fill is see-through, and
+        // the pill stands on text.
+        tone === 'warn'
+          ? 'border-attention-edge bg-attention-surface text-attention dark:bg-attention-surface'
+          : 'bg-popover dark:bg-popover',
         className,
       )}
       {...props}

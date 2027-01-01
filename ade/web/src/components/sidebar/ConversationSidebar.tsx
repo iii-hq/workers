@@ -153,11 +153,11 @@ const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
 const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
 const LIST_VIEW_KEY = 'iii-chat-list-view'
-/** The drag payload of a pinned chat being rearranged. */
 /** Where a phone's list was scrolled to. An open chat takes the list's place
  *  there, and going back must not start at the top again. */
 let pageScrollTop = 0
 
+/** The drag payload of a pinned chat being rearranged. */
 const DRAG_MIME = 'application/x-iii-chat-list-item'
 /** The drag scope of the project headers themselves. */
 const GROUPS_SCOPE = '__groups__'

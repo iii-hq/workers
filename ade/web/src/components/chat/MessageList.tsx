@@ -281,6 +281,8 @@ const OPEN_SETTLE_QUIET_MS = 120
 const OPEN_SETTLE_MAX_MS = 800
 /** How long a landed row flashes (chat-projects §1.3.6). */
 const JUMP_FLASH_MS = 1200
+/** How long an older page has to take its real heights (see `heldPlaceRef`). */
+const HELD_PLACE_MS = 600
 /** How long after a jump to the latest message the tail is pinned by direct
  *  writes while the rows it landed on mount and measure. */
 const JUMP_LANDING_MS = 600
@@ -848,6 +850,22 @@ export function MessageList({
     (index: number) => flatRows[index]?.key ?? index,
     [flatRows],
   )
+  /* The page above lands at the height guessed for its rows. Calls and short
+ messages are far lower, so as they mount the list shrinks by more than what
+ is left under the reader: the browser clamps the offset to the end, which
+ reads as having scrolled back to it. So the row at the top of the view is
+ held where it is, and kept mounted, until the page has its real heights. */
+  const heldPlaceRef = useRef<{
+    row: HTMLElement
+    top: number
+    until: number
+  } | null>(null)
+  const heldRowIndex = () => {
+    const key = heldPlaceRef.current?.row.dataset.messageRow
+    return key === undefined
+      ? -1
+      : flatRows.findIndex((flat) => String(flat.key) === key)
+  }
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     enabled: windowed,
     count: flatRows.length,
@@ -869,7 +887,10 @@ export function MessageList({
       windowedRowIndexes(range, {
         opening: tailState === 'initializing',
         frozen: frozenRowIndexes,
-        pinned: pinnedRowIndexes,
+        pinned:
+          heldRowIndex() < 0
+            ? pinnedRowIndexes
+            : new Set(pinnedRowIndexes).add(heldRowIndex()),
       }),
   })
   // Keep what a paused reader sees still when a row above them changes height.
@@ -883,7 +904,8 @@ export function MessageList({
     delta,
     instance,
   ) => {
-    if (tailStateRef.current !== 'paused') return false
+    // While a place is held, holding it is the whole correction.
+    if (tailStateRef.current !== 'paused' || heldPlaceRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
@@ -1352,6 +1374,18 @@ export function MessageList({
  cascades in on a short first page. `didInitialScrollRef` is left alone,
  this is not the open. */
   const prevMetricsRef = useRef<PrependScrollMetrics | null>(null)
+  /** The row at the top of the view, and how far under the edge it starts. */
+  const placeOf = useCallback((container: HTMLElement) => {
+    const top = container.getBoundingClientRect().top
+    for (const row of contentRef.current?.children ?? []) {
+      if (!(row instanceof HTMLElement) || !row.dataset.messageRow) continue
+      const rect = row.getBoundingClientRect()
+      if (rect.bottom > top) return { row, top: rect.top - top }
+    }
+    return null
+  }, [])
+  /** `placeOf` at the last scroll: where the reader was before this commit. */
+  const placeRef = useRef<ReturnType<typeof placeOf>>(null)
   const recordScrollMetrics = useCallback((container: HTMLElement) => {
     prevMetricsRef.current = {
       scrollTop: container.scrollTop,
@@ -1378,9 +1412,29 @@ export function MessageList({
           container.scrollHeight,
         ),
       )
+      if (tailStateRef.current === 'paused' && placeRef.current)
+        heldPlaceRef.current = {
+          ...placeRef.current,
+          until: performance.now() + HELD_PLACE_MS,
+        }
     }
     recordScrollMetrics(container)
   }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  useLayoutEffect(() => {
+    const held = heldPlaceRef.current
+    const container = containerRef.current
+    if (!held || !container) return
+    if (!held.row.isConnected || performance.now() > held.until) {
+      heldPlaceRef.current = null
+      return
+    }
+    const drift =
+      held.row.getBoundingClientRect().top -
+      container.getBoundingClientRect().top -
+      held.top
+    if (Math.abs(drift) >= 1)
+      writeScrollTop(container, container.scrollTop + drift)
+  })
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1417,6 +1471,13 @@ export function MessageList({
       )
       if (nextState === 'paused') cancelTailAnimation()
       transitionTailState(nextState)
+      // The reader went on scrolling: their place is where they are now.
+      if (nextState !== 'paused') heldPlaceRef.current = null
+      else if (currentScrollTop !== lastScrollTopRef.current) {
+        placeRef.current = placeOf(container)
+        if (heldPlaceRef.current && placeRef.current)
+          Object.assign(heldPlaceRef.current, placeRef.current)
+      }
       lastScrollTopRef.current = currentScrollTop
       // A prepend restores against the offset the reader was at, not the
       // one at the last commit.
@@ -1425,6 +1486,7 @@ export function MessageList({
     },
     [
       cancelTailAnimation,
+      placeOf,
       recordScrollMetrics,
       transitionTailState,
       checkQuestions,

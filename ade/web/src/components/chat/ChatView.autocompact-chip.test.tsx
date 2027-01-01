@@ -272,6 +272,14 @@ it("reads the running turn's snapshot, and the resolution once it ends", async (
   expect(chip()?.textContent).toBe('Auto-compact 200k')
 })
 
+it('shows the count of a chat opened while its turn runs', async () => {
+  backend = backendFor(ONE_MILLION)
+  await open({ ...chat, status: 'working' }, ONE_MILLION)
+  expect(
+    host.querySelector('[aria-label^="context:"]')?.getAttribute('aria-label'),
+  ).toContain('142,000 tokens of 916,000')
+})
+
 it('reads the context again when the chat moves to another harness', async () => {
   // The switch forgets the old agent's turn: the new one has no report yet.
   const contextUsage = vi

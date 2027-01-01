@@ -434,6 +434,30 @@ test.describe('transcript window', () => {
     expect(Math.abs((after?.top ?? 0) - before.top)).toBeLessThan(2)
   })
 
+  test('older history of short rows does not throw the reader to the tail', async ({
+    page,
+  }) => {
+    // Far lower than the estimate: the list shrinks as the page is measured,
+    // by more than what is left under a reader at the very top.
+    await page.setViewportSize({ width: 1440, height: 560 })
+    await open(page, 'turns=19&more=1&uniform=1')
+    await page.hover('[data-message-list]')
+    await page.mouse.wheel(0, -5000)
+    await settle(page)
+    expect((await metrics(page)).tail).toBe('paused')
+    const { key } = await anchor(page)
+    // The bottom: the row that was first takes a gap above itself.
+    const bottom = () =>
+      page
+        .locator(rowSelector(key))
+        .evaluate((row) => row.getBoundingClientRect().bottom)
+    const before = await bottom()
+    await page.evaluate(() => window.__transcript?.prepend(20))
+    await settle(page)
+    expect((await metrics(page)).tail).toBe('paused')
+    expect(Math.abs((await bottom()) - before)).toBeLessThan(2)
+  })
+
   test('a page merging into the head batch keeps it mounted', async ({
     page,
   }) => {
@@ -1165,6 +1189,7 @@ test.describe('sidebar window', () => {
 
   test('a chat changing section keeps its open dialog', async ({ page }) => {
     await openList(page, 300)
+    await scrollListTo(page, 700)
     // 26 hours old: an older bucket, and new activity moves it to Today.
     await page.locator(chat(26)).dblclick()
     const dialog = page.getByRole('dialog')
@@ -1175,7 +1200,7 @@ test.describe('sidebar window', () => {
     // Past any exit animation: a remounted row would have closed it by now.
     await page.waitForTimeout(800)
     await expect(dialog).toBeVisible()
-    await expect(dialog.getByRole('textbox')).toHaveValue('Draft title')
+    await expect(dialog.getByRole('textbox').first()).toHaveValue('Draft title')
   })
 
   test('rows taller than estimated scroll up without a jump', async ({
@@ -1281,6 +1306,7 @@ test.describe('sidebar window', () => {
           sort: 'updated',
         }),
       )
+      localStorage.setItem('iii-chat-grouping-chosen', '1')
     })
     await openList(page, 300)
     const shape = await page.evaluate((item) => {
