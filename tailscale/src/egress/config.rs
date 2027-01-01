@@ -422,7 +422,10 @@ mod tests {
         let route = pasted.routes.get_mut("home").unwrap();
         route.exit_nodes.push("tskey-auth-SECRET".into());
         let error = pasted.validate().unwrap_err();
-        assert!(error.contains("never a key") && !error.contains("SECRET"), "{error}");
+        assert!(
+            error.contains("never a key") && !error.contains("SECRET"),
+            "{error}"
+        );
 
         config.routes.get_mut("home").unwrap().exit_nodes.clear();
         assert!(config.validate().is_err());

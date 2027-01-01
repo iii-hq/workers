@@ -230,7 +230,12 @@ async fn an_edit_checks_the_stored_exit_nodes_in_order_before_saving() {
     assert_eq!(stored(&rig), before);
     {
         let engine = rig.engine.lock().unwrap();
-        assert!(engine.calls.iter().all(|(id, _)| id == "configuration::get"));
+        assert!(
+            engine
+                .calls
+                .iter()
+                .all(|(id, _)| id == "configuration::get")
+        );
     }
 
     let saved = edit(vec!["exit-1".into(), "exit-2".into()]).await.unwrap();
