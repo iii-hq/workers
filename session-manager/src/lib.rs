@@ -55,6 +55,7 @@ pub mod runtime;
 pub mod search;
 pub mod service;
 pub mod store;
+pub mod stored_keys;
 pub mod surface;
 pub mod trim_timer;
 pub mod types;
