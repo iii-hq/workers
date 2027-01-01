@@ -169,6 +169,16 @@ fn writes(id: &str, rows: Vec<Row>) -> Vec<(&'static str, Value)> {
     };
     for row in rows {
         match row {
+            Row::Message(message) if crate::cli::chat::has_pictures(&message) => {
+                flush(&mut batch, &mut size, &mut calls);
+                let call = message["function_call_id"].as_str().unwrap_or_default();
+                calls.push((
+                    "session::append",
+                    json!({
+                        "session_id": id, "entry_id": format!("cc_r_{call}"), "message": message,
+                    }),
+                ));
+            }
             Row::Message(message) => {
                 let bytes = message.to_string().len();
                 if batch.len() == BATCH_ROWS || size + bytes > BATCH_BYTES {
@@ -360,7 +370,11 @@ impl Worker {
                 self.with(id, |_| ()).is_some(),
                 "the conversation was deleted meanwhile"
             );
-            self.call(function, payload, WRITE_TIMEOUT_MS).await?;
+            if payload["message"]["role"] == "function_result" {
+                self.append_pictured_result(id, payload).await?;
+            } else {
+                self.call(function, payload, WRITE_TIMEOUT_MS).await?;
+            }
         }
         Ok(Some(commands))
     }
@@ -1309,6 +1323,31 @@ esac
         assert!(open(json!("interactive")));
         assert!(!open(json!("bg")));
         assert!(!open(Value::Null));
+    }
+
+    #[tokio::test]
+    async fn an_imported_picture_has_the_same_entry_as_a_live_one() {
+        let f = Fixture::new();
+        f.w.world()
+            .sessions
+            .insert("c1".into(), Sess::new("c1", &f.cwd()));
+        reply(
+            &f.w,
+            "session::put-attachment",
+            |_| json!({ "attachment": { "attachment_id": "a1" } }),
+        );
+        let row = Row::Message(json!({
+            "role": "function_result", "function_call_id": "t1",
+            "content": [{ "type": "image", "mime": "image/png", "data": "YQ==" }],
+        }));
+        assert_eq!(f.w.write_history("c1", vec![row]).await.unwrap(), Some(1));
+        let (_, append) = calls(&f.w)
+            .into_iter()
+            .find(|(name, _)| name == "session::append")
+            .unwrap();
+        assert_eq!(append["entry_id"], "cc_r_t1");
+        assert_eq!(append["message"]["content"][0]["attachment_id"], "a1");
+        assert_eq!(append["message"]["content"][0]["data"], "");
     }
 
     // Prevents: a history out of order around its notices, and a batch the

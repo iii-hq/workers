@@ -455,7 +455,9 @@ The ADE's **Import conversations** continues a Claude Code session in the Chat
 (internal). The conversation opens with the session's earlier messages, drawn
 as the Chat draws its own: the replies, the calls with their results, and what
 was typed in the terminal, with the time of each; its sub-agents open as child
-conversations. What `/rewind` took back is left out, and so are pictures.
+conversations. What `/rewind` took back is left out, and so are pictures in
+prompts. Pictures in results are saved as attachments, or shown as `[image]`
+when they cannot be saved.
 
 ```json
 {"session_id": "s_…", "agent_session_id": "<Claude Code's session id>", "cwd": "/home/me/projects/app", "history": true}

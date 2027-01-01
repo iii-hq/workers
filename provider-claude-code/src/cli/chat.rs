@@ -1,6 +1,9 @@
 //! Writing to the Chat transcript (session-manager), and the shapes the Chat
 //! apps draw.
 
+mod pictures;
+pub(crate) use pictures::has_pictures;
+
 use std::sync::{Arc, LazyLock};
 
 use iii_sdk::{CallAction, CallRequest};
@@ -247,6 +250,9 @@ impl Worker {
         let origin = self.origin_of(id);
         if !origin.is_null() {
             payload["origin"] = origin;
+        }
+        if has_pictures(&payload["message"]) {
+            return self.append_pictured_result(id, payload).await.is_ok();
         }
         self.write("session::append", payload).await.is_some()
     }

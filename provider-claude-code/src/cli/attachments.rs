@@ -23,7 +23,7 @@ mod named;
 pub use copies::SavedCopy;
 
 /// The extension a saved attachment gets, from its type.
-fn extension_for(mime: Option<&str>) -> &'static str {
+pub(crate) fn extension_for(mime: Option<&str>) -> &'static str {
     match mime.map(|m| m.to_ascii_lowercase()).as_deref() {
         Some("image/png") => ".png",
         Some("image/jpeg") => ".jpg",
