@@ -21,6 +21,96 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- **A worktree that has to stay gives its space back:
+  `shell::worktree::free`.** Each `node_modules` goes, and each folder a build
+  tool tagged as its cache, where git ignores them. Everything else stays, `.env`
+  and unsaved files too. `sweep` says of a worktree it keeps when nobody uses it
+  any more (`unused`), and `list` what came free last (`freed`).
+- **The worker makes new repositories: `shell::repository::create`.** From a
+  name and a parent folder it makes a folder with a plain form of that name
+  (`-2`, `-3` … when it is taken), a git repository on the branch git is set
+  to, a `README.md` and a first commit, with the person's own hooks and
+  signing. Without a name and address for commits, or when the commit is
+  refused or hangs for 30 seconds, the repository stays and `commit_failure`
+  says why. A second call with the same `key` gives the same answer. Follows
+  T3 Code's (MIT).
+- **The worker clones repositories: `shell::repository::clone`.** It answers
+  at once and goes on in the background, with progress
+  (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
+  Only https and ssh addresses are followed, nothing of the repository runs,
+  git never asks for anything, and a login in the address is not used. Git
+  fills a folder of its own that gets its name at the end, so half a clone
+  never stands where a project is expected; a crash leaves nothing behind.
+  Three run at once. New settings `repositories.max_size_mb`, `max_files`,
+  `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
+  Code's (MIT).
+- **A private repository is cloned with the github worker's account:
+  `shell::repository::clone-with-account`.** Git fetches through a relay the
+  github worker opens on this computer for this one repository and this one
+  clone, so neither git, this worker, a page, a log nor an agent has the login.
+  The relay closes before a file is written. The clone's status names the
+  account and the repository's number at GitHub (`account`), and with
+  `repository_id` another repository that took over the name is refused. When
+  the github worker has no login of its own, nothing is cloned. New reasons
+  `login_refused` and `other_repository`. It answers the person's screens
+  alone, and so does `retry` of such a clone.
+- **A private repository is cloned over ssh when https can't see it.** At
+  GitHub, GitLab.com, Bitbucket and Codeberg, with the key this computer has.
+  `found.over_ssh` says so, and the repository keeps that address.
+- **`repositories.hosts` names the only hosts a repository is cloned from.** It
+  is empty by default, which allows every host. It counts for the address that
+  was given and for wherever git's own settings or the server lead from there.
+- **A chat's branch is called after what it is about:
+  `shell::worktree::name`.** `chat-1a2b3c4d` becomes `fix-the-login-button`, as
+  long as it is on no remote and nobody named it.
+- **What a worktree costs is known before.** `shell::worktree::create` works
+  out what the new checkout will take and refuses with the new code `S227`
+  when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
+  would stay free, before it fetches or writes anything. Its answer has
+  `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
+  made in a repository and when each was last used, `shell::worktree::usage`
+  what removing one would free.
+- **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
+  It makes the worktree again in the same place and on the branch it was on,
+  also when that branch went with it: `remove` and `sweep` now leave a ref
+  under `refs/iii/worktrees` at its last commit. A folder that was deleted by
+  hand is filled again with what was staged. `dry_run` only says whether it
+  can.
+- **The worker removes worktrees it made: `shell::worktree::remove` and
+  `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
+  and only a worktree with this worker's own mark is ever removed, with its
+  branch. `remove` takes one and refuses with the new code `S224` when
+  something would be lost: uncommitted, untracked or hidden changes, commits
+  neither a remote (asked, not fetched) nor the default branch has, ignored
+  files that are nowhere else (`node_modules`, tagged caches and copies of the
+  main checkout's files go), a stash made on its branch, a job, terminal or
+  other program (Linux, macOS) still running in it, a lock, a worktree or
+  submodule inside, an unfinished rebase, merge or bisect. The folder is
+  renamed and looked at once more before it is deleted, and gets its name back
+  when anything came up, or at the worker's next start when it died. `sweep`
+  does that for all of a repository's worktrees unused for `unused_days`,
+  except those in the required list `in_use`. `dry_run` only says what would
+  happen. Where the system does not tell what runs in a folder (neither Linux
+  nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
+  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  without the programs the repository's settings name. The checks follow T3
+  Code's (MIT).
+- **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
+  `shell::worktree::create` clones a checkout the worker keeps for that instead
+  of writing every file again; other disks get an ordinary checkout. Up to
+  three are kept per repository, and those of a repository unused for 30 days
+  go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+- **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
+  takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
+  its steps, with the percent of the files git writes, and `::cancel` stops it
+  and takes back what it made.
+- **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
+  used to run the git commands itself, so nothing else could make the same
+  worktree. The page now calls the function. A new branch without a start
+  point begins at the newest commit the remote has of the default branch,
+  fetched first, where it used to begin at the local branch, however old that
+  was. A remote that cannot be fetched, local commits the remote does not
+  have, and a failing `post-checkout` hook come back as a note.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -359,6 +449,10 @@
   `i.tsx`. A templates refresh makes a new shallow clone instead of fetching
   into the old one. The file watch goes on after ten seconds when git does not
   say what is ignored.
+- **Removing a worktree names the files git ignores.** `git worktree remove`
+  deletes an `.env` or a local database without a word, and so did the IDE page
+  when nothing else was uncommitted. The page now asks first and names them.
+  `node_modules` and folders tagged as a cache (`CACHEDIR.TAG`) go as before.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,

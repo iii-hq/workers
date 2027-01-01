@@ -31,6 +31,7 @@ tokio = { version = "1", features = [
     "process",
     "time",
     "io-util",
+    "net",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,6 +47,13 @@ base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 # Those pictures made smaller (src/reads/small.rs).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# The relay Git fetches a private repository through (src/relay): its small
+# server, the comparison of its secret and the look for the login in answers.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+subtle = "2"
+memchr = "2"
 rand = "0.8"
 rusqlite = { version = "0.42", features = ["bundled"] }
 thiserror = "2"

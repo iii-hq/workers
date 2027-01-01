@@ -261,6 +261,35 @@ scanning runs the regex over each file's bytes and fans files out across
 a small thread pool while results are consumed in walk order, so caps and
 budgets cut at the same place every time.
 
+## Cloning with an account (`src/repository/`)
+
+`shell::repository::clone-with-account` is `clone` with one step in front of
+git and one after it:
+
+0. `asker.rs` looks who calls: only a screen of iii goes on, here and with
+   `retry`. It asks the engine for what the connection hosts.
+1. When it is the clone's turn, `account.rs` makes a secret (`relay.rs`), calls
+   `github::relay::open { repository, secret_sha256 }` and gets a port of
+   127.0.0.1 with the account's name and the repository's number. It asks that
+   port for a proof: a random number, answered with an HMAC over the number and
+   the port's address, whose key is the secret's SHA-256.
+2. `run.rs` runs `git clone --no-checkout` with a `Through` (`guard.rs`): for
+   this process alone the repository's address leads to the relay, `http` is
+   the only protocol, and the secret is a header for that address. The guard
+   asks `git ls-remote --get-url` first whether git would go there.
+3. `run.rs` closes the relay, whatever became of the clone, and then checks the
+   files out with a new guard that has nothing of the relay in it. A `Relay`
+   that is dropped anywhere on the way closes too. If the call to close does
+   not get through, the relay closes after two minutes of silence.
+
+The path, the header and the proof are the same in the github worker
+(`github/src/relay/`). `github/tests/fixtures/relay.json` holds an example of
+each, and the tests of both workers read it.
+
+What is noted about such a clone, in memory and in `data/shell/clones`, is the
+worker's name, the account's name, and the repository's number, full name and
+address as GitHub gave them.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

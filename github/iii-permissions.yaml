@@ -22,6 +22,9 @@ version: 1
 
 rules:
   - '!github::webhooks::*'
+  # The way for git to fetch a private repository with this worker's login. It
+  # answers the ide worker alone.
+  - '!github::relay::*'
   - github::pr::event-detail
   - github::pr::watch-status
   # Read-only webhook prerequisite checklist; enable-http-listener and

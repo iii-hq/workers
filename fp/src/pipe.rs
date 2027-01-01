@@ -817,7 +817,10 @@ fn forbidden_unprefixed_step(
         );
     }
     if function_id.starts_with("shell::scm::")
+        || function_id.starts_with("shell::worktree::")
+        || function_id.starts_with("shell::repository::")
         || function_id.starts_with("github::webhooks::")
+        || function_id.starts_with("github::relay::")
         || function_id.starts_with("ade::conversations::")
         || matches!(
             function_id,
@@ -2312,7 +2315,11 @@ pub(crate) mod tests {
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
+            ("shell::worktree::create", "policy denies"),
+            ("shell::repository::clone", "policy denies"),
+            ("shell::repository::create", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
+            ("github::relay::open", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),

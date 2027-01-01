@@ -403,6 +403,7 @@ merging or committing a change to a workflow file also needs `workflow`
 |---|---|---|
 | `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
+| `github::relay::open` | `repo` | Contents and Metadata: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
@@ -445,6 +446,57 @@ the default one in that moment still gets the commit.
 GitHub writes the commit in the name of the signed-in person and signs it. A
 file that is replaced stays executable if it was, and a new one never is. For
 many or large files, for a merge or a rebase, use git.
+
+## A private repository for git, without the login
+
+The [`ide`](../ide) worker clones private repositories with this worker's
+account (`shell::repository::clone-with-account`), and git never gets to know
+the login. For that this worker opens a relay: a port on 127.0.0.1 that takes
+the two requests a fetch is made of, for one repository, and sends its own to
+GitHub with the token added.
+
+| Function | Asks | Answers |
+|---|---|---|
+| `github::relay::open` | `{ repository, secret_sha256 }` | `{ id, port, repository: { id, full_name }, login }` |
+| `github::relay::close` | `{ id }` | `{ closed }` |
+
+Both are internal. They answer the worker called `ide` in this worker's own
+namespace alone, by what the engine knows of the caller, and are denied to
+agents.
+
+- **One repository of github.com, for reading.** GitHub is asked for its number
+  and its name first, so a new name is known. The relay writes GitHub's address
+  itself; the two paths it takes are compared letter by letter. There is no way
+  to push.
+- **A secret opens it** that the `ide` worker makes and that does not come
+  here: `open` takes its SHA-256. Requests also need this very address as
+  `Host`, and none may have an `Origin`, so no web page gets in.
+- **The login stays here.** It is in no answer, error or log. Of GitHub's
+  answers only a good one is passed on, with its body and nothing of its
+  headers; one with the login in it ends there. A 401 becomes a 403, so that
+  git does not ask the person's credential helpers. Redirects are not followed
+  and not passed on, and no proxy of the environment is used.
+- **It closes** with `close`, after two minutes without a word of git's, and
+  when the worker ends. Up to eight are open at once.
+- **The log says what the login was used for:** that a relay opened, each
+  request with GitHub's status, the first stranger who was turned away, and why
+  it ended, in the trace of the call that opened it. It names the relay and the
+  repository's number, never the repository, the account, the token or the
+  secret.
+
+`no_own_login` says that `token` is empty: gh then uses the login of the
+computer, which this worker does not take out of there. Nothing is opened, and
+`ide` clones nothing. Other codes: `not_found`,
+`bad_token`, `forbidden`, `offline`, `rate_limited`, `github_error`,
+`only_github_com` (`GH_HOST` names another server), `invalid_secret`,
+`too_many_relays`, `relay_failed`, `not_for_this_caller`, and those of a
+[token](#the-token) that cannot be resolved.
+
+What it cannot do: in plain iii any program that reaches the engine can take
+the name `ide` in this namespace while that worker is away, and would be
+answered then. The relay's proof shows that it knows the hash, not the secret. And
+programs of the same user can read git's environment while it fetches, with the
+secret in it; they can read the cloned folder as well.
 
 ## The reads behind the native UI
 

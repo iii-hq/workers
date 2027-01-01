@@ -22,6 +22,8 @@ import { CONCURRENCY_CASES } from './cases-concurrency.ts';
 import { SANDBOX_BREAK_CASES } from './cases-sandbox-break.ts';
 import { VULN_REPRO_CASES } from './cases-vuln-repro.ts';
 import { VULN_REPRO_JAILED_CASES } from './cases-vuln-repro-jailed.ts';
+import { WORKTREE_CASES } from './cases-worktree.ts';
+import { REPOSITORY_CASES } from './cases-repository.ts';
 
 interface CaseResult {
   case: string;
@@ -160,6 +162,8 @@ export class Runner {
             ...CONCURRENCY_CASES,
             ...SANDBOX_BREAK_CASES,
             ...VULN_REPRO_CASES,
+            ...WORKTREE_CASES,
+            ...REPOSITORY_CASES,
           ];
     for (const c of allCases) {
       record(await this.runCase(c));

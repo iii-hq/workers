@@ -47,10 +47,12 @@ jobs:
           pnpm --dir context-manager/ui build
           pnpm --dir ide/ui build
       # Run the checkout's native executables, not registry workers resolved at latest.
-      - name: Exercise lease replacement, context-manager manifest and IDE CLI
+      - name: Exercise lease replacement, context-manager manifest, IDE CLI, disk space and clones
         env:
           SKIP_UI_BUILD: '1'
         run: |
           cargo test --locked --manifest-path context-manager/Cargo.toml --lib adapters::fs_lease::tests
           cargo test --locked --manifest-path context-manager/Cargo.toml --test manifest
           cargo run --locked --manifest-path ide/Cargo.toml --bin ide -- --version
+          cargo test --locked --manifest-path ide/Cargo.toml --test worktree_disk_space
+          cargo test --locked --manifest-path ide/Cargo.toml --test repository_on_windows

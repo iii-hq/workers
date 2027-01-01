@@ -21,7 +21,7 @@ iii-quiet-traces = { path = "../crates/quiet-traces" }
 notify = "8"
 schemars = { version = "0.8", features = ["uuid1"] }
 libc = "0.2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "process", "time", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "process", "time", "io-util", "fs", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -38,10 +38,26 @@ async-trait = "0.1"
 url = "2"
 base64 = "0.22"
 walkdir = "2"
+# Takes the accents off a project's name for its folder. `url` brings it anyway.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 globset = "0.4"
 ignore = "0.4"
+# Git's index ends in a SHA-1 of its bytes.
+sha1 = "0.10"
 sha2 = "0.10"
+# A relay on this computer proves itself with an HMAC, for a secret made here.
+hmac = "0.12"
+getrandom = "0.3"
 portable-pty = "0.9.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = "3"
