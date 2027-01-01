@@ -2,9 +2,16 @@
   "function_id": "harness::accounts::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "`{ harness? }`: one family, or all of them.",
+    "description": "`{ harness?, session_id? }`: one family, or all of them, and the account a chat runs on. What an owner is asked has no chat: the pins are ours.",
     "properties": {
       "harness": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "A chat: answer as `chat` the account it runs on, whatever `harness`.",
         "type": [
           "string",
           "null"
@@ -241,6 +248,23 @@
           "sign_out",
           "update",
           "usage"
+        ],
+        "type": "object"
+      },
+      "ChatAccount": {
+        "description": "The account a chat's next turn runs on.",
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "family": {
+            "description": "The family's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "family"
         ],
         "type": "object"
       },
@@ -683,6 +707,17 @@
       }
     },
     "properties": {
+      "chat": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ChatAccount"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Only with `session_id`: `null` when the chat runs on no account, when the one it is pinned to is gone, and when that can't be told now."
+      },
       "contract": {
         "description": "`1`.",
         "format": "uint32",

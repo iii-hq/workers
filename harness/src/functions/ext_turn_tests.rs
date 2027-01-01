@@ -329,6 +329,10 @@ impl Data {
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            "router::route" if p["model"] == "codex/gpt-6.1" => {
+                Ok(json!({"provider":"openai-codex","candidates":["openai-codex"]}))
+            }
+            "router::route" => Err("router/ambiguous_model".into()),
             "approval::evaluate" if !self.verdict.is_null() => {
                 Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
             }
@@ -3505,6 +3509,51 @@ async fn a_codex_turn_runs_on_its_conversation_s_project_s_or_the_default_accoun
         .await
         .unwrap();
     }
+}
+
+// Prevents: `harness::accounts::list { session_id }` naming another account
+// than the chat's next turn runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_account_of_a_codex_chat_is_the_one_its_turn_would_run_on() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    let project = codex_project(&stack, "studio").await;
+    let on = |id: &str| Some(("codex".to_string(), id.to_string()));
+    let ask = async |harness: &str, metadata: Value| {
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.harness = json!(harness);
+            data.metadata = metadata;
+        }
+        crate::accounts::chat_account(&stack.deps, "s1").await
+    };
+    let studio = json!({ "accounts": { "codex": "studio" } });
+    assert_eq!(ask("acp-codex", json!({})).await, on("default"));
+    assert_eq!(ask("acp-codex", studio.clone()).await, on("studio"));
+    let in_project = json!({ "project_id": project });
+    assert_eq!(ask("acp-codex", in_project).await, on("studio"));
+    let gone = json!({ "accounts": { "codex": "client" } });
+    assert_eq!(ask("acp-codex", gone).await, None);
+    assert!(stack.calls("acp-codex::harness::turn").is_empty());
+
+    // iii's own loop hands no account to Codex's provider: its default.
+    let mut own = studio.clone();
+    own["model"] = json!("openai-codex::codex/gpt-6.1");
+    assert_eq!(ask("iii", own).await, on("default"));
+    // No provider named: the one the router sends the model to, if to any.
+    let bare = json!({ "model": "codex/gpt-6.1" });
+    assert_eq!(ask("iii", bare).await, on("default"));
+    assert_eq!(ask("iii", json!({ "model": "shared" })).await, None);
+
+    // A person's own `codex` agent: the same id, and a sign-in of its own.
+    // The engine's functions are the same, so only its description tells.
+    stack.data.lock().unwrap().describe.insert(
+        "acp-codex".into(),
+        json!({"id":"acp-codex","name":"Codex","worker":"acp-client","state":"ready",
+            "capabilities":{"stop":true}}),
+    );
+    assert_eq!(ask("acp-codex", studio.clone()).await, None);
+    // A harness nobody describes.
+    assert_eq!(ask("acp-gone", studio).await, None);
 }
 
 // Prevents: a Codex turn pinned to an account that is gone (or that can't be

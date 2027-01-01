@@ -17,6 +17,7 @@ mod binding_prefix_append_only;
 mod call_argument_contract;
 mod call_argument_diagnosis;
 mod call_argument_reconciliation;
+mod chat_account_limits;
 mod child_discovery_granted;
 mod child_failure_notifies_barrier_parent;
 mod child_report_notifies_parent;
@@ -94,6 +95,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         ask_open_answer::scenario(),
         autocompact_turn_end::scenario(),
         binding_prefix_append_only::scenario(),
+        chat_account_limits::scenario(),
         child_discovery_granted::scenario(),
         child_failure_notifies_barrier_parent::scenario(),
         child_report_notifies_parent::scenario(),
@@ -157,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 67);
+        assert_eq!(fixtures.len(), 68);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

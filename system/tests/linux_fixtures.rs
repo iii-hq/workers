@@ -13,7 +13,7 @@ use iii_system::config::Config;
 use iii_system::linux::cgroups::Cgroups;
 use iii_system::linux::procs::Scanner as ProcScanner;
 use iii_system::linux::{Probe, Root};
-use iii_system::model::{HistoryRequest, Snapshot, Ssd, WindowName};
+use iii_system::model::{Fullness, HistoryRequest, Snapshot, Ssd, WindowName};
 use iii_system::native_ui::{Hardware, available_widgets};
 use iii_system::procs::Table;
 use iii_system::reading::{Reading, SsdError};
@@ -377,6 +377,14 @@ fn an_arm_board_reads_cpu_thermal_and_its_sd_card() {
         ["/", "/boot/firmware"]
     );
     assert!(mounts.contains(&"/"));
+    // A sample carries them too, in bytes.
+    assert_eq!(state.event().volumes, s.volumes);
+    assert_eq!(state.event().interval_ms, 1_000);
+    for v in &s.volumes {
+        let share = value(&state, &format!("space:{}", v.mount));
+        let level = share.map_or(Fullness::Ok, Fullness::of);
+        assert_eq!(v.level, level, "{} at {share:?}", v.mount);
+    }
     assert!(s.gpus.is_empty());
 }
 

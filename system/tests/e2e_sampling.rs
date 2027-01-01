@@ -99,6 +99,10 @@ async fn an_observer_turns_the_idle_cadence_into_the_observed_one_and_back() {
     {
         let got = received.lock().unwrap();
         assert!(!got.is_empty(), "no sample reached the observer");
+        let volume = &sample(&got[0].1)["volumes"][0];
+        assert_eq!(volume["mount"], "/", "{volume}");
+        assert!(volume["available"].is_u64(), "{volume}");
+        assert_eq!(sample(&got[0].1)["interval_ms"], OBSERVED_MS);
         let first = got[0].0.duration_since(ready);
         assert!(
             first < Duration::from_millis(OBSERVED_MS / 2 + 150),

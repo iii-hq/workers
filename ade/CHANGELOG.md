@@ -107,6 +107,10 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A worker's section in a chat's side panel can be off at first.** `registerContextSection` takes
+  `offAtFirst`: the section stands unticked in the "Sections" list and renders only once somebody
+  ticks it. The `system` worker's new "Machine" does: processor, memory and disk of the engine's
+  machine.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
@@ -116,6 +120,10 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Choose the single rows of a chat's side panel.** The folder, the branch, the changed files and
+  "Create pull request" each have a tick of their own in the "Sections" list, which a right-click on
+  the panel opens too. What has nothing to show says "empty" there, and "Reset to default" also
+  brings back what was hidden. A second tab follows at once.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -149,6 +157,12 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **What is left of the limits, and of the context, in a chat's side panel.** Two more sections, off
+  until you tick them in the "Sections" list: "Limits" says what is left of the week, and opened of
+  the five hours, with the time each starts again, for the account the chat runs on: Claude
+  Code's, Codex's or Antigravity's. "Context window" shows the number of the header's chip, and the
+  two stay the same while a turn runs. Which account it is, the harness says: Limits need
+  one whose `harness::accounts::list` takes a `session_id`.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by

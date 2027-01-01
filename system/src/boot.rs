@@ -1,5 +1,6 @@
 //! Boot: the sampler and its loop, the observed-only streams and theirs,
-//! the functions, the System page and the widgets this machine can show.
+//! the functions, the System page, the widgets this machine can show and the
+//! console's section.
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use crate::native_ui::Hardware;
 use crate::platform::Probe;
 use crate::sampler::{Shared, State};
 use crate::streams::{Scanning, Streams};
-use crate::{functions, native_ui};
+use crate::{functions, native_ui, ui};
 
 /// A running worker.
 pub struct BootHandle {
@@ -74,6 +75,7 @@ pub fn start_with(
     let streams = Streams::new();
     let functions = functions::register(&iii, sampler.clone(), streams.clone());
     let native_ui = native_ui::register(&iii, &hardware);
+    ui::register(&iii);
     let task = tokio::spawn(sampler.clone().run((*iii).clone()));
     let streams_task = tokio::spawn(streams.clone().run((*iii).clone(), scanning));
     BootHandle {

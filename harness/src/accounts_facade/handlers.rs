@@ -13,8 +13,8 @@ use super::calls::{self, CallError};
 use super::conversations::{Reserved, Taken};
 use super::tmux::{self, CodexUsage, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
 use super::wire::{
-    Account, AccountUsageRow, CONTRACT, DismissRequest, Empty, Family, FamilyUsage, ListRequest,
-    ListResponse, PinKind, RemoveRequest, RemoveResponse, RulesRequest, RulesResponse,
+    Account, AccountUsageRow, CONTRACT, ChatAccount, DismissRequest, Empty, Family, FamilyUsage,
+    ListRequest, ListResponse, PinKind, RemoveRequest, RemoveResponse, RulesRequest, RulesResponse,
     SetDefaultRequest, SetDefaultResponse, SwitchState, UpdateRequest, UsageReadRequest,
     UsageReadResponse,
 };
@@ -66,7 +66,12 @@ pub(super) async fn list(deps: &Deps, request: ListRequest) -> Result<ListRespon
             None
         }
     };
-    let (claude, others) = tokio::join!(claude, others(deps, harness));
+    let chat = async {
+        let session_id = named(request.session_id.as_ref())?;
+        let runs_on = crate::accounts::chat_account(deps, session_id).await;
+        Some(runs_on.map(|(family, account_id)| ChatAccount { family, account_id }))
+    };
+    let (claude, others, chat) = tokio::join!(claude, others(deps, harness), chat);
     let harnesses: Vec<Family> = claude
         .into_iter()
         .chain(others?)
@@ -78,6 +83,7 @@ pub(super) async fn list(deps: &Deps, request: ListRequest) -> Result<ListRespon
     Ok(ListResponse {
         contract: CONTRACT,
         harnesses,
+        chat,
     })
 }
 

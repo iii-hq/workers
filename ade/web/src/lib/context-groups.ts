@@ -1,6 +1,10 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
-import { CONTEXT_PANEL_GROUPS, useExtContextSections } from '@/lib/ui-slots'
+import {
+  CONTEXT_PANEL_GROUPS,
+  isExtContextSectionOffAtFirst,
+  useExtContextSections,
+} from '@/lib/ui-slots'
 
 /** The Context panel's own groups, in their default order. */
 export const CONTEXT_GROUPS = CONTEXT_PANEL_GROUPS
@@ -21,7 +25,30 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   changes: 'Changes',
   tickets: 'Tickets',
   observers: 'Observers',
+  limits: 'Limits',
+  context: 'Context window',
 }
+
+/** Shown only once somebody asks for them. */
+const OFF_AT_FIRST: readonly string[] = [
+  'limits',
+  'context',
+] satisfies ContextGroup[]
+
+/** The place of a group that isn't its index: right after the last one. */
+const RANKS: Partial<Record<ContextGroup, number>> = {
+  limits: 1110,
+  context: 1120,
+}
+
+/** The rows of the Project section: each shows or hides by itself. */
+export const PROJECT_ITEMS = [
+  { id: 'project:folder', label: 'Folder' },
+  { id: 'project:branch', label: 'Branch' },
+  { id: 'project:changes', label: 'Changed files' },
+  { id: 'project:create-pr', label: 'Create pull request' },
+] as const
+export type ProjectItemId = (typeof PROJECT_ITEMS)[number]['id']
 
 /** The worker named beside a section's title, unless it reads the same. */
 export function sectionSource(section: {
@@ -42,6 +69,8 @@ export interface ContextSectionInfo {
   label: string
   /** The worker that adds it; none for the panel's own groups. */
   source?: string
+  /** Its rows that can be hidden one by one. */
+  items?: readonly { id: string; label: string }[]
 }
 
 /** The ids this browser kept for a group before it was renamed or split. */
@@ -69,6 +98,16 @@ function idListStore(key: string) {
     }
     return value
   }
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
+  // Another tab of this browser wrote it (`key` is null when it cleared all).
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== key && event.key !== null) return
+    value = null
+    emit()
+  }
+  let following = false
   return {
     read,
     write(next: readonly string[]) {
@@ -78,9 +117,11 @@ function idListStore(key: string) {
       } catch {
         // Kept for this page only.
       }
-      for (const listener of listeners) listener()
+      emit()
     },
     subscribe(listener: () => void) {
+      if (!following) window.addEventListener('storage', onStorage)
+      following = true
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
@@ -95,6 +136,8 @@ function idListStore(key: string) {
 const folded = idListStore('iii-context-collapsed')
 const order = idListStore('iii-context-order')
 const hidden = idListStore('iii-context-hidden')
+/** Those off at first that the person turned on. */
+const turnedOn = idListStore('iii-context-shown')
 
 function useIds(store: ReturnType<typeof idListStore>): ReadonlySet<string> {
   const list = useSyncExternalStore(store.subscribe, store.read, store.read)
@@ -106,7 +149,16 @@ export function useFoldedGroups(): ReadonlySet<string> {
 }
 
 export function useHiddenSections(): ReadonlySet<string> {
-  return useIds(hidden)
+  const off = useIds(hidden)
+  const on = useIds(turnedOn)
+  const workers = useExtContextSections()
+  return useMemo(() => {
+    const asked = [
+      ...OFF_AT_FIRST,
+      ...workers.flatMap(({ id, offAtFirst }) => (offAtFirst ? [id] : [])),
+    ]
+    return new Set([...off, ...asked.filter((id) => !on.has(id))])
+  }, [off, on, workers])
 }
 
 export function toggleGroup(id: string) {
@@ -134,8 +186,15 @@ export function allGroupsFolded(
 }
 
 export function setSectionHidden(id: string, hide: boolean) {
-  const next = hidden.read().filter((x) => x !== id)
-  hidden.write(hide ? [...next, id] : next)
+  const store =
+    OFF_AT_FIRST.includes(id) || isExtContextSectionOffAtFirst(id)
+      ? turnedOn
+      : hidden
+  const next = store.read().filter((x) => x !== id)
+  store.write(hide === (store === hidden) ? [...next, id] : next)
+  // Hidden before it was off at first (an older console, an older worker).
+  if (store === turnedOn && hidden.read().includes(id))
+    hidden.write(hidden.read().filter((x) => x !== id))
 }
 
 /**
@@ -178,8 +237,30 @@ export function moveSection(
   order.write(mergeOrder(next, order.read()))
 }
 
-export function resetSectionOrder() {
+/** Whether every section shows, in the usual order. */
+export function useDefaultSections(): boolean {
+  const moved = useSyncExternalStore(order.subscribe, order.read, order.read)
+  const off = useIds(hidden)
+  const on = useIds(turnedOn)
+  return off.size + on.size + moved.length === 0
+}
+
+/** The usual order again, and everything that was hidden. */
+export function resetSections() {
   order.write([])
+  hidden.write([])
+  turnedOn.write([])
+}
+
+/** Nothing is left to show: every section is hidden, or every row of it. */
+export function allSectionsHidden(
+  sections: readonly ContextSectionInfo[],
+  hiddenIds: ReadonlySet<string>,
+): boolean {
+  return sections.every(
+    ({ id, items }) =>
+      hiddenIds.has(id) || items?.every((item) => hiddenIds.has(item.id)),
+  )
 }
 
 /**
@@ -191,17 +272,20 @@ export function useContextSections(): ContextSectionInfo[] {
   const workers = useExtContextSections()
   const stored = useSyncExternalStore(order.subscribe, order.read, order.read)
   // Sidechats is a section only where the engine has side chats.
-  const sideChats = useKnownChatCapabilities().sideChats
+  const { sideChats, accountUsage } = useKnownChatCapabilities()
   return useMemo(() => {
     const known: (ContextSectionInfo & { rank: number })[] = [
       ...CONTEXT_GROUPS.flatMap((id, index) =>
-        id === 'sidechats' && !sideChats ? [] : [{ id, index }],
+        (id === 'sidechats' && !sideChats) || (id === 'limits' && !accountUsage)
+          ? []
+          : [{ id, index }],
       ).map(({ id, index }) => ({
         id,
         label: GROUP_LABELS[id],
+        items: id === 'project' ? PROJECT_ITEMS : undefined,
         // Checklists came later and takes 0: the sections after it keep
         // the ranks a worker's `order` is placed against.
-        rank: index * 100,
+        rank: RANKS[id] ?? index * 100,
       })),
       ...workers.map((section) => ({
         id: section.id,
@@ -217,11 +301,11 @@ export function useContextSections(): ContextSectionInfo[] {
       byRank.map((section) => section.id),
     ).flatMap((id) => {
       const section = byId.get(id)
-      return section
-        ? [{ id: section.id, label: section.label, source: section.source }]
-        : []
+      if (!section) return []
+      const { rank: _rank, ...info } = section
+      return [info]
     })
-  }, [workers, stored, sideChats])
+  }, [workers, stored, sideChats, accountUsage])
 }
 
 /** Tests start from a clean slate. */
@@ -229,4 +313,5 @@ export function resetFoldedGroups() {
   folded.reset()
   order.reset()
   hidden.reset()
+  turnedOn.reset()
 }

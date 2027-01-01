@@ -85,9 +85,10 @@ temperature sensor with its limit (`max`, when the hardware gives one), the
 fans, the power figures, the pressure, the battery (`pct`, `state`,
 `time_s`, `health_pct`, `cycles`), each NVMe drive's health (`wear_pct`,
 `written_bytes`, `errors`, `power_on_h`, read at most once an hour; or
-`error: "permission"` on Linux, where the health log needs root), each GPU,
-disk, volume and interface, and the names of the virtual interfaces
-(Docker's bridges and veths, tunnels) it leaves out.
+`error: "permission"` on Linux, where the health log needs root), each GPU
+and disk, each volume in bytes with its `level` (`ok`, `warning` from 90 %
+full, `critical` from 98 %), each interface, and the names of the virtual
+interfaces (Docker's bridges and veths, tunnels) it leaves out.
 
 `system::volumes`, `system::gpus`, `system::interfaces`, `system::disks` and
 `system::sensors` (`{}`) answer `{ options: [{ value, label, detail? }] }`,
@@ -117,7 +118,7 @@ every minute and on each snapshot.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `system::on-sample` | none | Every sample: each second while it has an observer; a new observer first gets the latest sample, sent to it alone | `{ "at": 1764400000500, "values": { "cpu": 12.4, "ram": 48.2, "temp": 61.5, "disk.read": 0, … } }` |
+| `system::on-sample` | none | Every sample: each second while it has an observer; a new observer first gets the latest sample, sent to it alone | `{ "at": 1764400000500, "values": { "cpu": 12.4, "ram": 48.2, "temp": 61.5, "disk.read": 0, … }, "volumes": [{ "mount": "/", "fs": "ext4", "total": 1000000000000, "used": 700000000000, "available": 200000000000, "level": "ok" }], "interval_ms": 1000 }` |
 | `system::on-processes` | none | Every 3 seconds while it has an observer, never otherwise; a new observer gets its first event alone, as soon as two scans a second apart measured something | `{ "at": …, "processes": [{ "pid": 4182, "name": "java", "cpu": 180.4, "mem": 2283458560 }] }`: the 10 busiest and the 10 largest, by CPU (% of one core) |
 | `system::on-workers` | none | As `on-processes` | `{ "at": …, "workers": [{ "name": "system", "kind": "worker", "pids": [5120], "cpu": 0.3, "mem": 9437184 }, { "name": "engine", "kind": "engine", … }] }`: each iii worker connected to the engine and running here, with every process it started, and the engine |
 | `system::on-containers` | none | As `on-processes` | `{ "at": …, "containers": [{ "id": "6829e3056f35", "name": "postgres", "cpu": 0.2, "mem": 31219712 }] }`; `"unsupported": true` without cgroup v2 or a container runtime, and on macOS |
@@ -157,6 +158,14 @@ screen, and opens the System page.
 | Battery | S M | The charge, charging or how long it lasts, health and cycles |
 | SSD health | M L | Each NVMe drive's wear, data written, errors and hours on (needs root or `CAP_SYS_ADMIN` on Linux) |
 | Containers | M L XL | The Docker or Podman containers running, with their CPU and memory |
+
+## In the console
+
+"Machine", a section of a chat's side panel, shows the processors, memory and
+the room left on the disks. It is off until you tick it in the panel's
+"Sections" list. Other disks unfold; one that is nearly full shows by itself,
+in colour: that is its `level`, by which Health judges it too. The section
+follows `system::on-sample` only while it is on screen.
 
 ## What it can read
 

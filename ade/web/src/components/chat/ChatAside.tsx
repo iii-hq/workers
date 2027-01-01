@@ -91,6 +91,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { usePaneVisible } from '@/lib/pane-visibility'
 import {
   deleteSession,
   setSessionDraft,
@@ -102,7 +103,10 @@ import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
 import { ChatContextPanel } from './ChatContextPanel'
 import { ChatView } from './ChatView'
-import { ContextSectionsMenu } from './ContextSectionsMenu'
+import {
+  type ChoosingSections,
+  ContextSectionsMenu,
+} from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
 import {
   ConfirmSideChatDelete,
@@ -130,6 +134,8 @@ export interface AsideRequest {
   /** Engine side chats: open this one (its mark in the transcript). */
   openId?: string
 }
+
+const NO_SECTIONS: ReadonlySet<string> = new Set()
 
 /** A side chat open in the pane widens it to this, when there is room (§0.5). */
 const SIDE_CHAT_PANE_WIDTH = 460
@@ -295,6 +301,7 @@ export function ChatAside({
     return () => observer.disconnect()
   }, [phone])
   const visible = phone ? sheetOpen : expanded
+  const paneVisible = usePaneVisible()
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
 
@@ -955,8 +962,25 @@ export function ChatAside({
     </IconButton>
   ) : null
 
+  const [choosing, setChoosing] = useState<ChoosingSections | null>(null)
+  // The list goes with the phone's drawer: opened again, that has the panel.
+  if (choosing && phone && !sheetOpen) setChoosing(null)
+  const [emptySections, setEmptySections] =
+    useState<ReadonlySet<string>>(NO_SECTIONS)
+  const sectionsMenu = (
+    <ContextSectionsMenu
+      phone={phone}
+      open={choosing !== null}
+      at={choosing?.at}
+      empty={emptySections}
+      onOpenChange={(open) => setChoosing(open ? {} : null)}
+    />
+  )
+
   const contextPanel = (
     <ChatContextPanel
+      onChooseSections={(at) => setChoosing({ at })}
+      onEmptySections={setEmptySections}
       sideChats={
         engine
           ? {
@@ -999,7 +1023,7 @@ export function ChatAside({
         })
       }
       landBlocked={landBlocked}
-      active={visible}
+      active={visible && paneVisible}
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}
@@ -1355,7 +1379,7 @@ export function ChatAside({
           tabs={engine ? contextHeading : tabs}
           options={
             engine ? (
-              <ContextSectionsMenu phone />
+              sectionsMenu
             ) : tab === 'side-chat' && fork ? (
               <SideChatOptions
                 since={since}
@@ -1368,7 +1392,7 @@ export function ChatAside({
                 }
               />
             ) : tab === 'context' ? (
-              <ContextSectionsMenu phone />
+              sectionsMenu
             ) : null
           }
         >
@@ -1427,14 +1451,14 @@ export function ChatAside({
             ) : (
               <>
                 {contextHeading}
-                <ContextSectionsMenu phone={false} />
+                {sectionsMenu}
                 {foldAll}
               </>
             )
           ) : (
             <>
               {tabs}
-              {tab === 'context' ? <ContextSectionsMenu phone={false} /> : null}
+              {tab === 'context' ? sectionsMenu : null}
               {foldAll}
             </>
           )

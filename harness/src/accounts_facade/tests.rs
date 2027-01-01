@@ -412,3 +412,26 @@ fn types_with_secrets_have_no_debug() {
         assert!(!<Is<LoginStarted>>::DEBUG);
     }
 }
+
+#[test]
+fn only_a_question_about_a_chat_is_answered_with_one() {
+    let list = |chat| {
+        let list = ListResponse {
+            contract: CONTRACT,
+            harnesses: Vec::new(),
+            chat,
+        };
+        serde_json::to_value(list).unwrap()
+    };
+    assert_eq!(list(None), json!({ "contract": 1, "harnesses": [] }));
+    assert_eq!(list(Some(None))["chat"], Value::Null);
+    assert!(list(Some(None)).as_object().unwrap().contains_key("chat"));
+    let studio = ChatAccount {
+        family: "codex".into(),
+        account_id: "studio".into(),
+    };
+    assert_eq!(
+        list(Some(Some(studio)))["chat"],
+        json!({ "family": "codex", "account_id": "studio" })
+    );
+}

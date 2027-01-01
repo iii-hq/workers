@@ -21,8 +21,8 @@ function input(over: Partial<HealthInput> = {}): HealthInput {
       { id: 'board', label: 'Board', c: 40, max: null },
     ],
     volumes: [
-      { mount: '/', total: 100, used: 50 },
-      { mount: '/data', total: 100, used: 60 },
+      { mount: '/', used: 50, available: 50 },
+      { mount: '/data', used: 60, available: 40 },
     ],
     ...over,
   }
@@ -69,18 +69,22 @@ describe('the health rules', () => {
     expect(checkHealth(input({ series: { ram: tail(3, 95) }, values: { ram: 95 } })).findings).toEqual([])
   })
 
-  it('a volume warns from 90 % full and is critical from 98 %', () => {
+  it('a volume warns, or is critical, when the worker calls it so', () => {
     const r = checkHealth(
       input({
         volumes: [
-          { mount: '/', total: 100, used: 95 },
-          { mount: '/data', total: 100, used: 50 },
+          { mount: '/', used: 95, available: 5, level: 'warning' },
+          { mount: '/data', used: 50, available: 50, level: 'ok' },
         ],
       }),
     )
     expect(r.findings).toEqual([{ key: 'space:/', level: 'warning', text: '/ 95% full' }])
-    // The live figure wins over the snapshot's.
-    const live = checkHealth(input({ values: { 'space:/data': 99 } }))
+    const live = checkHealth(
+      input({
+        values: { 'space:/data': 99 },
+        volumes: [{ mount: '/data', used: 50, available: 50, level: 'critical' }],
+      }),
+    )
     expect(live.findings).toEqual([{ key: 'space:/data', level: 'danger', text: '/data 99% full' }])
     expect(live.checks[3]).toMatchObject({ value: '99%', level: 'danger' })
   })
@@ -105,6 +109,7 @@ describe('the health rules', () => {
       input({
         series: { cpu: tail(40, 90), ram: tail(12, 99) },
         values: { cpu: 90, ram: 99, 'space:/': 92 },
+        volumes: [{ mount: '/', used: 92, available: 8, level: 'warning' }],
       }),
     )
     expect(r.findings.map((f) => f.level)).toEqual(['danger', 'warning', 'warning'])
@@ -160,7 +165,11 @@ describe('the Health widget', () => {
 
   it('a volume almost full is critical', async () => {
     const { host } = await start('health', { size: 'M' })
-    await host.emitObserved('system::on-sample', sample({ 'space:/data': 99 }))
+    // The newest sample wins over the snapshot.
+    const volumes = [
+      { mount: '/data', fs: 'xfs', total: 1000 * GB, used: 990 * GB, available: 10 * GB, level: 'critical' },
+    ]
+    await host.emitObserved('system::on-sample', { ...sample({ 'space:/data': 99 }), volumes })
     await host.settle()
     expect(host.prop('health-headline', 'text')).toBe('1 critical')
     expect(host.prop('health-detail', 'text')).toBe('/data 99% full')

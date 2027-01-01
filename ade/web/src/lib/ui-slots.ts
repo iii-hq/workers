@@ -101,6 +101,10 @@ export const CONTEXT_PANEL_GROUPS = [
   'changes',
   'tickets',
   'observers',
+  // Later ones: appended, so that the others keep the ranks a worker's
+  // `order` is placed against. `context-groups` says where they go.
+  'limits',
+  'context',
 ] as const
 
 export interface RegisteredComposerAction extends ComposerActionRegistration {
@@ -653,6 +657,12 @@ export function registerExtContextSection(
     ...entry,
     registrationId: lastContextSectionRegistration,
   })
+}
+
+/** Whether a worker's section shows only once the person ticks it. */
+export function isExtContextSectionOffAtFirst(id: string): boolean {
+  const all = contextSectionsStore.get().filter((entry) => entry.id === id)
+  return all.at(-1)?.offAtFirst === true
 }
 
 /** Workers' Context panel sections deduplicated by id; last registration wins. */

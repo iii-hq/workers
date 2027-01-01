@@ -644,6 +644,11 @@ export interface ContextSectionRegistration {
    * order the user drags wins.
    */
   order?: number
+  /**
+   * Left out until the person ticks it in the panel's "Sections" list; a
+   * section nobody ticked never renders. A console from before this shows it.
+   */
+  offAtFirst?: boolean
   render: React.ComponentType<ContextSectionProps>
 }
 

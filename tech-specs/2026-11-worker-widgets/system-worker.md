@@ -66,7 +66,7 @@ Non-goals:
 |---|---|---|
 | `system::snapshot` | `{}` | everything now, plus what does not change (below) |
 | `system::history` | `{series: string[], window: "1m" \| "15m" \| "1h" \| "24h"}` | `{window, step_s, end_at, series: {<key>: (number \| null)[]}}` |
-| `system::on-sample` | observable | each sample: `{at, values: {<key>: number}}` |
+| `system::on-sample` | observable | each sample: `{at, values: {<key>: number}, volumes, interval_ms}` |
 | `system::volumes` | `{}` | `{options: [{value, label, detail}]}` (the `param.from` contract) |
 | `system::gpus` | `{}` | `{options: [{value, label, detail?}]}`: first `{value: "", label: "Automatic", detail: "the GPU with the most memory"}` (the `gpu` series), then each GPU, detail its own memory (`16 GB`) or `Shared memory` |
 | `system::interfaces` | `{}` | as above: first `{value: "", label: "All interfaces"}` (`net.rx`), then each, detail `Wi-Fi`, `Ethernet · 1 Gb/s` (Linux `speed`, macOS the driver's baud rate), `Thunderbolt`, `USB` |

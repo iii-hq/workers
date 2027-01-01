@@ -7,7 +7,18 @@
  * observables that scan (processes, workers, containers) are `useObserved`.
  */
 import { type Accessor, createEffect, createMemo, createSignal, iii, onCleanup } from '@iii-dev/native-ui'
-import { type History, latest, type Points, roll, type Sample, type Snapshot, sum, type WindowName, why } from './data'
+import {
+  type History,
+  latest,
+  type Points,
+  roll,
+  type Sample,
+  type Snapshot,
+  sum,
+  type Volume,
+  type WindowName,
+  why,
+} from './data'
 
 export interface FeedOptions {
   /** The series to read; null: not yet (they depend on the snapshot). Omitted: no history. */
@@ -29,6 +40,8 @@ export interface Feed {
   /** The newest sample's time (0 before one). */
   at: Accessor<number>
   snapshot: Accessor<Snapshot | null>
+  /** The newest sample's volumes, else the snapshot's. */
+  volumes: Accessor<Volume[]>
   /** The last read that failed, until one succeeds. */
   error: Accessor<string>
   /** A key's newest number: the sample's, else the history's. */
@@ -48,6 +61,7 @@ const RETRY_EVERY = 5
 export function useMachine(o: FeedOptions = {}): Feed {
   const [history, setHistory] = createSignal<History | null>(null)
   const [values, setValues] = createSignal<Record<string, number>>({})
+  const [volumes, setVolumes] = createSignal<Volume[] | null>(null)
   const [at, setAt] = createSignal(0)
   const [snapshot, setSnapshot] = createSignal<Snapshot | null>(null)
   const [following, setFollowing] = createSignal(false)
@@ -106,6 +120,7 @@ export function useMachine(o: FeedOptions = {}): Feed {
   const onSample = (sample: Sample) => {
     if (!sample || typeof sample.at !== 'number' || !sample.values || typeof sample.values !== 'object') return
     setValues(sample.values)
+    if (Array.isArray(sample.volumes)) setVolumes(sample.volumes)
     setAt(sample.at)
     const h = history()
     if (h) {
@@ -127,6 +142,7 @@ export function useMachine(o: FeedOptions = {}): Feed {
     values,
     at,
     snapshot,
+    volumes: () => volumes() ?? snapshot()?.volumes ?? [],
     error,
     now: (key) => {
       const v = values()[key]

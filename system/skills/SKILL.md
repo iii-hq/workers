@@ -32,9 +32,10 @@ task stalled; null where the system gives none), `battery` (`pct`, `state`,
 drive's `wear_pct`, `written_bytes`, `errors`, `power_on_h`, or `error:
 "permission"` when the health log needs root), each GPU (`busy` %,
 `vram_used`/`vram_total` bytes, `c`), disk (`read_bps`, `write_bps`, `busy`
-%), volume (`total`, `used`, `available` bytes) and physical network
-interface (`rx_bps`, `tx_bps`). `net_virtual` names the interfaces left out
-(Docker bridges and veths, tunnels, loopback).
+%), volume (`total`, `used`, `available` bytes, and `level`: `ok`, `warning`
+from 90 % full, `critical` from 98 %) and physical network interface
+(`rx_bps`, `tx_bps`). `net_virtual` names the interfaces left out (Docker
+bridges and veths, tunnels, loopback).
 
 `system::gpus`, `system::interfaces`, `system::disks`, `system::sensors` and
 `system::volumes` list those devices as `{ options: [{ value, label,

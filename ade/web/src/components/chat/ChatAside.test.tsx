@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { type SideChatQuote, sideChatsMadeHere } from '@/lib/chat-aside'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { PaneVisibleContext } from '@/lib/pane-visibility'
 import type { Conversation } from '@/types/chat'
 import type { AsideRequest } from './ChatAside'
 
@@ -61,9 +62,13 @@ vi.mock('./ChatView', () => ({
 vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     active,
+    onChooseSections,
+    onEmptySections,
     onShowInConversation,
   }: {
     active?: boolean
+    onChooseSections?: (at: { x: number; y: number }) => void
+    onEmptySections?: (ids: ReadonlySet<string>) => void
     onShowInConversation?: (target: { entryId?: string }) => void
   }) => (
     <div data-context-panel data-active={String(active)}>
@@ -72,6 +77,15 @@ vi.mock('./ChatContextPanel', () => ({
         onClick={() => onShowInConversation?.({ entryId: 'e-482' })}
       >
         show target
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onEmptySections?.(new Set(['links']))
+          onChooseSections?.({ x: 1, y: 1 })
+        }}
+      >
+        right-click
       </button>
     </div>
   ),
@@ -133,6 +147,7 @@ let pendingQuote: SideChatQuote | null = null
 let phone = false
 let extra: Partial<Parameters<typeof ChatAside>[0]> = {}
 
+let paneVisible = true
 function render(
   request: AsideRequest | null = null,
   conversation: Conversation = main,
@@ -145,23 +160,25 @@ function render(
   }
   act(() =>
     root?.render(
-      <TooltipProvider delay={0}>
-        <ChatAside
-          conversation={conversation}
-          side="right"
-          phone={phone}
-          sheetOpen={phone}
-          onSheetOpenChange={() => {}}
-          request={request}
-          observers={[]}
-          onDisposeObserver={() => {}}
-          pendingQuote={pendingQuote}
-          onPendingQuoteChange={pending}
-          onJumpToMessage={() => {}}
-          onAskAgent={onAskAgent}
-          {...extra}
-        />
-      </TooltipProvider>,
+      <PaneVisibleContext.Provider value={paneVisible}>
+        <TooltipProvider delay={0}>
+          <ChatAside
+            conversation={conversation}
+            side="right"
+            phone={phone}
+            sheetOpen={phone}
+            onSheetOpenChange={() => {}}
+            request={request}
+            observers={[]}
+            onDisposeObserver={() => {}}
+            pendingQuote={pendingQuote}
+            onPendingQuoteChange={pending}
+            onJumpToMessage={() => {}}
+            onAskAgent={onAskAgent}
+            {...extra}
+          />
+        </TooltipProvider>
+      </PaneVisibleContext.Provider>,
     ),
   )
   return container
@@ -567,6 +584,13 @@ describe('ChatAside context', () => {
     await settle()
     const panel = () => view.querySelector('[data-context-panel]')
     expect(panel()?.getAttribute('data-active')).toBe('true')
+    // Another tab of the same pane comes to the front: this one stays mounted.
+    paneVisible = false
+    render()
+    expect(panel()?.getAttribute('data-active')).toBe('false')
+    paneVisible = true
+    render()
+    expect(panel()?.getAttribute('data-active')).toBe('true')
     act(() => button('collapse Context pane')?.click())
     await settle()
     expect(panel()?.getAttribute('data-active')).not.toBe('true')
@@ -632,6 +656,41 @@ describe('ChatAside context', () => {
     ).toContain('links')
     act(() => button('Expand all groups')?.click())
     expect(window.localStorage.getItem('iii-context-collapsed')).toBe('[]')
+  })
+})
+
+describe('ChatAside sections', () => {
+  const list = () =>
+    document.querySelector('ul[aria-label="Sections, in panel order"]')
+
+  it('opens the list where the panel asks for it, with what is empty', () => {
+    mocks.ctx = makeCtx([main])
+    render()
+    expect(list()).toBeNull()
+    act(() => button('right-click')?.click())
+    expect(list()?.textContent).toContain('Linksempty')
+    expect(list()?.textContent).not.toContain('Imagesempty')
+  })
+
+  it('opens the same list from its button', () => {
+    mocks.ctx = makeCtx([main])
+    render()
+    act(() => button('Sections')?.click())
+    expect(list()).not.toBeNull()
+  })
+
+  it("closes with the phone's drawer and stays closed when that opens again", () => {
+    mocks.ctx = makeCtx([main])
+    phone = true
+    render()
+    act(() => button('Sections')?.click())
+    expect(list()).not.toBeNull()
+    extra = { sheetOpen: false }
+    render()
+    extra = {}
+    render()
+    expect(button('Sections')).toBeDefined()
+    expect(list()).toBeNull()
   })
 })
 

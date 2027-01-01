@@ -91,6 +91,7 @@ import {
   usePaneFocus,
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
+import { PaneVisibleContext } from '@/lib/pane-visibility'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
@@ -1911,14 +1912,16 @@ function ScreenBody({
     // The compact header variant — a tab column is width-constrained the
     // same way the old side dock was, especially in two-column layouts.
     return (
-      <ChatPanel
-        density="dock"
-        panelSide={panelSide}
-        onRequestClose={onClose}
-        conversationId={conversationId ?? undefined}
-        paneKey={chatPaneKey(tabId, paneId)}
-        commands={commands}
-      />
+      <PaneVisibleContext.Provider value={visible}>
+        <ChatPanel
+          density="dock"
+          panelSide={panelSide}
+          onRequestClose={onClose}
+          conversationId={conversationId ?? undefined}
+          paneKey={chatPaneKey(tabId, paneId)}
+          commands={commands}
+        />
+      </PaneVisibleContext.Provider>
     )
   }
   if (extId !== null) {

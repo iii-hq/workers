@@ -2,8 +2,9 @@
 version: 1
 
 rules:
-  # The native app's bundle is engine plumbing; the on-* event functions are
+  # The console's and the native app's bundles are engine plumbing; the on-* event functions are
   # called only by the worker itself, for their observers.
+  - '!system::ui-content'
   - '!system::native-ui'
   - '!system::on-sample'
   - '!system::on-processes'

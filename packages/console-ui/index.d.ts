@@ -593,11 +593,16 @@ export interface ContextSectionRegistration {
   id: string
   title: string
   /**
-   * Its first place among the panel's sections, whose own run from 100
-   * (Project) to 800 (Tracking) in steps of 100; 1000 when left out. The
-   * order the user drags wins.
+   * Its first place among the panel's sections, whose own run from 0
+   * (Checklists) to 1100 (Observers) in steps of 100, with later ones in
+   * between or after them; 1000 when left out. The order the user drags wins.
    */
   order?: number
+  /**
+   * Left out until the person ticks it in the panel's "Sections" list; a
+   * section nobody ticked never renders. A console from before this shows it.
+   */
+  offAtFirst?: boolean
   render: React.ComponentType<ContextSectionProps>
 }
 
