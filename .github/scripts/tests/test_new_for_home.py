@@ -1,4 +1,4 @@
-"""new_for_home.py warns about new functions that Home's chat has no line for."""
+"""new_for_home.py warns about new functions that the Dashboard's chat has no line for."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def test_only_a_new_function_without_a_line_is_asked_about(repo: Path, capsys: p
     out = capsys.readouterr().out.splitlines()
     assert len(out) == 3, out
     assert out[0].startswith(
-        "::warning file=shop/tests/golden/schemas/shop.order.close.json,title=New for the chat on Home::"
+        "::warning file=shop/tests/golden/schemas/shop.order.close.json,title=New for the Dashboard's chat::"
         "shop::order::close, shop::pay: "
     )
     assert "::till::open: " in out[1]

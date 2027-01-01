@@ -165,7 +165,7 @@ pub trait Others: Send + Sync {
     async fn functions(&self, ids: &[String]) -> Res<HashMap<String, Function>>;
     /// Says something to the agent of a conversation that is at work.
     async fn tell(&self, session_id: &str, text: &str, key: &str) -> Res<()>;
-    /// What the person keeps on the Dashboard. Refused while `home` can't say.
+    /// What the person keeps on the Dashboard. Refused while State can't say.
     async fn kept(&self) -> Res<Vec<Kept>>;
     /// Takes a view whose widget is gone off the Dashboard.
     async fn take_off(&self, view: &str) -> Res<()>;

@@ -208,7 +208,7 @@ impl Feeds {
     }
 
     /// What the person keeps on the Dashboard is read again at each change of it,
-    /// and when a `home` that was away is back.
+    /// and when its functions are back.
     pub fn hears_of_the_dashboard(&self) -> ObserverHandle {
         let source = Source::function(ON_HOME).capture([]);
         let options = ObserverOptions::default().id(HOME);

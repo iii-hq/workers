@@ -489,9 +489,9 @@ they asked for a page, write it again with `places: [\"message\"]`."
         Ok(())
     }
 
-    /// Reads from `home` what the person keeps on the Dashboard, which nobody else
+    /// Reads from the board what the person keeps on the Dashboard, which nobody else
     /// says, and takes off it the views of the widgets that are gone. Refused while
-    /// `home` can't say: what was known until then holds.
+    /// it can't be read: what was known until then holds.
     pub async fn learn(&self) -> Res<()> {
         let _one = self.learning.lock().await;
         let kept = self.others.kept().await?;

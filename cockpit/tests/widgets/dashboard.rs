@@ -216,7 +216,7 @@ async fn what_the_dashboard_still_shows_goes_when_it_can() {
     let kept = kept(&[READS]).await;
     kept.bench.worker.learn().await.unwrap();
     let dashboard = kept.bench.fake.say(|said| said.dashboard.take());
-    // What was known holds while `home` is away.
+    // What was known holds while the board is away.
     let pass = kept.pass(At::Dashboard).await;
     assert_eq!(kept.call(&pass, READS, None).await.outcome, Outcome::Done);
     kept.bench.worker.forget(TALK.to_string()).await.unwrap();
@@ -268,7 +268,7 @@ async fn the_question_before_a_deletion_has_the_pages_of_those_conversations() {
     assert_eq!(in_the_archive().await, 1);
     kept.bench.fake.keep("plain", &plain, &[], &[]);
     assert_eq!(of(&[TALK]).await.len(), 2);
-    // As it was known, while `home` is away.
+    // As it was known, while the board is away.
     kept.bench.fake.say(|said| said.dashboard = None);
     assert_eq!(of(&[TALK]).await.len(), 2);
     // And by itself, while nobody says where it was started from.

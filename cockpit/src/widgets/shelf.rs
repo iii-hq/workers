@@ -98,7 +98,7 @@ pub struct Widget {
     /// The last few, the newest last. Never empty.
     versions: Vec<Version>,
     /// The person keeps it on the Dashboard, and this is what they saw there. Only
-    /// what the worker `home` says is written here.
+    /// what the Dashboard says is written here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<Saw>,
     pub created_ms: i64,

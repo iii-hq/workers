@@ -38,7 +38,7 @@ pub struct Said {
     pub answers: HashMap<String, Called>,
     pub made: Vec<Made>,
     pub told: Vec<(String, String, String)>,
-    /// The Dashboard. `None`: `home` is away.
+    /// The Dashboard. `None`: it is away.
     pub dashboard: Option<Vec<Kept>>,
     /// The Dashboard keeps its last view: it takes none off now.
     pub last_view: bool,

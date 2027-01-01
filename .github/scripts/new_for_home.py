@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Warn about a new function that nobody has sorted for the chat on iii's Home.
+"""Warn about a new function that nobody has sorted for the chat on the iii app's Dashboard.
 
     new_for_home.py --base origin/main
 
-Home's chat asks the person before it calls a function that neither
+That chat asks the person before it calls a function that neither
 `cockpit/src/dashboard/chat/lines.rs` nor `crates/read-functions` names, and
 they may answer "Always allow this here". What deletes, spends, sends something
 out or runs what it is given belongs in EACH_TIME in the first, which asks every
 time.
 
-A pull request that adds such a function doesn't run Home's tests, so this says
+A pull request that adds such a function doesn't run `cockpit`'s tests, so this says
 it there, on the function's schema file. It is only a warning: the exit code is
 0, and most functions need nothing.
 """
@@ -31,7 +31,7 @@ TABLES = (("ARRANGE", "ACT", "EACH_TIME", "DENIED"), ("READ", "READ_AND_MORE"))
 
 
 def sorted_already() -> list[str]:
-    """The ids and patterns in the tables that Home's chat goes by."""
+    """The ids and patterns in the tables that the Dashboard's chat goes by."""
     found: list[str] = []
     for file, tables in zip((LINES, READS), TABLES):
         code = re.sub(r"//.*", "", file.read_text())
@@ -79,7 +79,7 @@ def main() -> int:
         paths = added(base)
         new = unsorted(paths, sorted_already()) if paths else {}
     except Exception as error:  # noqa: BLE001 - a warning-only check never fails CI
-        print(f"::warning title=New for the chat on Home::The check could not run: {(str(error) or repr(error)).splitlines()[0]}")
+        print(f"::warning title=New for the Dashboard's chat::The check could not run: {(str(error) or repr(error)).splitlines()[0]}")
         return 0
     # One for each worker: GitHub shows only the first ten of a step.
     for _, of_worker in groupby(sorted(new.items(), key=lambda item: item[1]), key=lambda item: item[1].split("/")[0]):
@@ -87,7 +87,7 @@ def main() -> int:
         file = escaped(functions[0][1]).replace(":", "%3A").replace(",", "%2C")
         names = escaped(", ".join(function for function, _ in functions))
         print(
-            f"::warning file={file},title=New for the chat on Home::{names}: the chat asks before it calls one of "
+            f"::warning file={file},title=New for the Dashboard's chat::{names}: the chat asks before it calls one of "
             'these, and the person may answer "Always allow this here". What deletes, spends, sends something out '
             "or runs what it is given belongs in EACH_TIME in cockpit/src/dashboard/chat/lines.rs, so that it asks every time. "
             "For anything else there is nothing to do."

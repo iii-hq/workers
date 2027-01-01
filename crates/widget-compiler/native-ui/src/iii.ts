@@ -1,6 +1,6 @@
 /**
  * `iii` for a widget that an agent wrote: calls and observers of any function
- * the agent listed, both through the `widgets` worker. The script says the
+ * the agent listed, both through the `cockpit` worker. The script says the
  * function and what it is given. Which widget asks, and whether a finger asked
  * for it, is the host's word (cockpit/docs/widgets.md, the wire contract).
  */

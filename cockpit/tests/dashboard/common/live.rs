@@ -1,4 +1,4 @@
-//! An engine, State and the `home` worker as processes of their own, each of
+//! An engine, State and the `cockpit` worker as processes of their own, each of
 //! which a test can kill as a crash would.
 //!
 //! The engine is `III_ENGINE_BIN`, else an `iii` on PATH; State is

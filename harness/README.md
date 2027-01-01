@@ -1845,7 +1845,7 @@ known serves meanwhile. After 2 s a worker is left out, as one that fails is.
 to ask again: a worker's own event, one that came or went, or a late answer. The
 workers' events are only followed while somebody observes this one. Agents can't
 call it: it answers for any conversation. Which of them show, and in which order, is the person's
-choice, kept by the `home` worker.
+choice, kept by the `cockpit` worker.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

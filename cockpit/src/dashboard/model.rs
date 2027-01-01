@@ -85,7 +85,7 @@ pub struct View {
 }
 
 /// A view that one page fills, in place of widgets, has it here:
-/// `widgets/<id>`, a page that the worker `widgets` keeps. Only the person puts
+/// `widgets/<id>`, a page that [`crate::widgets`] keeps. Only the person puts
 /// one there. It is a key that an app which draws no pages keeps as it came.
 pub const PAGE: &str = "page";
 /// What the page may do, as the person saw it: `{calls, observes}`, a list of

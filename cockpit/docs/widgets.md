@@ -6,9 +6,9 @@ A widget is one TSX file. It reads and observes by itself, and what changes
 something waits for the person's finger and has the permissions of the
 conversation, never more.
 
-The [`cockpit`](../README.md) worker checks and compiles the file, keeps it, gives it to the iii app, and
-makes the calls of its script. Nothing else that the script asks for leaves the
-app.
+The [`cockpit`](../README.md) worker checks and compiles the file, keeps it, gives it
+to the iii app, and makes the calls of its script. Nothing else that the script asks
+for leaves the app.
 
 ## Table of contents
 
@@ -28,22 +28,28 @@ app.
 
 ```bash
 iii call compose::add worker=cockpit
+iii call configuration::set --json '{"id":"default-cockpit","value":{"widgets":"on"}}'
 ```
+
+They are off until somebody turns them on, here or in the iii app's Settings: until
+then none of the functions below is there. The id is `<namespace>-cockpit` under
+Compose, and `cockpit` when the worker runs alone.
 
 It needs `harness` and `session-manager`, which don't come with it: the rules of a
 conversation are the harness's to say. While they are away a widget is still drawn,
 and each of its calls is refused with `gate_away`.
 
 The harness must be the one that came out with this worker, or newer. An older one
-lets an agent have a queue call `cockpit::widgets::*` for it, and the call arrives as if it
-were the person's. Beside it, and until a harness has been there, whatever names no
-conversation is refused: `harness_outdated` says to update it, `offline` that there
-is none.
+lets an agent have a queue call `cockpit::widgets::*` for it, and the call arrives as
+if it were the person's. Beside it, and until a harness has been there, whatever
+names no conversation is refused: `harness_outdated` says to update it, `offline`
+that there is none.
 
 ## Quickstart
 
 Ask an agent of the engine: "show me the move of the photos in a widget, with a
-button to pause it". It reads `cockpit::widgets::guide`, writes the file and sends it:
+button to pause it". It reads `cockpit::widgets::guide`, writes the file and sends
+it:
 
 ```bash
 iii call cockpit::widgets::write --json '{
@@ -66,8 +72,8 @@ wont_compile: nothing was written: put one thing right and send the file again.
     Did you mean Slider?
 ```
 
-The guide's three examples are in `crates/widget-compiler/native-ui/examples/`, and so
-is the page that it has for who asks (`of: ["page"]`).
+The guide's three examples are in `crates/widget-compiler/native-ui/examples/`, and
+so is the page that it has for who asks (`of: ["page"]`).
 
 ## What a widget may do
 
@@ -100,9 +106,9 @@ A function that never changes anything may say so:
 RegisterFunction::new_async(progress).metadata(json!({ "read_only": true }))
 ```
 
-A widget then calls it without a touch, and `cockpit::widgets::write` tells the person
-that it reads. Say it only of what has no effect at all, whatever it is given: a
-query that takes any SQL has one, and so has a list that marks what it lists as
+A widget then calls it without a touch, and `cockpit::widgets::write` tells the
+person that it reads. Say it only of what has no effect at all, whatever it is given:
+a query that takes any SQL has one, and so has a list that marks what it lists as
 read. The functions of iii's own workers that only read are in
 `crates/read-functions`, and everything else needs the finger.
 
@@ -134,8 +140,8 @@ RegisterFunction::new_async(pending)
 
 Given that, it needs the finger as well: a widget would ask for it anew once a
 second, and what that takes (calls that GitHub counts, a model that is paid for) is
-the person's. It is found wherever it stands in what the function is given, however it
-is written, with any value but `false` and `null`.
+the person's. It is found wherever it stands in what the function is given, however
+it is written, with any value but `false` and `null`.
 
 An event function says `"tells_only": true` when observing it does nothing but
 hear of its calls:
@@ -190,16 +196,16 @@ The iii app's are in [the wire contract](#the-wire-contract).
 
 ## Events
 
-`cockpit::widgets::on-change` is called each time a widget is written or removed, with
-`{ widget_id, session_id, version, removed? }`. Filter on `input.widget_id` or
+`cockpit::widgets::on-change` is called each time a widget is written or removed,
+with `{ widget_id, session_id, version, removed? }`. Filter on `input.widget_id` or
 `input.session_id`. It says nothing of what is in the widget: open it again.
 
-An app that draws widgets observes it for as long as it is connected, with args
-`{ draws, pages? }`: the catalogue it draws, and whether it opens pages. When the
-only ones connected are of before the widget's catalogue, the `warnings` of
-`cockpit::widgets::write` tell the agent that the person reads its `text`, and when none of
-them opens pages, that nothing is seen of the page it wrote. With none connected
-they say nothing: the widget is drawn when an app opens.
+An app that draws widgets observes it for as long as it is connected, with args `{
+draws, pages? }`: the catalogue it draws, and whether it opens pages. When the only
+ones connected are of before the widget's catalogue, the `warnings` of
+`cockpit::widgets::write` tell the agent that the person reads its `text`, and when
+none of them opens pages, that nothing is seen of the page it wrote. With none
+connected they say nothing: the widget is drawn when an app opens.
 
 ## Limits
 
@@ -219,7 +225,8 @@ they say nothing: the widget is drawn when an app opens.
 
 ## Configuration
 
-None. The widgets are in `./data/widgets` of the engine's project, or in
+The setting `widgets` of the worker, which is `off` at first: see its
+[README](../README.md#configuration). The widgets are in `./data/widgets` of the engine's project, or in
 `--data-dir`.
 
 ```text
@@ -233,8 +240,8 @@ left.json          the widgets that are gone, and whose views are still on the D
 
 ## Permissions and safety
 
-Agents may write, read, list and remove the widgets of their own conversation.
-What the app calls (`cockpit::widgets::open`, `kept`, `report`, `widget::*`) is refused to
+Agents may write, read, list and remove the widgets of their own conversation. What
+the app calls (`cockpit::widgets::open`, `kept`, `report`, `widget::*`) is refused to
 them, and `code-runner` and `fp` don't reach `widget::*` for them either.
 
 Which conversation calls is the harness's word: its mark on the call, or else the
@@ -266,10 +273,10 @@ holds its script, from the outside in:
    [on the Dashboard](#on-the-dashboard): there it reads and observes, and changes
    nothing.
 
-**The compiler is no wall.** It reads the names in the source and says what is
-wrong, for the author. A name put together as the widget runs, it can't read;
-the broker can. `tests/widgets/whole.rs` runs a widget that found a way past the SDK and
-tries fourteen roads out.
+**The compiler is no wall.** It reads the names in the source and says what is wrong,
+for the author. A name put together as the widget runs, it can't read; the broker
+can. `tests/widgets/whole.rs` runs a widget that found a way past the SDK and tries
+fourteen roads out.
 
 **What the touch is worth.** The app says it, as it says everything the person
 does: whoever has the engine's address and may connect to it already calls any
@@ -281,12 +288,12 @@ name of a question and no more. The app reads the question from the harness,
 shows it, and answers the harness. An answer is good for that very call, once,
 for five minutes, and this worker can't give it.
 
-**Whose widget it is** is the harness's word for its own agents. An agent of
-another harness says its `session_id` itself, as it does to `canvas`: it calls
-`iii call cockpit::widgets::write` from its shell, as a command of its own, which its rules
-judge as the call that it is. There a widget only draws, so what the word is worth
-is a drawing. Inside another call (`queue::enqueue`, `fp::pipe`, `code-runner`) no
-agent calls `cockpit::widgets::*`.
+**Whose widget it is** is the harness's word for its own agents. An agent of another
+harness says its `session_id` itself, as it does to `canvas`: it calls `iii call
+cockpit::widgets::write` from its shell, as a command of its own, which its rules
+judge as the call that it is. There a widget only draws, so what the word is worth is
+a drawing. Inside another call (`queue::enqueue`, `fp::pipe`, `code-runner`) no agent
+calls `cockpit::widgets::*`.
 
 A trace says who called: the conversation, and `widget:<widget_id>@<version>`.
 
@@ -297,14 +304,14 @@ it, and gets words back.
 ## The wire contract
 
 For a host: the iii app on each platform. The worker's side is as it is built.
-`tests/widgets/support/app.rs` with `rules.mjs` of the compiler's tests is a small host that follows
-it, against the real functions; what only a screen can show (a finger, a link, a
-card, two VMs) is for the tests of each host.
+`tests/widgets/support/app.rs` with `rules.mjs` of the compiler's tests is a small
+host that follows it, against the real functions; what only a screen can show (a
+finger, a link, a card, two VMs) is for the tests of each host.
 
 ### Opening one
 
-`cockpit::widgets::open { widget_id, place? }` answers what follows. `place` is `"chat"`
-unless said, or [`"dashboard"`](#on-the-dashboard).
+`cockpit::widgets::open { widget_id, place? }` answers what follows. `place` is
+`"chat"` unless said, or [`"dashboard"`](#on-the-dashboard).
 
 ```jsonc
 {
@@ -332,15 +339,15 @@ unless said, or [`"dashboard"`](#on-the-dashboard).
   what this worker's SDK has: the compiler reads it from the source, and it stays
   with the version. The script says the same in its `ready`. Higher than the
   app's: draw `text`, and say that a newer app shows the widget.
-- In a conversation, mount the message `main` where `cockpit::widgets::write` was called,
-  as a worker's own message is (catalogue 10): the root is a `Message`, with the
-  widget's `text`. It is about one call that says nothing: `params: { calls: [{
+- In a conversation, mount the message `main` where `cockpit::widgets::write` was
+  called, as a worker's own message is (catalogue 10): the root is a `Message`, with
+  the widget's `text`. It is about one call that says nothing: `params: { calls: [{
   "fn": "widget::call", "input": {}, "output": null, "state": "done" }] }`.
 - One with `page` in its places is a card in the conversation: the same message,
   under it a foot of the app's (its title, whether it is live, `Open`). The card
   takes no touch but the one that opens the page, wherever it is.
-- The Context mounts the page `root` with `{ place: "context", width }`, in dp. A page
-  mounts the same `root` with `{ place: "page" }` and no `width`, which `root`
+- The Context mounts the page `root` with `{ place: "context", width }`, in dp. A
+  page mounts the same `root` with `{ place: "page" }` and no `width`, which `root`
   reads only once: without it the widget goes by the width in `env`, which follows
   the pane. Send `env` with the page's own width, not the window's.
 - The app scrolls a page and gives it its ground and a margin. What the app says
@@ -452,7 +459,7 @@ over: don't observe again by yourself, and keep what is drawn.
 
 - Observe while the widget is on the screen, and end it when it isn't.
 - `visible` and `online` in `env` say whether events come. `visible`: the widget is on
-  the screen, and observed. `online`: the line is there, and so are this worker and the
+  the screen, and observed. `online`: the line is there, and so are `cockpit` and the
   two it asks what a widget may do, `harness` and `session-manager`. What happens while
   either is false comes as no event, the last one ("done") neither, so `useCall` reads
   again when both are true after one wasn't.
@@ -471,25 +478,26 @@ over: don't observe again by yourself, and keep what is drawn.
 
 ### When it changes or fails
 
-- One observer of `cockpit::widgets::on-change` for the app, with args `{ draws, pages }`, for as
-  long as it is connected. Its target is a function of the app: what the harness
-  observes for an agent is refused, for this tells of every conversation's widgets. A change of a widget that is on the screen: open it
-  again. Keep the last picture until the new one draws.
+- One observer of `cockpit::widgets::on-change` for the app, with args `{ draws,
+  pages }`, for as long as it is connected. Its target is a function of the app: what
+  the harness observes for an agent is refused, for this tells of every
+  conversation's widgets. A change of a widget that is on the screen: open it again.
+  Keep the last picture until the new one draws.
 - `reportError`, fatal or not, and a script that breaks a limit: call
-  `cockpit::widgets::report { widget_id, version, error }`. After a fatal one, which is
-  also what a widget that can't be drawn says, stop it, keep its last picture
-  (its `text` when there is none) with a way to run it again. An agent that is
-  at work is told, once for a version. `{ told: false }`: it rests, so offer
-  "Tell the agent", which reports again with `tell: true` and starts its turn.
+  `cockpit::widgets::report { widget_id, version, error }`. After a fatal one, which
+  is also what a widget that can't be drawn says, stop it, keep its last picture (its
+  `text` when there is none) with a way to run it again. An agent that is at work is
+  told, once for a version. `{ told: false }`: it rests, so offer "Tell the agent",
+  which reports again with `tell: true` and starts its turn.
 
 ### On the Dashboard
 
 The person keeps a page there, and [the Dashboard](../README.md) has it: a view with
-`page: "widgets/<widget_id>"` and `saw: { calls, observes }`, the lists of the
-widget as the person saw them. It takes both from the person's apps and from
-nobody else. What draws it reads `cockpit::dashboard::get` and observes `cockpit::dashboard::on-changed`. What
-it learns there is all it goes by: an app that says `place: "dashboard"` of a
-page that isn't there gets `not_kept`.
+`page: "widgets/<widget_id>"` and `saw: { calls, observes }`, the lists of the widget
+as the person saw them. It takes both from the person's apps and from nobody else.
+What draws it reads `cockpit::dashboard::get` and observes
+`cockpit::dashboard::on-changed`. What it learns there is all it goes by: an app that
+says `place: "dashboard"` of a page that isn't there gets `not_kept`.
 
 - Open it with `place: "dashboard"`, after the view is there. Its pass is of that
   place, and is worth nothing more once the view is off.
@@ -503,12 +511,12 @@ page that isn't there gets `not_kept`.
 - `archived` in the answer is the conversation that is in the archive: its own,
   or the one that its own was started from. Reads and observers go on, by the
   rules of the conversation as always. A change is refused (`archived`).
-- Its conversation is deleted: the widget goes, and this worker takes its views
-  off, by a change of Home as any other. While State is away, it stays to be done.
-  Somebody may undo that change: the view is back with nothing in it, and
+- Its conversation is deleted: the widget goes, and this worker takes its views off,
+  by a change of the Dashboard as any other. While State is away, it stays to be
+  done. Somebody may undo that change: the view is back with nothing in it, and
   `cockpit::widgets::open` says `not_found`.
-- `cockpit::widgets::kept { session_ids }` → `{ widgets: [{ widget_id, session_id, title
-  }] }`, the ones there that go with these conversations and with those started
+- `cockpit::widgets::kept { session_ids }` → `{ widgets: [{ widget_id, session_id,
+  title }] }`, the ones there that go with these conversations and with those started
   from them, for the question before a deletion. `{ archived: true }` is for the
   whole archive.
 
@@ -527,9 +535,10 @@ like it.
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
 | What it draws is a list too, by the numbers of the catalogue: `native-ui/src/had.json` has the last of the props that every node has, and of each node that a widget may have the last prop of its own, the last slot and its events. The compiler goes by the same file, and a host has a copy. What a later catalogue brings isn't in it, in a host that draws it elsewhere too | A script is stopped that creates a node of a type that isn't there, sets the common prop 10 or the prop 19 of a `Band`, puts something in the slot 1 of a `Band`, or has a `Band` hear the event 2 |
 | Nothing of a widget is over the app, where it could pass for a question of the app's: no `Page`, `ListDetail` or `Sheet` | A script that creates one is stopped |
-| Back after it was away, it observes before it reads | The worker starts again, then the harness, then the line goes and comes: `online` is false from there on, and true only after the widget was opened again and its observers asked for |
+| Back after it was away, it observes before it reads | `cockpit` starts again, then the harness, then the line goes and comes: `online` is false from there on, and true only after the widget was opened again and its observers asked for |
 | What is from before doesn't pass for new | A read that was answered, and then gets `too_soon` with `retry_ms: 200000`: the line has the time of the answer, and goes with the next one. With `retry_ms: 40000` there is no line. Nothing asked again 210 s later: the line is gone |
 | A link in a text is asked about | A touch on it shows the whole address first |
+| A node is what it is in the host's tree, whatever the script says of it next. Each change is checked as it is applied, and the script stops at the first that no widget has | A script that creates a `Text`, and in the same batch sets a prop of a `Band` on it, or puts a node in a slot that a `Text` doesn't have, is stopped there, and what came before it is the last that was drawn |
 | The script is the one that was named | A bundle with another hash doesn't run |
 | One VM for each place, and none shared with a worker's own screens | Two widgets don't see each other's names |
 | A page and its card are two places | Each has a VM and a pass of its own, and one goes on when the other crashes. `Stop it` is of the widget: both end, wherever it was said |
@@ -554,16 +563,16 @@ cd ../crates/widget-compiler/native-ui && pnpm run build && pnpm test
 - The compiler is a crate of its own, `crates/widget-compiler`, so that its tests
   run when it changes and not with each change of this worker.
 - Its `build.rs` builds `native-ui/dist` with pnpm when it isn't there: the SDK the
-  scripts run with, and `sdk.json`, the table of components, props and types that
-  the compiler checks a source against and `cockpit::widgets::guide` shows. Both come from
-  `packages/native-ui`.
+  scripts run with, and `sdk.json`, the table of components, props and types that the
+  compiler checks a source against and `cockpit::widgets::guide` shows. Both come
+  from `packages/native-ui`.
 - It reads with OXC and does Solid's part by itself.
   `tests/babel.rs` holds it to what Babel gives for the screens of this
   repository, byte for byte, and runs the corners and the examples in the SDK's
   test host built by both. It needs Node, which CI has; without it the test says
   that it was skipped.
-- `tests/widgets/whole.rs` is the whole way on an engine: `III_ENGINE_BIN` or `iii`. With
-  `WIDGETS_TEST_HARNESS=<url>` and `WIDGETS_TEST_SESSION=<id>` it runs against a
+- `tests/widgets/whole.rs` is the whole way on an engine: `III_ENGINE_BIN` or `iii`.
+  With `WIDGETS_TEST_HARNESS=<url>` and `WIDGETS_TEST_SESSION=<id>` it runs against a
   real harness, and `WIDGETS_TEST_OTHER=<id>` is a second conversation there.
 - `tests/golden/schemas/` are the schemas the engine gets: `UPDATE_GOLDENS=1
   cargo test --test widgets` writes them again.

@@ -47,7 +47,7 @@ const GET_DESCRIPTION: &str = "For the iii app: the Dashboard's own chat, one on
 const SET_DESCRIPTION: &str = "For the iii app: the person chooses who runs the Dashboard's chat, what it may do by \
      itself, what it asks about and what it never does, and how a call hangs up. What is left out stays. Another \
      harness begins a new conversation, and the one before stays in Chats.";
-const FRESH_DESCRIPTION: &str = "For the iii app: begins a new conversation on Home, with the same choices. The one \
+const FRESH_DESCRIPTION: &str = "For the iii app: begins a new conversation on the Dashboard, with the same choices. The one \
      before stays in Chats.";
 const HARNESSES_DESCRIPTION: &str = "For the iii app: who can run the Dashboard's chat, with whether each is told how \
      the Dashboard works and how far what the chat may do holds it.";

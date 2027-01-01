@@ -167,7 +167,7 @@ jobs:
           fetch-depth: 2
 
       # A warning only, on the schema file of a new function.
-      - name: New functions for the chat on Home
+      - name: New functions for the Dashboard's chat
         continue-on-error: true
         run: python3 .github/scripts/new_for_home.py --base HEAD^1
 

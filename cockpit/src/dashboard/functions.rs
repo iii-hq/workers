@@ -47,7 +47,7 @@ const LOOK_DESCRIPTION: &str = "What the person's Dashboard shows, in words: who
      views in order, and the widgets of one view with their ids, sizes and settings; and at the end which other chats \
      work or wait for the person now. Without `view`, the view the person is looking at. Call it before \
      cockpit::dashboard::apply: it has every id that takes.";
-const WIDGETS_DESCRIPTION: &str = "What can go on Home, from the iii app and from every worker of this engine. `search` \
+const WIDGETS_DESCRIPTION: &str = "What can go on the Dashboard, from the iii app and from every worker of this engine. `search` \
      finds widgets by what they show (\"queue stuck\") or the question they answer (\"is the shop ok\"); when none does, \
      `nearest` has the ones with the most similar words. `kind` answers one widget with its `params` and the values \
      they take now: ask before setting any. `view` adds `fits`: the kinds that go with what is in that view.";
@@ -67,9 +67,9 @@ const SHOW_DESCRIPTION: &str = "Points at the Dashboard without changing it: ope
      null when no device shows the Dashboard.";
 const IMPORT_DESCRIPTION: &str = "For the iii app: brings the Dashboard a device had before there were views, once. \
      Answers the view it is in and the board.";
-const HERE_DESCRIPTION: &str = "For the iii app: says which device shows Home, and at which view. Said when Home shows, \
+const HERE_DESCRIPTION: &str = "For the iii app: says which device shows the Dashboard, and at which view. Said when it shows, \
      when the view changes, every 60 seconds while it shows, and with visible: false when it goes.";
-const ON_CHANGED_DESCRIPTION: &str = "One call for each change of Home, with what changed: observe it. A board at \
+const ON_CHANGED_DESCRIPTION: &str = "One call for each change of the Dashboard, with what changed: observe it. A board at \
      `prev_rev` takes `views` and keeps the ones in `order`, in that order; one at an older revision asks \
      cockpit::dashboard::get. The same change may be told twice: its `rev` says so. Only the cockpit worker calls it.";
 const ON_SHOW_DESCRIPTION: &str = "Something is pointed at on the Dashboard: observe it. Only the device with the id \
