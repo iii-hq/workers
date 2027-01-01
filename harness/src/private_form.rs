@@ -120,6 +120,8 @@ struct Inner {
     /// The conversations a person filled a form in; `None` until it was read.
     filled: Option<BTreeSet<String>>,
     known: Known,
+    /// How often something was said of it that `known` has to follow.
+    announced: scrub::Asked,
     /// Until when nobody waits for `secrets`, which did not answer.
     silent_until: Option<std::time::Instant>,
     /// By the conversation a person is in, and who reads there: the answers
@@ -155,14 +157,10 @@ impl Forms {
                 .with(|inner| matches!(inner.known, Known::Never { said } if Some(said) == waits))
     }
 
-    /// The engine said something of it: whoever believed that it never was there
-    /// asks again, and the log has no errors of workers in it until somebody did.
+    /// The engine said something of it: `secrets` is asked again, and the log has
+    /// no errors of workers in it until it was.
     fn came(&self) {
-        self.with(|inner| {
-            if matches!(inner.known, Known::Never { .. }) {
-                inner.know(Known::Unsure);
-            }
-        });
+        self.with(|inner| inner.announce(false));
     }
 }
 
@@ -424,7 +422,8 @@ pub(crate) async fn open(
     deps.private_forms.with(|inner| {
         inner
             .waiting
-            .insert(form.form_id.clone(), record.session_id.clone())
+            .insert(form.form_id.clone(), record.session_id.clone());
+        inner.announce(false);
     });
     Ok(ResultData {
         content: vec![ContentBlock::text(WAITING)],
@@ -677,7 +676,10 @@ async fn read_entries(deps: &Deps) -> Result<(), HarnessError> {
         }
     }
     deps.private_forms.with(|inner| {
-        inner.waiting.extend(waiting);
+        if !waiting.is_empty() {
+            inner.waiting.extend(waiting);
+            inner.announce(false);
+        }
         inner.filled.get_or_insert_default().extend(filled);
     });
     Ok(())
@@ -836,11 +838,7 @@ async fn watch_the_connection(deps: Arc<Deps>) {
     loop {
         tokio::time::sleep(CONNECTION_EVERY).await;
         if deps.iii.engine_supports_observe().is_none() {
-            deps.private_forms.with(|inner| {
-                if !matches!(inner.known, Known::Some) {
-                    inner.know(Known::Unsure);
-                }
-            });
+            deps.private_forms.with(|inner| inner.announce(false));
         }
     }
 }

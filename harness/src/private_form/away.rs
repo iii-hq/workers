@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::scrub::{given_here, learn, notices};
+use super::scrub::{asked, given_here, learn, notices};
 use super::{Failed, Inner, Known, NOBODY, SCRUB_ID, THERE_IN_MS, call_within};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -270,9 +270,10 @@ async fn ask(deps: &Deps) -> Now {
     if matches!(known, Known::None { .. }) && filled == Some(false) {
         return Now::There;
     }
+    let before = asked(deps);
     let asked = call_within(deps, SCRUB_ID, json!({ "value": null }), THERE_IN_MS);
     match crate::trace_tags::run_hidden("private values", asked).await {
-        Ok(answer) if learn(deps, &answer) => return Now::There,
+        Ok(answer) if learn(deps, &answer, before) => return Now::There,
         // Removed, or being updated: only who filled a form is held up.
         Err(Failed::Absent) => {}
         _ if matches!(known, Known::Some) => return Now::Holds,

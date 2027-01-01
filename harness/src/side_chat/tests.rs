@@ -15,6 +15,8 @@ const TIMEOUT: u64 = 2_000;
 
 /// A call of it restarts the engine.
 pub(crate) const RESTARTS: &str = "test::restarts";
+/// A call of it sends the answer that [`Data::holds_scrub`] kept.
+pub(crate) const LETS_GO: &str = "test::lets-go";
 
 #[derive(Default)]
 pub(crate) struct Data {
@@ -52,6 +54,8 @@ pub(crate) struct Data {
     /// The longest call `secrets` gets to the end of in time, when there is
     /// one it does not.
     pub(crate) scrubs_up_to: Option<usize>,
+    /// The next answer of `secrets` is sent at [`LETS_GO`].
+    pub(crate) holds_scrub: bool,
     /// The observer of what `secrets` says of its forms.
     pub(crate) watch: Option<String>,
     /// `secrets` is there, and has yet to take that observer in.
@@ -521,12 +525,19 @@ impl Fake {
             let _ = ready.send(());
             // An engine that started again says what it is after its first answer.
             let mut unsaid = None;
+            let mut held: Option<Value> = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
+                if request["function_id"] == LETS_GO
+                    && let Some(held) = held.take()
+                {
+                    let held = Frame::Text(held.to_string().into());
+                    socket.send(held).await.unwrap();
+                }
                 if request["function_id"] == RESTARTS {
                     _ = socket.close(None).await;
                     let tcp = loop {
@@ -602,6 +613,10 @@ impl Fake {
                         Err((code, message)) => {
                             reply["error"] = json!({ "code": code, "message": message })
                         }
+                    }
+                    if function == "secrets::form::scrub" && shared.lock().unwrap().holds_scrub {
+                        held = Some(reply);
+                        continue;
                     }
                     reply
                 } else {
