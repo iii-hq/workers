@@ -194,11 +194,16 @@ async fn the_chats_mode_still_applies_after_fallback() {
     on(&s, "manual");
     assert_eq!(run(&s, "t1").await["status"], "completed");
     let methods = s.methods();
-    assert!(methods.iter().any(|m| m == "/api/info"));
-    assert!(methods.iter().any(|m| m == "session/prompt"));
+    // The server was asked who it is and nothing else: the message goes out once.
+    let mut server = methods.iter().filter(|m| m.starts_with("/api/")).peekable();
+    assert!(server.peek().is_some() && server.all(|m| m == "/api/info"));
+    let prompts = methods.iter().filter(|m| *m == "session/prompt");
+    assert_eq!(prompts.count(), 1);
+    // The server that isn't one, then the adapter.
     let started = started_with(&s);
-    assert_eq!(started.len(), 1);
+    assert_eq!(started.len(), 2);
     assert!(started[0].is_some());
+    assert_eq!(started[0], started[1]);
     s.manager.shutdown().await;
 }
 
