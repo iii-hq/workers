@@ -4136,6 +4136,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_hint_names_the_keys_the_card_takes() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        for focus in [Focus::Composer, Focus::Transcript] {
+            app.focus = focus;
+            app.approvals = vec![approval("s", "c")];
+            assert!(frame(&mut app, 100, 40).contains("2/a allow for this session · 3/n deny"));
+            app.approvals = vec![folder_approval("/srv/data")];
+            assert!(frame(&mut app, 100, 40).contains("1/y allow · 2/n deny"));
+        }
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_card_that_changed_is_shown_before_it_can_be_allowed() {
         let (mut app, _rx) = reopened_empty(Some(true));
         app.approvals = vec![approval("s", "c")];
