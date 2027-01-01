@@ -24,7 +24,7 @@ mod compaction_anchor;
 mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
-mod console_set_description;
+mod console_schedule_calls;
 mod console_side_chat;
 mod console_streamed_text;
 mod cross_session_isolation;
@@ -47,6 +47,7 @@ mod linked_items_told;
 mod multi_turn_traces;
 mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
+mod observer_real_approval_gate;
 mod oversized_function_result;
 mod provider_family_errors;
 mod provider_recovery_exhausted;
@@ -55,7 +56,6 @@ mod queued_message_edit_unqueue;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
-mod set_description_ends_turn;
 mod side_chat_same_prefix;
 mod spawn_reuse_guard;
 mod standing_observer_delivery;
@@ -106,7 +106,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         compaction_anchor::scenario(),
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
-        console_set_description::scenario(),
+        console_schedule_calls::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
         cross_session_isolation::scenario(),
@@ -136,7 +136,6 @@ pub fn all() -> Vec<ScenarioFixture> {
         repeated_failed_call_breaker::scenario(),
         reseed_parked_message::scenario(),
         router_midstream_terminal_error::scenario(),
-        set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
         spawn_reuse_guard::scenario(),
         stop_cancel_cascade::scenario(),
@@ -150,6 +149,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         truncated_function_call_stream::scenario(),
         observer_after_spawn_silences_report::scenario(),
         observer_expiry_notice::scenario(),
+        observer_real_approval_gate::scenario(),
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),

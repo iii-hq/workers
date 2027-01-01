@@ -10,6 +10,8 @@ use super::{EarlyExit, RunLayout, StackBins};
 const ENGINE_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const ENGINE_CONNECT_INTERVAL: Duration = Duration::from_millis(25);
 const INTEGRATION_TELEMETRY_ENV: (&str, &str) = ("III_TELEMETRY_ENABLED", "false");
+/// Not in `WORKER_START_ORDER`: a scenario asks for it with its rules.
+const APPROVAL_GATE: &str = "approval-gate";
 
 pub struct Stack {
     pub ws_url: String,
@@ -140,6 +142,31 @@ impl Stack {
         extra_env: &[(String, String)],
     ) -> anyhow::Result<()> {
         self.spawn_worker_with_env("harness", &bins.harness, extra_env)
+    }
+
+    /// Spawn the approval gate with `rules` in its `--config` seed, the way
+    /// the stack configures its other workers.
+    pub fn spawn_approval_gate(
+        &mut self,
+        bins: &StackBins,
+        rules: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let seed = self.paths.seed_path(APPROVAL_GATE)?;
+        std::fs::write(
+            &seed,
+            serde_yaml_ng::to_string(&serde_json::json!({ "rules": rules }))?,
+        )?;
+        let bin = bins
+            .resolve(APPROVAL_GATE)
+            .ok_or_else(|| anyhow::anyhow!("missing --worker-bin for: {APPROVAL_GATE}"))?;
+        let args = [
+            "--url".to_string(),
+            self.ws_url.clone(),
+            "--config".to_string(),
+            seed.to_string_lossy().into_owned(),
+        ];
+        let root = self.paths.root.clone();
+        self.spawn_child(APPROVAL_GATE, bin, &args, &root)
     }
 
     /// Spawn the production ADE worker on a run-scoped loopback port.

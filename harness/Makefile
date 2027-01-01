@@ -337,7 +337,7 @@ where:
 # Builds the subject stack + the harness workspace's integration runner and runs every
 # scenario against the supplied engine binary. CI downloads the latest iii @rc;
 # locally install that channel with `make install-iii-rc` and pass III_BIN.
-INTEGRATION_WORKERS := queue iii-directory session-manager context-manager cron state database
+INTEGRATION_WORKERS := queue iii-directory session-manager context-manager cron state database approval-gate
 # `ide` has the shell worker that INT-081 runs `gh` with; the playground does
 # without it.
 INTEGRATION_RUN_WORKERS := $(INTEGRATION_WORKERS) ide
@@ -395,6 +395,7 @@ integration-run:
 	  --worker-bin "state=$(INTEGRATION_BIN_DIR)/state" \
 	  --worker-bin "database=$(INTEGRATION_BIN_DIR)/database" \
 	  --worker-bin "ide=$(INTEGRATION_BIN_DIR)/ide" \
+	  --worker-bin "approval-gate=$(INTEGRATION_BIN_DIR)/approval-gate" \
 	  --scenario "$(INTEGRATION_SCENARIO)" \
 	  --jobs "$(INTEGRATION_JOBS)" \
 	  --artifacts-dir "$(INTEGRATION_ARTIFACTS)"
@@ -448,6 +449,7 @@ integration-playground:
 	  --worker-bin "cron=$(INTEGRATION_BIN_DIR)/cron" \
 	  --worker-bin "state=$(INTEGRATION_BIN_DIR)/state" \
 	  --worker-bin "database=$(INTEGRATION_BIN_DIR)/database" \
+	  --worker-bin "approval-gate=$(INTEGRATION_BIN_DIR)/approval-gate" \
 	  --scenario "$(INTEGRATION_PLAYGROUND_SCENARIO)" \
 	  --artifacts-dir "$(INTEGRATION_PLAYGROUND_ARTIFACTS)"
 

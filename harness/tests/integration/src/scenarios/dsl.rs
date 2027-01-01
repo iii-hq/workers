@@ -85,6 +85,7 @@ pub(super) struct Scenario {
     programs: Vec<(String, String)>,
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
+    approval_rules: Option<Value>,
     match_any: bool,
 }
 
@@ -124,6 +125,7 @@ impl Scenario {
             programs: Vec::new(),
             stand_in_functions: Vec::new(),
             setup_calls: Vec::new(),
+            approval_rules: None,
             match_any: false,
         }
     }
@@ -550,6 +552,12 @@ impl Scenario {
         self
     }
 
+    /// Run the real approval gate with these `rules`, from before the send.
+    pub(super) fn approval_rules(mut self, rules: Value) -> Self {
+        self.approval_rules = Some(rules);
+        self
+    }
+
     pub(super) fn build(self) -> ScenarioFixture {
         let send = self.send.expect("scenario send is required");
         let system_prompt_template = system_prompt(&send.allowed_functions, &self.model.id);
@@ -606,6 +614,7 @@ impl Scenario {
             programs: self.programs,
             stand_in_functions: self.stand_in_functions,
             setup_calls: self.setup_calls,
+            approval_rules: self.approval_rules,
         }
     }
 }

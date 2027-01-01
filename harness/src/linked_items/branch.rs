@@ -25,7 +25,7 @@ use super::{Links, PULL_REQUEST, change, holder, item};
 use crate::chat_git::{ChatGit, folder_of};
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
-use crate::description::one_line;
+use crate::text::one_line;
 use crate::error::HarnessError;
 use crate::side_chat::SIDE_CHAT_OF;
 use crate::types::message::AgentMessage;

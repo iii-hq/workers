@@ -286,7 +286,7 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.statuses.push(data.clone());
                         json!({})
                     }
-                    "session::patch-meta" => json!({}),
+                    "session::set-meta" | "session::patch-meta" => json!({}),
                     "harness::turn" => json!({}),
                     "engine::workers::info" => {
                         let name = data["name"].as_str().unwrap_or_default();
@@ -346,9 +346,17 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.events.push(data.clone());
                         data.clone()
                     }
+                    "secrets::form::scrub" => {
+                        json!({"value": data["value"], "cut": 0, "any": false})
+                    }
                     crate::events::ON_ASK_FN => {
                         db.ask_events.push(data.clone());
                         data.clone()
+                    }
+                    // A router older than titles: the conversation keeps its title.
+                    "router::title" => {
+                        not_found = true;
+                        Value::Null
                     }
                     other => panic!("unexpected function {other}"),
                 }

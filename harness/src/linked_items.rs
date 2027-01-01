@@ -37,10 +37,10 @@ use serde_json::{Map, Value, json};
 use self::standing::Standings;
 use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
-use crate::description::one_line;
 use crate::error::HarnessError;
 use crate::locks::LockGuard;
 use crate::side_chat::SIDE_CHAT_OF;
+use crate::text::one_line;
 use crate::types::message::AgentMessage;
 
 pub use item::{

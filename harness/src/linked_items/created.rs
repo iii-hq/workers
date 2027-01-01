@@ -22,7 +22,7 @@ use super::item::LinkedItem;
 use super::{change, refresh, shell};
 use crate::clients::session::{NEEDS_MERGE, SessionClient};
 use crate::deps::Deps;
-use crate::description::one_line;
+use crate::text::one_line;
 use crate::error::HarnessError;
 use crate::observed::Delivered;
 use crate::types::message::AgentMessage;

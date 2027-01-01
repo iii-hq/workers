@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::recognise::{Recognised, recognise};
-use crate::description::one_line;
 use crate::error::HarnessError;
+use crate::text::one_line;
 
 /// [`LinkedItem::kind`] of a pull request (a merge request on GitLab).
 pub const PULL_REQUEST: &str = "pull_request";

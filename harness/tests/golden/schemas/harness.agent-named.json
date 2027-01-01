@@ -3,14 +3,6 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
-      "description": {
-        "default": null,
-        "description": "What the agent says it is doing, cut to 140 characters.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
       "session_id": {
         "type": "string"
       },
@@ -32,17 +24,12 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
-      "description": {
-        "description": "The description was written.",
-        "type": "boolean"
-      },
       "title": {
         "description": "The title was written.",
         "type": "boolean"
       }
     },
     "required": [
-      "description",
       "title"
     ],
     "title": "AgentNamedResponse",

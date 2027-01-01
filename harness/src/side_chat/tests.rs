@@ -7,12 +7,16 @@ use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
+use crate::ask_store::{self, AskState, Entry};
 use crate::functions::send;
 use crate::linked_items::LINKED_ITEMS_KEY;
-use crate::types::turn::{ParentLink, SkillContext};
+use crate::types::turn::{CallCheckpoint, CallState, ParentLink, SkillContext};
 
 pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
+
+/// A call of it restarts the engine.
+pub(crate) const RESTARTS: &str = "test::restarts";
 
 #[derive(Default)]
 pub(crate) struct Data {
@@ -31,6 +35,8 @@ pub(crate) struct Data {
     pub(crate) unread_turns: usize,
     /// How many `state::list` fail before one answers.
     pub(crate) unread_lists: usize,
+    /// How many writes that close an answered card fail before one lands.
+    pub(crate) unclosed_cards: usize,
     /// What approval-gate denies, whatever the conversation: a function, or
     /// one of another namespace as `namespace/function`.
     pub(crate) denied: std::collections::BTreeSet<String>,
@@ -38,11 +44,27 @@ pub(crate) struct Data {
     pub(crate) open: std::collections::BTreeSet<String>,
     /// It answers what the harness can't read.
     pub(crate) unread_verdicts: bool,
+    /// It fails, and its error quotes the arguments it was asked about.
+    pub(crate) verdicts_fail: bool,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
     /// too old to answer.
     pub(crate) shell: Option<Vec<Value>>,
+    /// What `secrets` keeps.
+    pub(crate) private: Option<&'static str>,
+    /// The error `secrets` answers with instead.
+    pub(crate) scrub_fails: Option<&'static str>,
+    /// The longest call `secrets` gets to the end of in time, when there is
+    /// one it does not.
+    pub(crate) scrubs_up_to: Option<usize>,
+    /// The observer of what `secrets` says of its forms.
+    pub(crate) watch: Option<String>,
+    /// `secrets` is there, and has yet to take that observer in.
+    pub(crate) not_taken: bool,
+    /// What the engine says of that observer, next to its next answer to
+    /// `payments::reads` and ahead of it on the connection.
+    pub(crate) says: Vec<Value>,
 }
 
 impl Data {
@@ -111,6 +133,12 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
+            "harness::state::compare-and-set"
+                if p["value"]["state"] == "answered" && self.unclosed_cards > 0 =>
+            {
+                self.unclosed_cards -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
@@ -121,6 +149,21 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_ids"] == json!(["secrets::form::scrub"]) => {
+                let mut scrub = json!({ "function_id": "secrets::form::scrub" });
+                if self.scrub_fails == Some("function_not_found") {
+                    scrub["error"] = json!("not_found");
+                }
+                json!({ "functions": [scrub] })
+            }
+            "engine::observers::get" if self.watch.is_some() && p["id"] == json!(self.watch) => {
+                let gone = self.scrub_fails == Some("function_not_found") && !self.not_taken;
+                let reason = gone.then(|| json!({ "code": "OWNER_UNAVAILABLE", "message": "" }));
+                json!({ "id": p["id"], "state": "pending", "reason": reason })
+            }
+            "engine::observers::get" => {
+                return Err(("OBSERVER_NOT_FOUND".into(), "no such observer".into()));
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
@@ -292,9 +335,31 @@ impl Data {
                     }
                 }
             }
+            "secrets::form::scrub" => match self.scrub_fails {
+                Some(code) => return Err((code.into(), "it does not check".into())),
+                None => crate::private_form::tests::scrubbed(p, self.private),
+            },
+            "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // Two workers whose errors quote what they were given.
+            "payments::fails" => {
+                let said = format!(
+                    "Quay said: `{}` cannot do that",
+                    crate::private_form::tests::KEY
+                );
+                return Err(("invocation_failed".into(), said));
+            }
+            "state::barrier" => {
+                let said = format!("invalid request: unexpected event {}", p["event"]);
+                return Err(("invalid_request".into(), said));
+            }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            crate::hooks::APPROVAL_GATE_ID => json!({ "decision": "hold" }),
             "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate" if self.verdicts_fail => {
+                let said = format!("cannot judge {}", p["arguments"]);
+                return Err(("invocation_failed".into(), said));
+            }
             "approval::evaluate"
                 if {
                     let [function, namespace] =
@@ -451,8 +516,29 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
             "created_at": 100, "updated_at": 500 })
 }
 
+/// How an answer that a card handed over once comes a second time. Each starts
+/// with the write that closes the card, which fails.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Again {
+    /// The harness tries again a moment later.
+    Retried,
+    /// The harness restarts, and finds the card still open.
+    Restarted,
+    /// It tries again while the first one waits for the session's lock.
+    Queued,
+}
+
+impl Again {
+    pub(crate) const ALL: [Self; 3] = [Self::Retried, Self::Restarted, Self::Queued];
+}
+
 impl Fake {
     pub(crate) async fn new() -> Self {
+        Self::start(None).await
+    }
+
+    /// `gate_at`: the hook point where approval-gate holds every call.
+    async fn start(gate_at: Option<&'static str>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -471,19 +557,65 @@ impl Fake {
                 .await
                 .unwrap();
             let _ = ready.send(());
+            // An engine that started again says what it is after its first answer.
+            let mut unsaid = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
-                let reply = if request["type"] == "registerfunction" {
+                if request["function_id"] == RESTARTS {
+                    _ = socket.close(None).await;
+                    let tcp = loop {
+                        let (tcp, _) = listener.accept().await.unwrap();
+                        // The SDK's traces have a connection of their own.
+                        let mut asks = [0; 9];
+                        _ = tcp.peek(&mut asks).await.unwrap();
+                        if &asks != b"GET /otel" {
+                            break tcp;
+                        }
+                    };
+                    socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    unsaid = Some(hello.clone());
+                    continue;
+                }
+                if request["type"] == "observe"
+                    && request["source"]["function_id"] == "secrets::form::on-changed"
+                {
+                    let mut data = shared.lock().unwrap();
+                    if data.silent.contains("observe") {
+                        continue;
+                    }
+                    data.watch = request["id"].as_str().map(str::to_owned);
+                }
+                if request["function_id"] == "payments::reads" {
+                    let (says, watch) = {
+                        let mut data = shared.lock().unwrap();
+                        (std::mem::take(&mut data.says), data.watch.clone())
+                    };
+                    for mut said in says {
+                        said["type"] = json!("observerstatechanged");
+                        said["id"] = json!(watch);
+                        said["fires"] = json!(0);
+                        let said = Frame::Text(said.to_string().into());
+                        socket.send(said).await.unwrap();
+                    }
+                }
+                let reply = if request["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
+                } else if request["type"] == "registerfunction" {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
                     let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
                         .contains(&request["id"].as_str().unwrap());
-                    let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
+                    let target = if gate_at == request["id"].as_str() {
+                        Some(crate::hooks::APPROVAL_GATE_ID)
+                    } else {
+                        seen.then_some("test::app")
+                    };
+                    let observers = target.map(|target| json!({ "id": "o_1", "target": target }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
                         "namespace": "default", "revision": revision,
@@ -495,7 +627,14 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    let silent = shared.lock().unwrap().silent.contains(function);
+                    let silent = {
+                        let data = shared.lock().unwrap();
+                        let long = data.scrubs_up_to.is_some_and(|most| {
+                            function == "secrets::form::scrub"
+                                && request["data"].to_string().len() > most
+                        });
+                        long || data.silent.contains(function)
+                    };
                     if request["invocation_id"].is_null() || silent {
                         continue;
                     }
@@ -517,6 +656,12 @@ impl Fake {
                     .is_err()
                 {
                     break;
+                }
+                if request["type"] == "invokefunction"
+                    && let Some(hello) = unsaid.take()
+                {
+                    let hello = Frame::Text(hello.to_string().into());
+                    socket.send(hello).await.unwrap();
                 }
             }
         });
@@ -551,7 +696,17 @@ impl Fake {
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
     pub(crate) async fn with_conversation() -> Self {
-        let fake = Self::new().await;
+        Self::conversation(None).await
+    }
+
+    /// [`Self::with_conversation`], where approval-gate holds every call at the
+    /// hook `point`.
+    pub(crate) async fn with_a_gate_at(point: &'static str) -> Self {
+        Self::conversation(Some(point)).await
+    }
+
+    async fn conversation(gate_at: Option<&'static str>) -> Self {
+        let fake = Self::start(gate_at).await;
         {
             let mut data = fake.data.lock().unwrap();
             data.sessions.insert(
@@ -612,6 +767,55 @@ impl Fake {
             .collect()
     }
 
+    /// The person says yes on `card`, whose call `fc_1` waits for it, and the
+    /// answer is handed over twice. The call and the card after both.
+    pub(crate) async fn allowed_twice(
+        &self,
+        card: &Entry,
+        again: Again,
+    ) -> (CallCheckpoint, Entry) {
+        let sid = &card.session_id;
+        let call = async || self.turn(sid).await.unwrap().calls["fc_1"].clone();
+        let asked = call().await.held_by;
+        // The card's call has moved on: another holds it, or it is over.
+        let released = async || {
+            until(async || {
+                let call = call().await;
+                call.held_by != asked || call.state == CallState::Done
+            })
+            .await;
+        };
+        let stored = async || {
+            let cards = ask_store::all(&self.deps).await.unwrap();
+            let mut cards = cards.into_iter();
+            cards.find(|c| c.question_id == card.question_id).unwrap()
+        };
+
+        let busy = match again {
+            Again::Queued => Some(self.deps.locks.guard(sid).await),
+            Again::Retried | Again::Restarted => None,
+        };
+        self.data.lock().unwrap().unclosed_cards = 1;
+        let yes = json!({ "session_id": sid, "question_id": card.question_id,
+            "answers": [{ "header": "Permission", "choice": "Allow once" }],
+            "by": { "channel": "chat" } });
+        let yes = ask_store::answer(&self.deps, serde_json::from_value(yes).unwrap()).await;
+        assert!(yes.is_err(), "{again:?}: {yes:?}");
+        if let Again::Restarted = again {
+            let retry = format!("ask-retry:{sid}/{}", card.question_id);
+            self.deps.ask_timers.cancel(&retry);
+            released().await;
+            assert_eq!(stored().await.state, AskState::Answering);
+            ask_store::recover(&self.deps).await.unwrap();
+        }
+        until(async || stored().await.state == AskState::Answered).await;
+        drop(busy);
+        released().await;
+        // Time for the second one, which goes on in the background.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        (call().await, stored().await)
+    }
+
     pub(crate) async fn open(&self) -> SideChatOpenResponse {
         open(
             &self.deps,
@@ -646,6 +850,16 @@ impl Fake {
         assert_ne!(turn.turn_id, failed.turn_id);
         turn
     }
+}
+
+async fn until(mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..500 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("it never happened");
 }
 
 pub(crate) fn code(error: &HarnessError) -> Option<String> {
