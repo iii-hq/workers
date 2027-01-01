@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LiveStream } from '../lib/live-stream'
 import { streamPress } from './stream-input'
 import { keyboardMode, takesKeyboard } from './TypingField'
-import { compose, input, keyRoute, paste, pictureInput } from './typing'
+import { compose, composition, input, keyRoute, paste, pictureInput } from './typing'
 
 function route(key: string, modifiers: Partial<KeyboardEvent> = {}) {
   return keyRoute({ key, getModifierState: () => false, ...modifiers } as KeyboardEvent)
@@ -95,18 +95,28 @@ describe('typing into a live tab', () => {
     expect(takesKeyboard(null, { x: 20, y: 30 })).toBe(false)
   })
 
-  it('takes back only letters that a full field had taken', () => {
-    const room = (field: object) =>
-      keyboardMode({ session_id: 'b1', rev: 1, field: { by: 'person', mode: 'text', ...field } }, 'b1', 0)?.room
-    expect(room({ max: 4, length: 1 })).toBe(3)
-    expect(room({ max: 4, length: 4, selection: [1, 3] })).toBe(2)
-    expect(room({ length: 4 })).toBe(Number.POSITIVE_INFINITY)
-    const typing = recorder()
-    compose(typing, '', 'abcdef', 4)
-    compose(typing, 'abcdef', 'abcdeg', 4)
-    expect(typing.sent).toEqual(['abcd'])
-    compose(typing, 'abcdeg', 'abx', 4)
-    expect(typing.sent).toEqual(['abcd', 'Backspace', 'Backspace', 'x'])
+  it('knows which field takes only so many letters', () => {
+    const limited = (field: object) =>
+      keyboardMode({ session_id: 'b1', rev: 1, field: { by: 'person', mode: 'text', ...field } }, 'b1', 0)?.limited
+    expect(limited({ max: 4, length: 1 })).toBe(true)
+    expect(limited({ max: null })).toBe(false)
+    expect(limited({})).toBe(false)
+  })
+
+  it('leaves out the rest of a word once something came between', () => {
+    let place = 1
+    const typing = { ...recorder(), place: () => place }
+    const write = composition()
+    write(typing, 'he')
+    write(typing, 'ha')
+    place = 2
+    write(typing, 'hat')
+    write(typing, '')
+    expect(typing.sent).toEqual(['he', 'Backspace', 'a'])
+    const next = composition()
+    place = 3
+    next(typing, 'x')
+    expect(typing.sent.slice(3)).toEqual(['x'])
   })
 
   afterEach(() => vi.unstubAllGlobals())
@@ -132,6 +142,62 @@ describe('typing into a live tab', () => {
       expect.objectContaining({ text: 'y' }),
       expect.objectContaining({ key: 'Enter' }),
     ])
+  })
+
+  const settled = () => new Promise((done) => setTimeout(done))
+
+  /** A line whose first text fails only when told so. */
+  function slow() {
+    vi.stubGlobal('window', globalThis)
+    let fail = () => {}
+    const sent: unknown[] = []
+    const call = async (_id: string, data: { text?: string; key?: string; x?: number }) => {
+      sent.push(data.text ?? data.key ?? data.x)
+      if (data.text === 'lost')
+        await new Promise((_, reject) => {
+          fail = () => reject(new Error('gone'))
+        })
+    }
+    const pending = vi.fn()
+    const run = (act: () => Promise<void>) => act().catch(() => {})
+    const typing = pictureInput({ call } as unknown as ExtensionIii, 'b1', run, pending)
+    typing.text('lost')
+    void typing.flush()
+    return { typing, sent, pending, fail: () => fail() }
+  }
+
+  it('types behind a click into what was clicked, also when the text before it failed', async () => {
+    const { typing, sent, fail } = slow()
+    typing.click(7, 7)
+    typing.text('x')
+    await settled()
+    fail()
+    await typing.flush()
+    expect(sent).toEqual(['lost', 7, 'x'])
+  })
+
+  it('leaves out what was written before the failure was known, and is ready again', async () => {
+    const { typing, sent, pending, fail } = slow()
+    typing.text('x')
+    await settled()
+    fail()
+    await settled()
+    typing.text('y')
+    await typing.flush()
+    expect(sent).toEqual(['lost', 'y'])
+    expect(pending).toHaveBeenLastCalledWith(false)
+  })
+
+  it('corrects no letter of before when a composed one failed', async () => {
+    const { typing, sent, fail } = slow()
+    const write = composition()
+    write(typing, 'x')
+    await settled()
+    fail()
+    await settled()
+    write(typing, 'y')
+    await typing.flush()
+    expect(sent).toEqual(['lost'])
   })
 
   it('waits for the click, letters and each key, even over a slow connection', async () => {

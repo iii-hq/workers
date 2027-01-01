@@ -348,7 +348,7 @@ export function Viewport({
   }, [mapToPage])
 
   const typing: Typing = streaming
-    ? { text: (text: string) => stream.text(text), key: (key) => streamPress(stream, key) }
+    ? { text: (text: string) => stream.text(text), key: (key) => streamPress(stream, key), place: () => stream }
     : picture
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -474,10 +474,14 @@ export function Viewport({
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest('[data-annotation-pin], [data-annotation-callout]')) return
         touch.current = e.pointerType === 'touch'
+        // A second finger makes it a gesture, not a tap.
+        pressed.current = e.isPrimary ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null
         if (fieldRef.current === document.activeElement) return
         const target = touch.current ? e.currentTarget : fieldRef.current ?? e.currentTarget
         target.focus({ preventScroll: true })
-        pressed.current = { x: e.clientX, y: e.clientY, at: e.timeStamp }
+      }}
+      onPointerCancel={() => {
+        pressed.current = null
       }}
       onPointerUp={(e) => {
         const from = pressed.current
@@ -490,6 +494,8 @@ export function Viewport({
         // some phones open the keyboard only during the tap itself.
         if (!takesKeyboard(remote.current, mapToPage(e.clientX, e.clientY))) return
         field.inputMode = remote.current?.mode ?? 'text'
+        // Focus that is there already opens no keyboard that was put away.
+        if (field === document.activeElement) e.currentTarget.focus({ preventScroll: true })
         field.focus({ preventScroll: true })
       }}
       onMouseDown={(e) => {

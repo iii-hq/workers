@@ -3,7 +3,7 @@ import { type RefObject, useRef } from 'react'
 import { z } from 'zod'
 import { BROWSER_ON_FIELD_EVENT_FUNCTION_ID } from '../lib/browser'
 import { useBrowserSessionEvent } from '../lib/events'
-import { compose, input, type Typing } from './typing'
+import { composition, input, type Typing } from './typing'
 
 const focus = z.object({
   session_id: z.string(),
@@ -14,8 +14,6 @@ const focus = z.object({
       mode: z.string(),
       rect: z.tuple([z.number(), z.number(), z.number(), z.number()]).nullish().catch(null),
       max: z.number().nullish().catch(null),
-      length: z.number().nullish().catch(null),
-      selection: z.tuple([z.number(), z.number()]).nullish().catch(null),
     })
     .nullable(),
 })
@@ -25,8 +23,8 @@ export interface RemoteField {
   mode: string
   /** Where it is in the picture: x, y, width and height. */
   rect: readonly number[] | null
-  /** How many more characters it takes. */
-  room: number
+  /** It takes only so many letters. Which ones it took, nobody here knows in time. */
+  limited: boolean
 }
 
 /** Whether a tap at `point` of the picture is on `field`, and the field takes a keyboard. */
@@ -40,12 +38,9 @@ export function keyboardMode(payload: unknown, sessionId: string, lastRev: numbe
   const event = focus.safeParse(payload)
   if (!event.success || event.data.session_id !== sessionId || event.data.rev <= lastRev) return
   const { field, rev } = event.data
-  if (field?.by !== 'person') return { rev, mode: 'none', rect: null, room: Number.POSITIVE_INFINITY }
-  const { mode, rect = null, max, length, selection } = field
-  // What is selected gives way to what is typed.
-  const selected = selection ? Math.abs(selection[1] - selection[0]) : 0
-  const room = max == null || length == null ? Number.POSITIVE_INFINITY : Math.max(0, max - length + selected)
-  return { rev, mode, rect, room }
+  if (field?.by !== 'person') return { rev, mode: 'none', rect: null, limited: false }
+  const { mode, rect = null, max } = field
+  return { rev, mode, rect, limited: max != null }
 }
 
 // An empty textarea gives some phone keyboards nothing to backspace over.
@@ -67,9 +62,7 @@ interface Props {
 
 /** The local keyboard works out the text. Only the page shows it. */
 export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remote, typing }: Props) {
-  const composed = useRef<string | null>(null)
-  /** The room there was when the composition began: the page counts what it took since. */
-  const room = useRef(Number.POSITIVE_INFINITY)
+  const composing = useRef<{ write: ReturnType<typeof composition>; asItGrows: boolean } | null>(null)
   const revision = useRef(0)
   useBrowserSessionEvent({
     host,
@@ -105,27 +98,26 @@ export function TypingField({ host, sessionId, fieldRef, surfaceRef, touch, remo
       spellCheck={false}
       onFocus={(e) => reset(e.currentTarget)}
       onBlur={() => {
-        composed.current = null
+        composing.current = null
       }}
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
       onCompositionStart={() => {
-        composed.current = ''
-        room.current = remote.current?.room ?? Number.POSITIVE_INFINITY
+        // A field with a limit gets the finished word: a correction would take
+        // back letters for some that it never took.
+        composing.current = { write: composition(), asItGrows: touch.current && !remote.current?.limited }
       }}
       onCompositionEnd={(e) => {
-        if (composed.current === null) return
-        compose(typing, composed.current, e.data, room.current)
-        composed.current = null
+        if (!composing.current) return
+        composing.current.write(typing, e.data)
+        composing.current = null
         reset(e.currentTarget)
       }}
       onInput={(e) => {
         const edit = e.nativeEvent as InputEvent
-        if (composed.current !== null) {
-          if (touch.current && edit.inputType === 'insertCompositionText') {
-            compose(typing, composed.current, edit.data ?? '', room.current)
-            composed.current = edit.data ?? ''
-          }
+        if (composing.current) {
+          const { write, asItGrows } = composing.current
+          if (asItGrows && edit.inputType === 'insertCompositionText') write(typing, edit.data ?? '')
           return
         }
         input(typing, edit)
