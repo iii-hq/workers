@@ -294,10 +294,10 @@ it('reads the context again when the chat moves to another harness', async () =>
 })
 
 it("shows the newer of the live row and the turn's own count", async () => {
-  mocks.call.mockImplementation((id: string, { key }: { key: string }) =>
+  mocks.call.mockImplementation((id, payload) =>
     id === 'state::get'
       ? Promise.resolve({
-          session_id: key,
+          session_id: (payload as { key: string }).key,
           total: 300_000,
           usable: 916_000,
           timestamp: 10,
