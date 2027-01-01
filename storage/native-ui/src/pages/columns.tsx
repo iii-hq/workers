@@ -100,10 +100,7 @@ export function ColumnsView(props: {
   }
   const around = (folder: Folder): Around => ({
     taken: folder.taken,
-    changed: () => {
-      setFile(null)
-      void folder.read()
-    },
+    changed: () => void folder.read(),
     files: folder.files,
     details: (f) => setFile(f),
   })
@@ -115,7 +112,7 @@ export function ColumnsView(props: {
     }
     const f = folder.file(row.key)
     if (!f) return
-    if (file()?.key === f.key) return openFile(f, folder.files)
+    if (file()?.key === f.key) return openFile(f, around(folder))
     setWay(way().slice(0, at + 1))
     setFile(f)
   }
@@ -126,6 +123,12 @@ export function ColumnsView(props: {
   }
   const folderOfFile = () => open.get(way()[way().length - 1])
   createEffect(tell)
+  // One that is gone from its folder, whoever took it, goes from beside it.
+  createEffect(() => {
+    const f = file()
+    const folder = folderOfFile()
+    if (f && folder && !folder.file(f.key)) setFile(null)
+  })
   return (
     <Scroll axis="horizontal" weight={1} testTag="columns" snap="start" at={way().length - (file() ? 0 : 1)}>
       <For each={way()}>
@@ -149,10 +152,13 @@ export function ColumnsView(props: {
         {(f) => (
           <Last
             file={f()}
-            files={() => folderOfFile()?.files() ?? []}
-            onMenu={(anchor) => {
+            onOpen={(it) => {
               const folder = folderOfFile()
-              if (folder) void fileMenu(anchor, f(), around(folder))
+              if (folder) openFile(it, around(folder))
+            }}
+            onMenu={(anchor, it) => {
+              const folder = folderOfFile()
+              if (folder) void fileMenu(anchor, it, around(folder))
             }}
           />
         )}

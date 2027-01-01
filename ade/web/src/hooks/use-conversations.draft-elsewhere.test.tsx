@@ -9,6 +9,7 @@ import {
   fetchTranscriptTail,
   getSession,
   listSessions,
+  type SetDraftResponse,
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -119,7 +120,12 @@ beforeEach(() => {
       return () => {}
     },
   } as never)
-  vi.mocked(setSessionDraft).mockResolvedValue({ draft: null, attachments: [] })
+  vi.mocked(setSessionDraft).mockImplementation(async (_id, draft, ids) => {
+    const attachments = (ids ?? ['plan']).map((attachment_id) => ({
+      attachment_id,
+    }))
+    return { draft, attachments } as SetDraftResponse
+  })
   vi.mocked(fetchTranscriptTail).mockResolvedValue({
     items: [],
     hasMore: false,
@@ -205,6 +211,28 @@ it('follows a file that was only moved in the words, and saves nothing for it', 
   elsewhere('make @attachment(id="plan") it  red', 'plan')
   await comeBack()
   expect(places()).toEqual(['make  it '.length])
+  await wait(600)
+  expect(setSessionDraft).toHaveBeenCalledOnce()
+  off()
+})
+
+it('a file moved here is no news, and one moved there is', async () => {
+  const places = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
+  await boot('make @attachment(id="plan") it  red', 'plan')
+  const off = onDraftReplaced('s_1', refilled)
+  await open()
+  const moved = new Map([['plan', 'make  it '.length]])
+  await act(async () => api.setDraftText('s_1', 'make  it  red', moved))
+  await wait(600)
+  const here = 'make  it @attachment(id="plan") red'
+  expect(vi.mocked(setSessionDraft).mock.lastCall?.[1]).toBe(here)
+  elsewhere(here, 'plan')
+  await comeBack()
+  expect(refilled).not.toHaveBeenCalled()
+  elsewhere('make @attachment(id="plan") it  red', 'plan')
+  await comeBack()
+  expect(refilled).toHaveBeenCalledOnce()
+  expect(places()).toEqual(['make '.length])
   await wait(600)
   expect(setSessionDraft).toHaveBeenCalledOnce()
   off()
@@ -376,6 +404,32 @@ it('looks after the connection was gone, and fills the open composer', async () 
   expect(refilled).toHaveBeenCalledOnce()
   expect(text()).toBe('one, two')
   off()
+})
+
+// Prevents: a Stop after an outage whose message shows before it is out of the
+// queue, and then a second time.
+it('does not take what a Stop is about to bring back for another browser’s', async () => {
+  const back = 'one\n\nqueued'
+  await boot('one')
+  await open()
+  await act(async () => connect('reconnecting'))
+  const answer = answersLater()
+  vi.mocked(getSession).mockClear()
+  await act(async () => connect('connected'))
+  expect(getSession).toHaveBeenCalled()
+  await act(async () => {
+    await api.saveDraftNow('s_1', { text: back, attachments: [] })
+  })
+  await answer(session(back))
+  expect(text()).toBe('one')
+  // Nor is it looked up before the composer has it.
+  vi.mocked(getSession).mockClear()
+  await comeBack()
+  expect(getSession).not.toHaveBeenCalled()
+  await type(back)
+  await wait(600)
+  expect(text()).toBe(back)
+  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', back, [])
 })
 
 it('looks at the first key after a pause, in a window that kept the focus', async () => {

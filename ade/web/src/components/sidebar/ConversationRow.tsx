@@ -8,6 +8,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  RefreshCw,
   Trash2,
   X,
 } from '@iii-workers/icons'
@@ -37,10 +38,12 @@ import {
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
@@ -93,7 +96,7 @@ interface ConversationRowProps {
    */
   kind?: ConversationKind
   /**
-   * Save "Conversation details" (name, description, switch, project). Absent,
+   * Save "Conversation details" (name, project). Absent,
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
@@ -101,8 +104,6 @@ interface ConversationRowProps {
   projects?: readonly ChatProject[]
   /** Move the conversation to a project, or `none` ("No project"). */
   onMoveToProject?: (projectId: string) => Promise<void> | void
-  /** Show "Let the agent keep it up to date" in the details. */
-  agentSwitch?: boolean
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
   /** The chat was opened since its last turn failed. */
@@ -143,7 +144,6 @@ export function ConversationRow({
   onSaveDetails,
   projects,
   onMoveToProject,
-  agentSwitch = false,
   finishedUnseen = false,
   failureSeen = false,
   archived = false,
@@ -180,6 +180,12 @@ export function ConversationRow({
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
   const PinIcon = pinned ? PinOff : Pin
   const currentProject = conversation.projectId ?? NO_PROJECT
+  const titleWriting = useTitleWriting(conversation)
+  const canRegenerate =
+    useKnownChatCapabilities().regenerateTitle &&
+    depth === 0 &&
+    !conversation.parentId &&
+    !conversation.draft
   const saveDetails = (draft: ConversationDetailsDraft) =>
     onSaveDetails
       ? onSaveDetails(draft)
@@ -286,6 +292,15 @@ export function ConversationRow({
             <Pencil aria-hidden />
             Conversation details
           </ChatMenuItem>
+          {canRegenerate ? (
+            <ChatMenuItem
+              disabled={titleWriting}
+              onClick={() => void regenerateTitle(conversation.id)}
+            >
+              <RefreshCw aria-hidden />
+              {titleWriting ? 'Regenerating…' : 'Regenerate title'}
+            </ChatMenuItem>
+          ) : null}
           {projects && onMoveToProject && depth === 0 ? (
             <DropdownMenuSub>
               <ChatMenuSubTrigger>
@@ -376,6 +391,7 @@ export function ConversationRow({
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
       <SidebarThreadRow
         thread={thread}
+        titleWriting={titleWriting}
         variant={view.variant}
         signOnly={depth > 0}
         layout={view.layout}
@@ -425,6 +441,7 @@ export function ConversationRow({
         surfaceProps={{
           // The name stays `open <title>` (how people and tests find a chat);
           // what else the row says is its description, read after the name.
+          'aria-busy': titleWriting || undefined,
           'aria-label': `open ${conversation.title}`,
           'aria-description':
             [
@@ -479,7 +496,6 @@ export function ConversationRow({
           onSave={saveDetails}
           returnFocusTo={rowRef}
           projects={depth === 0 ? projects : undefined}
-          agentSwitch={agentSwitch}
         />
       ) : null}
     </div>

@@ -676,6 +676,27 @@ impl Store {
         Ok(count)
     }
 
+    /// The folder the vault lives in.
+    pub async fn data_dir(&self) -> PathBuf {
+        self.state.lock().await.paths.data_dir.clone()
+    }
+
+    /// The master key, for what a person typed in a private form
+    /// ([`crate::form`]), which is sealed beside the vault. `create` is for
+    /// a write: it may make the first key, and pins it in the vault's
+    /// header, so that a key lost later is reported and never replaced,
+    /// even while the vault itself holds nothing.
+    pub async fn private_key(&self, create: bool) -> Result<MasterKey, SecretsError> {
+        let mut state = self.state.lock().await;
+        let key = state.key(&self.env_key, create)?.clone();
+        if create && state.vault()?.key_check.is_none() {
+            let mut next = state.vault()?.clone();
+            next.key_check = Some(key.key_check());
+            state.commit(next)?;
+        }
+        Ok(key)
+    }
+
     pub async fn vault_path(&self) -> PathBuf {
         self.state.lock().await.paths.vault_path()
     }

@@ -11,6 +11,9 @@
 //!   - `verify-full` → cert chain + hostname verified
 //!     (matches libpq `sslmode=verify-full`).
 //!
+//! On mysql the hostname is verified in every mode: see
+//! [`make_mysql_ssl_opts`].
+//!
 //! Trust roots come from the OS-provided trust store
 //! (`rustls-native-certs`) by default. An optional `ca_cert` **extends**
 //! it (or replaces it with `trust_native: false`). `client_cert` +
@@ -140,6 +143,11 @@ pub fn make_pg_connector(
 /// in that case. `hostname` overrides the name the server certificate is
 /// checked against (an SSH tunnel connects to 127.0.0.1 but the certificate
 /// names the database host).
+///
+/// Skipping the hostname has no effect today: mysql_async 0.34 looks for
+/// `NotValidForName` in rustls' error, which now reads "certificate not valid
+/// for name …". So every mode checks it, which is what the README, the schema
+/// and the Settings say (`mysql_checks_the_host_name_in_every_mode`).
 pub fn make_mysql_ssl_opts(
     tls: &ResolvedTls,
     hostname: Option<&str>,

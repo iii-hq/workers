@@ -12,6 +12,7 @@ pub mod config;
 pub mod draft;
 pub mod draft_prompt;
 pub mod error;
+pub mod everyday;
 #[cfg(test)]
 mod fake_router;
 pub mod kinds;
@@ -26,7 +27,7 @@ pub use config::WritingConfig;
 use crate::config::state::{ConfigCell, snapshot};
 use draft::DraftResponse;
 use error::WritingError;
-use kinds::{KindsRequest, KindsResponse, Registry};
+use kinds::{KindsRequest, KindsResponse, PlacesRequest, PlacesResponse, Registry};
 use router::Router;
 use title::TitleResponse;
 
@@ -75,18 +76,50 @@ pub fn make_draft<R: Router + 'static>(
     }
 }
 
+/// Names only: the entry they stand in has the providers' keys too.
+pub fn make_places(
+    config: ConfigCell,
+) -> impl Fn(PlacesRequest) -> BoxFuture<'static, Result<PlacesResponse, Error>> + Send + Sync + 'static
+{
+    move |_: PlacesRequest| {
+        let config = snapshot(&config);
+        Box::pin(async move {
+            let settings = config.settings();
+            let writing = valid(&settings.writing)?;
+            Ok(PlacesResponse {
+                scopes: writing.scopes.keys().cloned().collect(),
+            })
+        })
+    }
+}
+
 pub fn make_kinds<R: Router + 'static>(
     router: Arc<R>,
     kinds: Arc<Registry>,
     config: ConfigCell,
 ) -> impl Fn(KindsRequest) -> BoxFuture<'static, Result<KindsResponse, Error>> + Send + Sync + 'static
 {
-    move |_: KindsRequest| {
-        let (router, kinds, config) = (router.clone(), kinds.clone(), config.clone());
+    move |request: KindsRequest| {
+        let (router, kinds, config) = (router.clone(), kinds.clone(), snapshot(&config));
         Box::pin(async move {
-            let listed = kinds.running(&*router, None).await;
-            let config = snapshot(&config);
-            Ok(kinds::list(listed, valid(&config.settings().writing)?))
+            let settings = config.settings();
+            let writing = valid(&settings.writing)?;
+            // The kinds count without it; which models it names can't be told.
+            let small = settings.small_models.as_deref().ok();
+            let named = async {
+                let models = ask::named_models(&*router, writing, small.unwrap_or_default()).await;
+                match small {
+                    Some(_) => models,
+                    None => ask::Named {
+                        lists: None,
+                        ..models
+                    },
+                }
+            };
+            let (listed, models) = tokio::join!(kinds.shown(&*router), named);
+            let scope = request.scope.unwrap_or_default();
+            let small = small.unwrap_or_default();
+            Ok(kinds::list(listed, writing, small, &scope, models))
         })
     }
 }
@@ -127,6 +160,41 @@ mod tests {
             }
             assert!(router.asked().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn the_kinds_count_without_an_order_that_was_never_valid() {
+        let config = new_config_cell(json!({
+            "small_models": "default",
+            "writing": { "model": "claude::claude-haiku-5-5" },
+        }));
+        let list = make_kinds(Arc::new(Fake::new([])), Arc::default(), config);
+        let listed = list(KindsRequest { scope: None }).await.unwrap();
+        assert_eq!(
+            listed.chosen_model.as_deref(),
+            Some("claude::claude-haiku-5-5")
+        );
+        assert_eq!(listed.automatic_model, None);
+        // Who comes after the chosen one can't be told.
+        assert!(
+            listed
+                .kinds
+                .iter()
+                .all(|kind| kind.running && kind.asks.is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_places_are_names_and_nothing_else() {
+        let config = new_config_cell(json!({ "writing": { "scopes": {
+            "repo:ada/app": { "style": "Short" },
+            "account:ada@example.com": { "model": "claude::claude-haiku-5-5" },
+        } } }));
+        let answer = make_places(config)(PlacesRequest {}).await.unwrap();
+        assert_eq!(
+            json!(answer),
+            json!({ "scopes": ["account:ada@example.com", "repo:ada/app"] })
+        );
     }
 
     #[tokio::test]

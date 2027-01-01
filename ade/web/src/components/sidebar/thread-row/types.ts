@@ -26,6 +26,7 @@ export interface SidebarRowProject {
 
 export interface SidebarThreadRowProps {
   thread: SidebarThreadSummary
+  titleWriting?: boolean
   variant: SidebarThreadRowVariant
   layout: SidebarRowLayout
   project: SidebarRowProject | null

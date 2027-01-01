@@ -117,15 +117,18 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 ];
 
 /// Keys that name or describe the conversation itself. A side chat has its
-/// own title and description, so it does not inherit who wrote them.
-const OWN_NAME_KEYS: [&str; 7] = [
+/// own title and no description, so it does not inherit who wrote them. The
+/// harness writes no description any more; older conversations have these.
+const OWN_NAME_KEYS: [&str; 9] = [
     "title_manual",
     "title_by",
     "description_by",
     "description_at_ms",
     "description_manual",
     "description_history",
-    crate::titles::HARNESS_DESCRIPTION_AT_MS,
+    "harness_description_at_ms",
+    crate::titles::WRITING_AT,
+    crate::titles::LEFT,
 ];
 
 const LOCKED_MESSAGE: &str =
@@ -430,6 +433,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.recall_sent = false;
     record.message_preview = None;
     record.abort = false;
+    record.stopped_by = None;
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
@@ -611,6 +615,7 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())

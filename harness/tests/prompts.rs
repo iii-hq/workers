@@ -210,6 +210,15 @@ fn default_prompt_teaches_asking_the_user() {
 }
 
 #[test]
+fn default_prompt_leaves_private_forms_to_the_line() {
+    // `src/prompt/lines.rs` says it where the engine has the function, a person
+    // can answer and the policy offers it: also under other profiles.
+    let path = repo_root().join("harness/prompts/default.txt");
+    let body = std::fs::read_to_string(&path).expect("prompt is readable");
+    assert!(!body.contains("secrets::form::"));
+}
+
+#[test]
 fn default_prompt_says_a_spawned_child_reports_back() {
     // A spawn from a turn creates the parent's child-report observer, so the prompt must
     // not tell the model to build its own return channel for every child.
