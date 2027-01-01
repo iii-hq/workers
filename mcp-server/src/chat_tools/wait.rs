@@ -102,20 +102,15 @@ fn is_over(now: &Value) -> bool {
     now["state"] != "still_working" && now["goes_on_by_itself"] != true
 }
 
-/// Where the chat stands. Between two turns of a chat another harness runs,
-/// the first one's end shows for a moment with nothing in line, so an end has
-/// to be there twice. So does one nobody could say of whether a card for the
-/// person is still open.
+/// Where the chat stands. An end nobody could say of whether a card for the
+/// person is still open has to be there twice.
 async fn look_twice<B: Bus, M: May>(
     env: &Env<'_, B, M>,
     records: &mut Records<'_, B>,
     chat: &Chat,
 ) -> Result<Value, String> {
     let now = look(env, records, chat).await?;
-    let ended = ["done", "stopped", "failed"]
-        .iter()
-        .any(|end| now["state"] == *end);
-    if chat.foreign && ended || !now["note"].is_null() && is_over(&now) {
+    if !now["note"].is_null() && is_over(&now) {
         tokio::time::sleep(SECOND_LOOK).await;
         return look(env, records, chat).await;
     }

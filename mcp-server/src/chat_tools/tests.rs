@@ -454,12 +454,12 @@ async fn foreign(reports: Vec<Value>, wait_ms: u64) -> Value {
 }
 
 #[tokio::test(start_paused = true)]
-async fn another_harnesses_end_has_to_last() {
+async fn another_harnesses_end_is_one_when_nothing_follows_it() {
     let ended = json!({ "status": "completed" });
-    assert_eq!(foreign(vec![ended.clone()], 0).await["state"], "done");
-    // Seen in the gap before the next turn of the queue starts.
-    let gap = vec![ended, json!({ "status": "running" })];
-    assert_eq!(foreign(gap, 0).await["state"], "still_working");
+    assert_eq!(foreign(vec![ended], 0).await["state"], "done");
+    // The next message has left the line, however long its turn takes to start.
+    let between = json!({ "status": "completed", "observing": true });
+    assert_eq!(foreign(vec![between], 0).await["state"], "still_working");
 }
 
 #[tokio::test(start_paused = true)]
