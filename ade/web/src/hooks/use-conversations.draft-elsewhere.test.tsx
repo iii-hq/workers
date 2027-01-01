@@ -628,7 +628,8 @@ describe('an open composer, once its words were sent elsewhere', () => {
         id: 's_1',
         page: 'other-window',
         n: 1,
-        since: 0,
+        // It opened after the last save from here, so it knows that one.
+        since: Date.now(),
         heard: {},
         savedAt: Date.now(),
         text: words,
