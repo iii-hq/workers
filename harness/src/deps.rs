@@ -53,6 +53,9 @@ pub struct Deps {
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// What the workers know of the conversations asked about
+    /// (`harness::context-widgets`).
+    pub context_widgets: crate::context_widgets::Hub,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -92,6 +95,9 @@ pub struct Deps {
     /// Which workers say when a chat's commands end, and whose lists named
     /// them; see [`crate::functions::waiting`].
     pub ears: crate::functions::waiting::Ears,
+    /// The calls made outside a turn that wait for the person's yes; see
+    /// [`crate::functions::outside`].
+    pub outside: crate::functions::outside::Asks,
 }
 
 impl Deps {
@@ -126,6 +132,7 @@ impl Deps {
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            context_widgets: crate::context_widgets::Hub::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
@@ -140,6 +147,7 @@ impl Deps {
             consults: crate::side_chat::consult::Consults::default(),
             settled: crate::side_chat::consult::talk::Settled::default(),
             ears: crate::functions::waiting::Ears::default(),
+            outside: crate::functions::outside::Asks::default(),
         }
     }
 

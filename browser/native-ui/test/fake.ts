@@ -23,6 +23,7 @@ export interface FakeTab {
   asks?: number
   conversation?: Payload
   last_used_ms?: number
+  wrong?: number
 }
 
 export interface Held {
@@ -30,6 +31,27 @@ export interface Held {
   reject(err: Error): void
   payload: Payload
 }
+
+/** A recording as the worker lists it, a whole one unless said. */
+export const film = (r: Payload): Payload => ({
+  state: 'ready',
+  format: 'mp4',
+  path: `/r/${r.recording_id}.mp4`,
+  in_worker: true,
+  width: 780,
+  height: 1688,
+  title: 'Desk lamp, brass',
+  url: 'https://shop.acme.example/lamp',
+  started_ms: 0,
+  duration_ms: r.state === 'recording' ? 0 : 12_400,
+  frames: 372,
+  size_bytes: r.state === 'recording' ? 0 : 1_400_000,
+  has_poster: true,
+  ...r,
+})
+
+/** A part of a video as the worker gives it, 768 KiB at the most, in characters of base64. */
+const CHUNK = ((768 * 1024) / 3) * 4
 
 export class FakeBrowser {
   tabs: FakeTab[]
@@ -40,6 +62,25 @@ export class FakeBrowser {
   visits: Payload[] = []
   /** What agents did, by tab, the newest first. */
   steps: Record<string, Payload[]> = {}
+  /** What went wrong, by tab, the latest first; and what is behind a row, by its id. */
+  wrong: Record<string, Payload[]> = {}
+  details: Record<number, Payload> = {}
+  /** Every recording, the newest first, each with its `moments` if any; the still of each is the same. */
+  recordings: Payload[] = []
+  /** Whether the machine has what makes a video. */
+  ffmpeg = true
+  /** The bytes of every video, in base64: as many as the `size_bytes` of one that is read, or it is another file. */
+  video = 'AAAA'
+  /** As much of it as one call reads, in base64. */
+  chunk = CHUNK
+  /** What is wherever a page is held. */
+  part: Payload | null = null
+  /** Where the link there goes; empty: it is none. */
+  link = ''
+  /** What the page itself says of it; empty: it is gone. */
+  whole = { text: '', code: '' }
+  /** The host it answers to, once it runs. */
+  host?: TestHost
   zoom = 100
   /** Answers by function id that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
@@ -86,6 +127,18 @@ export class FakeBrowser {
       'sessions::take',
       'sessions::give_back',
       'steps::read',
+      'wrong::read',
+      'wrong::detail',
+      'pick::resolve',
+      'evaluate',
+      'recording::start',
+      'recording::stop',
+      'recording::list',
+      'recording::get',
+      'recording::read',
+      'recording::keep',
+      'recording::delete',
+      'doctor',
       'chromium::status',
       'chromium::install',
     ]
@@ -183,6 +236,68 @@ export class FakeBrowser {
         return { ok: true, holder: null }
       case 'browser::steps::read':
         return { steps: this.steps[p.session_id] ?? [] }
+      case 'browser::wrong::read':
+        return { entries: this.wrong[p.session_id] ?? [] }
+      case 'browser::wrong::detail':
+        return this.details[p.id] ?? { kept: false }
+      case 'browser::pick::resolve': {
+        // The answer is the event's: nothing is there unless a test puts it.
+        const element = this.part
+        if (!element) throw new HostError('invocation_failed', 'DOM.getNodeForLocation: No node found')
+        void this.host?.emitObserved('browser::on-picked', { session_id: p.session_id, element, timestamp: 1 })
+        return { ok: true }
+      }
+      case 'browser::evaluate':
+        if (!p.expression.startsWith('({ secret_text: ')) return { ok: true, value: null }
+        if (p.expression.includes("closest('a[href]')")) return { ok: true, value: { secret_text: this.link } }
+        return { ok: true, value: { secret_text: this.whole[p.expression.includes('innerText') ? 'text' : 'code'] } }
+      case 'browser::recording::start': {
+        if (!this.ffmpeg) throw new HostError('invocation_failed', 'ffmpeg was not found on this machine')
+        const id = `rec-${this.next++}`
+        const by = p.requested_by
+        this.recordings.unshift(
+          film({ recording_id: id, session_id: p.session_id, state: 'recording', requested_by: by }),
+        )
+        void this.tell(id, 'started')
+        return { ok: true, recording_id: id, path: `/r/${id}.mp4`, format: 'mp4', width: 780, height: 1688 }
+      }
+      case 'browser::recording::stop': {
+        const running = this.recordings.find((r) => r.session_id === p.session_id && r.state === 'recording')
+        if (!running) return { ok: false, duration_ms: 0, frames: 0 }
+        Object.assign(running, { state: 'ready', duration_ms: 12_400, size_bytes: 1_400_000, ended_ms: 12_400 })
+        void this.tell(running.recording_id, 'finished')
+        return { ok: true, duration_ms: 12_400, frames: 372, recording: running }
+      }
+      case 'browser::recording::list':
+        return { recordings: this.recordings.map(({ moments, ...r }) => r), total_bytes: 0 }
+      case 'browser::recording::get': {
+        // What was done in it is beside it, where the worker says so at all.
+        const { moments, ...recording } = this.recorded(p.recording_id)
+        return { recording, poster: 'data:image/jpeg;base64,AAAA', ...(moments && { moments }) }
+      }
+      case 'browser::recording::read': {
+        this.recorded(p.recording_id)
+        const whole = Buffer.from(this.video, 'base64')
+        const at = p.offset ?? 0
+        // `chunk` is how much of its base64 an answer holds.
+        const most = Math.min((Math.min(this.chunk, CHUNK) / 4) * 3, p.length ?? Number.POSITIVE_INFINITY)
+        return { data: whole.toString('base64', at, at + most), size: whole.length, mime: 'video/mp4' }
+      }
+      case 'browser::recording::keep': {
+        const kept = { bucket: p.bucket ?? 'studio', key: `recordings/${p.recording_id}.mp4`, kept_ms: 5 }
+        const uri = `iii://storage/${kept.bucket}/${kept.key}`
+        this.recorded(p.recording_id).kept = { ...kept, uri }
+        void this.tell(p.recording_id, 'kept')
+        return { ok: true, ...kept, uri, size_bytes: 1 }
+      }
+      case 'browser::recording::delete': {
+        const { in_worker } = this.recorded(p.recording_id)
+        this.recordings = this.recordings.filter((r) => r.recording_id !== p.recording_id)
+        void this.tell(p.recording_id, 'deleted')
+        return { ok: true, video_deleted: in_worker }
+      }
+      case 'browser::doctor':
+        return { recording_available: this.ffmpeg, issues: [] }
       case 'browser::chromium::status':
         return {
           found: this.chromium.found,
@@ -201,6 +316,19 @@ export class FakeBrowser {
       default:
         throw new HostError('function_not_found', `Function ${fn} not found`)
     }
+  }
+
+  private recorded(id: string): Payload {
+    const r = this.recordings.find((one) => one.recording_id === id)
+    if (!r) throw new HostError('invocation_failed', `no recording '${id}'; browser::recording::list names them`)
+    return r
+  }
+
+  /** Says that recording `id` changed, to whoever observes that. */
+  tell(id: string, change: string): Promise<number> {
+    const session_id = this.recordings.find((r) => r.recording_id === id)?.session_id ?? ''
+    const p = { recording_id: id, session_id, change, timestamp: 1 }
+    return this.host ? this.host.emitObserved('browser::on-recording-changed', p) : Promise.resolve(0)
   }
 
   private read(all: Payload[], p: Payload, keep: (e: Payload) => boolean) {
@@ -259,6 +387,7 @@ export async function start(
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.log ? { log: options.log } : {}),
   })
+  fake.host = host
   if (options.mount !== false) await host.mount('root')
   return { host, fake }
 }
@@ -334,8 +463,11 @@ export function ids(host: TestHost): string[] {
   return all
 }
 
+let pending: (string | null)[] = []
+
 /** Answers the action menus in order, each with the words of the choice; null: none. */
 export function choose(...labels: (string | null)[]) {
+  pending = labels
   return {
     actionMenu: (args: unknown) => {
       const label = labels.shift()
@@ -372,3 +504,42 @@ export const TABS: FakeTab[] = [
   { session_id: 't2', url: 'https://iii.dev/', title: 'iii — More application.', active: false },
   { session_id: 't3', url: 'https://github.com/login', title: 'Sign in to GitHub', incognito: true },
 ]
+
+/** What a page's menu has, by its words there: what to press in the sheet that an iii app of today has for it. */
+const IN_SHEET: Record<string, readonly string[]> = {
+  Forward: ['more-forward'],
+  Reload: ['more-reload'],
+  'Find in page': ['more-find'],
+  Picture: ['more-picture'],
+  Record: ['more-record'],
+  'Stop recording': ['more-record'],
+  Recordings: ['more-recordings'],
+  'What went wrong': ['more-wrong'],
+  Console: ['more-wrong', 'all-console'],
+  Network: ['more-wrong', 'all-network'],
+  'Where this tab was': ['more-visits'],
+  'Zoom in': ['zoom-in'],
+  'Zoom out': ['zoom-out'],
+  'Actual size': ['zoom-reset'],
+  'Copy the address': ['more-copy'],
+  'Share the address': ['more-share'],
+  'Type into the page': ['more-type'],
+  'Open in browser': ['more-outside'],
+  'Forget this site…': ['more-forget'],
+  'Close tab': ['more-close'],
+}
+
+export const isOpen = (host: TestHost, sheet: string): boolean => host.findAll(sheet)[0]?.props?.open === true
+
+/** Opens the page's menu and takes `label`: in its sheet, or as the `ui` of the test does ({@link choose}). */
+export async function menu(host: TestHost, label: string | null): Promise<void> {
+  await host.press('tab-menu')
+  if (!isOpen(host, 'more')) return
+  if (pending[0] === label) pending.shift()
+  if (label === null) return host.emit('more', 'dismiss')
+  for (const tag of IN_SHEET[label]) {
+    if (tag.startsWith('all-')) await host.select('wrong-which', 1)
+    await host.press(tag)
+  }
+  if (isOpen(host, 'more')) await host.emit('more', 'dismiss')
+}
