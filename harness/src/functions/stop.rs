@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::calling_chat::Sender;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::stack::boxed;
@@ -37,12 +38,31 @@ pub struct StopResponse {
     pub stopping: bool,
 }
 
+/// A stop no chat asked for.
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
-    // What a person sends from here on is not what they stopped.
+    handle_by(deps, req, deps.cancels.tick(None), None).await
+}
+
+/// The registered `harness::stop`: [`handle`], naming the chat whose agent
+/// calls ([`crate::calling_chat`]) on every turn it stops.
+pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
+    // Before anything is awaited: what a person sends from here on is not what
+    // was stopped.
     let asked_at = deps.cancels.tick(None);
+    let by = crate::calling_chat::current(deps).await;
+    // Boxed: a stop's future is deep.
+    boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
+}
+
+async fn handle_by(
+    deps: &Deps,
+    req: StopRequest,
+    asked_at: i64,
+    by: Option<&Sender>,
+) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    if let Some(answer) = super::ext_turn::stop_soon(deps, &req).await? {
+    if let Some(answer) = super::ext_turn::stop_soon(deps, &req, by).await? {
         return Ok(answer);
     }
     let cfg = deps.cfg().await;
@@ -53,7 +73,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     {
         return Ok(StopResponse { stopping: false });
     }
-    deps.cancels.note_stop(&req.session_id, asked_at);
+    deps.cancels.note_stop(&req.session_id, asked_at, by);
     let tree = match super::session_tree::collect(deps, &req.session_id).await {
         Ok(tree) if tree.complete || tree.sessions.is_empty() => tree,
         refused => {
@@ -84,7 +104,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             runs: false,
             compacts: false,
         };
-        deps.cancels.note_stop(&node.session_id, asked_at);
+        deps.cancels.note_stop(&node.session_id, asked_at, by);
         let read =
             crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
                 .await;
@@ -94,7 +114,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 node.runs = !record.status.is_terminal() && !record.began_after(node.asked_at);
                 node.compacts = record.compacting.is_some();
                 if node.runs {
-                    deps.cancels.stop(&record.turn_id, node.asked_at);
+                    let first = first_stopper(&record, by);
+                    deps.cancels.stop(&record.turn_id, node.asked_at, first);
                 }
                 node.turn_id = Some(record.turn_id);
             }
@@ -118,6 +139,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         root: req.session_id,
         quiet_deadlines: req.quiet_deadlines,
         noted_at: asked_at,
+        by: by.cloned(),
         turns: nodes.iter().map(Node::turn).collect(),
         dropped,
         swept: Default::default(),
@@ -176,6 +198,9 @@ pub struct Asked {
     /// The turn it was for; none for a session that only waited on `dropped`.
     pub(super) turn_id: Option<String>,
     pub(super) asked_at: i64,
+    /// The chat whose agent asked for it; none when a person did, or nobody known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) by: Option<Sender>,
     /// The child reports the stop took from the session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) dropped: Vec<crate::bindings::Binding>,
@@ -250,6 +275,7 @@ async fn flag_cut(deps: &Deps, note: &Asked, timeout: u64) -> Result<(), Harness
     if record.status.is_terminal() {
         return Ok(());
     }
+    record.stopped_by = first_stopper(&record, note.by.as_ref()).cloned();
     record.abort = true;
     record.stopped_at = record.stopped_at.max(Some(note.asked_at));
     crate::state::put_turn(&deps.iii, &record, timeout).await
@@ -302,8 +328,9 @@ async fn finish_turn(deps: &Deps, note: &Asked) -> Result<(), HarnessError> {
         turn_id: Some(turn_id.clone()),
         quiet_deadlines: false,
     };
-    if super::ext_turn::stop(deps, &req).await?.is_none() {
-        stop_one_at(deps, req, note.asked_at).await?;
+    let by = note.by.as_ref();
+    if super::ext_turn::stop(deps, &req, by).await?.is_none() {
+        stop_one_at(deps, req, note.asked_at, by).await?;
     }
     Ok(())
 }
@@ -381,6 +408,7 @@ struct Plan {
     root: String,
     quiet_deadlines: bool,
     noted_at: i64,
+    by: Option<Sender>,
     /// Every session of the tree, and the turn it had.
     turns: Vec<(String, Option<String>)>,
     /// The child reports taken from each.
@@ -403,6 +431,7 @@ impl Plan {
                     .filter(|node| !node.compacts)
                     .and_then(|node| node.turn_id.clone()),
                 asked_at: node.map_or(self.noted_at, |node| node.asked_at),
+                by: self.by.clone(),
                 dropped: dropped.clone(),
             }
         });
@@ -525,7 +554,7 @@ async fn try_stop_node(
     // A sub-agent another harness runs (chat-harnesses H32): its worker
     // cancels the agent, and the Stop deadline ends the turn.
     if node.session_id != plan.root
-        && let Some(answer) = super::ext_turn::stop(deps, &req).await?
+        && let Some(answer) = super::ext_turn::stop(deps, &req, plan.by.as_ref()).await?
     {
         return Ok(answer.stopping);
     }
@@ -538,7 +567,7 @@ async fn try_stop_node(
         deps.cancels.forget_stop(&node.session_id, plan.noted_at);
         return Err(error);
     }
-    let outcome = stop_one_at(deps, req, node.asked_at).await?;
+    let outcome = stop_one_at(deps, req, node.asked_at, plan.by.as_ref()).await?;
     // The abort is persisted; only deletion needs confirmation.
     for reason in outcome.unconfirmed {
         tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
@@ -613,13 +642,14 @@ pub(crate) struct StopOutcome {
 }
 
 pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcome, HarnessError> {
-    stop_one_at(deps, req, deps.cancels.tick(None)).await
+    stop_one_at(deps, req, deps.cancels.tick(None), None).await
 }
 
 pub(crate) async fn stop_one_at(
     deps: &Deps,
     req: StopRequest,
     asked_at: i64,
+    by: Option<&Sender>,
 ) -> Result<StopOutcome, HarnessError> {
     let cfg = deps.cfg().await;
 
@@ -678,14 +708,14 @@ pub(crate) async fn stop_one_at(
             {
                 Some(mut record) if record.turn_id == turn_id && record.status.is_terminal() => {
                     if record.continues {
-                        cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?;
+                        cancel_continuation(deps, &mut record, by, cfg.session_timeout_ms).await?;
                         return Ok(StopOutcome {
                             stopping: true,
                             ..Default::default()
                         });
                     }
                     if req.quiet_deadlines {
-                        flag_parked_turn(deps, &mut record, cfg.session_timeout_ms).await?;
+                        flag_parked_turn(deps, &mut record, by, cfg.session_timeout_ms).await?;
                     }
                 }
                 // The finalize kept the lock through its reseed: the turn it seeded
@@ -696,7 +726,7 @@ pub(crate) async fn stop_one_at(
                         turn_id: Some(next.turn_id),
                         ..req
                     };
-                    return boxed(|| stop_one_at(deps, req, asked_at)).await;
+                    return boxed(|| stop_one_at(deps, req, asked_at, by)).await;
                 }
                 _ => {}
             }
@@ -714,7 +744,8 @@ pub(crate) async fn stop_one_at(
     // it cuts the in-flight `router.chat` await (backstop when router::abort
     // is a no-op) and is observed between function executions, where the durable
     // flag write below is blocked on the session lock.
-    deps.cancels.stop(&target_turn, asked_at);
+    deps.cancels
+        .stop(&target_turn, asked_at, first_stopper(&record, by));
 
     // Prompt stream interruption (lock-free): aborting a stale or already
     // finished request_id is a harmless no-op, so the pre-read id is safe to
@@ -774,13 +805,16 @@ pub(crate) async fn stop_one_at(
             // Unless the stop abandoned the turn's compaction, or a person
             // wrote after it: their messages keep their continuation.
             if !record.compaction_stopped && !record.written_since(asked_at) {
-                cancel_continuation(deps, &mut record, cfg.session_timeout_ms).await?;
+                cancel_continuation(deps, &mut record, by, cfg.session_timeout_ms).await?;
             }
         } else if req.quiet_deadlines {
-            flag_parked_turn(deps, &mut record, cfg.session_timeout_ms).await?;
+            flag_parked_turn(deps, &mut record, by, cfg.session_timeout_ms).await?;
         }
         return Ok(outcome);
     }
+    // Not `by`: an earlier stop may still wait for the lock behind this one.
+    let first = deps.cancels.stopped_by(&target_turn);
+    record.stopped_by = first_stopper(&record, first.as_ref()).cloned();
     record.abort = true;
     record.stopped_at = record.stopped_at.max(Some(asked_at));
     record.updated_at = AgentMessage::now_ms();
@@ -840,15 +874,31 @@ pub(crate) async fn stop_one_at(
     Ok(outcome)
 }
 
+/// Who stopped `record`'s turn, once `by` stops it: whoever did first, also
+/// when that was a person or nobody known.
+fn first_stopper<'a>(
+    record: &'a crate::types::turn::TurnRecord,
+    by: Option<&'a Sender>,
+) -> Option<&'a Sender> {
+    let stopped = record.abort || record.status == crate::types::turn::TurnStatus::Cancelled;
+    if stopped {
+        record.stopped_by.as_ref()
+    } else {
+        by
+    }
+}
+
 /// Set `abort` on a parked session's ended turn, which no step will ever read, for
 /// the observer's expiry to find. The next turn starts a new record, so a person's next
 /// send undoes it. The caller holds the session lock and read `record` under it.
 async fn flag_parked_turn(
     deps: &Deps,
     record: &mut crate::types::turn::TurnRecord,
+    by: Option<&Sender>,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
     if !record.abort && crate::bindings::session_observing(deps, record).await {
+        record.stopped_by = first_stopper(record, by).cloned();
         record.abort = true;
         crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
     }
@@ -862,9 +912,11 @@ async fn flag_parked_turn(
 pub(crate) async fn cancel_continuation(
     deps: &Deps,
     record: &mut crate::types::turn::TurnRecord,
+    by: Option<&Sender>,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
     record.continues = false;
+    record.stopped_by = first_stopper(record, by).cloned();
     record.abort = true;
     record.owes_completion = true;
     // Written before the exchange ends: the orphan redrive would reseed a

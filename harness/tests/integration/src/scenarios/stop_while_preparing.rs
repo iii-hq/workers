@@ -1,4 +1,4 @@
-//! INT-066: `harness::stop` ends a turn that waits for a slow hook before the model is
+//! INT-104: `harness::stop` ends a turn that waits for a slow hook before the model is
 //! asked, and the turn stays stopped when a new harness process takes over.
 //!
 //! The controlled function is the hook, and it holds its response. The stop, the end of the
@@ -13,7 +13,7 @@ use super::dsl::{
 };
 use crate::fixtures::ScenarioFixture;
 
-const ID: &str = "INT-066";
+const ID: &str = "INT-104";
 const STOPPED: &str = "Water the beds.";
 const NEXT: &str = "Rake the path.";
 const REPLY: &str = "raked";
