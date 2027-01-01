@@ -10,6 +10,7 @@ import { useId, useState } from 'react'
 import { PrivateField } from './Field'
 import { ASK, duration, identify, type Keep, type Values, type View } from './model'
 import { Notices } from './Notices'
+import { useKeptKeys } from './use-kept-keys'
 import { useForm } from './use-form'
 
 const unavailable = 'Private forms aren’t available here. Use Settings → Private in the iii app.'
@@ -68,8 +69,10 @@ function Editor({ view, form, cancel }: { view: View; form: ReturnType<typeof us
     form.clear()
     setEdits((current) => ({ ...current, [id]: value }))
   }
+  const root = useKeptKeys(view, values, locked, prefix, change)
   return (
     <form
+      ref={root}
       className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background p-2.5 ph-no-capture"
       onSubmit={(event) => event.preventDefault()}
       autoComplete="off"

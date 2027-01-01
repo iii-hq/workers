@@ -9,7 +9,6 @@ import {
   mountPane,
   NPM,
   onSubmit,
-  pane,
   paste,
   press,
   render,
@@ -29,7 +28,9 @@ beforeEach(() => {
     },
   )
 })
+const closes: (() => void)[] = []
 afterEach(() => {
+  act(() => { for (const close of closes.splice(0)) close() })
   vi.restoreAllMocks()
 })
 
@@ -42,49 +43,35 @@ const keep = async () => {
   await press('Keep out of the chat')
 }
 
-function card(formId = 'one', worker = 'harness', parent = pane) {
-  const scope = parent.appendChild(document.createElement('div'))
-  scope.dataset.iiiUi = worker
-  const from = scope.appendChild(document.createElement('div'))
+function card(formId = 'one', chat = session) {
   const fill = vi.fn((_field: string, _value: string) => true)
+  let close = () => {}
   const announce = (overrides = {}) => {
-    const detail = {
-      v: 1,
-      sessionId: session,
+    close()
+    close = forms.offerForm(chat, {
       formId,
-      state: 'open',
       title: 'Payments',
       fields: [key],
       fill,
       ...overrides,
-    }
-    from.dispatchEvent(
-      new CustomEvent(forms.FORM_EVENT, { detail, bubbles: true }),
-    )
+    })
+    closes.push(close)
   }
-  return { announce, fill, from }
+  return { announce, fill, close: () => close() }
 }
 
-it('asks again on keeping a key and mounting the list', async () => {
+it('finds the open form when a key is kept or the list mounts', async () => {
   const one = card()
-  const who = vi.fn(() => one.announce())
-  pane.addEventListener(forms.WHO_EVENT, who)
-  await render()
-  await paste(NPM)
-  expect(who).not.toHaveBeenCalled()
-  await press('Keep out of the chat')
-  expect(who).toHaveBeenCalledOnce()
+  one.announce()
+  await keep()
   expect(kept()?.textContent).toContain(use)
   act(() => keepSecret(session, 'SECOND', 'another value'))
-  expect(who).toHaveBeenCalledTimes(2)
   expect(one.fill).not.toHaveBeenCalled()
   await act(async () => root.unmount())
   mountPane()
-  const again = card()
-  pane.addEventListener(forms.WHO_EVENT, () => again.announce())
   await render()
   expect(kept()?.textContent).toContain(use)
-  act(() => again.announce({ state: 'closed' }))
+  act(() => one.close())
   expect(kept()?.textContent).toContain('Kept out of the chat')
   await press('Remove NPM_TOKEN')
   expect(kept()?.textContent).toContain('SECOND')
@@ -92,16 +79,9 @@ it('asks again on keeping a key and mounting the list', async () => {
   expect(kept()).toBeNull()
 })
 
-it('only hears the harness in its own writable chat', async () => {
+it('offers only forms in the writable chat', async () => {
   await keep()
-  const nested = pane.appendChild(document.createElement('section'))
-  nested.dataset.chatSessionId = 'side'
-  act(() => {
-    card().announce({ sessionId: 'another' })
-    card('one', 'other').announce()
-    card('one', 'harness', nested).announce()
-    card().announce({ fields: [] })
-  })
+  act(() => card('one', 'another').announce())
   expect(kept()?.textContent).not.toContain(use)
   const one = card()
   act(() => one.announce())
@@ -109,9 +89,8 @@ it('only hears the harness in its own writable chat', async () => {
   await render({ keepsKeysOut: false })
   expect(kept()?.textContent).not.toContain(use)
   await render()
-  expect(kept()?.textContent).not.toContain(use)
-  act(() => one.announce())
-  act(() => one.announce({ state: 'closed' }))
+  expect(kept()?.textContent).toContain(use)
+  act(() => one.close())
   expect(kept()?.textContent).not.toContain(use)
 })
 
@@ -121,10 +100,8 @@ it('never fills on a name match, a synthetic click or a detached form', async ()
   act(() => one.announce({ fields: [{ id: 'NPM_TOKEN', label: 'NPM_TOKEN' }] }))
   await press(use)
   expect(one.fill).not.toHaveBeenCalled()
-  one.from.remove()
-  vi.spyOn(forms, 'trustedPress').mockReturnValue(true)
-  await press(use)
-  expect(one.fill).not.toHaveBeenCalled()
+  act(() => one.close())
+  expect(kept()?.textContent).not.toContain(use)
   expectKept('NPM_TOKEN', NPM)
 })
 

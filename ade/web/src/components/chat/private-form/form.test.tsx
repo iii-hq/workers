@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { FunctionCallMessage } from '@/types/chat'
+import { KeptKeys } from '../pasted-keys/KeptKeys'
+import { keepSecret, usePastedKeys } from '@/lib/pasted-keys/store'
 import * as forms from '@/lib/pasted-keys/private-form'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -312,3 +314,21 @@ describe('private form', () => {
   })
 })
 
+
+function Chips(){
+  const { kept } = usePastedKeys('s1')
+  return <KeptKeys sessionId="s1" items={kept} enabled />
+}
+
+it('moves the chosen key to the focused field without saving', async () => {
+  keepSecret('s1', 'EXAMPLE', secret)
+  await act(async () => root.render(<>{renderer.tryRender(row)}<Chips /></>))
+  act(() => button('Use in the form').click())
+  expect(input().value).toBe('')
+  await press('Use in the form')
+  expect(document.activeElement).toBe(input())
+  expect(input().value).toBe(secret)
+  expect(pane.innerHTML).not.toContain(secret)
+  expect(pane.textContent).not.toContain('EXAMPLE')
+  expect(call.mock.calls.map(([fn]) => fn)).toEqual([GET])
+})

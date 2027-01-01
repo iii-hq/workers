@@ -158,7 +158,6 @@ export function usePastedKeysInDraft({
       {kept.length > 0 ? (
         <KeptKeys
           key={sessionId}
-          shell={shell}
           sessionId={sessionId}
           items={kept}
           enabled={enabled === true}

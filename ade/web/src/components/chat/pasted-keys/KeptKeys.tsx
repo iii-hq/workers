@@ -1,5 +1,5 @@
 import { KeyRound, X } from '@iii-workers/icons'
-import { type RefObject, useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Popover,
@@ -11,40 +11,20 @@ import { Pressable } from '@/components/ui/Pressable'
 import {
   type FieldChoice,
   trustedPress,
-  watchPrivateForms,
-  WHO_EVENT,
+  usePrivateFields,
 } from '@/lib/pasted-keys/private-form'
 import { type KeyChip, removePastedKey } from '@/lib/pasted-keys/store'
 
 export function KeptKeys({
   sessionId,
   items,
-  shell,
   enabled,
 }: {
   sessionId: string
   items: readonly KeyChip[]
-  shell: RefObject<HTMLElement | null>
   enabled: boolean
 }) {
-  const [choices, setChoices] = useState<readonly FieldChoice[]>([])
-  const previous = useRef<readonly KeyChip[]>([])
-  useEffect(() => {
-    previous.current = []
-    setChoices([])
-    const pane = shell.current?.closest('[data-chat-session-id]')
-    if (!pane || !enabled) return
-    return watchPrivateForms(pane, sessionId, setChoices)
-  }, [shell, sessionId, enabled])
-
-  useEffect(() => {
-    const added = items.some((item) => !previous.current.includes(item))
-    previous.current = items
-    if (!enabled || !added) return
-    const pane = shell.current?.closest('[data-chat-session-id]')
-    pane?.dispatchEvent(new CustomEvent(WHO_EVENT))
-  }, [shell, items, enabled])
-
+  const choices = usePrivateFields(sessionId)
   return (
     <div className="flex flex-col gap-1 border-b border-border px-3 py-2 font-inter text-body">
       {items.map(({ id, name }) => (
