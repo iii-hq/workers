@@ -230,6 +230,27 @@ it('hides settling on an older engine and pins each member through the engine', 
   expect(calls).toEqual([])
 })
 
+it('pins the one still at work in a group that was settled', async () => {
+  renderGroupList(root, [
+    member('done', { settled: { at: 1 } }),
+    member('busy', { settled: { at: 1 }, status: 'working' }),
+  ])
+  await groupMenu()
+  await click(line('Pin group'))
+  expect(pin.mock.calls).toEqual([['busy', {}]])
+})
+
+it('unpins a settled chat that its pin keeps in the list', async () => {
+  renderGroupList(
+    root,
+    [member('kept', { settled: { at: 1 } }), member('open')],
+    { pins: ['kept'] },
+  )
+  await groupMenu()
+  await click(line('Unpin group'))
+  expect(pin.mock.calls).toEqual([['kept', null]])
+})
+
 it('puts a valid tint behind the heading and rows, including the open row', () => {
   renderGroupList(
     root,

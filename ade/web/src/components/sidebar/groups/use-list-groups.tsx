@@ -129,6 +129,10 @@ export function useListGroups({
     // list a partial group needs both actions, each with its own Undo.
     const all = members.get(chatGroup.id) ?? NO_CHATS
     const open = shelf ? [] : all.filter((c) => !c.settled)
+    // One that is settled can still stand here: pinned, at work, or asking.
+    const reach = all.filter(
+      (c) => !c.settled || chats.some(({ id }) => id === c.id),
+    )
     const settled = shelf ? chats : all.filter((c) => c.settled)
     return {
       onNewChat:
@@ -138,7 +142,7 @@ export function useListGroups({
         : () => {
             // As the heading stands, for those out of sight too.
             const has = chats.some(isPinned)
-            for (const chat of open) if (isPinned(chat) === has) onPin(chat.id)
+            for (const chat of reach) if (isPinned(chat) === has) onPin(chat.id)
           },
       onSettle:
         settle?.available && open.length > 0
@@ -160,7 +164,7 @@ export function useListGroups({
         !shelf && snooze?.available
           ? (to, keyboard) =>
               snooze.snooze(
-                open.map((c) => c.id),
+                reach.map((c) => c.id),
                 to,
                 { order: awakeOrder(), keyboard },
               )
