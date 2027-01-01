@@ -627,7 +627,7 @@ class Graph:
         if r is None:
             return None
         return {
-            '__typename': 'Repository', 'id': f'R_{name}', 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
+            '__typename': 'Repository', 'id': f'R_{name}', 'owner': {'id': 'O_acme'}, 'nameWithOwner': f'acme/{name}', 'description': r['description'], 'url': f'https://github.com/acme/{name}',
             'isPrivate': r['private'], 'isArchived': False, 'hasIssuesEnabled': True, 'viewerPermission': 'WRITE', 'pushedAt': r['pushed'],
             'squashMergeAllowed': True, 'mergeCommitAllowed': True, 'rebaseMergeAllowed': True, 'viewerDefaultMergeMethod': 'SQUASH', 'deleteBranchOnMerge': False, 'autoMergeAllowed': True,
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
@@ -850,7 +850,7 @@ def carry_out(graph, query, variables):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
-            v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
+            v = v(**args) if name in ('search', 'nodes', 'repository', 'repositoryOwner', 'issueOrPullRequest', 'pullRequest', 'ref', 'object') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)
             if inside is None:
@@ -862,8 +862,13 @@ def carry_out(graph, query, variables):
             trail.pop()
         return out
 
+    def owner_of(login):
+        return {'id': 'O_acme', 'login': 'acme'} if login.lower() == 'acme' else None
+
     def repository(owner, name):
-        r = graph.repo(name) if owner == 'acme' else None
+        # Capitals change nothing, and a name from before a move is still answered.
+        name = graph.s.get('moved', {}).get(name.lower(), name.lower())
+        r = graph.repo(name) if owner_of(owner) else None
         if r is None:
             errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve to a Repository with the name '{owner}/{name}'."})
             return None
@@ -913,9 +918,13 @@ def carry_out(graph, query, variables):
     reset = graph.now.replace(minute=0, second=0) + dt.timedelta(hours=1)
     top = {
         '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://github.com/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
-        'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'search': search, 'nodes': merges,
+        'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'repositoryOwner': owner_of, 'search': search, 'nodes': merges,
     }
     data = select(top, root, {})
+    for field in graph.s.get('withheld_parts', []):
+        if field in data:
+            data[field] = None
+            errors.append({'type': graph.s.get('withheld_as', 'FORBIDDEN'), 'path': [field], 'message': 'Resource not accessible'})
     return {'data': data, **({'errors': errors} if errors else {})}
 
 
@@ -951,7 +960,7 @@ def rows(given):
 
 
 SINGLE = ('--approve', '--request-changes', '--comment-review', '--squash', '--merge', '--rebase', '--auto', '--disable-auto', '--delete-branch',
-          '--remove-milestone', '--undo', '--failed', '--log-failed', '--draft', '--paginate', '--include')
+          '--remove-milestone', '--undo', '--failed', '--log-failed', '--draft', '--no-maintainer-edit', '--paginate', '--include')
 
 
 def already(item, words):
@@ -1150,6 +1159,13 @@ def command(state, graph, now, argv, stdin):
         state['next'] += 1
         state['items'].append(new)
         print(f"https://github.com/acme/{repo}/issues/{new['number']}")
+        return
+    if verb == 'pr create':
+        new = Day(now).pull(repo, state['next'], f['--title'][0], state['login'], 0, f['--body'][0], opened=iso(now), sha='b0c4d12',
+                            head=f['--head'][0], checks=[], files=[])
+        state['next'] += 1
+        state['items'].append(new)
+        print(f"https://github.com/acme/{repo}/pull/{new['number']}")
         return
     item = graph.find(repo, number)
     if item is None:

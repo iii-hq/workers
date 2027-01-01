@@ -1,0 +1,74 @@
+{
+  "description": "Open a pull request in a repository where a person has to be asked first: github::pr::create refuses with ask_first there and names this function. Takes the same. Some projects take no work by AI and answer takes_none here too: give the change to your person instead.",
+  "function_id": "github::pr::create-any",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "base": {
+        "description": "Base branch to merge into (gh default: the repo default branch).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "body": {
+        "description": "Pull request body (markdown).",
+        "type": "string"
+      },
+      "draft": {
+        "description": "Open as draft.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "head": {
+        "description": "Head branch the PR ships. Required: the worker runs outside any checkout, so gh cannot infer a current branch.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      },
+      "title": {
+        "description": "Pull request title.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "body",
+      "head",
+      "repo",
+      "title"
+    ],
+    "title": "CreateRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
+    "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "description": "gh's stdout, trimmed.",
+        "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "output",
+      "unchanged"
+    ],
+    "title": "TextResponse",
+    "type": "object"
+  }
+}

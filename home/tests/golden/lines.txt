@@ -292,6 +292,7 @@ github::pr::attention  read
 github::pr::checks  read
 github::pr::comment  each time
 github::pr::create  each time
+github::pr::create-any  each time
 github::pr::diff  read
 github::pr::disable-auto-merge  each time
 github::pr::dismiss-review  each time

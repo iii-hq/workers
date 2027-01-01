@@ -157,6 +157,14 @@ fn fix_plan_uses_exact_sha_worktree_and_draft_pr_policy() {
             .iter()
             .any(|function| function == "github::pr::create")
     );
+    // Where the repository rules of github ask, the first one refuses and names this one.
+    assert!(
+        plan.allowed_functions
+            .iter()
+            .any(|function| function == "github::pr::create-any")
+    );
+    assert!(plan.system_prompt.contains("github::pr::create-any"));
+    assert!(plan.message.contains("github::pr::create-any"));
     assert!(
         plan.allowed_functions
             .iter()

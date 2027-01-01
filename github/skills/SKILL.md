@@ -95,7 +95,10 @@ an address: another host is refused unless a person listed it in
   `github::pr::artifact`.
 - Change a few files without a checkout: `github::branch::create`, then
   `github::commit::create`, then `github::pr::create`.
-- Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
+- Open or shepherd a PR: `github::pr::create` / `review` / `merge`. In
+  somebody else's project read its `CONTRIBUTING.md`, its template and any
+  policy on AI first. Where work by AI is forbidden, open nothing and give the
+  change to your person.
 - Take a PR out of draft and ask for reviews in one call:
   `github::pr::ready { repo, number, reviewers? }`; `undo: true` makes it a draft
   again. When `not_asked` is there, it is out of draft but nobody was asked:

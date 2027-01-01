@@ -23,15 +23,20 @@ pub struct InfoResponse {
     /// on to gh. It does not cover `github::exec` and `github::api`, which
     /// reach any host.
     pub repo_boundary: bool,
+    /// True: the worker was started with `--repository-rules`, so
+    /// `github::pr::create` refuses where a person has to be asked, and
+    /// `github::pr::create-any` is the one to ask about.
+    pub repository_rules: bool,
 }
 
-pub(crate) fn register(iii: &IIIClient) {
+pub(crate) fn register(iii: &IIIClient, repository_rules: bool) {
     iii.register_function(
         INFO_ID,
-        RegisterFunction::new(|_: InfoRequest| {
+        RegisterFunction::new(move |_: InfoRequest| {
             Ok::<_, Error>(InfoResponse {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 repo_boundary: true,
+                repository_rules,
             })
         })
         .description(INFO_DESC)

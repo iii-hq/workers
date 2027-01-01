@@ -171,6 +171,7 @@ const EACH_TIME: &[&str] = &[
     "github::pr::unwatch",
     "github::setup::enable-*",
     "github::pr::create",
+    "github::*-any",
     "github::pr::edit",
     "github::pr::ready",
     "github::pr::review",
