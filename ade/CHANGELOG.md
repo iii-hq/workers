@@ -237,6 +237,8 @@
 - A call whose arguments the agent wrote beside `function` shows them. The card said the request was
   empty.
 - "Approve always" on a sub-agent's call is stored in the sub-agent's chat, so it stops asking there.
+  It was stored in the open chat. In any chat, the rule is stored once the approved call is over. If it
+  can't be stored, the chat says so: the call was approved, and the function asks again.
 - An empty line in a code block is drawn again; the lines around it stood together.
 - **An answer to an approval is for the request on the card.** The console sends which request it
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
