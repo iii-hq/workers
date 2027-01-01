@@ -55,7 +55,7 @@ export function ActivityPage() {
       of.map((it) =>
         line(keyOf(it), lineOf(it.message), {
           subtitle: `${firstName(it.people[0].display_name)} ${did(it)}`,
-          who: it.people[0].display_name,
+          person: it.people[0],
           at: it.at,
           to: { conversation: it.message.conversation, message: it.message.id, thread: it.message.thread ?? undefined },
         }),

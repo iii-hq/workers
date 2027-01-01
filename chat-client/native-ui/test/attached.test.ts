@@ -9,6 +9,12 @@ const tap = async (host: Host, tag: string) => {
   await host.tick(20)
 }
 
+/** Files, in "Add to the message". */
+const choose = async (host: Host) => {
+  await tap(host, 'attach')
+  await tap(host, 'add-files')
+}
+
 /** A worker that joins the pieces as the real one does. */
 function worker() {
   const files = new Map<string, { at: number; whole: boolean }>()
@@ -47,7 +53,7 @@ describe('files', () => {
       { name: 'store.png', bytes: 'png', width: 40, height: 30, preview: 'data:image/png;base64,AA' },
       { name: 'plan.pdf', size: PIECE + 10 },
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(waiting(host)).toEqual(['3 B', '768 KB'])
     expect(asked).toMatchObject([
@@ -64,12 +70,32 @@ describe('files', () => {
     expect(host.files.kept).toEqual([])
   })
 
+  test('stand two in a line of the field, and on a phone the second begins at its edge', async () => {
+    const { host } = await general(worker().calls)
+    host.files.next([
+      { name: 'store.png', bytes: 'png' },
+      { name: 'plan.pdf', bytes: 'pdf' },
+    ])
+    await choose(host)
+    await host.tick(50)
+    const cards = () =>
+      host
+        .findAll({ type: 'Card' })
+        .filter((c) => /^attached-\d+$/.test(String(c.props?.testTag)))
+        .map((c) => c.props?.width)
+    expect(cards()).toEqual([224, 224])
+    await host.env({ windowClass: 'wide', platform: 'web', width: 1368, height: 900 })
+    await host.tick(20)
+    // The field is 760 wide: its edge and room at each side take 22, and 8 are between the two.
+    expect(cards()).toEqual([365, 365])
+  })
+
   test('sent before they are there, the message waits for them', async () => {
     const { calls } = worker()
     const { host, did } = await general(calls)
     host.files.next([{ name: 'long.mov', size: 5 * PIECE }])
     host.files.pace = 1_000
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(2_100)
     expect(waiting(host)).toEqual(['40% of 3.8 MB'])
     await tap(host, 'send')
@@ -84,7 +110,7 @@ describe('files', () => {
     const { host } = await general(calls)
     host.files.next([{ name: 'plan.pdf', size: PIECE + 10 }])
     host.files.fail('connection_lost', { offset: PIECE, arrives: true })
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(3_000)
     // From the last piece that the app knows is there.
     expect(asked.map((p) => p.offset)).toEqual([0, PIECE, 0, PIECE])
@@ -105,7 +131,7 @@ describe('files', () => {
       { name: 'good.txt', bytes: 'good' },
       { name: 'none.txt', bytes: '' },
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(waiting(host)).toEqual(['A file has at most 25 MB.', '4 B', 'This is empty'])
     expect(host.prop('send', 'enabled')).toBe(false)
@@ -123,7 +149,7 @@ describe('files', () => {
     const { calls } = worker()
     const { host, w, did } = await general(calls)
     host.files.next([{ name: 'good.txt', bytes: 'good' }])
-    await tap(host, 'attach')
+    await choose(host)
     w.failing['message::send'] = 'You are not in this channel.'
     await tap(host, 'send')
     expect(host.toasts.at(-1)?.text).toBe('You are not in this channel.')
@@ -139,6 +165,37 @@ describe('files', () => {
     expect(did('message::send').at(-1)).toMatchObject({ files: ['f-good.txt'] })
   })
 
+  test('one that is taken out goes from the worker, too, and none that went or may have gone', async () => {
+    const { calls } = worker()
+    const gone = { 'file::drop': () => ({ ok: true }) }
+    const { host, w, did } = await general({ ...calls, ...gone })
+    const out = async () => {
+      const [card] = host.findAll({ type: 'Card' }).filter((c) => /^attached-\d+$/.test(String(c.props?.testTag)))
+      await tap(host, String(card.props?.testTag).replace('attached', 'take-out'))
+    }
+    const add = async (...names: string[]) => {
+      host.files.next(names.map((name) => ({ name, bytes: name })))
+      await choose(host)
+      await host.tick(50)
+    }
+    await add('a.txt', 'b.txt')
+    await out()
+    expect(did('file::drop')).toEqual([{ id: 'f-a.txt' }])
+    await tap(host, 'send')
+    expect(did('message::send')).toMatchObject([{ files: ['f-b.txt'] }])
+    // The worker did not answer: it may have the message, and this file in it.
+    await add('c.txt')
+    w.failing['message::send'] = 'Nobody answered.'
+    await tap(host, 'send')
+    await out()
+    expect([waiting(host), did('file::drop').length]).toEqual([[], 1])
+    // What the worker says to it is nothing to the person.
+    w.failing = { 'file::drop': 'NOT_FOUND' }
+    await add('d.txt')
+    await out()
+    expect([did('file::drop').at(-1), host.toasts.length]).toEqual([{ id: 'f-d.txt' }, 1])
+  })
+
   test('that can not be taken are named, and at most ten go', async () => {
     const { calls } = worker()
     const { host } = await general(calls, 1024)
@@ -147,12 +204,12 @@ describe('files', () => {
       { name: 'folder', unreadable: true },
       ...Array.from({ length: 8 }, (_, i) => ({ name: `${i}.txt`, bytes: 'x' })),
     ])
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(host.toasts.at(-1)?.text).toBe('large.mov: It is larger than 1 KB. 1 more could not be taken.')
     expect(waiting(host)).toHaveLength(8)
     host.files.next(Array.from({ length: 3 }, (_, i) => ({ name: `more-${i}.txt`, bytes: 'x' })))
-    await tap(host, 'attach')
+    await choose(host)
     await host.tick(50)
     expect(host.toasts.at(-1)?.text).toBe('A message has at most 10 files.')
     expect(waiting(host)).toHaveLength(10)
@@ -165,5 +222,6 @@ test.each([9, 10])('an app that can not choose files does not offer it: it draws
   const { host } = await open(w, {}, {}, {}, draws)
   await host.itemPress('conversations', 'general')
   await host.tick(20)
-  expect([host.prop('attach', 'visible'), host.prop('mention', 'visible')]).toEqual([false, undefined])
+  await tap(host, 'attach')
+  expect([host.findAll('add-files').length, host.findAll('make').length]).toEqual([0, 1])
 })

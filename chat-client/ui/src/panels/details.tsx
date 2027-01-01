@@ -41,6 +41,7 @@ export function Details({
   const tab = tabs.find((t) => t.id === wanted)?.id ?? 'about'
   return (
     <Panel
+      about={kindOf(c)}
       onClose={onClose}
       tabs={<PanelTabs onChange={(next) => show({ is: 'details', tab: next })} tabs={tabs} value={tab} />}
       title={channel ? `#${c.title}` : c.title}
@@ -56,6 +57,13 @@ export function Details({
       )}
     </Panel>
   )
+}
+
+/** "Private, 4 people". */
+function kindOf(c: Conversation): string {
+  const many = `${c.people.length} ${c.people.length === 1 ? 'person' : 'people'}`
+  if (c.people.length === 1 && c.kind === 'direct') return 'Only you can read it'
+  return `${c.kind === 'open' ? 'Open' : 'Private'}, ${many}`
 }
 
 /** Whether what a conversation is can be changed from here. */

@@ -1,19 +1,17 @@
 /** What stands around the words of the field: who writes and by what rule, what is offered, and the files that go along. */
 
-import { IconButton } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
+import { IconButton, uiClasses } from '@iii-dev/console-ui'
 import {
   Bell,
-  CircleAlert,
   Clock,
   Hash,
-  LoaderCircle,
   Lock,
   LogOut,
-  MessageSquareText,
-  Moon,
   PenLine,
+  Send,
   Terminal,
+  TriangleAlert,
+  User,
   UserPlus,
   Users,
   VolumeX,
@@ -28,6 +26,7 @@ import type { Pending } from './drafts'
 import { FileGlyph } from './files'
 import type { Look } from './look'
 import { useScreen } from './screen'
+import { sizeOf } from './size'
 
 /** Behind the field, where a conversation has a rule: who writes there, and what the rule is. */
 export function Tray({ conversation }: { conversation: Conversation }) {
@@ -35,7 +34,7 @@ export function Tray({ conversation }: { conversation: Conversation }) {
   if (conversation.kind === 'open' || !me) return null
   return (
     <div className="tc-tray">
-      <Avatar person={me} size="sm" />
+      <Avatar person={me} size="xs" />
       <span className="tc-tray__who">{me.display_name}</span>
       <span
         className="tc-tray__rule"
@@ -71,11 +70,11 @@ export function Words({ look, ref }: { look: readonly Look[]; ref: Ref<HTMLDivEl
 
 const COMMANDS: Record<string, ComponentType<{ size?: number }>> = {
   me: PenLine,
-  msg: MessageSquareText,
+  msg: Send,
   invite: UserPlus,
   topic: Hash,
   remind: Clock,
-  status: Moon,
+  status: User,
   pause: Bell,
   mute: VolumeX,
   leave: LogOut,
@@ -88,10 +87,13 @@ function Glyph({ of: c }: { of: Choice }) {
   const Icon = c.command ? (COMMANDS[c.key] ?? Terminal) : c.tells === undefined ? Hash : Users
   return (
     <span className="tc-choice__glyph">
-      <Icon size={16} />
+      <Icon size={18} />
     </span>
   )
 }
+
+/** The mark is written already, and over the list it says what it is of. How a command goes on is in its title. */
+const nameOf = (c: Choice) => (c.command ? c.key : c.tells === undefined ? c.label : c.label.replace(/^@/, ''))
 
 /** What completes the word at the caret. */
 export function Choices({
@@ -115,14 +117,13 @@ export function Choices({
   }, [at])
   return (
     <div aria-label={LISTS[mark]} className="tc-choices" id={`choices-${id}`} ref={list} role="listbox">
-      <p aria-hidden className="tc-choices__name">
+      <p aria-hidden className={`tc-choices__name ${uiClasses.eyebrow}`}>
         {LISTS[mark]}
       </p>
       {choices.map((choice, i) => (
         <button
           aria-selected={i === at}
           className="tc-choice"
-          data-wide={choice.command ? '' : undefined}
           id={`choice-${id}-${i}`}
           key={choice.key}
           onClick={() => onChoose(choice)}
@@ -132,7 +133,9 @@ export function Choices({
           type="button"
         >
           <Glyph of={choice} />
-          <span className="tc-choice__label">{choice.label}</span>
+          <span className="tc-choice__label" title={choice.command ? choice.label : undefined}>
+            {nameOf(choice)}
+          </span>
           <span className="tc-choice__hint">{choice.hint}</span>
         </button>
       ))}
@@ -148,13 +151,11 @@ export function Uploads({ files, onOut }: { files: readonly Pending[]; onOut: (k
         <li className="tc-upload" data-error={f.error ? '' : undefined} key={f.key}>
           <span className="tc-upload__picture">
             {f.error ? (
-              <CircleAlert size={20} />
+              <TriangleAlert size={20} />
             ) : f.preview ? (
               <img alt="" src={f.preview} />
-            ) : f.added ? (
-              <FileGlyph file={f} />
             ) : (
-              <LoaderCircle className="iii-ui-spin" size={20} />
+              <FileGlyph file={f} size={20} />
             )}
           </span>
           <span className="tc-upload__about">
@@ -162,8 +163,7 @@ export function Uploads({ files, onOut }: { files: readonly Pending[]; onOut: (k
               {f.name}
             </span>
             <span className="tc-upload__state" title={f.error ?? undefined}>
-              {f.error ??
-                (f.added ? formatBytes(f.size) : `${Math.round(f.progress * 100)}% of ${formatBytes(f.size)}`)}
+              {f.error ?? (f.added ? sizeOf(f.size) : `${Math.round(f.progress * 100)}% of ${sizeOf(f.size)}`)}
             </span>
           </span>
           <IconButton label={`Take ${f.name} out`} onClick={() => onOut(f.key)} size="xs" type="button">
