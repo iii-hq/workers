@@ -70,11 +70,14 @@ const store = createPrefStore<Kept>({
     ),
 })
 
+// React Compiler knows a hook by its name; `store.use()` would stand still.
+const useStored = store.use
+
 const NONE: OpenWrite[] = []
 
 /** `key` is `keyOf` the item. */
 export const readOpen = (key: string) => store.read()[key] ?? NONE
-export const useOpen = (key: string) => store.use()[0][key] ?? NONE
+export const useOpen = (key: string) => useStored()[0][key] ?? NONE
 
 const changeOpen = (
   key: string,

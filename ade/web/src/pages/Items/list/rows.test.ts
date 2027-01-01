@@ -92,8 +92,8 @@ describe('the one word of a row', () => {
     }
     const steps: Partial<ItemRow>[] = [
       {},
-      { checks: running },
       { merge: { state: 'unknown' } },
+      { checks: running },
       { review: { state: 'waiting', wants_me: true } },
       { state: { category: 'open' } },
       { review: { state: 'waiting' } },
@@ -112,8 +112,9 @@ describe('the one word of a row', () => {
       return rowStatus(row('1', now))?.label ?? null
     })
     expect(said).toEqual([
-      'Checks failing',
+      // Its checks may be older than the conflict.
       'Has conflicts',
+      'Checks failing',
       'Changes requested',
       'Draft',
       'Your review',
@@ -139,7 +140,41 @@ describe('the one word of a row', () => {
           merge: { state: 'blocked' },
         }),
       )?.label,
-    ).toBe('Approved')
+    ).toBe("Can't be merged yet")
+  })
+
+  it('is what the worker says, whatever the rest looks like', () => {
+    const branch = { head: 'bell', base: 'main', head_sha: 'a1' }
+    const said = (waits_for?: string | null) =>
+      rowStatus(row('1', { branch, checks: failed, waits_for }))?.label
+    expect(
+      [
+        'conflict',
+        'draft',
+        'my_review',
+        'review',
+        'behind',
+        'queue',
+        'ready',
+        'blocked',
+      ].map(said),
+    ).toEqual([
+      'Has conflicts',
+      'Draft',
+      'Your review',
+      'Review required',
+      'Behind main',
+      'Waits its turn',
+      'Ready to merge',
+      "Can't be merged yet",
+    ])
+    // It knows the field and has nothing to say, or a word from later.
+    expect(said(null)).toBeUndefined()
+    expect(said('tide')).toBeUndefined()
+    const known = { review: { state: 'approved' as const }, waits_for: null }
+    expect(rowStatus(row('1', known))?.label).toBe('Approved')
+    // It doesn't know the field.
+    expect(said(undefined)).toBe('Checks failing')
   })
 })
 
@@ -197,6 +232,31 @@ describe('order', () => {
     expect(keys(sortRows(rows, 'ready', false))[0]).toBe('2')
     // Mine: what waits for me comes before what goes in by itself.
     expect(keys(sortRows(rows, 'blocked', true))[0]).toBe('3')
+  })
+
+  it('goes by the worker’s word before the details of it are read', () => {
+    const rows = [
+      row('1', { state: { category: 'draft' }, waits_for: 'draft' }),
+      row('2', { waits_for: 'failed_checks' }),
+      row('3', { waits_for: 'changes_requested' }),
+      row('4', { waits_for: 'queue' }),
+    ]
+    expect(keys(sortRows(rows, 'blocked', true))).toEqual(['3', '2', '1', '4'])
+  })
+
+  it('keeps one that can go in first, and one in the queue last, whatever else they wait for', () => {
+    const queue = { position: 1, state: 'queued' }
+    const rows = [
+      row('1', { checks: passed, merge: { state: 'blocked' } }),
+      row('2', {
+        checks: passed,
+        merge: { state: 'ready' },
+        review: { state: 'waiting', wants_me: true },
+      }),
+      row('3', { checks: running, merge: { state: 'waiting', queue } }),
+    ]
+    expect(keys(sortRows(rows, 'ready', false))[0]).toBe('2')
+    expect(keys(sortRows(rows, 'blocked', true)).at(-1)).toBe('3')
   })
 
   it('puts a row of unknown size last, whichever way it goes', () => {

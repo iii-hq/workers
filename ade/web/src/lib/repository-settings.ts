@@ -49,35 +49,3 @@ export function ownSettings({
       : {}),
   }
 }
-
-/** Where a remote leads. */
-export interface RemotePlace {
-  /** `null`: a name of the person's own, from their SSH configuration. */
-  host: string | null
-  path: string
-}
-
-/** Any port, and the other door GitHub has for SSH, are the same service. */
-const hostName = (host: string) =>
-  host
-    .toLowerCase()
-    .replace(/:\d+$/, '')
-    .replace(/^ssh\.(github\.com)$/, '$1')
-
-/** A remote as the `ide` worker tells it (`shell::scm::repository`). */
-export interface Remote {
-  repository: string
-  host: string
-}
-
-export const remotePlace = ({ repository, host }: Remote): RemotePlace => ({
-  host: host.includes('.') ? hostName(host) : null,
-  path: repository.toLowerCase(),
-})
-
-export const isPlace = (
-  { host, path }: RemotePlace,
-  of: { host: string; scope: string },
-) =>
-  path === of.scope.toLowerCase() &&
-  (host === null || host === hostName(of.host))

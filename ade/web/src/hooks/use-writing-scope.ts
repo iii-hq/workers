@@ -1,9 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useChatProjects } from '@/hooks/use-chat-projects'
-import { MOST_BELOW, projectPlaces } from '@/hooks/use-repository-settings'
 import { getDefaultBackend } from '@/lib/backend'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
-import { isPlace } from '@/lib/repository-settings'
+import { isPlace, projectPlaces } from '@/lib/project-places'
 
 /**
  * Where a text for this repository belongs, from general to specific, for the
@@ -70,13 +69,13 @@ export function useWritingScope(
       })
       const now = scopeFrom(found)
       if (now.length > 1) return now
-      const crowded = found.unread.find(({ isCrowded }) => isCrowded)
-      if (crowded)
+      const [first] = found.unread
+      const part = found.unread.find(({ isPart }) => isPart)
+      if (part)
         throw new Error(
-          `Nothing was sent to a model, because ${crowded.folder} has more than ${MOST_BELOW} checkouts, too many to tell whether this repository belongs to that project. Add the repository's own folder to its project.`,
+          `Nothing was sent to a model, because not every repository in ${part.folder} could be read, and this one may belong to that project. Add the repository's own folder to its project.`,
         )
-      const [part] = found.unread
-      if (part) throw unread(`the project in ${part.folder}`)
+      if (first) throw unread(`the project in ${first.folder}`)
       return now
     },
   }

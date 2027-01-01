@@ -15,7 +15,7 @@ use crate::functions::{
 };
 use crate::functions::{
     agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, outside,
-    projects, switch,
+    projects, repositories, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -107,6 +107,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::background::STOP_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
+        spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
+            crate::tell::peers::PEERS_ID,
+        ),
         spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
             crate::chat_key::REGISTER_ID,
         ),
@@ -170,6 +174,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<chat_settings::ChatSettingsSetRequest, chat_settings::ChatSettingsSetResponse>(
             chat_settings::SET_ID,
+        ),
+        spec::<repositories::RepositorySettingsRequest, repositories::RepositorySettings>(
+            repositories::ID,
         ),
         // chat-projects phase 2
         spec::<crate::side_chat::SideChatOpenRequest, crate::side_chat::SideChatOpenResponse>(

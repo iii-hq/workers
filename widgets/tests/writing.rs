@@ -7,14 +7,16 @@ use std::fs;
 use std::sync::Arc;
 
 use iii_sdk::{InitOptions, register_worker};
+use iii_widgets::broker::At;
 use iii_widgets::error::{Refusal, codes};
 use iii_widgets::functions;
 use iii_widgets::others::Decision;
 use iii_widgets::sdk::TABLE;
-use iii_widgets::worker::{Can, Does, Writing};
+use iii_widgets::shelf::Place;
+use iii_widgets::worker::{App, Can, Does, Writing};
 use serde_json::{Value, json};
 use support::mini::Mini;
-use support::{Bench, PHONE, TALK, bench, ids, source, writing};
+use support::{Bench, PHONE, TALK, bench, draws, ids, source, writing};
 
 async fn refusal(bench: &Bench, writing: Writing) -> Refusal {
     match bench.worker.write(writing).await {
@@ -39,6 +41,7 @@ async fn the_person_is_told_what_it_can_do() {
         title: title.map(str::to_string),
         does,
         here,
+        new: false,
     };
     let expected = [
         can("orders::on-new", None, Does::Observes, true),
@@ -200,15 +203,68 @@ async fn an_agent_hears_when_the_app_is_too_old_for_what_it_writes() {
     };
     assert!(!too_old().await);
     // One of before the catalogue of the widget draws its words.
-    bench.worker.app_came(PHONE, 9);
+    bench.worker.app_came(PHONE, draws(9));
     assert!(too_old().await);
-    bench.worker.app_came("computer", 11);
+    bench.worker.app_came("computer", draws(11));
     assert!(!too_old().await);
     bench.worker.app_left("computer");
     assert!(too_old().await);
     // With none here nothing is said: it is drawn when one opens.
     bench.worker.app_left(PHONE);
     assert!(!too_old().await);
+}
+
+/// A page in an app without pages is a row that says nothing.
+#[tokio::test]
+async fn an_agent_hears_when_no_app_opens_the_page_it_wrote() {
+    let bench = bench();
+    let page = async |places: &[Place]| {
+        let mut writing = writing(&[]);
+        writing.source =
+            "import { Card, Text } from '@iii-dev/native-ui'\nexport default function Main() {\n  \
+return <Card testTag=\"orders\"><Text>12</Text></Card>\n}\n"
+                .to_string();
+        writing.places = Some(places.to_vec());
+        bench.worker.write(writing).await.ok().unwrap().warnings
+    };
+    assert!(page(&[Place::Message]).await.is_empty());
+    let warnings = page(&[Place::Page]).await;
+    assert!(
+        warnings.len() == 1 && warnings[0].contains("can't open a page"),
+        "{warnings:?}"
+    );
+    // One that has pages and can't draw this one is of no use.
+    let old = App {
+        pages: true,
+        ..draws(9)
+    };
+    bench.worker.app_came("computer", old);
+    assert_eq!(page(&[Place::Page]).await.len(), 1);
+    let new = App {
+        pages: true,
+        ..draws(10)
+    };
+    bench.worker.app_came("computer", new);
+    assert!(page(&[Place::Page]).await.is_empty());
+    bench.worker.app_left("computer");
+    bench.worker.app_left(PHONE);
+    assert!(page(&[Place::Page]).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_is_told_of_blocks_without_a_name_in_a_page_alone() {
+    let bench = bench();
+    bench.worker.app_left(PHONE);
+    for (place, told) in [(Place::Message, 0), (Place::Page, 1)] {
+        let mut writing = writing(&[]);
+        writing.places = Some(vec![place]);
+        let written = bench.worker.write(writing).await.ok().unwrap();
+        let of_names = written
+            .warnings
+            .iter()
+            .filter(|one| one.contains("testTag"));
+        assert_eq!(of_names.count(), told, "{:?}", written.warnings);
+    }
 }
 
 #[tokio::test]
@@ -245,11 +301,7 @@ async fn the_widgets_of_a_conversation_that_is_gone_are_found_later() {
     ];
     let gone = gone.await.ok().unwrap().widget.id;
     let kept = kept.await.ok().unwrap().widget.id;
-    let id = kept.clone();
-    let keeps = bench
-        .worker
-        .shelf(move |shelf| shelf.keep(&id, "home/work/1", true));
-    keeps.await.unwrap();
+    bench.fake.keep("sale", &kept, &[], &[]);
     let there = async |id: &String| {
         let id = id.clone();
         bench
@@ -269,9 +321,12 @@ async fn the_widgets_of_a_conversation_that_is_gone_are_found_later() {
     bench.fake.say(|said| said.talks = Some(HashMap::new()));
     let mut changes = bench.worker.changes();
     bench.worker.forget_the_gone().await.unwrap();
-    assert!(!there(&gone).await && there(&kept).await);
-    let told = changes.try_recv().unwrap();
-    assert!(told.removed && told.widget_id == gone, "{told:?}");
+    assert!(!there(&gone).await && !there(&kept).await);
+    for _ in 0..2 {
+        let told = changes.try_recv().unwrap();
+        assert!(told.removed && [&gone, &kept].contains(&&told.widget_id));
+    }
+    assert!(bench.fake.views().is_empty(), "nor is it on the Dashboard");
 }
 
 #[tokio::test]
@@ -333,7 +388,7 @@ async fn a_deleted_conversation_takes_its_widgets() {
     bench.worker.forget(TALK.to_string()).await.unwrap();
     let changed = changes.try_recv().unwrap();
     assert!(changed.removed && changed.widget_id == id);
-    assert!(bench.worker.open(id).await.is_err());
+    assert!(bench.worker.open(id, At::Chat).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]

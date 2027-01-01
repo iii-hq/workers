@@ -236,7 +236,7 @@ Light and dark themes via `data-theme` + CSS custom properties. Persisted to `lo
 | `ade::workspace::close` | `{ screen, session_id? }` | `{ tab_ids }` |
 | `ade::workspace::get` (internal) | `{}` | `{ value, path }` — the raw layout document and the file it lives in |
 | `ade::workspace::set` (internal) | `{ value, expected_revision? }` | `{ ok }` — replaces the document wholesale (the SPA's read-modify-write path). Every write stamps the document's `revision`; with `expected_revision` older than the stored one, nothing is written and the call fails `WORKSPACE_CONFLICT` |
-| `ade::saved-views::list` (internal) | `{ kind }` | `{ views: [{ id, kind, name, view }] }` — the views people saved under a name on the pull requests (`pull_request`) or the issues page (`issue`), in `<data_dir>/saved-views.json`; a broken file fails with `SAVED_VIEWS_UNAVAILABLE` and is never written over |
+| `ade::saved-views::list` | `{ kind }` | `{ views: [{ id, kind, name, view }] }` — the views people saved under a name on the pull requests (`pull_request`) or the issues page (`issue`), in `<data_dir>/saved-views.json`; a broken file fails with `SAVED_VIEWS_UNAVAILABLE` and is never written over. An agent may ask for it; the three below are the person's alone |
 | `ade::saved-views::save` (internal) | `{ id, kind, name, view }` | `{ ok }` — a new view, or one in the place of the view with its `id`; at most 100 of a kind |
 | `ade::saved-views::change` (internal) | `{ kind, id, name?, view? }` | `{ ok }` — changes only what is named; `SAVED_VIEWS_INVALID` when the view was deleted |
 | `ade::saved-views::delete` (internal) | `{ kind, id }` | `{ ok }` — `false` when it was gone already |

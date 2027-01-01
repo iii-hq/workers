@@ -53,28 +53,19 @@ beforeEach(() => {
   mocks.call
     .mockReset()
     .mockImplementation(
-      async (
-        name: string,
-        { cwd, path }: { cwd?: string; path?: string },
-      ): Promise<object> => {
-        const folder = cwd ?? path ?? ''
-        if (folder === '/away') throw new Error('Nobody runs commands here.')
-        const isSeveral = ['/many', '/some', '/shut'].includes(folder)
-        if (name === 'shell::exec') {
-          if (folder === '/closed')
-            throw new Error('S211: cwd not found: /closed: Permission denied')
-          const count = folder === '/many' ? 41 : folder === '/some' ? 40 : 2
-          const below = Array.from({ length: count }, (_, n) => `./${n}/.git\n`)
-          return { exit_code: 0, stdout: isSeveral ? below.join('') : '' }
+      async (_: string, { path }: { path: string }): Promise<object> => {
+        if (path === '/away') throw new Error('Nobody answers.')
+        if (path === '/odd') throw { code: 'GIT_FAILED', message: 'git failed' }
+        if (path === '/gone') throw { code: 'FOLDER_GONE', message: 'gone' }
+        const none = { repository: null, host: null, remotes: [] }
+        // An `ide` worker that doesn't look below.
+        if (path === '/older') return none
+        const below = {
+          remotes: [{ repository: 'Quay/Bell', host: 'GitHub.com' }],
+          more: path === '/many',
         }
-        if (folder === '/odd') throw new Error('GIT_FAILED: git ended with 128')
-        if (folder === '/slow') throw new Error('GIT_FAILED: git took too long')
-        // One that is there, and can't be entered.
-        if (folder === '/closed' || folder === '/shut/1')
-          throw new Error(`S211: ${folder}: not found or not accessible`)
-        if (isSeveral) return { repository: null, host: null, remotes: [] }
-        const repository = `Quay/${folder.slice(1)}`
-        const origin = { repository, host: 'github.com' }
+        if (path === '/many' || path === '/some') return { ...none, below }
+        const origin = { repository: `Quay/${path.slice(1)}`, host: 'work' }
         return { ...origin, remotes: [origin] }
       },
     )
@@ -111,8 +102,8 @@ it('reads no folder before somebody can write, nor for a project in Jira', async
   expect(await found.readScope()).toEqual([])
 })
 
-it.each(['/away', '/odd', '/slow', '/closed', '/shut', '/many'])(
-  'fails where %s can’t be read, unless the project is known anyway',
+it.each(['/away', '/odd', '/older', '/many'])(
+  'fails where %s can’t be read whole, unless the project is known anyway',
   async (folder) => {
     mocks.projects = [
       { id: 'p1', folders: ['/ferry'] },
@@ -120,10 +111,10 @@ it.each(['/away', '/odd', '/slow', '/closed', '/shut', '/many'])(
     ]
     await show('quay/tides')
     expect(found.scope).toBeNull()
-    // Too many are too many the next time as well.
+    // What isn't read whole now won't be the next time either.
     await expect(found.readScope()).rejects.toThrow(
-      folder === '/many'
-        ? /^Nothing was sent.*more than 40 checkouts.*own folder/
+      folder === '/many' || folder === '/older'
+        ? /^Nothing was sent.*not every repository in.*own folder/
         : /^Nothing was sent.*Try again/,
     )
     await show()
@@ -132,8 +123,10 @@ it.each(['/away', '/odd', '/slow', '/closed', '/shut', '/many'])(
   },
 )
 
-it('knows a folder of up to forty checkouts whole', async () => {
-  mocks.projects = [{ id: 'p1', folders: ['/some'] }]
+it('finds a repository among the checkouts in a project’s folder', async () => {
+  mocks.projects = [{ id: 'p1', folders: ['/some', '/gone'] }]
+  await show('quay/bell')
+  expect(await found.readScope()).toEqual(['project:p1', 'repo:quay/bell'])
   await show('quay/tides')
   expect(await found.readScope()).toEqual(['repo:quay/tides'])
 })

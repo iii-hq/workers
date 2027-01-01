@@ -137,8 +137,11 @@ export function readDrafts(key: string): ReviewDrafts {
   return store.read()[key] ?? NO_DRAFTS
 }
 
+// React Compiler knows a hook by its name; `store.use()` would stand still.
+const useStored = store.use
+
 export function useDrafts(key: string): ReviewDrafts {
-  return store.use()[0][key] ?? NO_DRAFTS
+  return useStored()[0][key] ?? NO_DRAFTS
 }
 
 /** The text of this box is sent or thrown away, and what stood there with it. */

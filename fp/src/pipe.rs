@@ -735,6 +735,17 @@ fn forbidden_unprefixed_step(
     {
         return Some("bus-internal functions are not supported in a pipe");
     }
+    // The secrets worker's own calls: they try what a person typed in a private
+    // form and say where a connection's password goes.
+    if matches!(
+        function_id,
+        "database::checkPrivateConnection" | "database::findPrivateConnection"
+    ) {
+        return Some(
+            "only the secrets worker makes a private form's calls — the policy denies them to \
+             agents, and a step would run them with worker authority",
+        );
+    }
     // With an approval gate, only the read-only `database::query` may ride a
     // pipe. Every other `database::*` can WRITE with THIS worker's authority,
     // bypassing the gate's per-agent decision.
@@ -1323,6 +1334,22 @@ pub(crate) fn step_request(
     request
 }
 
+/// A `session::*` read without the entries only the person sees
+/// (`origin.person_only`): a message that waits for their answer, which no
+/// agent reads before they give it. The harness does the same for a direct call.
+pub(crate) fn without_person_only(function_id: &str, mut answer: Value) -> Value {
+    let person_only = |entry: &Value| entry["origin"]["person_only"] == true;
+    if function_id.starts_with("session::") {
+        if person_only(&answer["entry"]) {
+            return Value::Null;
+        }
+        if let Some(entries) = answer.get_mut("messages").and_then(Value::as_array_mut) {
+            entries.retain(|entry| !person_only(entry));
+        }
+    }
+    answer
+}
+
 const EXEC_BG: &str = "shell::exec_bg";
 
 /// Execute a pipe: transforms inline, everything else over the bus. The first
@@ -1442,9 +1469,11 @@ pub async fn run(iii: &IIIClient, req: PipeRequest) -> Result<PipeResponse, Stri
                     STEP_TIMEOUT_MS,
                     session.as_deref(),
                 );
-                iii.call(request)
+                let answer = iii
+                    .call(request)
                     .await
-                    .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?
+                    .map_err(|e| step_error(i, &step.function, &e.to_string(), &receipts))?;
+                without_person_only(&step.function, answer)
             }
         };
 
@@ -1837,6 +1866,41 @@ pub(crate) mod tests {
             // Only a job needs an owner.
             assert!(request.contains("metadata: None"), "{request}");
         }
+    }
+
+    // Prevents: a message that waits for the person's answer read by an agent
+    // before they give it.
+    #[test]
+    fn a_session_read_has_no_entry_only_the_person_sees() {
+        let card = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
+        let said = json!({ "entry_id": "e_2", "origin": { "turn_id": "t_1" } });
+        for read in [
+            "session::messages",
+            "session::messages-tail",
+            "session::messages-range",
+        ] {
+            let page = json!({ "messages": [card, said], "has_more": false });
+            assert_eq!(
+                without_person_only(read, page),
+                json!({ "messages": [said], "has_more": false })
+            );
+        }
+        let entry = |entry: &Value| json!({ "entry": entry });
+        assert_eq!(
+            without_person_only("session::get-message", entry(&card)),
+            Value::Null
+        );
+        assert_eq!(
+            without_person_only("session::get-message", entry(&said)),
+            entry(&said)
+        );
+        // Another function's answer is its own.
+        let other = json!({ "messages": [card] });
+        assert_eq!(without_person_only("shop::list", other.clone()), other);
+        assert_eq!(
+            without_person_only("session::get", json!("text")),
+            json!("text")
+        );
     }
 
     /// A job shows in its session's Chat: an agent's step must not put one in
@@ -2343,6 +2407,8 @@ pub(crate) mod tests {
             ("approval::let-through", "approval functions"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
+            ("database::checkPrivateConnection", "private form"),
+            ("database::findPrivateConnection", "private form"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");
