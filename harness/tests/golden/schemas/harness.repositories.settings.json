@@ -1,0 +1,83 @@
+{
+  "function_id": "harness::repositories::settings",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "host": {
+        "description": "The host, with or without a port.",
+        "type": "string"
+      },
+      "repository": {
+        "description": "The full path, including all groups on GitLab.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "host",
+      "repository"
+    ],
+    "title": "RepositorySettingsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "MergeMethod": {
+        "description": "How a pull request goes in.",
+        "enum": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "type": "string"
+      },
+      "RepositoryProject": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "merge_method": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/MergeMethod"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "project": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RepositoryProject"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The only matching project with settings, when known."
+      },
+      "remove_agent_credits": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "merge_method",
+      "remove_agent_credits"
+    ],
+    "title": "RepositorySettings",
+    "type": "object"
+  }
+}

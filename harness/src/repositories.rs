@@ -1,7 +1,7 @@
-//! What a merge from the console starts with, for every project and for one:
+//! What a merge starts with, for every project and for one:
 //! `repositories` in the Chat settings (`harness::chat-settings::get|set`) and
-//! in a project's record (`harness::projects::create|update`). The harness
-//! only keeps it; the console reads it.
+//! in a project's record (`harness::projects::create|update`).
+//! `harness::repositories::settings` reads the two together.
 //!
 //! Both are objects with the same fields. One that is missing in a project
 //! follows the Chat setting. `null` takes a stored one away, and a field a
@@ -56,10 +56,31 @@ impl RepositoriesConfig {
 
     /// Read field by field: one this harness cannot read is as usual.
     pub fn from_stored(stored: &Value) -> Self {
+        Self::default().with_overrides(stored).unwrap_or_default()
+    }
+
+    /// A project with no settings of its own has no say in a disagreement.
+    pub(crate) fn with_overrides(&self, stored: &Value) -> Option<Self> {
+        let credits = stored["remove_agent_credits"].as_bool();
+        let method = serde_json::from_value::<MergeMethod>(stored["merge_method"].clone()).ok();
+        (credits.is_some() || method.is_some()).then_some(Self {
+            remove_agent_credits: credits.unwrap_or(self.remove_agent_credits),
+            merge_method: method.or(self.merge_method),
+        })
+    }
+
+    pub(crate) fn agreed(&self, a: &Self, b: &Self) -> Self {
         Self {
-            remove_agent_credits: stored["remove_agent_credits"].as_bool().unwrap_or(true),
-            merge_method: serde_json::from_value(stored["merge_method"].clone())
-                .unwrap_or_default(),
+            remove_agent_credits: if a.remove_agent_credits == b.remove_agent_credits {
+                a.remove_agent_credits
+            } else {
+                self.remove_agent_credits
+            },
+            merge_method: if a.merge_method == b.merge_method {
+                a.merge_method
+            } else {
+                self.merge_method
+            },
         }
     }
 }
