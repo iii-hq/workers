@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::scrub::{given_here, learn, notices};
-use super::{Failed, Known, NOBODY, SCRUB_ID, THERE_IN_MS, call_within};
+use super::{Failed, Inner, Known, NOBODY, SCRUB_ID, THERE_IN_MS, call_within};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -100,6 +100,20 @@ impl State {
     }
 }
 
+impl Inner {
+    /// The state has this: it was read, or written, just now. What it says of `secrets`
+    /// counts from the same moment: whoever finds that it was read asks it no more.
+    fn has_kept(&mut self, kept: Kept) {
+        // It has not answered since, or it is held back for everybody.
+        let mut outages = self.away.outages.iter();
+        let holds = outages.any(|one| one.until.is_none() && one.everybody);
+        if (kept.holds || holds) && matches!(self.known, Known::Unsure) {
+            self.know(Known::Some);
+        }
+        self.away.kept = Some(kept);
+    }
+}
+
 /// What an earlier process of this harness left. `false`: it could not be
 /// read, and is read again later.
 pub(super) async fn read(deps: &Deps) -> bool {
@@ -127,8 +141,7 @@ pub(super) async fn read(deps: &Deps) -> bool {
         if away.kept.is_some() {
             return;
         }
-        away.kept = Some(kept.clone());
-        let mut outages = kept.outages;
+        let mut outages = kept.outages.clone();
         for new in std::mem::take(&mut away.outages) {
             // Noticed again by this process: one outage, as long as it lasts.
             match outages.iter_mut().find(|old| old.until.is_none()) {
@@ -140,12 +153,8 @@ pub(super) async fn read(deps: &Deps) -> bool {
                 _ => outages.push(new),
             }
         }
-        // It has not answered since, or it is held back for everybody.
-        let holds = (outages.iter()).any(|one| one.until.is_none() && one.everybody);
         away.outages = outages;
-        if (kept.holds || holds) && matches!(inner.known, Known::Unsure) {
-            inner.know(Known::Some);
-        }
+        inner.has_kept(kept);
     });
     true
 }
@@ -158,26 +167,31 @@ async fn keep(deps: &Deps) {
     if !read(deps).await {
         return;
     }
-    let (now, same) = deps.private_forms.with(|inner| {
-        let now = Kept {
-            holds: matches!(inner.known, Known::Some),
-            outages: inner.away.outages.clone(),
-        };
-        let same = inner.away.kept.as_ref() == Some(&now);
-        (now, same)
-    });
-    if same {
-        return;
-    }
-    let value = match now == Kept::default() {
-        true => Value::Null,
-        false => json!(now),
-    };
     let timeout = deps.cfg().await.session_timeout_ms;
-    match crate::state::state_set(&deps.iii, SCOPE, KEY, value, timeout).await {
-        Ok(_) => deps.private_forms.with(|inner| inner.away.kept = Some(now)),
-        Err(error) => {
-            tracing::warn!(%error, "whether `secrets` holds something is not kept over a restart");
+    // Once more after each write: what changed meanwhile was compared with what the
+    // state had before it, and may have asked for none.
+    loop {
+        let (now, same) = deps.private_forms.with(|inner| {
+            let now = Kept {
+                holds: matches!(inner.known, Known::Some),
+                outages: inner.away.outages.clone(),
+            };
+            let same = inner.away.kept.as_ref() == Some(&now);
+            (now, same)
+        });
+        if same {
+            return;
+        }
+        let value = match now == Kept::default() {
+            true => Value::Null,
+            false => json!(now),
+        };
+        match crate::state::state_set(&deps.iii, SCOPE, KEY, value, timeout).await {
+            Ok(_) => deps.private_forms.with(|inner| inner.has_kept(now)),
+            Err(error) => {
+                tracing::warn!(%error, "whether `secrets` holds something is not kept over a restart");
+                return;
+            }
         }
     }
 }

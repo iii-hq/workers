@@ -479,7 +479,7 @@ async fn a_restart_does_not_forget_that_something_is_stored() {
                 _ => {}
             }
             until(|| kept(&fake)["holds"] == true).await;
-            restarts(&fake.deps);
+            restarts(&fake.deps).await;
             let expected = match secrets_too {
                 true => {
                     fails(None);
@@ -503,14 +503,66 @@ async fn a_restart_does_not_forget_that_something_is_stored() {
     fake.data.lock().unwrap().private = None;
     read().await.unwrap();
     until(|| kept(&fake).is_null()).await;
-    restarts(&fake.deps);
+    restarts(&fake.deps).await;
     fake.data.lock().unwrap().scrub_fails = Some("VAULT_ERROR");
     assert_eq!(read().await, Ok(json!("Paid.")));
     // One that nobody can make out may say that it does.
-    restarts(&fake.deps);
+    restarts(&fake.deps).await;
     let key = (AWAY_SCOPE.to_owned(), "secrets".to_owned());
     fake.data.lock().unwrap().state.insert(key, json!("?"));
     assert_eq!(read().await, Err(Held::Unchecked));
+}
+
+/// How often this harness wrote what a restart must not forget.
+fn writes(fake: &crate::side_chat::tests::Fake) -> usize {
+    let data = fake.data.lock().unwrap();
+    let ours = data.calls.iter().filter(|(_, p)| p["scope"] == AWAY_SCOPE);
+    ours.filter(|(id, _)| id.ends_with("set")).count()
+}
+
+/// A form is filled while the state still takes that nothing is stored. Compared with
+/// what it had before that, there is nothing new to write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_changes_while_it_is_written_is_written_too() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    ready(&fake, MAIN).await;
+    scrub::filled(&fake.deps, MAIN);
+    until(|| writes(&fake) == 1).await;
+    settled(&fake.deps).await;
+    {
+        // The state answers once this is let go.
+        let _busy = fake.data.lock().unwrap();
+        assert!(scrub::learn(&fake.deps, &json!({ "any": false })));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        scrub::filled(&fake.deps, MAIN);
+    }
+    until(|| writes(&fake) == 3).await;
+    assert_eq!(writes(&fake), 3);
+    let kept = fake.data.lock().unwrap().get(AWAY_SCOPE, "secrets");
+    assert_eq!(kept["holds"], true);
+}
+
+/// `secrets` holds nothing by its last word, and then something changed in it: nobody
+/// knows. What the state got meanwhile is then the last thing known, and not taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_state_has_counts_as_soon_as_it_is_written() {
+    use crate::side_chat::tests::{Fake, MAIN};
+    let fake = Fake::with_conversation().await;
+    ready(&fake, MAIN).await;
+    assert!(away::read(&fake.deps).await);
+    {
+        let _busy = fake.data.lock().unwrap();
+        scrub::filled(&fake.deps, MAIN);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(scrub::learn(&fake.deps, &json!({ "any": false })));
+        scrub::changed(&fake.deps, false);
+    }
+    until(|| writes(&fake) > 0).await;
+    settled(&fake.deps).await;
+    let known = (fake.deps.private_forms).with(|inner| matches!(inner.known, Known::Some));
+    let kept = fake.data.lock().unwrap().get(AWAY_SCOPE, "secrets");
+    assert_eq!((known, &kept["holds"]), (true, &json!(true)));
 }
 
 /// That something changed in `secrets` is no word that it holds nothing.
@@ -611,9 +663,7 @@ async fn after_the_first_list_held_back_every_list_is() {
 
     // Neither a restart nor another form opens it again, and nobody is told
     // a second time.
-    fake.deps
-        .private_forms
-        .with(|inner| *inner = Inner::default());
+    restarts(&fake.deps).await;
     assert_eq!(
         read(Reader::agent("s_child"), prices.clone()).await,
         Err(Held::Guesses)
@@ -661,9 +711,7 @@ async fn an_answer_too_long_to_be_checked_is_held_back() {
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
     // With nothing stored there is nothing to hold back.
     fake.data.lock().unwrap().private = None;
-    fake.deps
-        .private_forms
-        .with(|inner| *inner = Inner::default());
+    restarts(&fake.deps).await;
     let read = clean_value(&fake.deps, reader, long.clone()).await;
     assert_eq!(read, Ok(long));
 }
@@ -975,7 +1023,15 @@ async fn until(done: impl Fn() -> bool) {
     }
 }
 
-fn restarts(deps: &Deps) {
+/// What it began to write for after a restart is written.
+async fn settled(deps: &Deps) {
+    drop(deps.private_forms.settling.guard(AWAY_SCOPE).await);
+}
+
+/// This harness starts again. What the process before it was writing is written by then,
+/// and no task of its goes on in this one.
+async fn restarts(deps: &Deps) {
+    settled(deps).await;
     deps.private_forms.with(|inner| *inner = Inner::default());
 }
 
@@ -1099,13 +1155,13 @@ async fn a_conversation_an_agent_opens_counts_with_its_own() {
             assert_eq!(told(id), 1, "{way}: {id}");
         }
         // Over a restart, and once the first is deleted.
-        restarts(&fake.deps);
+        restarts(&fake.deps).await;
         // The half without it: nothing else says that it is one of two.
         let without = half(6);
         let after = read(&opened[13], without.clone()).await;
         assert_eq!(after, Err(Held::Guesses), "{way}");
         forget(&fake.deps, MAIN).await;
-        restarts(&fake.deps);
+        restarts(&fake.deps).await;
         let last = opens(&opened[3]).await;
         let after = read(&last, without.clone()).await;
         assert_eq!(after, Err(Held::Guesses), "{way}");
@@ -1166,7 +1222,7 @@ async fn what_nobody_sends_or_opens_counts_as_one_conversation() {
         let mut opened = Vec::new();
         for bit in 0..14 {
             if bit == 7 {
-                restarts(&fake.deps);
+                restarts(&fake.deps).await;
             }
             let other = format!("s_there_{bit}");
             if way.contains("others") {
@@ -1230,7 +1286,7 @@ async fn what_nobody_sends_or_opens_counts_as_one_conversation() {
             forget(&fake.deps, id).await;
         }
         forget(&fake.deps, NOBODY).await;
-        restarts(&fake.deps);
+        restarts(&fake.deps).await;
         if !way.contains("for one") {
             let read = clean_value(&fake.deps, Reader::agent(NOBODY), without).await;
             assert_eq!(read, Err(Held::Guesses), "{what}");
@@ -1356,7 +1412,7 @@ async fn the_person_hears_that_answers_are_held_back_and_that_it_is_over() {
             kept["outages"].to_string().contains("s_child")
         })
         .await;
-        restarts(&fake.deps);
+        restarts(&fake.deps).await;
         assert_eq!(read(MAIN).await, Some(Held::Unchecked));
         fails(None);
         away::round(&fake.deps, 2_000).await;
@@ -1439,7 +1495,7 @@ async fn after_an_outage_who_filters_hears_that_events_may_be_missing() {
             assert_eq!(notices_in(&fake, MAIN), Vec::<String>::new());
         }
         // Who finds it silent restarts the workers, this one too.
-        restarts(&fake.deps);
+        restarts(&fake.deps).await;
         away::round(&fake.deps, 96_000).await;
         fails(None);
         away::round(&fake.deps, 126_000).await;
