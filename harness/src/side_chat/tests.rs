@@ -2668,6 +2668,7 @@ async fn what_waits_reaches_the_consoles_without_a_word_of_the_conversation() {
     assert_eq!(
         event,
         json!({
+            "event_id": format!("{}:{}:show:all", notice["id"].as_str().unwrap(), notice["revision"]),
             "op": "show", "show_on": "all",
             "notice": { "id": notice["id"], "revision": notice["revision"],
                 "news": notice["revision"], "at_ms": notice["at_ms"],

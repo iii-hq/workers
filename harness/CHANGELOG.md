@@ -139,7 +139,7 @@
 - **Notices** of what needs the person and of how a turn ended, decided once
   for all their devices. `harness::notices::present`, `shown` and `list`
   (internal, closed to agents) are for the consoles, and the private event
-  `harness::notices::on-changed {op, notice, ring?, show_on?}` says what to show,
+  `harness::notices::on-changed {event_id, op, notice, ring?, show_on?}` says what to show,
   what to take back, and which one device makes the sound. A notice holds ids and
   a kind (`needs-you`, `done`, `failed`, `limit`), and in `asks` whether an
   approval or input is waited for, never a title or a word of the conversation.
