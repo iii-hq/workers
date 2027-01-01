@@ -316,8 +316,8 @@ struct Pages {
     /// wrong when one of them doesn't come.
     icons: VecDeque<String>,
     /// Promises that failed uncaught, the latest last: each one's exception, and
-    /// its row.
-    rejected: VecDeque<(i64, u64)>,
+    /// its row, if it has one.
+    rejected: VecDeque<(i64, Option<u64>)>,
     rows: Vec<Row>,
     told: usize,
 }
@@ -494,8 +494,9 @@ impl Pages {
         let at = at.or_else(|| top_of(trace));
         let stamp = *event.timestamp.inner();
         let row = self.says(Kind::Threw, stamp, &said, at, trace);
-        // Nothing else that was thrown is ever taken back.
-        if let Some(row) = row.filter(|_| details.text.starts_with("Uncaught (in promise)")) {
+        // Nothing else that was thrown is ever taken back. One without a row is known
+        // too: an earlier exception with its number is another's.
+        if details.text.starts_with("Uncaught (in promise)") {
             if self.rejected.len() >= MAX_REJECTED {
                 self.rejected.pop_front();
             }
@@ -506,9 +507,10 @@ impl Pages {
     /// A promise that failed was caught after all.
     fn takes_back(&mut self, event: &EventExceptionRevoked) {
         // The latest: another process of the browser counts from 1 again.
-        let is_it = |(id, _): &(i64, u64)| *id == event.exception_id;
+        let is_it = |(id, _): &(i64, Option<u64>)| *id == event.exception_id;
         let rejected = self.rejected.iter().rposition(is_it);
-        let Some((_, id)) = rejected.and_then(|index| self.rejected.remove(index)) else {
+        let rejected = rejected.and_then(|index| self.rejected.remove(index));
+        let Some((_, Some(id))) = rejected else {
             return;
         };
         let Some(index) = self.rows.iter().position(|row| row.wrong.id == id) else {
@@ -1633,11 +1635,11 @@ mod tests {
         }
         told.answers("late", "Fetch", 500, 4.0);
         told.rejects(99, "Error: late", 4.5);
-        assert!(!has(&told, "/late") && told.0.rejected.is_empty());
+        assert!(!has(&told, "/late") && told.0.rejected == [(99, None)]);
         assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_ROWS, 1_005_000));
         told.rejects(100, "Error: new", 60.0);
         assert_eq!((told.0.rows.len(), oldest(&told)), (MAX_ROWS, 1_006_000));
-        assert_eq!(told.0.rejected.len(), 1);
+        assert_eq!(told.0.rejected.len(), 2);
 
         // Those of a tab: the page shown keeps its own.
         let mut told = Told::default();
@@ -1782,6 +1784,40 @@ mod tests {
         let stack = with_stack("Error", Some(&trace));
         assert!(stack.starts_with("Error\n    at f (data:xxx"));
         assert_eq!(stack.len(), MAX_DETAIL + 1);
+    }
+
+    // Prevents: what went wrong on the page before goes, as another process of the
+    // browser counts from 1 again.
+    #[test]
+    fn a_promise_without_a_row_takes_no_other_back() {
+        let script = "http://a.example/a.js";
+        let mut told = Told::default();
+        told.goes("P1", 1.0);
+        told.rejects(1, "Error: the first", 2.0);
+        told.goes("P2", 10.0);
+        for n in 0..50 {
+            told.throws(100 + n, &format!("Error {n}"), script, 1, 20.0 + n as f64);
+        }
+        let first = |told: &Told| {
+            let mut rows = told.0.rows.iter();
+            let first = rows.find(|row| row.page.as_deref() == Some("P1"));
+            first.map(|row| row.wrong.times)
+        };
+        // Older than all there are, of the page before, and an extension's.
+        told.rejects(1, "Error: late", 15.0);
+        told.catches(1);
+        assert_eq!(first(&told), Some(1));
+        told.rejects(1, "Error: of the page before", 9.0);
+        told.catches(1);
+        assert_eq!(first(&told), Some(1));
+        let extension = "chrome-extension://abc/a.js";
+        told.threw(1, "Uncaught (in promise)", "Error", extension, 1, 80.0);
+        told.catches(1);
+        assert_eq!(first(&told), Some(1));
+        assert!(told.0.read().len() == MAX_ROWS && told.0.rejected.len() == 1);
+        // Its own.
+        told.catches(1);
+        assert_eq!((first(&told), told.0.rejected.len()), (None, 0));
     }
 
     #[test]

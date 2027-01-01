@@ -198,6 +198,7 @@ async fn dead_function_queue(adapter: &RabbitMQAdapter) -> (String, mpsc::Receiv
                 None,
                 None,
                 Some(3),
+                None,
             )
             .await
             .unwrap();
@@ -219,7 +220,9 @@ async fn dead_topic(adapter: &RabbitMQAdapter) -> String {
     let topic = format!("look-{}", Uuid::new_v4());
     listen(adapter, &topic).await;
     for n in 0..5 {
-        adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+        adapter
+            .enqueue(&topic, json!({ "n": n }), None, None, None)
+            .await;
     }
     until_dead(adapter, &topic, 5).await;
     topic
@@ -502,7 +505,9 @@ async fn a_redrive_runs_every_job_at_every_subscriber() {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         for n in 0..JOBS {
-            adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+            adapter
+                .enqueue(&topic, json!({ "n": n }), None, None, None)
+                .await;
         }
         let dead = JOBS * subscribers.len();
         until_dead(&adapter, &topic, dead).await;
@@ -542,7 +547,9 @@ async fn each_subscriber_of_a_topic_has_its_own_dead_letters() {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         for n in 0..3 {
-            adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+            adapter
+                .enqueue(&topic, json!({ "n": n }), None, None, None)
+                .await;
         }
         until_dead(&adapter, &topic, 6).await;
 
@@ -1134,7 +1141,7 @@ async fn what_has_no_line_is_not_taken_for_what_others_send() {
                     n += 1;
                     let (id, data) = (format!("{writer}-{n}"), json!({ "n": n }));
                     let sent = adapter.publish_to_function_queue(
-                        &busy, "f", data, &id, 0, 10, None, None, None, None,
+                        &busy, "f", data, &id, 0, 10, None, None, None, None, None,
                     );
                     refused += usize::from(sent.await.is_err());
                 }
@@ -1143,7 +1150,9 @@ async fn what_has_no_line_is_not_taken_for_what_others_send() {
         }
         let jobs = async {
             for n in 0..JOBS {
-                adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+                adapter
+                    .enqueue(&topic, json!({ "n": n }), None, None, None)
+                    .await;
             }
         };
         let put_back = async {

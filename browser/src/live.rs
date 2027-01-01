@@ -189,6 +189,16 @@ pub enum HostEvent {
         #[serde(default)]
         what: Pressed,
     },
+    /// The viewer pressed the page there, as parts of its picture, and let go
+    /// without a move: a finger or a button of the mouse. The page had that size
+    /// as it was pressed.
+    Tapped {
+        stream_id: String,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+    },
     /// What the viewer wrote in a field (`crate::field`).
     Edit {
         stream_id: String,

@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
 import {
+  deleteAttachment,
   fetchTranscriptTail,
   getSession,
   listSessions,
   putAttachment,
+  type SetDraftResponse,
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -23,6 +25,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
   putAttachment: vi.fn(),
+  deleteAttachment: vi.fn(),
   setSessionDraft: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
@@ -54,6 +57,15 @@ const meta: SessionMeta = {
   ],
 }
 
+/** The draft the session holds, and the files it stores: as the worker, it
+ *  refuses a list that names any other. */
+let there: { text: string; files: string[] }
+let stored: Set<string>
+const lose = (file: string) => {
+  stored.delete(file)
+  there.files = there.files.filter((one) => one !== file)
+}
+
 let api: ConversationsApi
 let root: Root
 
@@ -78,7 +90,19 @@ beforeEach(async () => {
     items: [],
     hasMore: false,
   })
-  vi.mocked(setSessionDraft).mockResolvedValue({ draft: null, attachments: [] })
+  there = { text: meta.draft ?? '', files: ['a_1'] }
+  stored = new Set(['a_1'])
+  vi.mocked(deleteAttachment).mockImplementation(
+    async ({ attachment_id }) => lose(attachment_id) as never,
+  )
+  vi.mocked(setSessionDraft).mockImplementation(async (_id, text, ids) => {
+    const lost = ids?.find((one) => !stored.has(one))
+    if (lost)
+      throw new Error(`session/invalid_request: unknown attachment ${lost}`)
+    there = { text: text ?? '', files: ids ?? there.files }
+    const attachments = there.files.map((attachment_id) => ({ attachment_id }))
+    return { draft: text, attachments } as SetDraftResponse
+  })
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () => root.render(<Probe />))
 })
@@ -114,13 +138,112 @@ it('stay when a letter is typed', async () => {
     api.setDraftText(id, 'compare  with that!', new Map([['a_1', 8]])),
   )
   await saved(() =>
-    // With the list: a mark is one only beside its file.
+    // Without the list, which nobody changed here.
     expect(kept()).toEqual([
       id,
       'compare @attachment(id="a_1") with that!',
-      ['a_1'],
+      undefined,
     ]),
   )
+})
+
+// Prevents: a letter typed here drops a file from there.
+it('stay without a word about the files, which another browser added to', async () => {
+  await open()
+  stored.add('a_2')
+  there.files.push('a_2')
+  const places = new Map([['a_1', 8]])
+  await act(async () => api.setDraftText(id, 'compare  with that!', places))
+  await saved(() => expect(there.text).toContain('that!'))
+  expect(there.files).toEqual(['a_1', 'a_2'])
+})
+
+it('are saved when only they have changed', async () => {
+  await open()
+  const text = 'compare  with that'
+  await act(async () => api.setDraftText(id, text, new Map([['a_1', 8]])))
+  await act(async () => api.setDraftText(id, text, new Map([['a_1', 13]])))
+  await saved(() =>
+    expect(there.text).toBe('compare  with @attachment(id="a_1") that'),
+  )
+})
+
+describe('a file the session has lost', () => {
+  const type = (text: string) =>
+    act(async () => api.setDraftText(id, text, new Map([['a_1', 8]])))
+
+  it('brought back with its old copy, takes no words with it', async () => {
+    await open()
+    const [chip] = chips()
+    await act(async () => api.setDraftAttachments(id, [], { reason: 'remove' }))
+    await saved(() => expect(kept()?.[2]).toEqual([]))
+    await act(async () =>
+      api.setDraftAttachments(id, [chip], { reason: 'attach' }),
+    )
+    await type('compare  with that, and go on')
+    await saved(() => expect(there.text).toBe('compare  with that, and go on'))
+    await type('compare  with that, and go on writing')
+    await saved(() =>
+      expect(there).toEqual({
+        text: 'compare  with that, and go on writing',
+        files: [],
+      }),
+    )
+  })
+
+  it('brought back with its bytes, is stored again in its place', async () => {
+    vi.mocked(putAttachment).mockImplementation(async () => {
+      stored.add('a_new')
+      return {
+        block: {
+          type: 'file',
+          attachment_id: 'a_new',
+          name: 'plan.txt',
+          mime: 'text/plain',
+          size: 1,
+        },
+      } as never
+    })
+    await open()
+    const [{ attachmentId: _, ...bare }] = chips()
+    void _
+    const file = new File(['x'], 'plan.txt', { type: 'text/plain' })
+    await act(async () => api.setDraftAttachments(id, [], { reason: 'remove' }))
+    await act(async () =>
+      api.setDraftAttachments(id, [{ ...bare, file }], { reason: 'attach' }),
+    )
+    await type('compare  with that, and go on')
+    await saved(() =>
+      expect(there).toEqual({
+        text: 'compare @attachment(id="a_new") with that, and go on',
+        files: ['a_new'],
+      }),
+    )
+  })
+
+  it('deleted from another tab, takes no words with it and leaves no mark', async () => {
+    await open()
+    lose('a_1')
+    await type('compare  with that, and go on')
+    await saved(() =>
+      expect(there).toEqual({
+        text: 'compare  with that, and go on',
+        files: [],
+      }),
+    )
+  })
+
+  it('is no reason to save again what did not get there at all', async () => {
+    await open()
+    vi.mocked(setSessionDraft).mockClear()
+    vi.mocked(setSessionDraft).mockRejectedValueOnce(new Error('timed out'))
+    await type('compare  with that!')
+    await saved(() => expect(setSessionDraft).toHaveBeenCalledOnce())
+    await act(async () => {})
+    expect(setSessionDraft).toHaveBeenCalledOnce()
+    await type('compare  with that!!')
+    await saved(() => expect(there.text).toContain('that!!'))
+  })
 })
 
 it('are there when the chat is opened again, typed in or not', async () => {
@@ -131,6 +254,7 @@ it('are there when the chat is opened again, typed in or not', async () => {
 })
 
 it('come in once a new file is stored', async () => {
+  stored.add('a_2')
   vi.mocked(putAttachment).mockResolvedValue({
     block: {
       type: 'file',
