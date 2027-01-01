@@ -607,6 +607,16 @@ export interface TerminalSelectionClickSequence {
 }
 
 const TERMINAL_LINK_DRAG_THRESHOLD_PX = 4;
+/** A finger that rests this long marks what is under it, as in Android's own texts. */
+const TOUCH_HOLD_MS = 500;
+/** In a lower terminal something over it has no half of its own. */
+const LEAST_HEIGHT_FOR_HALVES = 232;
+
+export interface TouchMark {
+  text: string;
+  /** The finger ended in the lower half. */
+  low: boolean;
+}
 
 export function advanceTerminalSelectionClickSequence(
   previous: TerminalSelectionClickSequence | null,
@@ -651,6 +661,9 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onReply: (data: string) => void;
   readonly onResize: (cols: number, rows: number) => void;
   readonly onSelectionChange: () => void;
+  /** A finger has marked this and is gone. Comes after its `onSelectionChange`; the next
+      one ends it. */
+  readonly onTouchMark?: (mark: TouchMark) => void;
   /* iii addition (not in T3's adapter): the viewport moved from its own scroll
      handling (wheel, touch, keyboard, scrollbar, scroll-to-bottom), so a host
      can show a "jump to bottom" affordance without polling isAtBottom(). */
@@ -763,6 +776,7 @@ export class GhosttyTerminalSurface {
   }> = [];
   private selectionClickSequence: TerminalSelectionClickSequence | null = null;
   private selectionMoved = false;
+  private touchMarked = false;
   private composing = false;
   private focused = false;
   private resizeNotified = false;
@@ -801,6 +815,9 @@ export class GhosttyTerminalSurface {
     lastY: number;
     remainder: number;
     moved: boolean;
+    /** Runs out while the finger rests: then it marks and no longer scrolls. */
+    hold: number;
+    marking: boolean;
   } | null = null;
   private lastMouseMotionData: TerminalMouseReport | null = null;
   private mouseAnyEventTracking = false;
@@ -1308,6 +1325,7 @@ export class GhosttyTerminalSurface {
   }
 
   clearSelection({ source = "user" }: { source?: "user" | "output" } = {}): void {
+    this.touchMarked = false;
     if (source === "user") this.linkActivationRequestId += 1;
     this.clearPrimedCopy();
     this.core.clearSelection();
@@ -1424,6 +1442,7 @@ export class GhosttyTerminalSurface {
     this.dprMedia = null;
     this.reducedMotionMedia?.removeEventListener("change", this.onReducedMotionChange);
     if (this.selectionScrollTimer !== null) window.clearInterval(this.selectionScrollTimer);
+    window.clearTimeout(this.touchScroll?.hold);
     if (this.resizeNotifyTimer !== null) {
       window.clearTimeout(this.resizeNotifyTimer);
       this.resizeNotifyTimer = null;
@@ -1849,7 +1868,11 @@ export class GhosttyTerminalSurface {
     this.linkActivationRequestId += 1;
     if (event.pointerType === "touch") {
       event.preventDefault();
-      if (!event.isPrimary || this.touchScroll !== null) return;
+      if (!event.isPrimary || this.touchScroll !== null) {
+        // A second finger zooms.
+        if (this.touchScroll?.marking === false) window.clearTimeout(this.touchScroll.hold);
+        return;
+      }
       this.touchScroll = {
         pointerId: event.pointerId,
         startX: event.clientX,
@@ -1857,6 +1880,8 @@ export class GhosttyTerminalSurface {
         lastY: event.clientY,
         remainder: 0,
         moved: false,
+        hold: window.setTimeout(this.beginTouchMark, TOUCH_HOLD_MS),
+        marking: false,
       };
       this.clearHoveredLink();
       this.canvas.setPointerCapture(event.pointerId);
@@ -1901,6 +1926,53 @@ export class GhosttyTerminalSurface {
     this.clearHoveredLink();
     this.beginSelection(event, clickCount);
     this.captureCanvasPress(event);
+  };
+
+  /** Marks the link or the word under a finger that rests, also where the program
+      follows the mouse: a finger has no Shift to say so. */
+  private readonly beginTouchMark = (): void => {
+    const touch = this.touchScroll;
+    if (!touch || touch.moved || this.disposed) return;
+    const { startX: clientX, startY: clientY } = touch;
+    this.selectionClickSequence = null;
+    this.clearSelection();
+    // A reading with spaces may be a sentence, unless it stands in quotes.
+    let link = this.findLinkAt(clientX, clientY);
+    while (link && link.text.includes(" ") && !this.isQuoted(link.range.start))
+      link = link.fallback ?? null;
+    const range = link?.range;
+    const start = range && this.core.viewportPointToScreen(range.start.x, range.start.y);
+    const end = range && this.core.viewportPointToScreen(range.end.x, range.end.y);
+    if (range && start && end) {
+      this.selectionMode = "word";
+      this.selectionMoved = false;
+      this.selectionPressCell = this.cellAt(clientX, clientY);
+      this.selectionBase = { start, end };
+      this.selectionAnchorScreen = start;
+      this.selectionEnd = this.selectionPressCell;
+      this.core.setSelection({ ...start, tag: 2 }, { ...end, tag: 2 });
+      this.options.onSelectionChange();
+      this.forceFullRender = true;
+      this.requestRender();
+    } else {
+      this.beginSelection({ clientX, clientY }, 2);
+      // Nothing is written there: the finger goes on scrolling.
+      if (this.selectionMode !== "word" || !this.hasSelection()) {
+        this.clearSelection();
+        return;
+      }
+    }
+    touch.marking = true;
+  };
+
+  private isQuoted(start: { x: number; y: number }): boolean {
+    const before = this.snapshot?.rowData[start.y]?.cells[start.x - 1];
+    return before !== undefined && /["'`]/.test(terminalCellText(before));
+  }
+
+  /** While it marks, a finger that moves sideways pans no page. */
+  private readonly onTouchMove = (event: Event): void => {
+    if (this.touchScroll?.marking && event.cancelable) event.preventDefault();
   };
 
   private captureCanvasPress(event: PointerEvent): void {
@@ -1956,10 +2028,16 @@ export class GhosttyTerminalSurface {
       const touch = this.touchScroll;
       if (touch?.pointerId !== event.pointerId) return;
       event.preventDefault();
+      if (touch.marking) {
+        touch.lastY = event.clientY;
+        this.dragSelectionTo(event);
+        return;
+      }
       touch.moved ||=
         Math.hypot(event.clientX - touch.startX, event.clientY - touch.startY) >
         TERMINAL_LINK_DRAG_THRESHOLD_PX;
       if (!touch.moved) return;
+      window.clearTimeout(touch.hold);
       const delta = terminalWheelDeltaRows(
         { deltaY: touch.lastY - event.clientY, deltaMode: 0 },
         this.metrics.height,
@@ -2021,6 +2099,10 @@ export class GhosttyTerminalSurface {
       return;
     }
     this.clearHoveredLink();
+    this.dragSelectionTo(event);
+  };
+
+  private dragSelectionTo(event: PointerEvent): void {
     this.selectionPointer = { x: event.clientX, y: event.clientY };
     const bounds = this.canvas.getBoundingClientRect();
     const top = Math.max(bounds.top, 0) + CONTENT_PADDING;
@@ -2038,7 +2120,7 @@ export class GhosttyTerminalSurface {
     }
     if (cell.x === this.selectionEnd?.x && cell.y === this.selectionEnd.y) return;
     this.extendSelectionTo(event.clientX, event.clientY);
-  };
+  }
 
   private extendSelectionTo(clientX: number, clientY: number): void {
     if (this.selectionAnchorScreen === null) return;
@@ -2070,7 +2152,10 @@ export class GhosttyTerminalSurface {
       (cellScreen.y < base.start.y ||
         (cellScreen.y === base.start.y && cellScreen.x < base.start.x));
     const anchor = base === null ? anchorScreen : beforeBase ? base.end : base.start;
-    const end = range === null ? cellScreen : beforeBase ? range.screen.start : range.screen.end;
+    let end = range === null ? cellScreen : beforeBase ? range.screen.start : range.screen.end;
+    // A link holds several words: what it began with stays marked whole.
+    if (base && !beforeBase && (end.y < base.end.y || (end.y === base.end.y && end.x < base.end.x)))
+      end = base.end;
     this.selectionAnchorScreen = anchor;
     this.core.setSelection({ ...anchor, tag: 2 }, { ...end, tag: 2 });
     this.options.onSelectionChange();
@@ -2193,11 +2278,29 @@ export class GhosttyTerminalSurface {
       const touch = this.touchScroll;
       if (touch?.pointerId !== event.pointerId) return;
       this.touchScroll = null;
+      window.clearTimeout(touch.hold);
       event.preventDefault();
       if (this.canvas.hasPointerCapture(event.pointerId)) {
         this.canvas.releasePointerCapture(event.pointerId);
       }
+      if (touch.marking) {
+        // No focus: it would bring up the keyboard over what was marked.
+        this.setSelectionAutoscroll(0);
+        this.options.onSelectionChange();
+        const text = this.getSelection();
+        const { top, height } = this.canvas.getBoundingClientRect();
+        // Not the event's: a cancelled one says nothing of the place.
+        const low = height < LEAST_HEIGHT_FOR_HALVES || touch.lastY - top > height / 2;
+        this.touchMarked = text.length > 0;
+        if (text) this.options.onTouchMark?.({ text, low });
+        return;
+      }
       if (event.type === "pointercancel" || touch.moved) return;
+      if (this.touchMarked && this.hasSelection()) {
+        // Only the mark goes: no keyboard comes up, no program hears of it, no link opens.
+        this.clearSelection();
+        return;
+      }
       this.focus();
       if (shouldReportTerminalMouse(this.core.isMouseTracking(), event)) {
         this.sendMouse("press", ghosttyMouseButton(0), event);
@@ -2328,6 +2431,11 @@ export class GhosttyTerminalSurface {
   };
 
   private readonly onContextMenu = (event: MouseEvent) => {
+    // Android's, of a finger that rests.
+    if (this.touchScroll) {
+      event.preventDefault();
+      return;
+    }
     if (shouldReportTerminalMouse(this.core.isMouseTracking(), event)) {
       event.preventDefault();
       return;
@@ -2432,6 +2540,7 @@ export class GhosttyTerminalSurface {
     this.canvas.addEventListener("pointerleave", this.onPointerLeave);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
     this.canvas.addEventListener("pointercancel", this.onPointerUp);
+    this.canvas.addEventListener("touchmove", this.onTouchMove, { passive: false });
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
     this.canvas.addEventListener("mousedown", this.onMouseDown);
     this.canvas.addEventListener("mouseup", this.onMouseUp);
@@ -2465,6 +2574,7 @@ export class GhosttyTerminalSurface {
     this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
     this.canvas.removeEventListener("pointercancel", this.onPointerUp);
+    this.canvas.removeEventListener("touchmove", this.onTouchMove);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("mousedown", this.onMouseDown);
     this.canvas.removeEventListener("mouseup", this.onMouseUp);
