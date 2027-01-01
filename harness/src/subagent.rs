@@ -236,7 +236,7 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    Box::pin(seed_child(deps, &cfg, req, parent, None, false)).await
+    boxed(|| seed_child(deps, &cfg, req, parent, None, false)).await
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -1102,28 +1102,30 @@ async fn seed_child(
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
     // Boxed: what seeds a child is deep enough by itself.
-    let delivered = Box::pin(send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            sender: None,
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-        },
-    ))
+    let delivered = boxed(|| {
+        send::deliver(
+            deps,
+            cfg,
+            &child_session_id,
+            options,
+            send::Delivery {
+                channel: send::DeliveryChannel::InvokedAgent,
+                continuation_entry_id: None,
+                message: &task,
+                entry_id: entry_id.as_deref(),
+                origin: origin.as_ref(),
+                sender: None,
+                lineage: &lineage,
+                caller_holds_session_lock: false,
+                skills_explicit: requested_skills.is_some(),
+                written_at: None,
+                keyed: false,
+                inherits_prompt: false,
+                budget_ledger: None,
+                voice: None,
+            },
+        )
+    })
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
