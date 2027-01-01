@@ -816,7 +816,8 @@ off unless you set it.
   only inside its folder. Account files may link elsewhere.
 - **Cards, rules and accounts** work as with a background session.
 - **Another model or effort** counts from the next message on, in the same
-  process: background commands and sub-agents go on.
+  process, so background commands and sub-agents go on unless Claude Code
+  refuses the change, in which case a new process starts and they end.
 - **A message sent into a running turn** goes to Claude at its next step. When a
   single command holds it back for more than 3 seconds, that command moves to the
   background and goes on there.
