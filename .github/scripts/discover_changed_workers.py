@@ -158,7 +158,12 @@ SHARED_TEST_SUPPORT = {
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
     # chat-client's run those, identity and chat-server.
     "rbac-proxy/": ("identity", "chat-client"),
-    "secrets/": ("identity", "chat-client"),
+    "secrets/": ("identity", "chat-client", "backup"),
+    # backup's end-to-end tests copy and recover the files of these workers and secrets.
+    "cron/": ("backup",),
+    "queue/": ("backup",),
+    "state/": ("backup",),
+    "storage/": ("backup",),
     "identity/Cargo.toml": ("chat-client",),
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),
