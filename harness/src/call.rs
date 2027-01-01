@@ -804,7 +804,12 @@ pub(crate) async fn invoke_target_classified(
     };
     let dispatched = match requests {
         Some(requests) => dispatch_info(engine, requests).await,
-        None => engine.dispatch(function_id, namespace, arguments).await,
+        None => {
+            let effects = policy.allowed_effects();
+            engine
+                .dispatch_within(effects, function_id, namespace, arguments)
+                .await
+        }
     };
     match dispatched {
         Ok(mut value) => {

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A conversation can be held to what its calls do**: `options.functions.allowed_effects`
+  takes effect sets (read, write, delete, connect to, with the grade that somebody vouches
+  for it at). The engine refuses any other call before it runs, with everything the call
+  leads to. Sub-agents, observers and messages to other conversations are held too.
 - **`harness::hooks::list` says what hooks there are** (internal): every hook
   point with what an observer may answer (`deny`, `hold`, `mutate`), what a
   failing observer means, and the observers active now in the order they run.

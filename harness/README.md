@@ -1684,6 +1684,29 @@ about at every call. Patterns are those of `allow`. An older harness knows neith
 refuses what only they reach, so a policy that must hold there too covers nothing of
 `ask_each` with `allow`.
 
+**What the calls may do** is a list of effect sets, as `allowed_effects` of a container in
+`worker-compose.yaml`:
+
+```json
+"functions": {
+  "allow": ["*"],
+  "allowed_effects": [{
+    "name": "look", "grade": "confirmed",
+    "effects": { "read": "all", "write": ["orders:Draft"], "connects": "all" }
+  }]
+}
+```
+
+`allow` says which functions a conversation may name; this says what may happen, however the
+function is called and whatever it calls in turn. The engine holds each call to it, with every
+call that comes from it (`engine::fx::call`), and refuses with `FX_DENIED` before anything runs:
+also a function that nobody vouches for at the set's `grade`, and one whose worker is built with
+an SDK that cannot pass limits on. A sub-agent has its parent's sets and its own, and a call must
+be within both. What the conversation observes later is called within them, and it sends messages
+only to a conversation that has them too. `engine::fx::check` with the same sets says beforehand
+which calls pass. Another harness's own tools do not go through the engine, so a conversation
+there gets no message under such sets (`limits_not_held`).
+
 **A call that makes others** is judged as the strictest of itself and of every call its
 payload names: the steps of `fp::pipe` and `fp::batch`, the `target` of
 `cron::schedules::create` and `::update`, what `queue::enqueue` and `bridge.invoke` name, and

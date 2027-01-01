@@ -463,7 +463,14 @@ pub async fn invoke(
         caller_holds_session_lock,
     );
     let (mut result, outcome_unknown) = if let Some(request) = send {
-        (intercept_send(deps, request, session_id).await, false)
+        let refused = send_past_limits(deps, policy, &request.session_id, session_id).await;
+        match refused {
+            Some(refusal) => (
+                call::invocation_error_result(Some("limits_not_held".into()), refusal),
+                false,
+            ),
+            None => (intercept_send(deps, request, session_id).await, false),
+        }
     } else {
         match function_id {
             OBSERVE_ID => (
@@ -746,6 +753,37 @@ fn send_invocation_context(
     let request: crate::functions::send::SendRequest =
         serde_json::from_value(arguments.clone()).ok()?;
     (request.session_id.as_deref() == Some(session_id)).then_some(request)
+}
+
+/// An agent under effect sets sends only where they hold too: to itself, or to
+/// a conversation that has them, as its sub-agents do. Another one could do for
+/// it what it may not.
+async fn send_past_limits(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &Option<String>,
+    caller: &str,
+) -> Option<String> {
+    let limits = policy.allowed_effects();
+    if limits.is_empty() {
+        return None;
+    }
+    let target = target.as_deref().filter(|id| !id.is_empty());
+    if target == Some(caller) {
+        return None;
+    }
+    let held = match target {
+        Some(target) => match crate::limits::check::policy_of(deps, target).await {
+            Ok(held) => held.is_some_and(|held| held.allowed_effects.include(limits)),
+            Err(_) => false,
+        },
+        None => false,
+    };
+    (!held).then(|| {
+        "This conversation is held to `allowed_effects`, and the one you send to is not. Start a \
+         sub-agent with harness::spawn, which gets the same limits."
+            .to_string()
+    })
 }
 
 async fn intercept_send(

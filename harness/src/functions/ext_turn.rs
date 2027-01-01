@@ -446,7 +446,10 @@ const LIMITS_NOT_HELD: &str = "limits_not_held";
 /// Whether `target`, as it was described, may get a message under `limits`: it
 /// holds the conversation to them, or their sender knows that it does not.
 fn may_run(target: &ForeignTarget, limits: Option<&FunctionPolicy>) -> bool {
-    target.limits || limits.is_none_or(|limits| limits.unheld)
+    limits.is_none_or(|limits| {
+        // No other harness's own tools go through the engine, which holds the effects.
+        limits.unheld || target.limits && limits.allowed_effects.is_empty()
+    })
 }
 
 /// `target` as it describes itself, read again where it held nobody when the

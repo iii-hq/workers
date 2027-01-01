@@ -9,6 +9,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
 
 use crate::types::content::ContentBlock;
+use crate::types::effects::EffectLimits;
 use crate::types::message::AssistantMessage;
 use crate::types::model::AgentFunction;
 use crate::types::turn::{ExposeMode, FunctionPolicy, ResponseLanguage};
@@ -245,6 +246,7 @@ pub struct CompiledPolicy {
     ask_each: Globs,
     deny: Globs,
     asks: bool,
+    allowed_effects: EffectLimits,
 }
 
 impl CompiledPolicy {
@@ -259,7 +261,13 @@ impl CompiledPolicy {
             ask_each: Globs::build(&policy.ask_each)?,
             deny: Globs::build(&policy.deny)?,
             asks: policy.asks(),
+            allowed_effects: policy.allowed_effects.clone(),
         })
+    }
+
+    /// [`FunctionPolicy::allowed_effects`].
+    pub fn allowed_effects(&self) -> &EffectLimits {
+        &self.allowed_effects
     }
 
     /// [`FunctionPolicy::asks`].
@@ -352,6 +360,10 @@ pub fn subset_policy(
     requested: Option<&FunctionPolicy>,
 ) -> Option<FunctionPolicy> {
     let parent = parent?;
+    let mut allowed_effects = parent.allowed_effects.clone();
+    if let Some(requested) = requested {
+        allowed_effects.add(&requested.allowed_effects);
+    }
     if parent.asks() || requested.is_some_and(FunctionPolicy::asks) {
         let mut child = requested.cloned().unwrap_or_else(|| parent.clone());
         if child.reach().is_empty() {
@@ -383,6 +395,7 @@ pub fn subset_policy(
         allow,
         deny,
         expose,
+        allowed_effects,
         ..Default::default()
     })
 }
@@ -412,6 +425,7 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     p.allow = allow;
     add_missing(&mut p.ask_each, &ceiling.ask_each);
     add_missing(&mut p.deny, &ceiling.deny);
+    p.allowed_effects.add(&ceiling.allowed_effects);
 }
 
 /// The globs of each side that the other covers.
@@ -2151,6 +2165,47 @@ mod tests {
             Verdict::Ask { each: false } => 2,
             Verdict::Run => 3,
         }
+    }
+
+    // Prevents: a sub-agent, a profile's ceiling or a message that takes the
+    // effect sets of a conversation off.
+    #[test]
+    fn effect_sets_of_both_policies_hold_and_stay() {
+        let sets = |name: &str| {
+            let set = json!([{ "name": name, "grade": "confirmed", "effects": { "read": "all" } }]);
+            serde_json::from_value::<EffectLimits>(set).unwrap()
+        };
+        let policy = |allowed_effects: EffectLimits| FunctionPolicy {
+            allow: vec!["*".into()],
+            allowed_effects,
+            ..Default::default()
+        };
+        let plain = policy(EffectLimits::default());
+        let (parent, own) = (policy(sets("parent")), policy(sets("own")));
+        for asked in [None, Some(Vec::new())] {
+            let parent = FunctionPolicy {
+                ask: asked,
+                ..parent.clone()
+            };
+            let child = subset_policy(Some(&parent), Some(&own)).unwrap();
+            assert!(child.allowed_effects.include(&parent.allowed_effects));
+            assert!(child.allowed_effects.include(&own.allowed_effects));
+            for child in [subset_policy(Some(&parent), None), {
+                let mut child = Some(plain.clone());
+                clamp_to(&mut child, &parent);
+                child
+            }] {
+                assert_eq!(child.unwrap().allowed_effects, parent.allowed_effects);
+            }
+        }
+        let asks = FunctionPolicy {
+            ask: Some(Vec::new()),
+            rev: Some(9),
+            ..plain.clone()
+        };
+        assert!(parent.stays() && own.replaces(&parent));
+        assert!(!plain.replaces(&parent) && !asks.replaces(&parent));
+        assert!(parent.replaces(&plain));
     }
 
     // Prevents: a sub-agent, a profile's ceiling or a narrowed turn that runs

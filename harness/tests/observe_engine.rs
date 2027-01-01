@@ -1117,3 +1117,137 @@ async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
     deps.iii.shutdown_async().await;
     stub.shutdown_async().await;
 }
+
+/// A worker that serves `functions`, each with what it says it does, and can pass the limits of a
+/// call on. What it was called with, by function.
+///
+/// Over the wire: the SDK that the harness is built with can do neither.
+async fn careful_worker(url: &str, functions: &'static [(&str, &str)]) -> Arc<Mutex<Vec<String>>> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let mut frames = vec![json!({
+        "type": "invokefunction", "function_id": "engine::workers::register",
+        "data": { "name": "careful", "runtime": "node", "version": "0.28.2",
+            "features": ["observe.v1", "fx.publication.v1", "fx.context.v1"] },
+    })];
+    frames.extend(functions.iter().map(|(id, kind)| {
+        json!({
+            "type": "registerfunction", "id": id, "publication_id": uuid::Uuid::new_v4(),
+            "effects": { "list": [{ "kind": kind, "name": "careful:Note" }] },
+        })
+    }));
+    // Answered once all before it are there.
+    frames.push(json!({
+        "type": "invokefunction", "invocation_id": uuid::Uuid::new_v4(),
+        "function_id": "engine::functions::info", "data": { "function_id": functions[0].0 },
+    }));
+    for frame in frames {
+        socket.send(Message::text(frame.to_string())).await.unwrap();
+    }
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (ready, is_ready) = tokio::sync::oneshot::channel();
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        let mut ready = Some(ready);
+        while let Some(Ok(message)) = socket.next().await {
+            let Ok(text) = message.to_text() else {
+                continue;
+            };
+            let Ok(frame) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            match frame["type"].as_str() {
+                Some("invocationresult") => {
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(());
+                    }
+                }
+                Some("invokefunction") => {
+                    let id = frame["function_id"].as_str().unwrap().to_owned();
+                    seen.lock().unwrap().push(id);
+                    let answer = json!({
+                        "type": "invocationresult", "invocation_id": frame["invocation_id"],
+                        "function_id": frame["function_id"], "result": frame["data"],
+                    });
+                    let _ = socket.send(Message::text(answer.to_string())).await;
+                }
+                _ => {}
+            }
+        }
+    });
+    is_ready.await.unwrap();
+    calls
+}
+
+/// The engine holds what a session with effect sets calls, and what its observers call later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_with_effect_sets_and_its_observers_do_nothing_else() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let within = CallRequest::new(
+        "engine::functions::info",
+        json!({ "function_id": "engine::fx::call" }),
+    );
+    if stub.call(within).await.is_err() {
+        eprintln!("skipping: this engine puts no limits on a call");
+        return;
+    }
+    let calls = careful_worker(
+        &engine.url,
+        &[("notes::read", "read"), ("notes::write", "write")],
+    )
+    .await;
+    let _tools = tools(&engine).await;
+    let deps = harness_connection(&engine).await;
+    let sets = json!([{
+        "name": "look", "grade": "self-declared",
+        "effects": { "read": "all", "connects": "all" },
+    }]);
+    for (session, target) in [("s_reads", "notes::read"), ("s_writes", "notes::write")] {
+        store_turn(&stack, session, None);
+        let mut turn = stack.get(harness::state::TURN_SCOPE, session);
+        turn["options"]["functions"] = json!({ "allow": ["*"], "allowed_effects": sets });
+        stack.put(harness::state::TURN_SCOPE, session, turn);
+        let mut binding = owned_binding(&format!("sub_{session}"), "demo::work", session);
+        binding.target.function_id = target.into();
+        binding.capability = Some(FunctionPolicy {
+            allow: vec!["notes::*".into()],
+            ..Default::default()
+        });
+        observe(&deps, &stack, &binding).await;
+    }
+
+    let sets = serde_json::from_value(sets).unwrap();
+    let client = deps.engine().await.for_session("s_reads");
+    let input = json!({ "by": "s_reads" });
+    let answer = client
+        .dispatch_within(&sets, "notes::read", None, input.clone())
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(answer["by"], "s_reads");
+    let refused = client
+        .dispatch_within(&sets, "notes::write", None, input)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code.as_deref(), Some("FX_DENIED"), "{refused}");
+    assert_eq!(*calls.lock().unwrap(), ["notes::read"]);
+
+    // Both observe what nobody of them did, and only one may do what it set up.
+    emit(&stub, "demo::work", json!({ "by": "tools" })).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while calls.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(*calls.lock().unwrap(), ["notes::read", "notes::read"]);
+}

@@ -2621,7 +2621,7 @@ fn resolve_response_language(
 /// `{ allow: [] }`, the deliberate strip) wins. A steer otherwise keeps the
 /// prior turn's policy whole: `functions` is fail-closed, so `None` on a fresh
 /// steer record would silently DISARM a live run. A prior policy that asks the
-/// person stays too, unless the send brings another that asks
+/// person, or has effect sets, stays too, unless the send brings another such one
 /// ([`TurnOptions::keep_asking_as`]). A profile send with neither
 /// gets the configured default instead of deny-all — an identity picked to DO
 /// something must be able to dispatch. A plain new send stays `None`.
@@ -2634,7 +2634,7 @@ fn send_functions<'a>(
     let options = req.options.as_ref();
     let sent = options.and_then(|o| o.functions.as_ref());
     prev_functions
-        .filter(|prev| prev.asks() && !sent.is_some_and(|sent| sent.replaces(prev)))
+        .filter(|prev| prev.stays() && !sent.is_some_and(|sent| sent.replaces(prev)))
         .or(sent)
         .or(prev_functions)
         .or_else(|| {

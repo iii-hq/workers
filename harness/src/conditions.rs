@@ -136,10 +136,16 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
             ));
         }
         let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
+        let namespace = crate::clients::engine::resolve_namespace(&condition.function_id, None);
+        let effects = now.as_ref().map(|now| now.allowed_effects.clone());
+        let (function_id, payload) =
+            effects
+                .unwrap_or_default()
+                .call(&namespace, &condition.function_id, payload);
         let raw = deps
             .iii
             .call(iii_sdk::protocol::CallRequest {
-                function_id: condition.function_id.clone(),
+                function_id,
                 payload,
                 action: None,
                 timeout_ms: Some(timeout_ms),

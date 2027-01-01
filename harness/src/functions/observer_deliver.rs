@@ -44,6 +44,7 @@ use crate::deps::Deps;
 use crate::policy::CompiledPolicy;
 use crate::subscriptions::fired;
 use crate::types::message::AgentMessage;
+use crate::types::turn::FunctionPolicy;
 
 pub const DELIVER_ID: &str = "harness::observer::deliver";
 pub const DELIVER_DESC: &str = "Internal target of every observer an agent created with harness::observe: evaluates the \
@@ -718,10 +719,11 @@ async fn call_target(
         for function in std::iter::once(target).chain(also) {
             crate::limits::still_runs(now.as_ref(), function, &payload)?;
         }
-        Ok(now.is_some_and(|now| now.asks()))
+        let limited = now.as_ref().is_some_and(FunctionPolicy::asks);
+        Ok((limited, now.unwrap_or_default().allowed_effects))
     });
-    let limited = match runs {
-        Ok(limited) => limited,
+    let (limited, effects) = match runs {
+        Ok(runs) => runs,
         Err(e) => return (payload, Err(e)),
     };
     let grants = if turn.is_some() {
@@ -787,12 +789,14 @@ async fn call_target(
             Err(error) => return (payload, Err(error.to_string())),
         };
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
+    let namespace = crate::clients::engine::resolve_namespace(target, None);
+    let (called, sent) = effects.call(&namespace, target, payload.clone());
     let outcome = deps
         .iii
         .call(
             CallRequest {
-                function_id: target.to_string(),
-                payload: payload.clone(),
+                function_id: called,
+                payload: sent,
                 action: None,
                 timeout_ms: Some(timeout_ms),
             }

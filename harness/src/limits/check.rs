@@ -223,7 +223,7 @@ pub(crate) async fn policy_of(
     let timeout = deps.cfg().await.session_timeout_ms;
     let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
     let policy = turn.and_then(|turn| turn.options.functions);
-    Ok(policy.filter(FunctionPolicy::asks))
+    Ok(policy.filter(FunctionPolicy::stays))
 }
 
 fn name_of(call: &Call) -> String {

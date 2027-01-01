@@ -3,6 +3,7 @@
 //! exposure, and generic function dispatch (`iii.call`) for the target of
 //! an `agent_call` call.
 
+use crate::types::effects::EffectLimits;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -163,9 +164,27 @@ impl EngineClient {
         namespace: Option<&str>,
         payload: Value,
     ) -> Result<Value, DispatchError> {
+        self.dispatch_within(&EffectLimits::default(), function_id, namespace, payload)
+            .await
+    }
+
+    /// [`Self::dispatch`], held to `allowed_effects`.
+    pub async fn dispatch_within(
+        &self,
+        allowed_effects: &EffectLimits,
+        function_id: &str,
+        namespace: Option<&str>,
+        payload: Value,
+    ) -> Result<Value, DispatchError> {
         let (payload, target_namespace) =
             self.compose
                 .route(&own_namespace(), function_id, namespace, payload);
+        let within = !allowed_effects.is_empty();
+        let (called, payload) = allowed_effects.call(&target_namespace, function_id, payload);
+        let target_namespace = match within {
+            true => "default".into(),
+            false => target_namespace,
+        };
         // Capture the epoch immediately before the invocation instead of
         // comparing against process-global state. A global baseline becomes
         // stale when the engine restarts while this worker is idle and would
@@ -175,7 +194,7 @@ impl EngineClient {
         let changes = crate::engine_events::subscribe_changes();
         let baseline = engine_epoch_ms(&self.iii).await;
         let request: CallRequestWithMetadata = CallRequest {
-            function_id: function_id.to_string(),
+            function_id: called,
             payload,
             action: None,
             timeout_ms: Some(self.timeout_ms),

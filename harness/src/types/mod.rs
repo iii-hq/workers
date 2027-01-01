@@ -5,6 +5,7 @@
 
 pub mod attachment_names;
 pub mod content;
+pub mod effects;
 pub mod event;
 pub mod message;
 pub mod model;

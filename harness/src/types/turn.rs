@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::filesystem_scope::FilesystemBoundary;
 use crate::types::content::ContentBlock;
+use crate::types::effects::EffectLimits;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::output::OutputContract;
@@ -80,6 +81,14 @@ pub struct FunctionPolicy {
     /// way to always allow them. It grants nothing by itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ask_each: Vec<String>,
+    /// What the calls may do, themselves and through every function they lead
+    /// to: whatever is in one of these effect sets, as `allowed_effects` in
+    /// `worker-compose.yaml` has them. The engine refuses any other call before
+    /// it runs (`FX_DENIED`), and one of a function that nobody vouches for at
+    /// the set's `grade`. It grants nothing by itself. It stays with the
+    /// conversation as a policy that asks does, and its sub-agents have it too.
+    #[serde(default, skip_serializing_if = "EffectLimits::is_empty")]
+    pub allowed_effects: EffectLimits,
     /// Which edition of the policy this is, for a sender that changes it while
     /// messages sent under an earlier one are still on their way: over a
     /// conversation's that asks and has a number, one with a lower number, or
@@ -106,11 +115,20 @@ impl FunctionPolicy {
         self.ask.is_some() || !self.ask_each.is_empty()
     }
 
+    /// Whether this is the conversation's own, for it asks or has effect sets.
+    pub fn stays(&self) -> bool {
+        self.asks() || !self.allowed_effects.is_empty()
+    }
+
     /// Whether a message that brings this takes `kept`, the conversation's,
-    /// away from it.
+    /// away from it. Effect sets go only for others: who knows nothing of them
+    /// does not take them off.
     pub fn replaces(&self, kept: &Self) -> bool {
         // `None` is below every number.
-        !kept.asks() || self.asks() && self.rev >= kept.rev
+        !kept.stays()
+            || self.stays()
+                && self.rev >= kept.rev
+                && (kept.allowed_effects.is_empty() || !self.allowed_effects.is_empty())
     }
 
     /// The globs that wait for a yes.
@@ -390,12 +408,12 @@ impl TurnOptions {
         }
     }
 
-    /// A policy that asks ([`FunctionPolicy::asks`]) stays with its
+    /// A policy that asks or has effect sets ([`FunctionPolicy::stays`]) stays with its
     /// conversation: a client sends `functions: { allow: ["*"] }` with every
     /// message, which would otherwise undo it. Only another that asks
     /// replaces it, and not an older one ([`FunctionPolicy::replaces`]).
     pub fn keep_asking_as(&mut self, prior: Option<&FunctionPolicy>) {
-        if let Some(prior) = prior.filter(|prior| prior.asks())
+        if let Some(prior) = prior.filter(|prior| prior.stays())
             && !(self.functions.as_ref()).is_some_and(|sent| sent.replaces(prior))
         {
             self.functions = Some(prior.clone());

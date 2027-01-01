@@ -314,13 +314,16 @@ pub(crate) async fn spawn(
     // a conversation to them runs one.
     let functions = parent.options.functions.as_ref();
     let limits = functions
-        .filter(|policy| policy.asks())
+        .filter(|policy| policy.stays())
         .and_then(|policy| crate::policy::subset_policy(Some(policy), None));
-    if limits.is_some() && !target.limits {
+    // What a call does is for the engine to hold, which another harness's own tools do not go
+    // through.
+    let by_effect = (limits.as_ref()).is_some_and(|limits| !limits.allowed_effects.is_empty());
+    if limits.is_some() && (!target.limits || by_effect) {
         return Err(HarnessError::rejected(
             "limits_not_held",
             format!(
-                "This conversation asks the person before some calls, and {} would not hold a \
+                "This conversation has limits on its calls, and {} would not hold a \
                  sub-agent to that. Drop `harness` to start an iii sub-agent.",
                 target.name
             ),

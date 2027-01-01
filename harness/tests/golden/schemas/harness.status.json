@@ -723,6 +723,105 @@
             },
             "type": "array"
           },
+          "allowed_effects": {
+            "description": "What the calls may do, themselves and through every function they lead to: whatever is in one of these effect sets, as `allowed_effects` in `worker-compose.yaml` has them. The engine refuses any other call before it runs (`FX_DENIED`), and one of a function that nobody vouches for at the set's `grade`. It grants nothing by itself. It stays with the conversation as a policy that asks does, and its sub-agents have it too.",
+            "items": {
+              "properties": {
+                "effects": {
+                  "properties": {
+                    "connects": {
+                      "anyOf": [
+                        {
+                          "const": "all"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "delete": {
+                      "anyOf": [
+                        {
+                          "const": "all"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "io": {
+                      "const": true
+                    },
+                    "read": {
+                      "anyOf": [
+                        {
+                          "const": "all"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    },
+                    "write": {
+                      "anyOf": [
+                        {
+                          "const": "all"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "grade": {
+                  "enum": [
+                    "self-declared",
+                    "declared",
+                    "confirmed",
+                    "enforced",
+                    "proven"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "unknown": {
+                  "anyOf": [
+                    {
+                      "const": "all"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "effects",
+                "grade",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "ask": {
             "description": "Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.",
             "items": {
