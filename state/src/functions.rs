@@ -61,12 +61,18 @@ pub struct PrivateNamespace {
 #[derive(Debug, Default)]
 pub struct PrivateNamespaces {
     inner: std::sync::RwLock<Claims>,
+    /// Held for a whole claim, until it is saved or taken back: a second one
+    /// must not build on a reservation that may still go.
+    claiming: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Default)]
 struct Claims {
     namespaces: Vec<PrivateNamespace>,
     reserved: std::collections::HashSet<String>,
+    /// Reserved, and not for their worker to use yet: the claim may still fail,
+    /// and what it wrote would be left in a public scope.
+    unsaved: std::collections::HashSet<String>,
 }
 
 /// What a claim attempt did.
@@ -90,13 +96,16 @@ impl PrivateNamespaces {
         is_builtin_reserved_scope(scope) || self.read().reserved.contains(scope)
     }
 
-    /// The scopes a namespace owns — the hard bound on its own accessors.
+    /// The scopes a namespace owns — the hard bound on its own accessors. Those
+    /// of a claim that is still being saved are not among them.
     pub fn owned_scopes(&self, functions_prefix: &str) -> std::collections::HashSet<String> {
-        self.read()
+        let claims = self.read();
+        claims
             .namespaces
             .iter()
             .filter(|n| n.functions_prefix == functions_prefix)
             .flat_map(|n| n.scopes.iter().cloned())
+            .filter(|scope| !claims.unsaved.contains(scope))
             .collect()
     }
 
@@ -104,10 +113,26 @@ impl PrivateNamespaces {
         self.read().namespaces.clone()
     }
 
+    /// [`reserve`](Self::reserve) a claim that is saved already.
+    pub fn claim(&self, functions_prefix: &str, scopes: &[String]) -> ClaimOutcome {
+        let outcome = self.reserve(functions_prefix, scopes);
+        if let ClaimOutcome::Claimed { fresh, .. } = &outcome {
+            self.saved(fresh);
+        }
+        outcome
+    }
+
+    /// The claim that reserved `fresh` is saved: its worker may use them.
+    fn saved(&self, fresh: &[String]) {
+        let mut claims = self.write();
+        claims.unsaved.retain(|scope| !fresh.contains(scope));
+    }
+
     /// Reserve `scopes` for `functions_prefix`. First-claimant-wins: a scope
     /// held by another namespace fails the whole claim, so a partial state is
-    /// never observable.
-    pub fn claim(&self, functions_prefix: &str, scopes: &[String]) -> ClaimOutcome {
+    /// never observable. They leave the public functions at once, and are the
+    /// worker's own from [`saved`](Self::saved) on.
+    fn reserve(&self, functions_prefix: &str, scopes: &[String]) -> ClaimOutcome {
         if let Some(scope) = scopes.iter().find(|scope| is_builtin_reserved_scope(scope)) {
             return ClaimOutcome::Conflict(format!(
                 "scope `{scope}` is reserved by the state worker"
@@ -130,13 +155,16 @@ impl PrivateNamespaces {
                 }
                 continue; // already ours
             }
-            fresh.push(scope.clone());
+            if !fresh.contains(scope) {
+                fresh.push(scope.clone());
+            }
         }
         if fresh.is_empty() {
             return ClaimOutcome::AlreadyOwned;
         }
         for scope in &fresh {
             claims.reserved.insert(scope.clone());
+            claims.unsaved.insert(scope.clone());
         }
         let namespace_is_new = match claims
             .namespaces
@@ -161,7 +189,7 @@ impl PrivateNamespaces {
         }
     }
 
-    /// Exact inverse of one `claim`'s fresh reservations. Used when the claim
+    /// Exact inverse of one `reserve`'s fresh reservations. Used when the claim
     /// could not be persisted: rolled back, the retry re-enters `claim` and
     /// persists again — left in place, the retry would see `AlreadyOwned` and
     /// skip both persistence and accessor registration forever.
@@ -169,6 +197,7 @@ impl PrivateNamespaces {
         let mut claims = self.write();
         for scope in scopes {
             claims.reserved.remove(scope);
+            claims.unsaved.remove(scope);
         }
         if let Some(namespace) = claims
             .namespaces
@@ -959,6 +988,9 @@ pub struct ClaimNamespaceResult {
     pub scopes: Vec<String>,
     /// The accessor ids now serving this namespace.
     pub functions: Vec<String>,
+    /// The reservation is saved and outlives this worker. False when the
+    /// adapter keeps everything in memory; older workers omit this field.
+    pub durable: bool,
 }
 
 /// The engine-stamped id of the worker that made the current invocation:
@@ -1094,6 +1126,7 @@ fn register_claim_namespace(iii: &Arc<IIIClient>, ctx: &Arc<StateCtx>) {
                     claimed,
                     scopes,
                     functions: vec![get_id, list_id, cas_id],
+                    durable: !ctx.adapter.is_volatile(),
                 })
             }
         })
@@ -1116,7 +1149,8 @@ async fn claim_and_persist(
     functions_prefix: &str,
     requested: &[String],
 ) -> Result<(bool, bool, Vec<String>), Error> {
-    let (fresh, namespace_is_new) = match ctx.private.claim(functions_prefix, requested) {
+    let _one_at_a_time = ctx.private.claiming.lock().await;
+    let (fresh, namespace_is_new) = match ctx.private.reserve(functions_prefix, requested) {
         ClaimOutcome::Conflict(reason) => {
             return Err(Error::Handler(format!("SCOPE_CONFLICT: {reason}")));
         }
@@ -1126,25 +1160,33 @@ async fn claim_and_persist(
         } => (fresh, namespace_is_new),
         ClaimOutcome::AlreadyOwned => (Vec::new(), false),
     };
-    // `claim` never returns `Claimed` with nothing fresh.
+    // `reserve` never returns `Claimed` with nothing fresh.
     let claimed = !fresh.is_empty();
     let mut scopes: Vec<String> = ctx
         .private
         .owned_scopes(functions_prefix)
         .into_iter()
+        .chain(fresh.iter().cloned())
         .collect();
     scopes.sort();
     if claimed {
         // Persist BEFORE registering: a crash between the two costs a
         // restart's re-registration, never a silently unreserved scope. A
-        // persist FAILURE rolls the in-memory claim back so the retry
-        // re-claims and re-persists — otherwise it would see AlreadyOwned
-        // and return accessor ids no handler will ever serve.
+        // persist FAILURE rolls the claim back so the retry re-claims and
+        // re-persists — otherwise it would see AlreadyOwned and return
+        // accessor ids no handler will ever serve.
         if let Err(error) = persist_claim(ctx, functions_prefix, &scopes).await {
-            ctx.private.release(functions_prefix, &fresh);
-            return Err(error);
+            let mut why = format!("CLAIM_PERSIST_ERROR: {error}");
+            if let Err(error) = take_back(ctx, functions_prefix, &fresh).await {
+                tracing::warn!(prefix = %functions_prefix, %error, "a failed claim may still be in the ledger");
+                why.push_str(
+                    "; taking it back could not be saved either, so a restart may restore it",
+                );
+            }
+            return Err(Error::Handler(why));
         }
         remove_stored_nulls(ctx, &fresh).await;
+        ctx.private.saved(&fresh);
     }
     Ok((claimed, namespace_is_new, scopes))
 }
@@ -1164,20 +1206,35 @@ async fn remove_stored_nulls(ctx: &Arc<StateCtx>, scopes: &[String]) {
     }
 }
 
+/// Undo a claim that could not be saved, in the ledger as well: a flush that
+/// failed may have written it all the same, and a restart would restore it.
+async fn take_back(
+    ctx: &Arc<StateCtx>,
+    functions_prefix: &str,
+    fresh: &[String],
+) -> anyhow::Result<()> {
+    ctx.private.release(functions_prefix, fresh);
+    let owned = ctx.private.owned_scopes(functions_prefix);
+    if !owned.is_empty() {
+        let mut left: Vec<String> = owned.into_iter().collect();
+        left.sort();
+        return persist_claim(ctx, functions_prefix, &left).await;
+    }
+    ctx.adapter.delete(CLAIMS_SCOPE, functions_prefix).await?;
+    ctx.adapter.flush_durable(CLAIMS_SCOPE).await
+}
+
+/// Saved when it returns, not at the next periodic save.
 async fn persist_claim(
     ctx: &Arc<StateCtx>,
     functions_prefix: &str,
     scopes: &[String],
-) -> Result<(), Error> {
+) -> anyhow::Result<()> {
+    let claim = serde_json::json!({ "functions_prefix": functions_prefix, "scopes": scopes });
     ctx.adapter
-        .set(
-            CLAIMS_SCOPE,
-            functions_prefix,
-            serde_json::json!({ "functions_prefix": functions_prefix, "scopes": scopes }),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|e| Error::Handler(format!("CLAIM_PERSIST_ERROR: {e}")))
+        .set(CLAIMS_SCOPE, functions_prefix, claim)
+        .await?;
+    ctx.adapter.flush_durable(CLAIMS_SCOPE).await
 }
 
 /// Restore claims persisted by earlier runs. Called at boot, before the public
@@ -1541,6 +1598,12 @@ mod private_namespace_tests {
         cas_value: tokio::sync::Mutex<Option<Value>>,
         flush_calls: std::sync::atomic::AtomicUsize,
         fail_flush: std::sync::atomic::AtomicBool,
+        /// A flush waits for this first: held, it is a slow disk.
+        hold_flush: tokio::sync::Mutex<()>,
+        /// The ledger in memory, and as the last flush left it. A flush that
+        /// fails has written it all the same, as one whose folder does not sync.
+        ledger: std::sync::Mutex<std::collections::BTreeMap<String, Value>>,
+        on_disk: std::sync::Mutex<std::collections::BTreeMap<String, Value>>,
     }
 
     #[async_trait::async_trait]
@@ -1548,12 +1611,14 @@ mod private_namespace_tests {
         async fn set(
             &self,
             _scope: &str,
-            _key: &str,
+            key: &str,
             value: Value,
         ) -> anyhow::Result<Ordered<iii_helpers::stream::StreamSetResult>> {
             if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 anyhow::bail!("disk full");
             }
+            let mut ledger = self.ledger.lock().unwrap();
+            ledger.insert(key.to_string(), value.clone());
             Ok(Ordered {
                 result: iii_helpers::stream::StreamSetResult {
                     old_value: None,
@@ -1572,9 +1637,13 @@ mod private_namespace_tests {
         async fn delete(
             &self,
             _: &str,
-            _: &str,
+            key: &str,
         ) -> anyhow::Result<Ordered<Option<crate::structs::StateValue>>> {
-            unreachable!()
+            self.ledger.lock().unwrap().remove(key);
+            Ok(Ordered {
+                result: None,
+                order: None,
+            })
         }
         async fn update(
             &self,
@@ -1613,6 +1682,8 @@ mod private_namespace_tests {
             false
         }
         async fn flush(&self) -> anyhow::Result<()> {
+            let _slow = self.hold_flush.lock().await;
+            *self.on_disk.lock().unwrap() = self.ledger.lock().unwrap().clone();
             self.flush_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self
@@ -1995,6 +2066,178 @@ mod private_namespace_tests {
             .expect("the retry must claim and persist");
         assert!(claimed && namespace_is_new);
         assert_eq!(owned, wanted);
+        assert!(ctx.private.is_reserved("acme_ledger"));
+    }
+
+    /// A store that saves only when told to: the cadence is far beyond the test.
+    fn unhurried_store() -> (std::path::PathBuf, Value) {
+        let dir = std::env::temp_dir().join(format!("state-claim-{}", uuid::Uuid::new_v4()));
+        let config = serde_json::json!({
+            "store_method":"file_based", "file_path":dir, "save_interval_ms":3_600_000
+        });
+        (dir, config)
+    }
+
+    /// Who owns what after a restart: the ledger as a new store reads it.
+    async fn saved_claims(config: &Value) -> Vec<(String, Vec<String>)> {
+        let reopened = crate::adapters::KvStoreAdapter::new(Some(config.clone()));
+        let ledger = reopened.list(CLAIMS_SCOPE).await.unwrap();
+        reopened.destroy().await.unwrap();
+        ledger
+            .iter()
+            .map(|claim| PrivateNamespace::deserialize(claim.as_ref()).unwrap())
+            .map(|claim| (claim.functions_prefix, claim.scopes))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_claim_is_saved_before_it_answers() {
+        let (dir, config) = unhurried_store();
+        let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(config.clone())));
+        let ctx = test_ctx(adapter.clone());
+        for (wanted, saved) in [
+            // Named twice, it is one scope.
+            (&["acme_ledger", "acme_ledger"][..], &["acme_ledger"][..]),
+            (&["acme_owner"][..], &["acme_ledger", "acme_owner"][..]),
+        ] {
+            let (_, _, owned) = claim_and_persist(&ctx, "acme", &scopes(wanted))
+                .await
+                .unwrap();
+            assert_eq!(owned, scopes(saved));
+            assert_eq!(
+                saved_claims(&config).await,
+                [("acme".to_string(), scopes(saved))]
+            );
+        }
+        adapter.destroy().await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_cannot_be_saved_leaves_nothing_behind() {
+        let (dir, config) = unhurried_store();
+        let adapter = Arc::new(crate::adapters::KvStoreAdapter::new(Some(config.clone())));
+        let ctx = test_ctx(adapter.clone());
+        claim_and_persist(&ctx, "acme", &scopes(&["acme_ledger"]))
+            .await
+            .unwrap();
+
+        // A folder in the place of the ledger's file: writing it fails.
+        let file = dir.join(crate::store::index_file_name(CLAIMS_SCOPE));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        for (prefix, scope) in [("acme", "wanted"), ("late", "other")] {
+            let error = claim_and_persist(&ctx, prefix, &scopes(&[scope]))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("CLAIM_PERSIST_ERROR"), "{error}");
+            // The correction met the same disk.
+            assert!(error.to_string().contains("may restore it"), "{error}");
+            assert!(!ctx.private.is_reserved(scope));
+        }
+        std::fs::remove_dir(&file).unwrap();
+
+        // Another worker gets the scope, and keeps it after a restart. What was
+        // claimed before stays.
+        let (claimed, namespace_is_new, _) = claim_and_persist(&ctx, "beta", &scopes(&["wanted"]))
+            .await
+            .unwrap();
+        assert!(claimed && namespace_is_new);
+        let mut saved = saved_claims(&config).await;
+        saved.sort();
+        assert_eq!(
+            saved,
+            [
+                ("acme".to_string(), scopes(&["acme_ledger"])),
+                ("beta".to_string(), scopes(&["wanted"])),
+            ]
+        );
+        adapter.destroy().await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_claim_is_taken_off_the_disk_too() {
+        let adapter = Arc::new(FailFirstAdapter::default());
+        adapter
+            .failed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = test_ctx(adapter.clone());
+        claim_and_persist(&ctx, "acme", &scopes(&["acme_ledger"]))
+            .await
+            .unwrap();
+        let before = adapter.on_disk.lock().unwrap().clone();
+        assert_eq!(before["acme"]["scopes"], serde_json::json!(["acme_ledger"]));
+
+        // One that adds a scope, and the first of another worker.
+        for (prefix, scope) in [("acme", "acme_extra"), ("beta", "beta_own")] {
+            adapter
+                .fail_flush
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let error = claim_and_persist(&ctx, prefix, &scopes(&[scope]))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("CLAIM_PERSIST_ERROR"), "{error}");
+            assert!(!error.to_string().contains("may restore it"), "{error}");
+            assert_eq!(*adapter.on_disk.lock().unwrap(), before, "{prefix}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scope_opens_for_its_worker_when_its_claim_is_saved() {
+        let adapter = Arc::new(FailFirstAdapter::default());
+        adapter
+            .failed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ctx = test_ctx(adapter.clone());
+        claim_and_persist(&ctx, "acme", &scopes(&["acme_ledger"]))
+            .await
+            .unwrap();
+        let write = async |scope: &str| {
+            let input = serde_json::json!({ "scope": scope, "key": "k", "value": 1 });
+            private_compare_and_set(&ctx, "acme", serde_json::from_value(input).unwrap()).await
+        };
+
+        let wanted = scopes(&["acme_extra"]);
+        let slow = adapter.hold_flush.lock().await;
+        let mut claim = std::pin::pin!(claim_and_persist(&ctx, "acme", &wanted));
+        let moment = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(moment, &mut claim).await.is_err());
+        // Being saved: closed to the public functions, and not open for the worker yet.
+        assert!(ctx.private.is_reserved("acme_extra"));
+        let error = write("acme_extra").await.unwrap_err();
+        assert!(error.to_string().contains("INVALID_SCOPE"), "{error}");
+        assert!(write("acme_ledger").await.unwrap().swapped);
+
+        drop(slow);
+        let (_, _, owned) = claim.await.unwrap();
+        assert_eq!(owned, scopes(&["acme_extra", "acme_ledger"]));
+        // Another value is there by now, so this one is refused, not the scope.
+        assert!(!write("acme_extra").await.unwrap().swapped);
+    }
+
+    #[tokio::test]
+    async fn a_second_claim_waits_for_the_first() {
+        let adapter = Arc::new(FailFirstAdapter::default());
+        for flag in [&adapter.failed, &adapter.fail_flush] {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let ctx = test_ctx(adapter.clone());
+        let wanted = scopes(&["acme_ledger"]);
+        let slow = adapter.hold_flush.lock().await;
+        let mut first = std::pin::pin!(claim_and_persist(&ctx, "acme", &wanted));
+        let mut second = std::pin::pin!(claim_and_persist(&ctx, "acme", &wanted));
+        // The first is being saved, so neither has an answer yet.
+        let moment = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(moment, &mut first).await.is_err());
+        assert!(tokio::time::timeout(moment, &mut second).await.is_err());
+        drop(slow);
+        // The first cannot be saved. The second claims anew, instead of answering
+        // that the worker owns the scope already.
+        let error = first.await.unwrap_err();
+        assert!(error.to_string().contains("CLAIM_PERSIST_ERROR"), "{error}");
+        let (claimed, namespace_is_new, _) = second.await.unwrap();
+        assert!(claimed && namespace_is_new);
         assert!(ctx.private.is_reserved("acme_ledger"));
     }
 

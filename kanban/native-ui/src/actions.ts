@@ -9,7 +9,7 @@ import { personOf } from './derived'
 import { mark, numbered, plural, priorityLabel, shareText, statusLabel } from './format'
 import { onward } from './ground'
 import { pick, pickAgent } from './pages/pick'
-import { known, letAgents, OwnProject, trialOf } from './pulse'
+import { every, known, letAgents, OwnProject, trialOf } from './pulse'
 import type { TicketRow } from './rows'
 import { arrived, type Doubt, doubtOf } from './said'
 import { stagesOf } from './stages'
@@ -30,6 +30,7 @@ import {
   scope,
   setFilters,
   summaryOf,
+  switchBoard,
   toast,
   unsure,
   write,
@@ -82,7 +83,8 @@ export const findTicket = (key: string, found: () => void): Promise<void> =>
     if (mine !== finding) return
     if (!known) return toast(`There is no ticket ${key}`)
     found()
-    await openTicket(known)
+    void switchBoard(known.board)
+    await openTicket(known.key)
   })
 
 export async function newTicket({ status, milestone }: { status?: string; milestone?: string } = {}): Promise<void> {
@@ -260,7 +262,7 @@ export async function approve(row: Summary): Promise<void> {
   if (!done) return
   const [t, at] = await Promise.all([
     inReview(row),
-    kanban.overview(row.project_id, undefined, known(row.project_id ?? '')),
+    kanban.overview(row.project_id, undefined, known(row.project_id ?? every())),
   ])
   if (!t) return
   const { met, total } = t.met

@@ -155,8 +155,10 @@ fn validate_with_approval_gate(
         } else {
             Vec::new()
         };
+        let kept = pipe::kept_state_write(&call.function, call.payload.as_ref(), None);
         for reason in forbidden_call(&call.function, false)
             .into_iter()
+            .chain(kept.map(str::to_string))
             .chain(gated)
         {
             problems.push(format!("call {} ({}): {reason}", i + 1, call.function));
@@ -264,7 +266,10 @@ async fn one(
             if !gated.is_empty() && pipe::approval_gate_running(&iii).await.unwrap_or(true) {
                 Err(("FORBIDDEN".to_string(), gated.join("; ")))
             } else {
-                iii.call(request).await.map_err(|e| error_parts(&e))
+                iii.call(request)
+                    .await
+                    .map(|answer| pipe::without_person_only(&function, answer))
+                    .map_err(|e| error_parts(&e))
             }
         }
     };
@@ -546,9 +551,31 @@ mod tests {
             "laptop::fp::batch",
             "laptop::fp::pipe",
             "a::b::mesh::ui-content",
+            "bridge.invoke",
+            "bridge.invoke_async",
         ] {
             let req = parse(json!({ "calls": [{ "function": function }] }));
             assert!(validate(&req).unwrap_err().contains(function), "{function}");
+        }
+    }
+
+    #[test]
+    fn a_call_writes_no_scope_the_engine_keeps() {
+        let batch = |function: &str, payload: &Value| {
+            parse(json!({ "calls": [{ "function": function, "payload": payload }] }))
+        };
+        for (function, payload, needle) in pipe::tests::kept_writes() {
+            let req = batch(&function, &payload);
+            for gate in [false, true] {
+                let err = validate_with_approval_gate(&req, gate, "own").unwrap_err();
+                assert!(err.contains("1 problem(s)"), "{err}");
+                assert!(err.contains(needle), "{function} {payload}: {err}");
+                assert!(!err.ends_with("..."), "{err}");
+            }
+        }
+        for (function, payload) in pipe::tests::ordinary_state_calls() {
+            let checked = validate(&batch(function, &payload));
+            assert_eq!(checked, Ok(vec![]), "{function} {payload}");
         }
     }
 

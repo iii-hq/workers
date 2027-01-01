@@ -155,11 +155,12 @@ fp::batch { calls: [
 
 ### Boundaries
 
-- Steps run with THIS worker's authority, not the calling agent's per-step
-  dispatch policy — the `fp::pipe` call itself is the policy/approval
-  surface (an approver sees the full step list). For that reason the pipe is
-  not agent-callable without approval by default; the pure transforms are.
-  See `iii-permissions.yaml`.
+- Steps run with THIS worker's authority. The harness refuses an agent's pipe
+  or batch when the conversation's dispatch policy refuses one of its steps, so
+  an allow list names the steps too, `fp::get` and the like included. The
+  approval gate is asked about the `fp::pipe` call alone (an approver sees the
+  full step list). For that reason the pipe is not agent-callable without
+  approval by default; the pure transforms are. See `iii-permissions.yaml`.
 - `shell::*`/`coder::*` steps run under the harness-forwarded filesystem
   scope: the harness stamps the trusted `fs_scope` onto the `fp::pipe` call
   itself (`harness/src/filesystem_scope.rs`) and fp re-stamps it onto each
@@ -183,17 +184,20 @@ fp::batch { calls: [
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn
   control), `workflow::start` (the harness hook stamps the caller's session
-  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
+  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, `bridge.invoke`/`bridge.invoke_async`, which call any function of the engine the bridge is connected to, `mcp-server::handler`, where MCP clients from outside call in, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), every `canvas::*` that does more than read
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
   `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), every `home::*` but `get` and
-  `look` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
-  as with canvas), `kanban::mention::*` (the chat's box), `kanban::project::options` and
+  `look` (as with canvas), `widgets::*` and `widget::*` (as with canvas), `kanban::milestone::complete`/`reopen`/`delete` and `kanban::project::agents` (the person's,
+  as with canvas), `kanban::team::*`, `kanban::member::invite`/`remove`, `kanban::board::rekey`,
+  `kanban::backup::create`/`restore` and `kanban::inbox::read` (who shares a board and what goes there: the person's
+  too), `kanban::mention::*` (the chat's box), `kanban::project::options` and
   `kanban::milestone::options` (a widget's form), event hooks
   (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check`,
   `voice::voices::sample` and `voice::talk::*` (who hears the person, and what may spend from their account),
-  `voice::models::download`/`remove`, terminals and console UI
+  `voice::models::download`/`remove`, `database::checkPrivateConnection`/`findPrivateConnection` (what
+  `secrets` calls for a private form), terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test
   in `src/pipe.rs` reads the root file with the approval gate's matcher and
@@ -205,11 +209,20 @@ fp::batch { calls: [
   call is that surface — pulling an attachment out of the session and threading
   it on is exactly what a pipe is for. Denied calls a step may still make are listed,
   each with its reason, in `ALLOWED_ON_PURPOSE` (`src/pipe.rs`): `state::set`/
-  `update`/`delete` (persisting the threaded value is the pipe's purpose) and
+  `update`/`delete` (persisting the threaded value is the pipe's purpose; the
+  scopes below are not a step's to write) and
   the kanban planning writes (`kanban::ticket::restore`, `kanban::project::update`/
   `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
-  `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
+  `kanban::label::convert`; kanban deletes stay refused). 7 more policy-denied
   `database::*` ids are refused only while the approval gate runs.
-  `state::claim-namespace`, `provider-openai-codex::state::*` and
+  `state::claim-namespace`, `provider-openai-codex::state::*`,
+  `security-scan::state::*` and
   `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
   pipe itself is approved.
+- A state write (`state::set`/`update`/`delete`/`compare-and-set`) in a scope
+  where the harness, the approval gate or workflow keeps its records is refused
+  as a step, whoever sends the pipe: any scope that starts with `harness_` or
+  `approval_`, and `workflow_run`, `workflow_def`, `workflow_node_result`,
+  `workflow_session_index` and `workflow_idem`. So is one whose payload is a
+  list, or whose `into` is `/scope`: the scope is written in the step's own
+  payload. Reads, and writes in any other scope, go through.

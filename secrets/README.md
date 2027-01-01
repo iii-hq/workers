@@ -14,8 +14,7 @@ value lives in one of two stores:
 
 Either way the value is handed only to the workers you allow, such as
 [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router).
-Listing, inspecting and detecting secrets returns masked hints and
-fingerprints, never a value.
+Listing, inspecting and detecting secrets returns masked hints, never a value.
 
 ## Install
 
@@ -59,7 +58,6 @@ Console adds it for you. See [Who may change a secret](#who-may-change-a-secret)
 ```json
 {"name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
  "consumers": ["llm-router"], "hint": "sk-ant…9f2c",
- "fingerprint": "3f9a0c1d2e4b5a67",
  "created_at": "2026-10-02T18:04:11.532Z", "updated_at": "2026-10-02T18:04:11.532Z"}
 ```
 
@@ -96,7 +94,7 @@ and the provider's configuration gets `api_key: env://ANTHROPIC_API_KEY`.
 The Console's onboarding wizard and every key field are built on the same
 calls: pasting a key calls `secrets::set`, picking a detected one calls
 `secrets::import`, and keeping a variable as it is calls `secrets::access`
-with `store: "env"`. Fingerprints and timestamps above are illustrative.
+with `store: "env"`. Timestamps above are illustrative.
 
 ## References
 
@@ -192,7 +190,7 @@ atomically and left owner-only (`0600`).
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
-| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
+| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
 | `secrets::on-changed` | Private: the worker calls it with every change event (below); other workers observe it | denied |
@@ -214,6 +212,197 @@ other field.
 The "Agents" column is the default in
 [`iii-permissions.yaml`](https://github.com/iii-hq/workers/blob/main/secrets/iii-permissions.yaml).
 The Console calls these functions on the person's behalf.
+
+## Private forms
+
+An agent of iii's own harness asks a person for a key, a password or an
+address with a form that the app draws. What the person types goes straight
+to this worker and to the one worker that uses it. The conversation, the
+model, the engine's traces and the logs have the form's name and never what
+was typed.
+
+```json
+{ "title": "Connect Quay", "why": "to take payments", "for": "payments", "name": "quay",
+  "fields": [{ "id": "key", "label": "Secret key", "kind": "secret", "hint": "Starts with qy_live",
+               "where": "https://quay.example/keys" }],
+  "keep": "until-removed" }
+```
+
+`secrets::form::ask` opens it. `for` is one worker and `name` is what the
+agent calls the value: `secret://quay`. `why` is drawn between quotation marks,
+as the agent's own words. A field's `kind` is `secret`, `text`, `email`,
+`phone` or `address`; one whose label names a key or a password has to be a
+`secret`. A `suggested` text is allowed for all but `secret`, and drawn as the
+agent's. When the worker declares its own fields the form has those, in the
+worker's words, and `fields` only carries `{ id, suggested }`, or is left out.
+
+`keep` is `until-removed`, `conversation` (erased when it is deleted) or
+`once` (erased when its worker reads it; one that tries the values first has
+seen them that time too), and the person may choose another one that the worker
+allows. A form never changes after it is asked, so what the person saw is what
+is stored: another worker, name or field takes another form. A name that is in
+use is refused (`NAME_TAKEN`), unless it is the same worker's: then the new
+value takes the place of the old one, in whatever conversation that was given,
+and the form (`replaces`) and the agent's answer say so.
+
+A form belongs to the connections its worker had when it was asked. When
+another one takes that name the form closes (`lapsed`), nothing typed in it is
+sent, and the agent may ask again. `newcomer` says when a worker connected
+that no form was filled for before, or that came after the conversation began:
+the app shows it.
+
+| Function | Purpose | Who |
+|---|---|---|
+| `secrets::form::ask` | Open a form, from a turn of the harness | the harness, for its agent |
+| `secrets::form::readers` | The workers that read private values, and how long each can keep one | anyone |
+| `secrets::form::get` / `list` | What to draw: the words, the state, whether it is kept, when it was used, and `told`, what the agent is told word for word. Never a value or a part of one | apps |
+| `secrets::form::fill` | The person's answer. The worker's check runs first; nothing is stored when it refuses, and `refused` has its words. On a form that is kept, replaces the values; one that was put off, or whose values were removed, can still be filled | manager token |
+| `secrets::form::not-now` | Put it off | manager token, or the harness |
+| `secrets::form::remove` | Erase the values | manager token |
+| `secrets::form::add` | A form that no agent asked for, from Settings | manager token |
+| `secrets::form::scrub` / `forget` | Cut the private values out of what a worker answered; erase those of deleted conversations | the harness |
+| `secrets::form::on-changed` | Private: a form changed (`{form_id, session_id?, name, state, kept}`). Read it again with `get`; events may arrive in any order | observed |
+
+`secrets::resolve` hands a form's values to its worker, and to nobody else:
+`{ name, value, fields }`, where `value` is the first `secret` field's (or the
+first field's) and `fields` has them all by id. The forms and the sealed
+values are in `forms.json`, beside the vault and under its key; they are not
+in `secrets::list`. A value of kind `secret` has at least 4 characters.
+
+This worker registers `secrets::form::on-changed` first, and its other functions
+when the engine says that those who observe it are active. By that the harness
+hears that this worker is there before anybody has a value from it: by
+`secrets::resolve`, by the check of a form that is filled, or, when another worker
+keeps the vault, by `secrets::set`, `compare-and-set` and `import`. An observer that
+waits for something else (its target, or whoever placed it) is not waited for. After
+two seconds the functions are registered all the same, with a warning in the log.
+
+### A worker that reads private values
+
+A person can only be asked for a value for a worker that says it reads them.
+Saying so is a promise: the value stays out of its traces, its logs and its
+error texts, which nobody else can keep for it. It puts `private_values` in
+the metadata of the functions that take a `secret://NAME`, and may offer one
+that tries the values before they are stored. An agent can name another
+function as the `check` only if it declares `check: true` too:
+
+- `private_values: true` on a function that takes a reference;
+- `private_values: { check: true, keep: [...] }` on the function that tries
+  them. It gets `{ name, values: { <field>: "…" } }` and answers `{ ok: true }`,
+  or `{ ok: false, message, field? }` with a short `message` for the person. It
+  has 30 seconds. `keep` lists how long the worker can live with a value
+  (absent: any). `fields`, `{ id, label, kind, hint?, where? }` each, are the
+  fields of every form of this worker. Declare them when you can: otherwise the
+  agent words them. When the secret goes to a server that one of them names,
+  give that field `destination: true`: the form then says "The password goes to
+  db.example.com" beside the button, whoever wrote it there.
+- `private_values: { bound: true }` on the function that says what a name
+  already stands for, when the worker has something of its own under it, as a
+  connection has a server. It gets `{ name }` before anybody types and answers
+  `{}`, or `{ by, fields: { <field>: "…" } }`: what the form cannot change, and
+  whose it is. The form draws those as text and says "This is the password of
+  “shop”, so it goes to db.example.com". An ask that suggests another one is
+  refused (`NAME_TAKEN`), and so is an answer with another one. `{ refused }`
+  says, in one line, why no form can have the name. The worker is the one that
+  sends the value, so it holds to it as well: `database` never uses a password
+  for another server than the one it was typed for.
+
+A function that says it and can be observed does not count
+(`READER_NOT_READY`).
+
+Node (SDK 0.28.2 or later):
+
+```typescript
+import { registerWorker } from 'iii-sdk'
+
+const iii = registerWorker(process.env.III_URL, { workerName: 'payments' })
+// No observer gets a copy, and no trace keeps what goes in and out.
+const quiet = { observable: false, tracePayloads: false }
+
+iii.registerFunction(
+  'payments::check',
+  async ({ values }) => {
+    const ok = await quayAccepts(values.key)
+    return ok ? { ok } : { ok, field: 'key', message: 'Quay refused this key.' }
+  },
+  { ...quiet, metadata: { private_values: { check: true, keep: ['until-removed', 'conversation'] } } },
+)
+
+iii.registerFunction(
+  'payments::charge',
+  async ({ key, amount }) => {
+    const { value } = await iii.call({ function_id: 'secrets::resolve', payload: { ref: key } })
+    return chargeWithQuay(value, amount)
+  },
+  { ...quiet, metadata: { private_values: true } },
+)
+```
+
+Python (SDK 0.28.2 or later):
+
+```python
+import os
+
+from iii import InitOptions, register_worker
+
+iii = register_worker(os.environ["III_URL"], InitOptions(worker_name="payments"))
+# No observer gets a copy, and no trace keeps what goes in and out.
+quiet = {"observable": False, "trace_payloads": False}
+
+
+async def check(data):
+    if await quay_accepts(data["values"]["key"]):
+        return {"ok": True}
+    return {"ok": False, "field": "key", "message": "Quay refused this key."}
+
+
+async def charge(data):
+    read = await iii.call_async({"function_id": "secrets::resolve", "payload": {"ref": data["key"]}})
+    return await charge_with_quay(read["value"], data["amount"])
+
+
+keep = ["until-removed", "conversation"]
+iii.register_function("payments::check", check, metadata={"private_values": {"check": True, "keep": keep}}, **quiet)
+iii.register_function("payments::charge", charge, metadata={"private_values": True}, **quiet)
+```
+
+Rust: [`crates/private-values`](https://github.com/iii-hq/workers/tree/main/crates/private-values)
+has the metadata (`reads()`, `checks(&["conversation"])`, `binds()`) and
+`quiet_traces`.
+
+### What a form does not promise
+
+- The worker the form names has the value. What it does with it, and what its
+  own service keeps, is its own.
+- An agent that can run commands on the computer runs them as you do, so it
+  could look for the vault and its key there. The form says so when it may.
+- A worker is its name on this engine, here as for every secret in the vault. A
+  program that takes the name of a connected or absent worker after the person
+  gave a value can read it. While a form waits it cannot, and the form says
+  when a worker is new.
+- `scrub` recognises a value as it is and in the spellings programs give it
+  (another case, base64, hex, URL, HTML and JSON escapes, also two of them, a
+  list of its bytes, broken by a new line). One that was cut in pieces, turned
+  around, compressed or encrypted is not recognised, and neither is one under
+  4 characters or a common word (`postgres`, `password`).
+- **A short number or a word is not protected from an agent that sets out to
+  find it.** What is cut is missing, and an agent that has its guesses repeated
+  can see that. An answer where one stands among many like it comes back marked
+  `many`, and the harness holds the whole of it back. An answer that is held
+  back says something too, so such a list is marked `list` with the value in it
+  or without, and after the first one held back a conversation gets none. That
+  is for the agent that comes upon a list. One that tries spreads its guesses
+  over answers that are no lists, or has a worker keep them for it, and counting
+  does not stop that. A long random key is safe from it: nobody comes upon one
+  by guessing. So the form says when what is typed is short, and nothing here is
+  a reason to choose a short password.
+- Cutting takes a processor, so a few answers are cut at a time. One with more
+  than 64 KB of text is a long one: when it gets no place within ten seconds
+  because others that long are being cut, it is not checked, and the harness
+  holds it back. Shorter ones have places of their own.
+- The marks of erased values are in memory and go when this worker restarts;
+  those of kept ones come back.
+- A person who types a key in the conversation itself has put it there.
 
 ## Access scope
 
@@ -284,13 +473,12 @@ it. Its handler returns the event it is called with:
 
 ```json
 { "name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
-  "action": "created", "fingerprint": "9f2c…", "updated_at": "2026-10-29T12:00:00Z" }
+  "action": "created", "updated_at": "2026-10-29T12:00:00Z" }
 ```
 
 `action` is `created`, `rotated`, `deleted` or `access_changed`. `ref` names
-the store (`secret://NAME` or `env://NAME`); env store events carry no
-`fingerprint`. The event never carries a value: a target that needs the new
-value calls `secrets::resolve`.
+the store (`secret://NAME` or `env://NAME`). The event never carries a value: a
+target that needs the new value calls `secrets::resolve`.
 
 Select secrets with filters: `input.name` for a name in both stores,
 `input.ref` for one store. Without filters, an observer receives every change.
@@ -332,26 +520,36 @@ and for an observable function:
   them.
 
 So a `myapp::connect-stripe { api_key }` that passes the key on to
-`secrets::set` leaks it, even though `secrets::set` itself does not. A
-non-observable function's span carries no payload events.
+`secrets::set` leaks it, even though `secrets::set` itself does not.
 
-Register every function whose input or output can hold a credential with
-observable off:
+These are two switches. `observable: false` refuses observers and leaves the
+trace as it is: the span still carries the payload events. The payloads are
+the SDK's, which every worker records of its own functions. Turn both off for
+every function whose input or output can hold a credential:
+
+```typescript
+iii.registerFunction('myapp::connect-stripe', handler, { observable: false, tracePayloads: false })
+```
+
+```python
+iii.register_function("myapp::connect-stripe", handler, observable=False, trace_payloads=False)
+```
+
+`tracePayloads` came with SDK 0.28.2. Before it, `III_DISABLE_TRACE_PAYLOADS=1`
+in the worker's environment turns payloads off for the whole process, and a
+Rust worker can use [`crates/private-values`](https://github.com/iii-hq/workers/tree/main/crates/private-values):
 
 ```rust
 iii.register_function(
     "myapp::connect-stripe",
     RegisterFunction::new_async(handler).observable(false),
 );
+// Once the engine has answered a first call:
+iii_private_values::quiet_traces(&["myapp::connect-stripe"]);
 ```
 
-```typescript
-iii.registerFunction('myapp::connect-stripe', handler, { observable: false })
-```
-
-```python
-iii.register_function("myapp::connect-stripe", handler, observable=False)
-```
+The text of an error a handler returns is recorded on its span whatever these
+say, so it must never quote the value.
 
 Better still, keep the value out of your function entirely:
 
@@ -363,6 +561,8 @@ Better still, keep the value out of your function entirely:
   needs the value.
 - Do not echo the value in an error message or a returned object. Return the
   reference, or the masked `hint` that `secrets::set` returns.
+- When an agent needs a key from a person, it asks with a
+  [private form](#private-forms), not with a function that takes the key.
 
 ## How llm-router uses it
 
@@ -594,6 +794,7 @@ This first version is a local protected store, not a hardware-backed vault.
   of them with `secrets::compare-and-set`.
 - `backend` and the paths are settings: whoever can call `configuration::set`
   on the engine can point new values at another worker or folder.
+- Private forms: see [what a form does not promise](#what-a-form-does-not-promise).
 - `III_SECRETS_KEY` stays readable in the process table entry for the
   worker (`/proc/<pid>/environ`) by the same user, even after the worker
   removes it from its environment.

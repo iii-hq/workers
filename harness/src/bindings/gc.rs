@@ -157,6 +157,7 @@ async fn sweep_once_inner(deps: &Deps) -> Sweep {
     let mut dropped = 0usize;
     let mut stale_spawn = 0usize;
     let mut provider_source = 0usize;
+    let mut private_state_source = 0usize;
     let mut survivors: Vec<crate::bindings::Binding> = Vec::new();
     for binding in bindings {
         let owner_gone = should_gc(owner_state(deps, &binding.owner.session_id).await);
@@ -174,6 +175,7 @@ async fn sweep_once_inner(deps: &Deps) -> Sweep {
             match why {
                 Retirement::SpawnTarget => stale_spawn += 1,
                 Retirement::ProviderSource => provider_source += 1,
+                Retirement::PrivateStateSource => private_state_source += 1,
             }
             continue;
         }
@@ -190,6 +192,7 @@ async fn sweep_once_inner(deps: &Deps) -> Sweep {
         || dropped > 0
         || stale_spawn > 0
         || provider_source > 0
+        || private_state_source > 0
         || orphans > 0
         || reattached > 0
         || caught_up > 0
@@ -201,6 +204,7 @@ async fn sweep_once_inner(deps: &Deps) -> Sweep {
             owner_gone = dropped,
             stale_spawn = stale_spawn,
             provider_source = provider_source,
+            private_state_source = private_state_source,
             orphan_observers = orphans,
             reattached = reattached,
             caught_up = caught_up,
@@ -679,6 +683,9 @@ pub enum Retirement {
     /// It observes a provider, which carries every session's model calls
     /// ([`super::is_unobservable_source`]).
     ProviderSource,
+    /// It observes a worker's private state, from before that was refused for
+    /// every worker ([`crate::functions::observe::is_private_state`]).
+    PrivateStateSource,
 }
 
 impl Retirement {
@@ -686,8 +693,11 @@ impl Retirement {
         if binding.target.function_id == crate::functions::SPAWN_ID {
             return Some(Self::SpawnTarget);
         }
-        let source = binding.source.as_ref()?;
-        super::is_unobservable_source(&source.function_id).then_some(Self::ProviderSource)
+        let source = &binding.source.as_ref()?.function_id;
+        if crate::functions::observe::is_private_state(source) {
+            return Some(Self::PrivateStateSource);
+        }
+        super::is_unobservable_source(source).then_some(Self::ProviderSource)
     }
 
     /// The owner-facing reason, after "was RETIRED: ".
@@ -702,6 +712,10 @@ impl Retirement {
                 "a provider is not observable — the router relays every session's model call \
                  to it, so it would deliver other sessions' transcripts."
             }
+            Self::PrivateStateSource => {
+                "a worker's private state is not available to agents, including as an observed \
+                 function. Observe one of that worker's public functions instead."
+            }
         }
     }
 
@@ -710,6 +724,9 @@ impl Retirement {
         match self {
             Self::SpawnTarget => "harness::spawn is not a binding target; the binding was retired",
             Self::ProviderSource => "a provider is not observable; the binding was retired",
+            Self::PrivateStateSource => {
+                "a worker's private state is not observable; the binding was retired"
+            }
         }
     }
 }
@@ -977,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_targets_and_provider_sources_are_retired_and_nothing_else() {
+    fn spawn_targets_and_unobservable_sources_are_retired_and_nothing_else() {
         use super::Retirement;
         assert_eq!(Retirement::of(&notify_binding(None)), None);
 
@@ -985,19 +1002,29 @@ mod tests {
         spawn.target = crate::bindings::BindingTarget::new(crate::functions::SPAWN_ID);
         assert_eq!(Retirement::of(&spawn), Some(Retirement::SpawnTarget));
 
-        for id in ["provider::openai::stream", "provider::anthropic::embed"] {
-            let mut provider = notify_binding(None);
-            provider.source.as_mut().unwrap().function_id = id.into();
-            assert_eq!(
-                Retirement::of(&provider),
+        for (id, why) in [
+            ("provider::openai::stream", Some(Retirement::ProviderSource)),
+            (
+                "provider::anthropic::embed",
                 Some(Retirement::ProviderSource),
-                "{id}"
-            );
+            ),
+            ("cron::state::get", Some(Retirement::PrivateStateSource)),
+            ("cron::state::list", Some(Retirement::PrivateStateSource)),
+            (
+                "cron::state::compare-and-set",
+                Some(Retirement::PrivateStateSource),
+            ),
+            ("router::chat", None),
+            ("state::get", None),
+            ("cron::on-tick", None),
+            // No agent calls these two, but its bindings observe them.
+            (crate::timer::ON_TIMER_FN, None),
+            (crate::child_report::SOURCE_ID, None),
+        ] {
+            let mut observing = notify_binding(None);
+            observing.source.as_mut().unwrap().function_id = id.into();
+            assert_eq!(Retirement::of(&observing), why, "{id}");
         }
-
-        let mut router = notify_binding(None);
-        router.source.as_mut().unwrap().function_id = "router::chat".into();
-        assert_eq!(Retirement::of(&router), None);
     }
 
     /// The replay catch-up reads exactly the console-04e02cb7 shape: a

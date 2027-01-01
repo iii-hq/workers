@@ -58,6 +58,7 @@ import {
   meterParts,
   meterValues,
   nearest,
+  opposedStacks,
   percent,
   placeXLabels,
   quietStep,
@@ -78,6 +79,7 @@ import {
   wavePeaks,
   xAt,
 } from './data-math'
+import { pointIn } from './files'
 import { useTextWidth } from './measure'
 import type { NodeComponent, NodeProps } from './node'
 import { Diamond, Disc, hueOf, Lines, stateFill, toneOf } from './parts'
@@ -107,7 +109,10 @@ interface Box {
   h: number
 }
 
-/** An element's size, kept current by a ResizeObserver; `fallback` where nothing measures (0 × 0, as under jsdom). */
+/**
+ * An element's own size, kept current by a ResizeObserver, whatever scale it is drawn at (a preview shown smaller
+ * than its window); `fallback` where nothing measures (0 × 0, as under jsdom).
+ */
 function useBox(fallback: Box): [(el: HTMLElement | null) => void, Box] {
   const [el, setEl] = useState<HTMLElement | null>(null)
   const [box, setBox] = useState<Box | null>(null)
@@ -115,8 +120,10 @@ function useBox(fallback: Box): [(el: HTMLElement | null) => void, Box] {
     if (!el) return
     const measure = () => {
       const r = el.getBoundingClientRect()
-      const w = r.width || el.clientWidth
-      const h = r.height || el.clientHeight
+      // The rect has the fractions, and is the scaled one when there is a scale: then the element's own px.
+      const own = (seen: number, whole: number) => (whole && Math.abs(seen - whole) >= 1 ? whole : seen || whole)
+      const w = own(r.width, el.offsetWidth)
+      const h = own(r.height, el.offsetHeight)
       setBox((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }))
     }
     measure()
@@ -151,7 +158,7 @@ type PointerHandlers = {
 
 /** The x of a pointer event inside its element (the element's own left edge is 0). */
 function localX(e: ReactPointerEvent<HTMLElement>): number {
-  return e.clientX - e.currentTarget.getBoundingClientRect().left
+  return pointIn(e, e.currentTarget).x
 }
 
 function capture(e: ReactPointerEvent<HTMLElement>): void {
@@ -239,6 +246,7 @@ function SeriesShapes({
   highlight = 0,
   toneAt,
   zeros,
+  stacked,
 }: {
   data: ChartData
   kind: string
@@ -249,7 +257,7 @@ function SeriesShapes({
   gradient: string
   smooth: boolean
   fillTo?: number
-  /** Lines and areas: how many of the points have been; the ones from there on are the way ahead, in dashes. */
+  /** How many of the points have been; the ones from there on are the way ahead: a line in dashes, bars hollow. */
   ahead?: number
   /** The series drawn in a tone, to compare the others with: no fill, a thinner way ahead. */
   toned?: boolean[]
@@ -259,6 +267,8 @@ function SeriesShapes({
   toneAt?: (series: number, i: number) => string | null
   /** Bars: a point of 0 has a tick, and a small one isn't smaller than it. */
   zeros?: boolean
+  /** Bars, opposed: where each one starts (`data` says where it ends). */
+  stacked?: ChartData
 }): ReactNode {
   if (empty(data)) return null
   const n = data.points
@@ -267,21 +277,52 @@ function SeriesShapes({
   const base = y(clamp(0, lo, hi))
   if (bars) {
     const slot = plot.width / n
-    const w = (slot * 0.7) / data.series.length
+    const w = (slot * 0.7) / (stacked ? 1 : data.series.length)
     // Side by side, 1 px between two.
-    const wide = data.series.length > 1 ? Math.max(w - 1, Math.min(w, 1)) : w
+    const wide = data.series.length > 1 && !stacked ? Math.max(w - 1, Math.min(w, 1)) : w
     return data.series.map((values, s) => (
       // biome-ignore lint/suspicious/noArrayIndexKey: series are positional
       <g key={s} className="nui-chart-series" data-series={s} style={{ fill: colors[s] }}>
         {values.map((v, i) => {
           if (v === null) return null
-          const left = plot.left + (i + 0.5) * slot - slot * 0.35 + s * w
+          const left = plot.left + (i + 0.5) * slot - slot * 0.35 + (stacked ? 0 : s * w)
+          if (stacked) {
+            // From where the one before it ended, and 2 px clear of the zero line.
+            const from = stacked.series[s][i] ?? 0
+            const clear = from === 0 ? 2 : 0
+            const top = s === 0 ? y(v) : y(from) + clear
+            const bottom = s === 0 ? y(from) - clear : y(v)
+            if (bottom - top < 0.5) return null
+            const fill = toneAt?.(s, i) ?? undefined
+            const opacity = i < highlight ? 0.45 : undefined
+            const d = barPath(left, top, wide, bottom - top)
+            // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
+            return <path key={i} className="nui-chart-bar" data-index={i} style={{ fill, opacity }} d={d} />
+          }
           const tick = zeros && v === 0
           const least = !zeros ? 0 : tick ? 2 : 3
           const up = v >= 0
           const top = up ? Math.min(y(v), base - least) : base
           const bottom = up ? base : Math.max(y(v), base + least)
           if (bottom - top < 0.5) return null
+          if (ahead !== undefined && i >= ahead) {
+            const thin = wide < 4
+            return (
+              <path
+                // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
+                key={i}
+                className="nui-chart-bar nui-chart-bar-ahead"
+                data-index={i}
+                data-thin={thin || undefined}
+                style={thin ? undefined : { stroke: colors[s] }}
+                d={
+                  thin
+                    ? barPath(left, top, wide, bottom - top)
+                    : barPath(left + 0.75, top + 0.75, wide - 1.5, Math.max(0.5, bottom - top - 1.5))
+                }
+              />
+            )
+          }
           return (
             <path
               // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its point's index
@@ -401,6 +442,7 @@ function ReadoutMarks({
   hi,
   colors,
   plot,
+  stacked,
 }: {
   data: ChartData
   index: number
@@ -409,6 +451,7 @@ function ReadoutMarks({
   hi: number
   colors: string[]
   plot: Plot
+  stacked?: boolean
 }): ReactNode {
   const n = data.points
   const bars = kind === 'bar'
@@ -421,9 +464,10 @@ function ReadoutMarks({
       {data.series.map((values, s) => {
         const v = values[index]
         if (v === null || v === undefined) return null
-        const x = bars
-          ? plot.left + (index + 0.5) * slot - slot * 0.35 + ((s + 0.5) * slot * 0.7) / data.series.length
-          : cx
+        const x =
+          bars && !stacked
+            ? plot.left + (index + 0.5) * slot - slot * 0.35 + ((s + 0.5) * slot * 0.7) / data.series.length
+            : cx
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: series are positional
           <circle key={s} className="nui-chart-dot" cx={x} cy={y(v)} r={3} style={{ fill: colors[s] }} />
@@ -725,13 +769,14 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   useCut(been.cutPoints, 'Chart', 'points', 'maxChartPoints', maxPoints)
   const kind = p.en('kind') ?? 'line'
   const bars = kind === 'bar'
+  const opposed = bars && p.en('stack') === 'opposed'
   // Before catalogue 8 a line had no way ahead, and no tone.
   const newer = !bars && (host.getState().ready?.catalog ?? HOST_CATALOG) >= 8
   const rawAhead = p.raw('ahead')
   const ahead = useMemo(() => {
-    const to = newer && rawAhead !== null ? chartData(rawAhead, maxSeries, maxPoints) : null
+    const to = (bars || newer) && rawAhead !== null ? chartData(rawAhead, maxSeries, maxPoints) : null
     return to && !empty(to) && !empty(been) ? to : null
-  }, [newer, rawAhead, maxSeries, maxPoints, been])
+  }, [bars, newer, rawAhead, maxSeries, maxPoints, been])
   const n = been.points
   // The points that were and those to come, on one scale and evenly across the plot.
   const data = useMemo(
@@ -748,7 +793,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
         : been,
     [been, ahead, n],
   )
-  const cone = ahead ? coneOf(p.raw('cone'), ahead.points, been.series.length) : null
+  const cone = ahead && !bars ? coneOf(p.raw('cone'), ahead.points, been.series.length) : null
   const smooth = p.en('curve') !== 'straight'
   const hues = p.strs('hues')
   const rawTones = newer ? p.raw('tones') : null
@@ -759,7 +804,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   const barTones = bars ? p.raw('tones') : null
   const multi = Array.isArray(raw) && Array.isArray(raw[0])
   const barTone = (s: number, i: number): string | null => {
-    if (!Array.isArray(barTones)) return null
+    if (!Array.isArray(barTones) || i >= n) return null
     const own = multi ? barTones[s] : barTones
     if (!Array.isArray(own)) return toneOf(own)
     const sent = multi ? (raw as Json[][])[s] : (raw as Json[])
@@ -769,10 +814,13 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   // The labels follow the points kept: the last ones when the series were cut.
   const total = data.points
   const shownLabels = labels && been.cutPoints && labels.length > total ? labels.slice(-total) : labels
+  // Opposed: the first series up from zero, the others down from it, each from where the one before ended.
+  const stacks = useMemo(() => (opposed ? opposedStacks(data) : null), [opposed, data])
+  const placed = stacks?.to ?? data
   const [lo, hi] = chartRange(
-    cone ? { ...data, series: [...data.series, cone.low, cone.high] } : data,
+    cone ? { ...data, series: [...data.series, cone.low, cone.high] } : placed,
     bars,
-    p.num('min'),
+    opposed ? null : p.num('min'),
     p.num('max'),
   )
   const rawMarks = p.raw('thresholds')
@@ -815,6 +863,8 @@ function Chart({ p, parent }: NodeProps): ReactNode {
   const xOf = (i: number) => plot.left + xAt(i, total, plot.width, bars)
   const yOf = (v: number, at: Plot = plot) => at.top + at.height - ((clamp(v, lo, hi) - lo) / (hi - lo)) * at.height
   const y = (v: number) => yOf(v)
+  // Now: on a line's last point, and between the last bar and the first of those to come.
+  const nowAt = bars ? plot.left + slot * n : xOf(n - 1)
 
   const wordsOver = (at: Plot): { words: Words[]; points: (DayMark & { cx: number; cy: number })[] } => {
     const points = days.flatMap((m) => {
@@ -964,8 +1014,18 @@ function Chart({ p, parent }: NodeProps): ReactNode {
               style={{ fill: colors[cone.series] }}
             />
           ) : null}
+          {opposed ? (
+            <line
+              className="nui-chart-hairline nui-chart-zero"
+              x1={plot.left}
+              x2={plot.left + plot.width}
+              y1={y(0)}
+              y2={y(0)}
+            />
+          ) : null}
           <SeriesShapes
-            data={data}
+            data={placed}
+            stacked={stacks?.from}
             kind={kind}
             lo={lo}
             hi={hi}
@@ -980,7 +1040,7 @@ function Chart({ p, parent }: NodeProps): ReactNode {
             zeros={p.bool('zeros')}
           />
           {ahead ? (
-            <line className="nui-chart-now" x1={xOf(n - 1)} x2={xOf(n - 1)} y1={plot.top} y2={plot.top + plot.height} />
+            <line className="nui-chart-now" x1={nowAt} x2={nowAt} y1={plot.top} y2={plot.top + plot.height} />
           ) : null}
           {marks.map((t, k) => {
             if (t.value < lo || t.value > hi) return null
@@ -1005,7 +1065,16 @@ function Chart({ p, parent }: NodeProps): ReactNode {
             )
           })}
           {index !== null ? (
-            <ReadoutMarks data={data} index={index} kind={kind} lo={lo} hi={hi} colors={colors} plot={plot} />
+            <ReadoutMarks
+              data={placed}
+              stacked={opposed}
+              index={index}
+              kind={kind}
+              lo={lo}
+              hi={hi}
+              colors={colors}
+              plot={plot}
+            />
           ) : null}
         </svg>
         {points.map((m, k) => (
@@ -1247,8 +1316,7 @@ function Meter({ p, parent }: NodeProps): ReactNode {
   })
   // A tap goes to the nearest segment, never to the empty track.
   const onClick = (e: ReactMouseEvent<HTMLElement>) => {
-    const bar = e.currentTarget.getBoundingClientRect()
-    const x = e.clientX - bar.left
+    const { x } = pointIn(e, e.currentTarget)
     const all = meterParts(values, total, box.w).filter((part) => part.segment !== null)
     const far = (part: { from: number; width: number }) => Math.max(part.from - x, 0, x - part.from - part.width)
     const hit = all.reduce<(typeof all)[number] | null>((a, b) => (a && far(a) <= far(b) ? a : b), null)

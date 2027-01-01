@@ -52,6 +52,8 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
             "effort": !efforts(cache).is_empty(),
             "profiles": false,
             "attachments": true,
+            // `@attachment(id="…")` in the words is read as the file's name (`uploads.rs`).
+            "attachment_mentions": true,
             // The command goes to the agent as typed, like any slash command.
             "compact": cache
                 .and_then(|c| c.available_commands.as_ref())
@@ -417,13 +419,13 @@ mod tests {
         let all = describe(&entry(), Some(&probed()));
         assert_eq!(
             all["capabilities"],
-            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": true, "effort": true, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
         );
 
         let none = describe(&entry(), None);
         assert_eq!(
             none["capabilities"],
-            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
+            json!({"model": false, "effort": false, "profiles": false, "attachments": true, "attachment_mentions": true, "compact": false, "stop": true, "switch_from": true, "switch_to": true, "steer": false, "said": true})
         );
     }
 

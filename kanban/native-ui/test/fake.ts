@@ -36,6 +36,8 @@ export interface FakeTicket {
   updated_at: string
   deleted_at: string | null
   created_by: string
+  assignee_owner?: string | null
+  claim?: Payload | null
   parent_id: string | null
   project_id: string | null
   release_id: string | null
@@ -89,6 +91,15 @@ export class FakeKanban {
   ]
   next = 1
   seq = 1
+  /** The team's board: another one, which answers the calls that name it. */
+  team: FakeKanban | null = null
+  /** `config::info`'s `remote`; null without a team's board. */
+  remote: Payload | null = null
+  /** Who is on this board (`member::list`); none = only oneself. */
+  people: Payload[] = []
+  invites: Payload[] = []
+  teamLink: string | null = null
+  notices: Payload[] = []
   /** The host that delivers `kanban::on-change` calls, when set (`emit`). */
   host: TestHost | null = null
   /** The events of the writes from now on are lost on their way. */
@@ -259,7 +270,7 @@ export class FakeKanban {
   }
 
   summary(t: FakeTicket): Payload {
-    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, after_ids, ...rest } = t
+    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, claim: _l, after_ids, ...rest } = t
     const counts = Array.isArray(criteria)
       ? { met: criteria.filter((c) => c.met).length, total: criteria.length }
       : criteria
@@ -275,6 +286,7 @@ export class FakeKanban {
       ...(this.ties && after_ids.length ? { after_ids, after: this.tied(after_ids) } : {}),
       comment_count: comments.length,
       open_questions: this.open(t).length,
+      ...(this.isTeam ? { board: 'team' } : {}),
     }
   }
 
@@ -289,13 +301,18 @@ export class FakeKanban {
   taken = new Map<string, string>()
 
   /** An agent asks on a ticket, an option being its label or all of it (`questions.rs` mirrors the harness's card): the question's comment. */
-  ask(ref: string, questions: Payload | Payload[], more: { why?: string; author?: string; at?: number } = {}): Payload {
+  ask(
+    ref: string,
+    questions: Payload | Payload[],
+    more: { why?: string; author?: string; owner?: string; at?: number } = {},
+  ): Payload {
     const t = this.get(ref) as FakeTicket
     const n = this.seq
     const at = this.stamp()
     const asked = more.at ?? Date.parse(at)
     return this.append(t, {
       author: more.author ?? t.assignee ?? 'sess_1',
+      ...(more.owner ? { owner: more.owner } : {}),
       body: '⛔ Needs you',
       created_at: new Date(asked).toISOString(),
       question: {
@@ -369,6 +386,7 @@ export class FakeKanban {
       ...(this.ties ? { after_ids, after: this.whole(after_ids) } : {}),
       open_questions: this.open(t).length,
       comment_count: t.comments.length,
+      ...(this.isTeam ? { board: 'team' } : {}),
       parent: parent ? brief(parent) : null,
       children: children.map(brief),
       progress: {
@@ -393,6 +411,9 @@ export class FakeKanban {
     })
   }
 
+  /** Set on a team's board: what it answers says so. */
+  isTeam = false
+
   /** Deliveries in flight (`elsewhere` waits for them). */
   private sending: Promise<unknown>[] = []
 
@@ -400,6 +421,7 @@ export class FakeKanban {
   emit(event: string, t: FakeTicket, at = t.updated_at, comment: Payload | null = null): Promise<void> {
     return this.post({
       event,
+      ...(this.isTeam ? { board: 'team' } : {}),
       ticket_id: t.id,
       ticket_key: t.key,
       ticket: this.summary(t),
@@ -499,6 +521,12 @@ export class FakeKanban {
       'project::options',
       'milestone::options',
       'release::list',
+      'member::list',
+      'member::invite',
+      'member::remove',
+      'team::join',
+      'inbox::list',
+      'inbox::read',
       'overview::get',
       'ticket::criterion',
       'milestone::get',
@@ -585,8 +613,21 @@ export class FakeKanban {
     }
   }
 
+  /** A ticket, a project or a milestone of this board. */
+  has(ref: string): boolean {
+    return !!this.get(ref) || [...this.projects, ...this.milestones].some((x) => x.id === ref)
+  }
+
   answer(fn: string, p: Payload): unknown {
     const name = fn.slice('kanban::'.length)
+    if (p.board === 'team') {
+      const { board: _b, ...payload } = p
+      if (!this.team) throw new HostError('invocation_failed', 'NO_TEAM_BOARD: this machine has no team board')
+      return this.team.answer(fn, payload)
+    }
+    // One that names no board goes where what it names is, like route.rs.
+    const named = [p.id, p.ticket_id, p.project, p.milestone].find((ref) => typeof ref === 'string' && ref)
+    if (named && this.team && !this.has(named) && this.team.has(named)) return this.team.answer(fn, p)
     const override = this.overrides[name]
     if (override) return override(p)
     const fail = (message: string) => {
@@ -596,6 +637,7 @@ export class FakeKanban {
     switch (name) {
       case 'config::info':
         return {
+          remote: this.remote,
           columns: this.columns,
           priorities: this.priorities,
           default_status: 'backlog',
@@ -638,9 +680,14 @@ export class FakeKanban {
       case 'ticket::lookup': {
         const named = (p.keys as string[]).map((key) => [key, this.get(key)] as const)
         const has = (t?: FakeTicket) => !!t && (p.include_deleted || !t.deleted_at)
+        const tickets = named.filter(([, t]) => has(t)).map(([, t]) => ({ key: t?.key, id: t?.id, title: t?.title }))
+        const missing = named.filter(([, t]) => !has(t)).map(([key]) => key)
+        if (!this.team || !missing.length) return { tickets, missing }
+        // What is not here is looked for on the team's board.
+        const there = this.team.answer(fn, { ...p, keys: missing }) as { tickets: Payload[]; missing: string[] }
         return {
-          tickets: named.filter(([, t]) => has(t)).map(([, t]) => ({ key: t?.key, id: t?.id, title: t?.title })),
-          missing: named.filter(([, t]) => !has(t)).map(([key]) => key),
+          tickets: [...tickets, ...there.tickets.map((t) => ({ ...t, board: 'team' }))],
+          missing: there.missing,
         }
       }
       case 'ticket::links': {
@@ -676,6 +723,11 @@ export class FakeKanban {
       }
       case 'ticket::update': {
         const t = found(p.id)
+        if (p.if_unchanged_since) {
+          const later = t.activity.filter((a) => a.at > p.if_unchanged_since)
+          const clash = later.find((a) => (a.changes ?? []).some((c: Payload) => c.field in p))
+          if (clash) fail(`EDIT_CONFLICT: ${clash.actor} changed it at ${clash.at}`)
+        }
         const at = this.stamp()
         const changes: Payload[] = []
         const set = (field: keyof FakeTicket, value: unknown, key = field as string) => {
@@ -918,6 +970,42 @@ export class FakeKanban {
       }
       case 'agent::list':
         return { source: 'directory', agents: this.agents }
+      case 'member::list':
+        return {
+          team: this.people.length > 0,
+          admin: true,
+          url: null,
+          team_link: this.teamLink,
+          people: this.people,
+          invites: this.invites,
+        }
+      case 'member::invite':
+        if (!p.name) {
+          this.invites.push({
+            id: 'link',
+            name: '',
+            anyone: true,
+            used: 0,
+            admin: false,
+            expires_at: '2027-01-03T00:00:00Z',
+          })
+          return { name: '', invite: 'wss://team.example.com#idl_1', link: 'https://team.example.com/#idl_1' }
+        }
+        this.invites.push({ id: `i:${p.name}`, name: p.name, admin: false, expires_at: '2027-01-03T00:00:00Z' })
+        return { name: p.name, invite: `wss://team.example.com#${p.name}`, expires_at: '2027-01-03T00:00:00Z' }
+      case 'member::remove':
+        this.invites = this.invites.filter((i) => i.id !== p.who)
+        for (const person of this.people) if (person.name === p.who) person.active = false
+        return this.answer('kanban::member::list', {})
+      case 'team::join':
+        if (!/^(wss|https):/.test(String(p.invite))) fail('INVALID_INVITE: this is not an invite')
+        this.remote = remoteInfo()
+        return this.remote
+      case 'inbox::list':
+        return { notices: this.notices, unread: this.notices.filter((n) => !n.read).length }
+      case 'inbox::read':
+        for (const n of this.notices) if (p.ids ? p.ids.includes(n.id) : n.at <= p.up_to) n.read = true
+        return { unread: this.notices.filter((n) => !n.read).length }
       case 'project::list':
         return { projects: this.plan().projects }
       case 'release::list':
@@ -964,8 +1052,8 @@ export class FakeKanban {
         return { options: [{ value: 'any', label: any }, ...options].slice(0, 64) }
       }
       case 'overview::get':
-        if (this.overview) return this.overview(p)
-        throw new HostError('function_not_found', `Function ${fn} not found`)
+        if (!this.overview) throw new HostError('function_not_found', `Function ${fn} not found`)
+        return this.isTeam ? { ...(this.overview(p) as Payload), board: 'team' } : this.overview(p)
       default:
         throw new HostError('function_not_found', `Function ${fn} not found`)
     }
@@ -1023,7 +1111,10 @@ export async function start(
     storage: { view: 'board', ...options.storage },
     now: options.now,
   })
-  if (options.live !== false) fake.host = host
+  if (options.live !== false) {
+    fake.host = host
+    if (fake.team) fake.team.host = host
+  }
   if (options.mount !== false) {
     await host.mount('root')
     await host.settle()
@@ -1087,6 +1178,73 @@ export function sample(): FakeKanban {
     body: 'Looks good, **merging**.',
     parent_id: said.comment.id,
   })
+  return f
+}
+
+/** What the worker says of a team's board it is connected to, as Ana. */
+export const remoteInfo = (over: Payload = {}): Payload => ({
+  server: 'team.example.com',
+  host: 'team.example.com',
+  user: 'ana',
+  admin: true,
+  connected: true,
+  error: null,
+  code: null,
+  ...over,
+})
+
+const person = (id: string, name: string, over: Payload = {}): Payload => ({
+  id,
+  name,
+  display_name: name,
+  you: id === 'user',
+  host: false,
+  admin: false,
+  connected: true,
+  machines: 1,
+  active: true,
+  ...over,
+})
+
+/** The small board of a machine that is on a team, as Ana, with Clara, who has the board, and Bruno, who left. */
+export function onTeam(): FakeKanban {
+  const f = sample()
+  const team = new FakeKanban()
+  team.isTeam = true
+  team.prefix = 'TEAM'
+  team.agents = []
+  team.projects = []
+  team.releases = []
+  team.people = [
+    person('user', 'ana'),
+    person('clara', 'clara', { host: true, admin: true }),
+    person('duda', 'duda', { connected: false }),
+    person('bruno', 'bruno', { active: false, connected: false }),
+  ]
+  const ids = (t: FakeTicket) => {
+    // Of another board: its ids are not the local ones.
+    t.id = `team-${t.id}`
+    for (const a of t.activity) a.ticket_id = t.id
+    return t
+  }
+  const login = ids(team.add({ title: 'Login page', status: 'in_progress', assignee: 'tech-lead' }))
+  login.assignee_owner = 'clara'
+  login.claim = { by: 'tech-lead', owner: 'clara', status: 'in_progress', at: T(-3 * HOUR) }
+  login.created_by = 'clara'
+  login.activity[0].actor = 'clara'
+  login.activity.push({
+    id: 'ta1',
+    ticket_id: login.id,
+    seq: team.seq++,
+    type: 'ticket.updated',
+    actor: 'tech-lead',
+    owner: 'clara',
+    at: login.updated_at,
+    changes: [{ field: 'claim', from: null, to: 'tech-lead' }],
+  })
+  ids(team.add({ title: 'Sign-up form', status: 'todo', assignee: 'duda' }))
+  f.team = team
+  f.remote = remoteInfo()
   return f
 }
 

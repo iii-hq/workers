@@ -1,18 +1,30 @@
 /** Who comes onto the team: the same on the server's own page and for an admin on their machine. */
 
-import { Badge, Button, Card, IconButton, Input, ListItem, SettingsSection, StatusPanel, useConfirm } from '@iii-dev/console-ui'
+import {
+  Badge,
+  Button,
+  Card,
+  IconButton,
+  Input,
+  ListItem,
+  SettingsSection,
+  StatusPanel,
+  uiClasses,
+  useConfirm,
+} from '@iii-dev/console-ui'
 import { TriangleAlert, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { Invite } from './api'
-import { CopyButton, Face, SwitchRow, useWhen } from './bits'
-import { enterSubmits, Field } from './dialogs'
+import { CopyButton, CopyTextButton, Face, SwitchRow, useWhen } from './bits'
+import { enterSubmits } from './dialogs'
+import { Field } from './form'
 import type { ChatModel } from './model'
 import { say } from './say'
-import { at, type TeamList } from './team'
+import { at, isAddress, type TeamList, teamLink } from './team'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <SettingsSection action={action} className="tc-group" title={title}>
+    <SettingsSection action={action} className="tc-group" title={<span className={uiClasses.eyebrow}>{title}</span>}>
       {children}
     </SettingsSection>
   )
@@ -30,8 +42,22 @@ export function InviteText({ invite, text }: { invite: Invite; text: string }) {
   )
 }
 
+/** Nothing on a team that takes invites only. */
+export function TeamLink({ team }: { team: TeamList | null }) {
+  const link = teamLink(team)
+  if (!link) return null
+  return (
+    <Group title="Team link">
+      <p className="tc-panel__faint">
+        Whoever has an account that this team lets in needs no invite: they open Team chat on their own machine, where
+        the <code>chat-client</code> worker is, and press Join. This link opens it there. There is no secret in it.
+      </p>
+      <CopyTextButton label="Copy team link" text={link} />
+    </Group>
+  )
+}
+
 export const ADDRESS = 'An address begins with wss://, or with ws:// inside your own network.'
-export const isAddress = (url: string) => /^wss?:\/\/[^\s/]+\S*$/.test(url.trim())
 
 /** Every invite carries this address, so a wrong one is said here, and corrected here. */
 function Address({ model, team, onChanged }: { model: ChatModel; team: TeamList; onChanged: () => Promise<void> }) {
@@ -143,7 +169,7 @@ export function Invites({
   server: string | null
   /** Another value reads the open invites again. */
   changed: unknown
-  /** Nobody is on the team yet. */
+  /** Nobody is on the team yet, and an invite is the way in. */
   first?: boolean
 }) {
   const when = useWhen()
@@ -205,6 +231,7 @@ export function Invites({
   return (
     <>
       {server === null && team?.url ? <Address model={model} onChanged={read} team={team} /> : null}
+      <TeamLink team={team} />
       <Group title={first ? 'Invite yourself first' : 'Invite somebody'}>
         <form className="tc-form" onSubmit={invite}>
           <Field
@@ -286,11 +313,11 @@ export function Invites({
                       {when.short(Date.parse(i.expires_at))}, {when.time(Date.parse(i.expires_at))}
                     </span>
                   }
-                  label={i.name}
-                  leading={<Face name={i.name} />}
+                  label={i.anyone ? `Invite link, ${i.used ?? 0} joined` : i.name}
+                  leading={<Face name={i.anyone ? 'link' : i.name} />}
                 />
                 <IconButton
-                  label={`Take ${i.name}'s invite back`}
+                  label={i.anyone ? 'Turn off this invite link' : `Take ${i.name}'s invite back`}
                   onClick={() => void run(() => model.identity('member::remove', { who: i.id, ...at(server) }))}
                   size="sm"
                 >
@@ -335,7 +362,7 @@ export function Server({ model }: { model: ChatModel }) {
       {dialog}
       <Invites
         changed={team}
-        first={team.members.length === 0 && team.invites.length === 0}
+        first={team.members.length === 0 && team.invites.length === 0 && !teamLink(team)}
         model={model}
         server={null}
       />

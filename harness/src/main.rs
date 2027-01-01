@@ -94,6 +94,7 @@ async fn main() -> Result<()> {
             ..InitOptions::default()
         },
     ));
+    harness::limits::shell::speaks_to(iii.address());
     debug_assert_eq!(
         iii.namespace().unwrap_or_else(|| "default".into()),
         harness::clients::engine::own_namespace()
@@ -120,6 +121,8 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("registering harness configuration schema")?;
+    // The engine answered, so the SDK's tracer provider is in place.
+    harness::quiet_traces::install();
     let cfg = configuration::fetch_config(&iii)
         .await
         .map_err(anyhow::Error::msg)
@@ -150,11 +153,13 @@ async fn main() -> Result<()> {
     // The queue worker may already have restored the harness-turn consumer
     // from durable configuration. Seed discovery before registering
     // harness::turn, because target registration is what releases any held
-    // delivery waiting for this worker to come back.
-    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms).await;
-    discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    // delivery waiting for this worker to come back. Changes are observed
+    // first, the skills' too: one that comes while a seed reads is read after it.
+    let changes =
+        discovery::observe_function_changes(&iii, functions_cell.clone(), cfg.dispatch_timeout_ms);
+    discovery::seed(&iii, &functions_cell, cfg.dispatch_timeout_ms, &changes).await;
+    harness::skills::observe_skill_changes(&iii, skills_cell.clone(), cfg.dispatch_timeout_ms);
     harness::skills::seed(&iii, &skills_cell, cfg.dispatch_timeout_ms).await;
-    harness::skills::observe_skill_changes(&iii, skills_cell, cfg.dispatch_timeout_ms);
 
     // Before anything serves or changes the Needs-you index
     // (`harness::needs-you::list`, the ask writers, recovery): its revision
@@ -171,6 +176,9 @@ async fn main() -> Result<()> {
     // what they answer at boot and on each engine worker change. Before
     // harness::turn, as the turns it releases may start some.
     harness::background::register(&deps);
+    // Whether this engine has `secrets`, for the same reason: a turn that has to
+    // ask holds up its first message.
+    harness::private_form::at_start(&deps).await;
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
@@ -278,6 +286,9 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
+    // The private forms agents ask a person to fill in: what became of them,
+    // and the conversations deleted while `secrets` was away.
+    harness::private_form::register(&deps);
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");
     iii.shutdown_async().await;

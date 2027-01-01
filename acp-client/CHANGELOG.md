@@ -7,6 +7,43 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Agents are told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`). Needs a harness that has them.
+
+### Changed
+
+- **Agents ask by default: a permission request follows the chat's permission
+  mode.** With no `auto_allow` in the entry, an agent's permission request
+  was allowed with no card in every chat. It is now allowed only in a chat on
+  Full, and shows a card on Manual and Auto, or when approval-gate is not
+  installed or does not answer.
+  - **If you relied on the old default,** set `"auto_allow": true` (Settings,
+    ACP agents, Permission requests: "Allow every request"), or put the chat
+    on Full. Without that, a chat nobody watches, such as a delegated one,
+    waits at its first permission request until someone answers the card.
+  - This covers the requests an agent sends, not whether it asks. Codex in
+    its default mode, Auto review, lets a second model decide and sends
+    none, so no card shows for it on Manual either.
+  - `true`, `"edits"` and `false` mean what they did, and win over the chat's
+    mode. A mode picked in the agent's own list still makes that chat ask.
+  - The new value `"chat"` is the default written out. An acp-client from
+    before it doesn't take it: remove it before you go back.
+  - The options view's `auto_allow_level` can be `"chat"`.
+  - An ADE from before this change shows a missing `auto_allow` as "Allow
+    every request" in the form, though it no longer does that.
+- **A permission request that needs a card while one is open waits for its
+  own.** It was declined with a notice before, so an agent that asks for
+  several tools at once lost all but the first.
+
+### Added
+
+- **An `iii call` from an agent's shell says whose conversation it is for.** Some
+  functions take the caller's own conversation and say so in their metadata
+  (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
+  to remember to give it. The worker puts it in `III_CALL_DEFAULTS`, which `iii
+  call` reads since iii 0.27, with the defaults in the entry's own `env`. A
+  call that says another conversation still says that one. An entry with
+  `"III_CALL_DEFAULTS": ""` in its `env` gets none.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
@@ -20,6 +57,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **The agents' descriptions say that a file's name in the sentence is read**
+  (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a

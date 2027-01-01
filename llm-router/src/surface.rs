@@ -21,6 +21,9 @@ use crate::types::router::{
     RouteResponse, RouterAck, RouterReadyEvent, SecretChangedObserved, UpdateCredentialRequest,
     UpdateCredentialResponse,
 };
+use crate::writing::draft::{DraftRequest, DraftResponse};
+use crate::writing::kinds::{KindsRequest, KindsResponse};
+use crate::writing::title::{TitleRequest, TitleResponse};
 
 // ── function id + description constants — consumed by both register_router and
 //    catalog() so the registered surface and the golden stay in lockstep. ──────
@@ -49,10 +52,34 @@ pub const CHAT_DESC: &str = "Stream a chat completion: route {model, provider?} 
 
 pub const COMPLETE_ID: &str = "router::complete";
 pub const COMPLETE_DESC: &str = "Non-streaming convenience over router::chat: run the turn on an \
-     internal channel and return the final assistant message + usage.";
+     internal channel and return the final assistant message + usage. The model \"small\" without \
+     a provider is the first model of small_models in the router's settings that can be asked now \
+     (with local_only, the first on this machine); only that one is asked, and without one the \
+     error is router/no_model.";
 
 pub const ABORT_ID: &str = "router::abort";
 pub const ABORT_DESC: &str = "Abort an in-flight router::chat/complete by request_id; reports whether a live request was cancelled.";
+
+pub const TITLE_ID: &str = "router::title";
+pub const TITLE_DESC: &str = "Write a title for any text with a small model. Needs no \
+     conversation and stores nothing. With previous_title, the text is a conversation and the \
+     title is kept when it still fits. The error code says what to do: router/no_model, nothing \
+     could write now, try again later; router/bad_answer, the model gave no usable title, keep \
+     your own; router/invalid_request, the call is wrong. Can take up to 100 seconds.";
+
+pub const DRAFT_ID: &str = "router::draft";
+pub const DRAFT_DESC: &str = "Write a draft of a short text, such as a commit message or an email, \
+     from its material with a small model, in the person's style. kind is an id from \
+     router::kinds; any other word needs instructions that say what to write. With previous and \
+     change, make a draft shorter or write it again. Sends and stores nothing. The error codes \
+     are those of router::title, and router/unknown_kind when no running worker brings the kind, \
+     or its writing_kind is invalid. Can take up to 105 seconds.";
+
+pub const KINDS_ID: &str = "router::kinds";
+pub const KINDS_DESC: &str = "List the kinds of text router::draft knows: those of the running \
+     workers, and those that only have saved settings (running: false). refused names the \
+     writing_kind declarations that don't count, and why. complete: false means that the engine \
+     didn't answer and the list may be old.";
 
 pub const EMBED_ID: &str = "router::embed";
 pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provider::<id>::embed surface. Names a provider \
@@ -172,7 +199,7 @@ pub struct FunctionSpec {
     pub response_schema: schemars::schema::RootSchema,
 }
 
-fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
+pub(crate) fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
     schemars::r#gen::SchemaSettings::draft07()
         .into_generator()
         .into_root_schema_for::<T>()
@@ -207,6 +234,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ChatFnInput, ChatResponse>(CHAT_ID, CHAT_DESC),
         spec::<ChatCall, CompleteResponse>(COMPLETE_ID, COMPLETE_DESC),
         spec::<AbortRequest, AbortResponse>(ABORT_ID, ABORT_DESC),
+        spec::<TitleRequest, TitleResponse>(TITLE_ID, TITLE_DESC),
+        spec::<DraftRequest, DraftResponse>(DRAFT_ID, DRAFT_DESC),
+        spec::<KindsRequest, KindsResponse>(KINDS_ID, KINDS_DESC),
         spec::<crate::embed::RouterEmbedRequest, crate::embed::RouterEmbedResponse>(
             EMBED_ID, EMBED_DESC,
         ),

@@ -198,6 +198,22 @@ class SkillFileTests(unittest.TestCase):
                     self.assertIn(needed, text)
                 self.assertNotIn("no layout per device", text)
 
+    def test_both_native_ui_skills_settle_where_the_person_opens_it_first(self):
+        # The ADE doesn't draw a native screen: a person who is there must hear it before the work, not after.
+        for f, first_step in (("native-ui.md", "\n## 1. Before writing"), ("claude-code/iii-native-ui/SKILL.md", "\n## What you need")):
+            with self.subTest(file=f):
+                text = (KIT / "skills" / f).read_text()
+                before = text.split(first_step)[0]
+                for needed in ("Only the iii app draws this screen", "a native screen in the iii app", "a page in the ADE",
+                               "`ade/injectable-ui`", "A worker can have both", "report"):
+                    self.assertIn(needed, before.replace("**", ""))
+                self.assertIn("without saying where it opens", " ".join(text.split("\n---\n", 1)[0].split()))
+        native = (KIT / "skills" / "native-ui.md").read_text()
+        self.assertIn("session::get", native)
+        # What the apps and the ADE write in a conversation's metadata.
+        for surface in ("android", "apple", "desktop", "console"):
+            self.assertIn(f"`{surface}`", native)
+
     def test_backend_description_triggers_on_building_a_backend(self):
         description = frontmatter((SKILLS / "iii-backend" / "SKILL.md").read_text())["description"]
         for word in ("backend", "registry's workers", "instead of libraries", "database driver", "ORM",
@@ -1445,7 +1461,7 @@ class NativeUiTests(FakeEngineCase):
 
     @unittest.skipUnless(os.environ.get("III_KIT_NPM"), "asks npm: set III_KIT_NPM=1 (the publishing workflow does)")
     def test_npm_has_what_the_skill_teaches(self):
-        """The kit reaches people at once and the SDK only once a maintainer approves it: not the kit first."""
+        """The kit and the SDK reach people by two workflows: not the kit first."""
         with urllib.request.urlopen("https://registry.npmjs.org/@iii-dev/native-ui/latest", timeout=60) as r:
             latest = json.load(r)
         with urllib.request.urlopen(latest["dist"]["tarball"], timeout=60) as r:
@@ -1453,7 +1469,7 @@ class NativeUiTests(FakeEngineCase):
                 has = json.load(files.extractfile("package/catalog.json"))["catalogVersion"]
         self.assertGreaterEqual(has, max(self.taught()), (
             f"npm's latest @iii-dev/native-ui, {latest['version']}, has catalogue {has}: "
-            "approve the version staged by publish-npm-packages.yml first"))
+            "publish-npm-packages.yml has to publish it first"))
 
 
 class CloudDeployTests(FakeEngineCase):

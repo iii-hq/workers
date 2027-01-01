@@ -33,6 +33,7 @@
  */
 
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
+import { readMarks } from '@/lib/attachments/marks'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -666,6 +667,20 @@ export function imageBlockAttachment(
 }
 
 /**
+ * Whether nothing says that the reference at `at` was put there: no text comes
+ * after it, and not its own picture right behind it. An older message with a
+ * single picture looks like one that ends in it, and is shown that way.
+ */
+function isTrailing(blocks: ContentBlock[], at: number): boolean {
+  const [block, next] = [blocks[at], blocks[at + 1]]
+  const pair =
+    block.type === 'file' &&
+    next?.type === 'image' &&
+    next.attachment_id === block.attachment_id
+  return !pair && !blocks.slice(at + 1).some(({ type }) => type === 'text')
+}
+
+/**
  * Split a user message's blocks into visible text and attachment chips.
  * `<attached-file …>` blocks are console-authored `#file(...)` mention and
  * document expansions — rendering their full content in the user bubble would
@@ -686,7 +701,8 @@ export function imageBlockAttachment(
  * The console sends it ALONGSIDE the expansion of the same file, so a message
  * would otherwise grow two chips per attachment; `mergeFileChips` folds each
  * pair into the one chip that can hand the original back out. Where a
- * reference sits among the text blocks is where its chip sat in the words.
+ * reference sits among the text blocks is where its chip sat in the words,
+ * unless the words say it themselves (`readMarks`).
  */
 function splitUserContent(blocks: ContentBlock[]): {
   text: string
@@ -695,13 +711,17 @@ function splitUserContent(blocks: ContentBlock[]): {
   let text = ''
   const slots: ChipSlot[] = []
   let imageIndex = 0
-  for (const block of blocks) {
+  // Pictures that could not be stored stand in the words themselves.
+  const alone: Array<{ slot: ChipSlot; offset: number }> = []
+  for (const [at, block] of blocks.entries()) {
     if (block.type === 'image') {
       imageIndex += 1
-      slots.push({
+      const slot: ChipSlot = {
         kind: 'image',
         chip: imageBlockAttachment(block, imageIndex),
-      })
+      }
+      slots.push(slot)
+      if (!block.attachment_id) alone.push({ slot, offset: text.length })
       continue
     }
     if (block.type === 'file') {
@@ -719,6 +739,7 @@ function splitUserContent(blocks: ContentBlock[]): {
           // One after all the words (every reference, on a message sent
           // before that) reads as the end.
           offset: text.length,
+          ...(isTrailing(blocks, at) ? { trailing: true as const } : {}),
         },
       })
       continue
@@ -746,7 +767,11 @@ function splitUserContent(blocks: ContentBlock[]): {
       text += block.text
     }
   }
-  return { text, attachments: mergeFileChips(slots) }
+  for (const { slot, offset } of alone) {
+    // After all the words says nothing: every picture used to be there.
+    if (offset < text.length) slot.chip = { ...slot.chip, offset }
+  }
+  return readMarks(text, mergeFileChips(slots))
 }
 
 /** One chip and where it came from, so a `file` reference can find its twin. */
@@ -1506,6 +1531,7 @@ export function applyEntryUpsert(
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
+      pendingAt: existing.pendingAt,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),
       ...(existing.failed ? { failed: true } : {}),

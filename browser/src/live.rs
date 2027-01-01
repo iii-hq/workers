@@ -29,6 +29,7 @@
 //! stay on the screencast.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -38,6 +39,8 @@ use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::holder::Deed;
 
 /// The extension's id: Chromium derives it from the public `key` in
 /// `live-view/manifest.json` (see the test below), so it is the same in
@@ -179,12 +182,64 @@ pub enum HostEvent {
         #[serde(default)]
         over: bool,
     },
+    /// The viewer of a stream touched the page or pressed something, which
+    /// goes to it right after this.
+    Pressed {
+        stream_id: String,
+        #[serde(default)]
+        what: Pressed,
+    },
+    /// The viewer pressed the page there, as parts of its picture, and let go
+    /// without a move: a finger or a button of the mouse. The page had that size
+    /// as it was pressed.
+    Tapped {
+        stream_id: String,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+    },
+    /// What the viewer wrote in a field (`crate::field`).
+    Edit {
+        stream_id: String,
+        /// Says which edits are done, once they are.
+        batch: u64,
+        field: String,
+        edits: Value,
+    },
+    /// Frames of a page may wait for the host to let them in (`holdFrames` in
+    /// host.js), or none does any more.
+    Holds { on: bool },
     /// The encoder warm-up finished.
     Warm {
         ms: i64,
         #[serde(default)]
         encoder: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pressed {
+    /// A finger, or a button of the mouse.
+    Touch,
+    Key,
+    /// A wheel, now and then while it turns.
+    Wheel,
+    /// The end of one of them.
+    #[default]
+    Up,
+}
+
+impl Pressed {
+    pub fn deed(self) -> Deed {
+        match self {
+            Self::Touch => Deed::Touched,
+            Self::Key => Deed::Typed,
+            Self::Wheel => Deed::Scrolled,
+            Self::Up => Deed::Other,
+        }
+    }
 }
 
 /// Why a host call brought nothing.
@@ -215,6 +270,8 @@ pub struct LiveHost {
     page: Page,
     events: tokio::task::JoinHandle<()>,
     closed: AtomicBool,
+    /// The last [`HostEvent::Holds`].
+    holds: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Drop for LiveHost {
@@ -253,16 +310,22 @@ impl LiveHost {
         page.execute(runtime::AddBindingParams::new(EVENT_BINDING))
             .await
             .map_err(|e| format!("live-view host binding: {e}"))?;
+        let holds = Arc::new(tokio::sync::watch::Sender::new(false));
+        let held = holds.clone();
         let events = tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if event.name != EVENT_BINDING {
                     continue;
                 }
                 match serde_json::from_str::<HostEvent>(&event.payload) {
-                    Ok(event) => on_event(event),
-                    Err(error) => {
-                        tracing::debug!(%error, payload = %event.payload, "unknown live-view host event");
+                    Ok(event) => {
+                        if let HostEvent::Holds { on } = event {
+                            held.send_replace(on);
+                        }
+                        on_event(event);
                     }
+                    // Not what it was: it can hold what somebody wrote.
+                    Err(_) => tracing::debug!("unknown live-view host event"),
                 }
             }
         });
@@ -270,6 +333,7 @@ impl LiveHost {
             page,
             events,
             closed: AtomicBool::new(false),
+            holds,
         };
         // The host script defines `iiiLive` as it loads; a page that is
         // not the host (an extension that failed to load shows an error
@@ -304,6 +368,16 @@ impl LiveHost {
             if !self.answers().await && !self.answers().await {
                 return;
             }
+        }
+    }
+
+    /// Whether the host went, or hangs, while frames may wait for it: nobody
+    /// else lets them in. False as soon as none does.
+    pub async fn left_frames_waiting(&self) -> bool {
+        let mut holds = self.holds.subscribe();
+        tokio::select! {
+            _ = holds.wait_for(|on| !on) => false,
+            () = self.hangs() => true,
         }
     }
 

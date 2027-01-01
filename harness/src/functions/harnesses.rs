@@ -221,6 +221,11 @@ pub struct HarnessCapabilities {
     /// Images and files attached to a message.
     #[serde(default)]
     pub attachments: bool,
+    /// A message's words can hold `@attachment(id="…")` where the person put
+    /// a file, and its agent reads the file's name there. Without it an app
+    /// leaves the token out of the words it sends.
+    #[serde(default)]
+    pub attachment_mentions: bool,
     /// The `/compact` command. iii compacts its own transcript; another
     /// harness that names it gets `/compact` as its turn's message and its
     /// agent compacts. Without it, `harness::send` refuses `/compact`.
@@ -405,6 +410,7 @@ pub fn iii_entry() -> HarnessEntry {
             effort: true,
             profiles: true,
             attachments: true,
+            attachment_mentions: true,
             compact: true,
             stop: true,
             switch_from: false,
@@ -1381,6 +1387,23 @@ mod tests {
             "state": state,
             "capabilities": { "model": true, "stop": true }
         })
+    }
+
+    // Prevents: an app writing a file's token into the words for a worker that
+    // hands it to its agent as it is written.
+    #[test]
+    fn only_a_harness_that_says_so_reads_a_files_token() {
+        let row = |capabilities: Value| {
+            let mut described = codex("ready");
+            described["capabilities"] = capabilities;
+            let list = catalogue(vec![("codex::harness::describe", described)]);
+            list.harnesses[1].capabilities.attachment_mentions
+        };
+        assert!(iii_entry().capabilities.attachment_mentions);
+        assert!(row(
+            json!({ "attachments": true, "attachment_mentions": true })
+        ));
+        assert!(!row(json!({ "attachments": true })));
     }
 
     #[test]

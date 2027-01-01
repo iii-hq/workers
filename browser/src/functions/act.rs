@@ -4,6 +4,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::field::ask::{AskKind, Asked};
+use crate::holder::Deed;
+use crate::session::Opened;
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ActInput {
     pub session_id: String,
@@ -55,9 +59,8 @@ pub struct ActInput {
     /// Drag end y, in viewport pixels (`drag`).
     #[serde(default)]
     pub y2: Option<f64>,
-    /// `false`: a person acts, through a live view, and does not wait for a
-    /// page that is loading. The worker draws nothing into the page (no agent
-    /// cursor), whoever acts.
+    /// Ignored, for older callers: the worker draws no cursor into the page,
+    /// whoever acts.
     #[serde(default)]
     pub ghost_cursor: Option<bool>,
 }
@@ -70,6 +73,16 @@ pub const MAX_CLICK_COUNT: u32 = 3;
 pub const MAX_SCROLL_DELTA: f64 = 100_000.0;
 
 impl ActInput {
+    /// What a person did with it.
+    pub fn deed(&self) -> Deed {
+        match self.action.as_str() {
+            "type" | "press" => Deed::Typed,
+            "scroll" => Deed::Scrolled,
+            "hover" => Deed::Other,
+            _ => Deed::Touched,
+        }
+    }
+
     /// The clicks of a `click`, held to 1..`MAX_CLICK_COUNT`.
     pub fn clicks(&self) -> i64 {
         i64::from(self.click_count.unwrap_or(1).clamp(1, MAX_CLICK_COUNT))
@@ -94,11 +107,61 @@ impl ActInput {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct ActOutput {
+    /// False when nothing was done: the page waits for a person's answer.
     pub ok: bool,
     /// What was done, for the transcript.
     pub detail: String,
+    /// What the page asked meanwhile (alert, confirm, prompt, a list…), and
+    /// what was answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
+    /// Windows the page opened meanwhile: each is a tab of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened: Vec<Opened>,
+}
+
+/// For the end of `detail`: where an agent goes on. `came`: no window is still
+/// on its way.
+pub fn where_to_go(opened: &[Opened], came: bool) -> String {
+    let tabs: Vec<&str> = opened
+        .iter()
+        .filter_map(|w| w.session_id.as_deref())
+        .collect();
+    match tabs.as_slice() {
+        _ if !came => "; the page opened another tab, whose site has not answered yet: look for \
+                       it in browser::sessions::list"
+            .to_string(),
+        [] => String::new(),
+        tabs => format!(
+            "; the page opened another tab, use its session_id to go on there: {}",
+            tabs.join(", ")
+        ),
+    }
+}
+
+/// For the end of `detail`: an agent whose page was told no hears how it says
+/// yes.
+pub fn how_to_answer(asked: &[Asked]) -> String {
+    let denied = asked.iter().find_map(|asked| asked.denied.as_ref());
+    if let Some(why) = denied {
+        return format!("; the page wanted files and got none: {why}");
+    }
+    let refused = |asked: &&Asked| asked.answered.as_ref().is_some_and(|answer| !answer.ok);
+    let mut refused = asked.iter().filter(refused).peekable();
+    if refused.peek().is_none() {
+        return String::new();
+    }
+    if refused.any(|asked| asked.kind == AskKind::Leave) {
+        return "; the page asked whether to leave it, which was refused: go on with \
+                browser::navigate, or call browser::ask::get, do this again and answer with \
+                browser::ask::answer"
+            .to_string();
+    }
+    "; the page asked something, which was refused (see `asked`): to answer it yourself, call \
+     browser::ask::get, do this again and answer with browser::ask::answer"
+        .to_string()
 }
 
 pub struct KeySpec {

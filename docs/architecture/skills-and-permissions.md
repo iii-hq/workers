@@ -67,7 +67,8 @@ rules:
 | Sensitive reads | Leave unmatched → approval-gated |
 
 Precedent: `session-manager` block — deny all writes and `session::store::*`;
-reads stay at default approval.
+reads stay at default approval. The harness refuses these writes to its agents
+whatever the policy says, all but `session::archive` and `session::unarchive`.
 
 For the configuration worker, `configuration::list` and
 `configuration::schema` are read-only and allowed. `configuration::get` is a

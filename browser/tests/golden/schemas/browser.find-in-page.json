@@ -52,6 +52,20 @@
         "format": "uint64",
         "minimum": 0.0
       },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "index": {
         "description": "1-based index of the highlighted match; 0 when there is none.",
         "type": "integer",
@@ -60,6 +74,13 @@
       },
       "ok": {
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "query": {
         "description": "The query the counts refer to.",

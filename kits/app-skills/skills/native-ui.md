@@ -6,8 +6,11 @@ description: >-
   and a computer, and see it work before the person does. Use it whenever
   somebody wants a worker (one they have, or one you write for them) to show
   a page, an app or a UI in the iii app, wants to see or drive its data from
-  their phone, or says such a screen looks wrong on a device or in a narrow
-  window. For agents that call functions; Claude Code has iii-native-ui.
+  their phone, asks for a screen for a worker without saying where it opens,
+  or says such a screen looks wrong on a device or in a narrow window. The
+  ADE, the web console, doesn't draw it: the skill says what to do for a
+  person who is there. For agents that call functions; Claude Code has
+  iii-native-ui.
 ---
 
 # A worker's own screen, on every device
@@ -23,6 +26,35 @@ gives you the pictures. Read its skill, `ui-simulator` (`directory::skills::get 
 first scenario: it has the format and the way of working. If no `ui-simulator::*` function exists, the computer isn't a
 Mac or a Linux one it has a build for: say so, test with the SDK's test host (its README, **Testing**) and tell the
 person that nobody has seen the screen.
+
+## Where the person opens it
+
+Only the iii app draws this screen. The ADE, iii's web console, doesn't, and the iii app doesn't show a page made for the
+ADE. So settle it before you write anything. What the person said comes first: "in the iii app", "on my phone" or "native"
+is this skill, and "a page in the ADE" or "in the console" is the ADE's skills, below. When they didn't say, look at
+where they write from, with your own session's id:
+
+```
+session::get { "session_id": "<your session id>" }        → meta.metadata.surface
+```
+
+| `surface` | The person is in | Do |
+|---|---|---|
+| `android`, `apple`, `desktop` | The iii app | Go on with this skill, without asking, and say where the screen opens |
+| `console` | The ADE | Ask |
+| Anything else, or none | Unknown | Ask |
+
+Ask once, with `harness::ask`, before any file. Say in the question that the native screen opens in the iii app (a phone, a
+tablet, a computer) and not in the ADE, and give the two: **a native screen in the iii app**, or **a page in the ADE**. For
+the page, leave this skill: `ade/iii-node` is for a Node worker in a project of its own, `ade/injectable-ui` for the others.
+
+When you go on without asking, your first message, before any file, says that the screen opens in the iii app and not in the
+ADE. The mark can be old: a conversation started in the app and continued in the ADE still has the app's, and that line is
+what lets the person stop you in time.
+
+A worker can have both, so a native screen never takes away the page a worker already has in the ADE. When you hand the
+work to a sub-agent, write the answer in its task. If you are the sub-agent and the task doesn't say, you can't ask: report
+the question instead of choosing.
 
 ## 1. Before writing
 
@@ -458,6 +490,6 @@ Then, with the worker running:
 
 ## 5. Tell the person
 
-What the screen shows and does, where it is (the iii app, this engine's **Home**, by its title and icon), and on which
-devices you saw it. Say what you didn't see: it was drawn by the simulator, and nobody has opened it on a phone yet. Say
+What the screen shows and does, where it is (the iii app, this engine's **Home**, by its title and icon; not the ADE), and
+on which devices you saw it. Say what you didn't see: it was drawn by the simulator, and nobody has opened it on a phone yet. Say
 that the worker you added stays in the project's compose file until it is removed.

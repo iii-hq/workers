@@ -395,7 +395,11 @@ export function Select<T extends string>({
  ellipsis, keeping the label on one line so the trigger stays at
  its fixed height. */}
           {leading ? (
-            <span aria-hidden className="flex shrink-0 items-center">
+            <span
+              aria-hidden
+              data-slot="select-leading"
+              className="flex shrink-0 items-center"
+            >
               {leading}
             </span>
           ) : null}

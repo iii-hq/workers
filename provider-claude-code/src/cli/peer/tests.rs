@@ -425,6 +425,8 @@ async fn a_message_says_who_let_it_through() {
             waits_ms: None,
             own_settings: true,
             limited: false,
+            auto_compact: None,
+            engine_url: None,
         })
     });
     w.on_peer("c1", &read, true).await;

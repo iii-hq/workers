@@ -46,12 +46,38 @@ composer as an actionable ref:
 The worker also publishes a native app, `browser::native-ui`: a bundle
 built from [`native-ui/`](native-ui) by `build.rs` (next to the console UI),
 embedded in the binary and served by its hash. The iii IDE app shows it as
-the Browser app, on a phone, a tablet or the desktop: the tab list
-(incognito tabs under their own header), the live page with touch (a tap
-clicks, a drag scrolls, a long press is the page's menu) and the page's
-keyboard, the address bar with back, forward and find, and console and
-network cards that follow the page live. How a worker ships such an app is
-in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+the Browser app, on a phone, a tablet or the desktop:
+
+- **The tabs** as a grid of small live pictures, with who has each page or its
+  site. Whoever waits for the person comes first, incognito tabs have their own
+  heading, a tab asleep stays asleep, and a closed one can be brought back.
+- **The page**, live, with touch (a tap clicks, a drag scrolls, a long press
+  holds a part of it) and the page's keyboard. The bar with the address lies over
+  its foot on a phone or a tablet, and over the page on a computer. A line with
+  it says who has the page and the newest step, with **Take over** and **Give it
+  back**; a tap on it lists what the agent did.
+- **A part of the page** that is held, or right-clicked on a computer: it is
+  marked, and its words, its link or its HTML can be taken. A line written under
+  it goes to the Chat of the agent that has the page.
+- **The three dots**: reload, find, a picture and a recording, forward, the site
+  as a phone or as a computer sees it, zoom, where the tab was, forgetting the site.
+- **Recordings** ([Recording a tab](#recording-a-tab)). While a tab is recorded,
+  its page and its place among the tabs say so, and by whom: an agent records too.
+  *Stop* opens the video, with the agent's steps or what was pressed marked on it.
+  From there it is shown to a conversation (as text: what it is, and how an agent
+  gets to its file), put in Storage, shared or downloaded (up to 100 MB; 6 MB in
+  an older iii app), or deleted.
+  The screen says until when the worker keeps it, and, of one that isn't whole,
+  why, in ffmpeg's words. All of them are one step from the tabs, those of one
+  tab from its three dots.
+- **What went wrong** on the page, each thing once and in words, with the request
+  or the stack behind a tap, and a button that takes it to the Chat to be fixed.
+  All of it is one step further: the **console and network** cards, which follow
+  the page live.
+
+An iii app that draws no grid (its catalogue is older than 8) has the tabs as a
+list, and one from before 9 has the bar under the page. How a worker ships such
+an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 The app drives the same tabs as the console, through what the worker gives
 a native viewer (details in
@@ -74,8 +100,9 @@ in a browser. Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
 visited pages, back/forward stack) and come back after a worker restart.
 
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
-  the optional `ttl_ms` it was opened with elapses. The console opens tabs
-  with no lifetime.
+  the optional `ttl_ms` it was opened with elapses: not while a person has it
+  or was asked for something there, nor in the two minutes after. The console
+  opens tabs with no lifetime.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,
@@ -84,6 +111,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **Windows of a site.** What a page opens with `window.open` or
+  `target="_blank"` is a tab too, below the one that opened it; see
+  [Windows that a site opens](#windows-that-a-site-opens).
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir` but a
@@ -97,8 +127,9 @@ visited pages, back/forward stack) and come back after a worker restart.
   `socks5`), plus an optional `proxy_bypass` in Chromium's bypass-list
   syntax. Use it to see a site from another network or region, or to keep
   one identity's traffic apart from the rest. The proxy is set on the tab's
-  own browser context, so popups it opens use it too, and it goes away with
-  the tab. It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
+  own browser context, so the windows its page opens use it too, and it goes
+  away with the last of them.
+  It carries the tab's HTTP(S) and WebSocket traffic, not WebRTC
   UDP, which Chromium sends direct (a page can learn the host's own address
   that way); with `socks4` Chromium also resolves hostnames itself, so use
   `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
@@ -124,7 +155,12 @@ visited pages, back/forward stack) and come back after a worker restart.
   `ok`/`error`, not thrown. An `https://` url on localhost, `*.localhost`, or
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
-  downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+  downgrade. A certificate error (`ERR_CERT_*`) is reported too, and never
+  retried over `http://`. The worker's own Chromium takes a self-signed
+  certificate on localhost, `*.localhost` and loopback addresses; any other
+  host needs one Chromium trusts. When a person chooses to proceed on
+  Chromium's warning page, the profile remembers it for that host. Pages see
+  a plain Chrome user agent, never `HeadlessChrome`.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -198,7 +234,21 @@ download, Playwright, Puppeteer — cannot start its sandbox ("No usable
 sandbox!"), so the worker launches those with `--no-sandbox`, as Playwright
 does; `browser::chromium::status` reports `sandboxed: false` and
 `browser::doctor` lists it as an issue. A distribution Chromium or Google
-Chrome ships the profile and keeps its sandbox. When nothing is found, session calls fail with an
+Chrome ships the profile and keeps its sandbox.
+
+The [scraping functions](#fetching-sessions-and-crawl) start Chromium in its
+sandbox too. They go without it in the case above, as root on Linux, and when
+Chromium finds at its start that it has none. That can be a configured or system
+one, or any where `chroot`, PID or network namespaces are denied, as by a
+container's seccomp profile or a systemd unit; the worker then starts it once
+more with `--no-sandbox`, before any page is open in it. Each such start writes a
+warning to the worker's log, and `browser::doctor` lists an issue for scraping,
+in the last case once a start has failed. Where the machine denies user
+namespaces to every program, the next starts of that Chromium go without the
+sandbox straight away until the worker restarts; elsewhere each one tries the
+sandbox first. `sandboxed` in `browser::chromium::status` is about tabs.
+
+When nothing is found, session calls fail with an
 error that starts with `chromium_missing:` and says how to fix it; the ADE
 recognises the marker and offers the install.
 
@@ -537,25 +587,30 @@ one, so it reaches the real profile with its logins and extensions. It opens
 a fresh tab the session owns, or adopts an existing tab by URL substring and
 releases it untouched on stop; `browser::tabs::list` enumerates a running
 browser's tabs. Attach reaches logged-in state, so it is off unless
-`allow_attach` is set in config, and adoption is exclusive per tab.
+`allow_attach` is set in config, and adoption is exclusive per tab. An
+attached browser follows its own certificate rules, on localhost too.
 
-`browser::handoff` pauses a session for a step only a human can do (CAPTCHA,
-2FA, payment, sign-in). The Browser page shows `instructions` in a bar above
-the live view with one button (`confirm_label`, by default `Continue`), and
-the call blocks until the human presses it, a `browser::handoff::confirm`
-call resolves it, or the timeout elapses. `browser::on-handoff-requested`
-announces it, `browser::on-handoff-resolved` its end, and
-`browser::sessions::list` carries the ones still waiting, for a viewer that
-opens later. A tab with a window of its own (`headful`, or attached) also
-gets a banner in the page; a headless one does not, so nothing covers the
-site. Human acknowledgment is not proof, so the caller verifies the
+`browser::handoff` asks a human for a step only they can do (CAPTCHA, 2FA,
+payment, sign-in). The Browser page shows `instructions` in a bar above the
+live view with one button (`confirm_label`, by default `Continue`), and the
+call waits until the human presses it, or a `browser::handoff::confirm` call
+says that it is done. It waits 25 s unless `timeout_ms` says otherwise, 280 s
+at most. Then it returns `via: "timeout"` and the request stays for ten more
+minutes: another call with its `handoff_id` goes on waiting, and hears of it
+too when it was done in between. Until then no other act of an agent is done
+on that page (see [Who has a page](#who-has-a-page)).
+`browser::on-handoff-requested` announces it, `browser::on-handoff-resolved`
+its end, and `browser::sessions::list` carries the ones still waiting, for a
+viewer that opens later. A tab with a window of its own (`headful`, or
+attached) also gets a banner in the page; a headless one does not, so nothing
+covers the site. Human acknowledgment is not proof, so the caller verifies the
 expected page state after it returns.
 
 `browser::recording::start` / `browser::recording::stop` record a tab's page
 to a video (see [Recording a tab](#recording-a-tab)). Nothing is injected into
 the page for the viewer: the live viewport shows the page exactly as it draws
-itself. `browser::doctor` reports whether recording and attach mode are
-available.
+itself, and what a video has besides is drawn into the video alone.
+`browser::doctor` reports whether recording and attach mode are available.
 
 ## Recording a tab
 
@@ -569,6 +624,40 @@ as long as the recording did: 15 times a second the newest picture of the page
 is filmed again or anew, so a page that stands still takes its time too, and a
 busy machine loses repeated pictures, never seconds. There is no sound.
 
+- **Who began it.** `started_by` says so on every recording, in `start`, `stop`,
+  `list`, `get` and `browser::on-recording-changed`: `{ kind: "agent",
+  conversation: { id, name } }`, or `{ kind: "person" }` when one of the worker's
+  own screens did. The worker knows it from the call itself, as it knows [who has
+  a page](#who-has-a-page). `requested_by` is what the caller wrote there.
+- **Taps are drawn.** Where a click or a tap lands, a disc with a dark ring
+  shows in the film for 0.6 s: an agent's and, in a recording that a person
+  began, a person's, by video or by pictures. It is drawn on the picture that
+  goes to ffmpeg, so the page, the live view, the thumbnails and the still have
+  nothing of it, and a film without a tap costs nothing more. A drag, a scroll,
+  a pinch and a key leave no mark, nor does a click in a browser window of the
+  person's own, which the worker does not see. When the worker gives the page
+  another size the marks end, and a press that was begun before that, or before
+  there is a picture of the page at its new size, leaves none: nobody knows
+  where on the picture it was. A window that the person resizes themselves (in a
+  browser that the worker attached to) tells it nothing, so there a mark can be
+  beside its place, for its 0.6 s. `taps_drawn: true` says so from the start; it
+  turns false when a picture could not be drawn on, and the film goes on without
+  marks.
+- **`moments`** in `browser::recording::get` are what was done on the page and
+  when, for the marks under a player: `[{ at_ms, kind, text }]`, in the order
+  of the film. An agent's steps are there by the words of `browser::steps`, but
+  for looks and waits, each where it began. A person's presses, in a recording
+  that a person began, are `kind: "tap"`, "Pressed", and those within a second
+  of each other are one. There are 200 at the most; past that, of the two that
+  are the closest one goes. They are kept with the recording, as its title and
+  its address are, so they outlive the tab. Of an incognito tab, whose
+  recording has neither, they name nothing of the page: "Wrote in a field",
+  "Opened a page".
+- **An agent's recording never tells what a person presses:** no mark and no
+  moment, whoever has the page. On a keypad that a page draws they would tell a
+  PIN, which the page itself never shows. To show an agent something, a person
+  records it themselves, and that video has all of it. A call that comes from a
+  conversation is its agent's, also when it says `by: "person"`.
 - **Format.** `mp4` (H.264, the default, its index at the front so a player
   starts before the whole file came) or `webm` (VP9, which not every phone
   plays). `format` names it, or else the ending of `path`; a path that ends in
@@ -621,10 +710,15 @@ lists it, never deletes it, and serves it as long as it is still the file it
 wrote.
 
 A tab that closes or goes to sleep finishes its recording like a stop, and
-the first `browser::recording::stop` after that still returns it. A
-recording cut by a crash of the worker is finished at the next start from what
-was on disk (all but the last seconds), or removed when there is nothing to
-play; it is not listed before that.
+the first `browser::recording::stop` after that still returns it. When a person
+or another agent stops the recording that an agent began, they get the video, and
+so does the agent's own `stop`, once: it ends no recording that somebody else
+began meanwhile. With several to return, an agent gets its own first, and a
+person the one that ended last. Of those that one conversation began on a tab,
+its sub-agents included, only the last is returned. A recording cut by a crash
+of the worker is finished at the next start from what was on disk (all but the
+last seconds), or removed when there is nothing to play; it is not listed before
+that.
 
 A recording of an incognito tab is the one thing of it that reaches the disk,
 because it was asked for. Its record has no title, no address and no still.
@@ -820,7 +914,7 @@ It draws with Chromium whatever engine the tabs run on.
 
 The function is registered with `observable: false`, so no observer sees a
 document or a picture and the engine's log doesn't show them. The SDK's traces
-are another matter: they record payloads for a whole worker or for none, as
+are another matter: they record this function's input and answer, as
 told for [PDFs](#rendering-a-pdf-from-bytes). Set `III_DISABLE_TRACE_PAYLOADS=1`
 in this worker's environment, and in the caller's, to keep them out.
 
@@ -917,7 +1011,7 @@ Three fetch tiers, cheapest first; escalate only when the cheaper one fails:
 |---|---|---|
 | `fetch` | safe: reqwest/rustls; compat: frozen curl-impersonate | static pages, APIs — no browser, fastest |
 | `dynamic-fetch` | frozen Chrome over raw CDP | the page needs JavaScript to render |
-| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence | the site sniffs for automation |
+| `stealthy-fetch` | frozen Chrome with the Patchright command/launch sequence, in its sandbox where the machine gives it one | the site sniffs for automation |
 
 ```bash
 iii call browser::fetch --json '{
@@ -1097,7 +1191,8 @@ exceed it. Compat mode keeps the frozen worker's unbounded behavior.
 Safe HTTP uses the bounded native engine. Compat HTTP is linked to the frozen
 curl-impersonate archive; compat browser calls use the certified Chrome build
 through raw pipe/WebSocket CDP and reproduce the frozen Playwright/Patchright
-sequences. Persistent browser sessions, proxy rotation, remote CDP,
+sequences, but pass `--no-sandbox` only where Chromium has no sandbox.
+Persistent browser sessions, proxy rotation, remote CDP,
 Cloudflare handling and screenshot transforms use that same private runtime.
 Certified builds fail when pinned artifacts are absent or mismatched; there is
 no silent fallback from compat to safe.
@@ -1130,7 +1225,7 @@ browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
-  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, recordings/, tabs.json; startup setting
+  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, recordings/, previews/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
   console_buffer: 500       # per-session console ring buffer (entries)
@@ -1205,6 +1300,14 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
+A page reads the scale factor its tab was given (1, or what `browser::resize`
+set) as `devicePixelRatio`, but for Chromium 159 to 161 without a window: there
+every page reads `frame_density`. These versions lay a frame of another site
+out at the wrong size when the two differ (a 300 px frame took itself for 600).
+Pictures, coordinates and what `browser::resize` does to a screenshot's size
+stay as they are; a page may load larger images, or pick the layout it has for
+dense screens. At `frame_density: 1` it reads 1.
+
 `file` is on the default scheme list so `browser::navigate` can open a local
 file. It is worth knowing what that permits: navigation is not checked against
 a session's filesystem scope the way the workers that read files directly are,
@@ -1245,18 +1348,21 @@ with `iii.observe`:
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, timestamp }` |
+| `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
-| `browser::on-picked` | none; filter on `input.session_id` | The human picked an element in inspect mode | `{ session_id, element, timestamp }` |
-| `browser::on-handoff-requested` | none; filter on `input.session_id` | A session paused for a human step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
-| `browser::on-handoff-resolved` | none; filter on `input.session_id` | A paused handoff finished | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
+| `browser::on-picked` | none; filter on `input.session_id` | The human picked an element in inspect mode. Not for agents | `{ session_id, element, timestamp }` |
+| `browser::on-handoff-requested` | none; filter on `input.session_id` | An agent asked a human for a step (CAPTCHA, 2FA, payment) | `{ session_id, handoff_id, instructions, confirm_label, timestamp }` |
+| `browser::on-handoff-resolved` | none; filter on `input.session_id` | What was asked for is over: done, no longer waited for (`timeout`), or gone with its tab or for another request (`cancelled`) | `{ session_id, handoff_id, via: "in_page" \| "confirm_call" \| "timeout" \| "cancelled", timestamp }` |
 | `browser::on-download-changed` | none; filter on `input.session_id` | A download started, progressed, or finished (re-read `browser::downloads::list`) | `{ session_id, timestamp }` |
-| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", timestamp }` |
-| `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing) | `{ session_id, frame, width, height, frame_seq, timestamp }` |
+| `browser::on-recording-changed` | none; filter on `input.session_id` or `input.recording_id` | A recording started, finished, failed, was put in Storage, or was deleted, by hand or by the limits (re-read `browser::recording::list`) | `{ recording_id, session_id, change: "started" \| "finished" \| "failed" \| "kept" \| "deleted", started_by?, timestamp }` |
+| `browser::on-frame-event` | `{ session_id? }` | Internal: a live screencast frame of a watched tab (console viewport plumbing). Not for agents | `{ session_id, frame, width, height, frame_seq, timestamp }` |
+| `browser::on-field-event` | `{ session_id? }` | Internal: the field of a watched tab that has the focus, whenever it changes ([Typing](#typing-from-a-phone)). Not for agents | `{ session_id, rev, field, ack, refused? }` |
+| `browser::on-ask-event` | `{ session_id? }` | What the page of a tab asks and nobody answered yet, whenever it changes ([What a page asks](#what-a-page-asks)) | `{ session_id, asks }` |
 | `browser::on-chromium-install-progress` | none; filter on `input.job_id` or `input.phase` | A `browser::chromium::install` job entered a phase or moved ~1 % (at most every 250 ms) | `{ job_id, phase: "resolving" \| "downloading" \| "extracting" \| "verifying" \| "done" \| "failed", version?, bytes_done, bytes_total?, path?, error?, hint?, timestamp }` |
 | `browser::on-crawl-item` | `{ crawl_id? }` (at most 256 bytes) | A `browser::crawl` page was crawled, or the crawl ended | `{ crawl_id, event: "item", seq, item, truncated }` per page in `seq` order, then `{ crawl_id, event: "done", seq, stats, retained, dropped_events }`; see Fetching, sessions and crawl |
 
@@ -1318,8 +1424,25 @@ await items.dispose()
 
 `browser::on-console-event` is high-volume; observe it with an
 `input.session_id` filter and treat `browser::console::read` as the durable
-record. `browser::on-picked` elements carry a `ref` that `browser::act`
-accepts directly, so a human pick flows straight into agent action.
+record.
+
+What a person picks goes to the page they picked it in. It reaches an agent
+when they send it, with a `ref` that `browser::act` accepts directly. So an
+agent's observer (`harness::observe`) of `browser::on-picked`,
+`browser::on-frame-event` or `browser::on-field-event` is refused
+(`NOT_FOR_AGENTS`); any other target may observe them.
+
+These take no observers at all (`NOT_OBSERVABLE`), since their calls carry what
+is typed in a page or read from it, a site's cookies, a proxy's login, or
+somebody's documents:
+`browser::act`, `run`, `find-in-page`, `snapshot`, `elements`, `dom::read`,
+`frame`, `fetch`, `stealthy-fetch`, `dynamic-fetch`, `auto-fetch`,
+`screenshot-url`, `session-open`, `session-fetch`, `crawl` (`on-crawl-item`
+tells of its pages), `render-html`, `cookies::list`,
+`cookies::set`, `field::get`, `field::edit`, `field::step`, `ask::get`,
+`ask::answer` and `ask::file`. What those from `act` to `crawl` take and
+answer, their error texts, the events of picks and frames, and a crawl's pages
+(`on-crawl-item`, `crawl::items`) are not in the engine's traces either.
 
 ### What the worker observes
 
@@ -1415,13 +1538,65 @@ four calls of `browser::frame` waiting, each of them room for one picture.
   it (a picture up to a second old does; none in 1.5 s answers without). The
   pictures of a screencast that ended are never the first of the next one.
 
+### Thumbnails of many tabs
+
+A grid of tabs wants a small picture of each, now and then, and must not hold
+them for it. A `browser::screencast::start` with `preview: true`, a
+`viewer_id` and `max_width` or `every_ms` asks for that:
+
+```json
+{ "session_id": "b1", "viewer_id": "grid-7f3c-b1", "preview": true, "max_width": 340, "every_ms": 1000 }
+```
+
+- The pictures come by `browser::frame` with the same `viewer_id`, `wait_ms`
+  and `preview: true`, as above; `browser::on-frame-event` has none of them.
+  Without `preview` such a call is known by its `viewer_id` once the start
+  arrived. The lease is that of any named viewer: renew it, or stop.
+- One picture when the page changed, about one per `every_ms` (default 1000,
+  held to 500..60000) at most, and none while it stands still. After one that
+  came late the next may come up to a quarter sooner. `max_width` is in the
+  picture's own pixels (default 340, held to 64..1024); `width` and `height`
+  are the page's. A picture 340 pixels wide weighs from 10 KB (a desktop page)
+  to 40 KB (a phone page full of text) as it travels. All who look at a tab
+  get the same one, at the widest `max_width` and the shortest `every_ms`
+  among them.
+- It is a look, whoever starts it: a page that a person has (see
+  [Who has a page](#who-has-a-page)) keeps its thumbnail, which is no screen that
+  shows them the page.
+- Chromium says when a page changed, and now and then it keeps one change to
+  itself, or its screencast falls silent. The first is made good two turns after
+  the last picture: the screencast starts once more, with the page as it is. One
+  that begins without a picture is started once more as well, and the page
+  is captured in its place: after 4 turns, 8, 16, and every 32 from then on (a
+  minute at most) while nothing changes, and each turn when something does.
+- It is not watching. The tab counts as unwatched, sleeps on its
+  `inactive_after_ms`, and gives its place when another tab opens past
+  `max_sessions`. Asleep it stays asleep, whoever starts or asks.
+- A tab asleep answers with its last picture and `asleep: true`; `active` stays
+  true while the lease does. The picture is taken as the tab goes to sleep and
+  kept in `<data_dir>/previews` until the tab closes or
+  `browser::clear-browser-data` runs, so it is there after a restart too, as wide
+  as it was taken, whatever `max_width` asks. An incognito tab never sleeps: its
+  pictures stay in memory and go with it.
+  Where an origin policy denies `access` or `downloads`, no picture outlasts
+  the page.
+- When somebody watches the same tab, the thumbnails are made from their
+  screencast. One `viewer_id` has a thumbnail or a screen of a tab, the one it
+  started last.
+- Lightpanda draws no pages, so the start is refused there, also for a tab
+  asleep that would open in it.
+
+`preview: true` alone is the console's corner preview: it watches the tab, and
+only leaves its size alone.
+
 `browser::resize` with `mobile: true` makes the tab a phone the page can
 see: the mobile viewport, touch input (`navigator.maxTouchPoints` 5,
 `(pointer: coarse)`), and an Android Chrome user agent of the running
 Chromium's major version with matching client hints
 (`navigator.userAgentData.mobile`, platform `Android`). A left click from
 `browser::act` then arrives as a tap (`Input.dispatchTouchEvent`: touch
-events, then the click the page makes of them). `mobile: false` (or
+events, then the click the page makes of them; in a frame of another site, a
+mouse click). `mobile: false` (or
 omitting it) restores the desktop page exactly as the tab opened it. The
 response carries `mobile` (the mode in force) and `mode_changed`: the user
 agent reaches the page on its next load, so reload once when it is true.
@@ -1507,6 +1682,24 @@ one of several leaves, the page hears of it once another moves: all are
 lifted and those left touch again. The `size` message says `touch: true`
 when the page takes them.
 
+Over a frame of another site a gesture is a mouse instead, because Chromium
+misplaces an injected touch there: a tap is a click, a drag turns the wheel
+(the frame's, then the page's), and a finger held still for half a second
+holds the button down. A finger that comes over such a frame while it scrolls
+the page scrolls on by the wheel. A pinch with a finger there does not zoom.
+What the page has over the frame (a menu, a carousel over a map) is touched
+as the rest of the page is.
+
+Such a frame that comes while a finger is on the page would have the touches on
+their way read as places in it. So its document waits until it is known where
+the frame is and those touches are in the page, some milliseconds; under a tap
+or a pinch, and while the page does not show the frame, until the fingers leave.
+Without a finger on the page none waits. If the host page goes or hangs under a
+finger, the worker opens another, and what waited comes in. On a Chromium older
+than 152, a frame that loaded hidden and is shown under a moving finger can
+still make the page jump: until then Chromium itself read the touches as places
+in that frame.
+
 On one machine no ICE server is needed. For a viewer on another network,
 list STUN/TURN servers in `live_view_ice_servers` (for example a self-hosted
 coturn); media never passes through the iii engine either way.
@@ -1551,6 +1744,14 @@ keep the video path close to a local window:
   1.7 s after a tab is back from sleep. A page busy with its own script holds
   none of it, a host that stopped answering is replaced (its viewers' next renewal
   says `alive: false`), and what does not open in 5 s is an error.
+- **A page that turned, not the one before.** A page at rest paints nothing, so
+  after a resize the host asks the capture for a picture. One made before the
+  page got there is cut out of the page as it was, at the size of the new one,
+  and the page's own could be lost just after it: a track with a frame rate of
+  its own leaves out what comes less than 5 ms later, and now and then Chromium
+  sends none. The viewer then kept the old one for as long as the page rested.
+  The rate is the capture's alone now, and the host asks until a picture was
+  made of the page in its new shape.
 - **One capture of a tab, never lost.** Chromium captures a tab once at a
   time, so all its viewers share one, also one still on its way, and each
   starts and stops without touching the others. A capture that begins while
@@ -1597,6 +1798,383 @@ keep the video path close to a local window:
 No frames cross the iii bus, so the worker and the engine do nothing while
 a person watches; Chromium encodes in hardware and stops paying for JPEG
 compression and base64.
+
+## Typing from a phone
+
+A picture of a page opens no keyboard. So while somebody watches a tab, the
+worker says which field of the page has the focus, and takes what is written
+in it. This is plumbing for the live view: an agent fills a form with
+`browser::act`.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::field::get` | `{ session_id, viewer_id? }` | the state |
+| `browser::field::edit` | `{ session_id, viewer_id, field, secret_edits }` | the state after them |
+| `browser::field::step` | `{ session_id, viewer_id?, field?, step }` (`1` next, `-1` previous, `0` leaves the field) | the state after it |
+
+The state is `{ session_id, rev, field, ack, refused? }`, and
+`browser::on-field-event` says it whole whenever it changes, at most once in
+50 ms. `field` is null, or `{ id, kind, mode, action, autofill, label,
+placeholder, index, count, secret_value, selection, length, secret, multiline,
+max, correct, capitalize, rect, site, by }`: what a phone needs to open the right
+keyboard, with the text and the caret. `by` says whether a `person` who
+watches, an `agent` or the `page` gave it the focus.
+
+- **Edits** are `{ n, rev, from, to, text }` (a stretch replaced, in UTF-16
+  units), `{ n, rev, select: [from, to] }`, `{ n, key }` (`Enter`, `Tab`,
+  `Escape`) or `{ n, step }` (`1` or `-1`, once the edits before it are done:
+  a keyboard's Next needs no round trip). `rev` is the state the viewer's text began from. Edits in a row
+  carry the same one, and each counts in what those before it made of that
+  text, so letters typed faster than the network land in order, also while the
+  page puts spaces in a card number.
+- **Once, and nowhere else.** `n` counts for each viewer, over the video too
+  (`{ t: 'e', f: field, e: edits }`): one not above the last taken is ignored,
+  so an edit can be sent again. `ack` names the last taken of each viewer that
+  is there, and `refused` those that came for a field that had lost the focus:
+  they land in no other. A viewer that starts again with the same `viewer_id`
+  goes on from its `ack`.
+- **The page has the last word.** The text is written as a keyboard writes it,
+  so the page hears `beforeinput`, `input` and `change`, and a limit, a mask or
+  a script of its own answers. A `number` keeps the text as it was written
+  (`12.`, `1.0`) while the browser makes of it what it had, and takes a comma
+  for its point.
+- **A password's value never leaves its page**, only its length (`secret`),
+  also once the site shows it. Nothing written is in a log or in an error. One
+  the site had shown before anybody watched is known by its `autocomplete`
+  (`current-password`, `new-password`) alone.
+- **Traces.** With tracing on, the SDK keeps what functions take and answer,
+  but no value whose name has `secret` in it: hence `secret_edits` and
+  `secret_value`, whatever the field, as a person writes messages, codes and
+  the numbers of cards too. What goes over the video is in no trace.
+- **Frames and shadow roots** count, those of other sites too (payment forms).
+  A closed shadow root is known once it had the focus.
+- The script behind it runs in a world the page cannot see, and only while
+  somebody watches (or asked in the last minute). A read-only tab says no
+  field, and so do the engines other than Chromium.
+
+## What a page asks
+
+`alert`, `confirm`, `prompt` and "leave this page?" are windows of the
+browser's, and so are the ones of a list, a date, a colour and files. No
+picture of the page has them. So whoever watches is asked, and answers with
+what their own device has for it.
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::ask::get` | `{ session_id }` | `{ session_id, asks }` |
+| `browser::ask::answer` | `{ session_id, ask_id, secret_answer }` | `{ ok }`: false when nothing waits for it any more |
+| `browser::ask::file` | `{ session_id, ask_id, secret_file }` | `{ ok }` |
+
+`asks` holds every open question whole, the oldest first, and
+`browser::on-ask-event` says it whenever it changes. Each is `{ id, kind, site,
+secure?, by, rect? }` and, by its `kind`:
+
+| `kind` | Says | `secret_answer` |
+|---|---|---|
+| `alert` | `message`, `often?` | `{ ok: true }` |
+| `confirm` | `message`, `often?` | `{ ok }` |
+| `prompt` | `message`, `secret_value`, `often?` | `{ ok: true, value }` |
+| `leave` | `message?` | `{ ok: true }` leaves, `false` stays |
+| `list` | `label`, `multiple`, `options: [{ i, text, group?, disabled?, selected? }]` (at most 5000) | `{ ok: true, picked: [i] }` |
+| `date` | `label`, `type`, `secret_value`, `min`, `max`, `step?` | `{ ok: true, value }`, `""` clears it |
+| `color` | `label`, `secret_value`, `suggestions` | `{ ok: true, value: "#1e90ff" }` |
+| `file` | `label`, `accept`, `multiple`, `folder`, `capture?` | `{ ok: true }` after the files; `{ holding: true }` keeps it open ten minutes more |
+
+`{ ok: false }` closes any of them with nothing chosen.
+
+An answer may be a password, and files are the person's own. The SDK keeps what
+functions take and answer in the engine's traces, except under a name with
+`secret` in it, hence `secret_value`, `secret_answer` and `secret_file`. The
+page's own words are kept, and which options of a list are selected. None of the
+three functions can be observed. A date or a colour that counts as a password
+([Typing from a phone](#typing-from-a-phone)) is asked about without its value.
+
+- **Who is asked.** A question waits ten minutes for those who watch: whoever
+  observes `browser::on-ask-event` (also for ten seconds after they went, a
+  phone may be between two networks), or called `browser::ask::get` in the
+  last minute. A viewer of the video alone does not count, as it may have no
+  way to show a question.
+- **How many wait** for whoever watches is `asks` in `browser::sessions::list`
+  and in `browser::on-session-updated`, which is called when that number
+  changes: a list of the tabs shows it without reading again. Observing that
+  function doesn't count as watching: what a page asks still ends as below.
+- **With nobody there** a page never stands still: after a second an `alert` is
+  accepted and a `confirm`, a `prompt` or a `leave` refused, and the other four
+  are left to the browser. A `leave` that `browser::navigate` or
+  `browser::history` brought about is accepted: whoever called it said where to
+  go. An agent that wants to answer calls `browser::ask::get` first, and has a
+  minute. `browser::act`, `browser::history` and `browser::navigate` say in
+  `asked` what the page asked meanwhile and what was answered: `{ kind,
+  message?, answered: { ok } }`. While a person is being asked they return at
+  once, with `answered: null` and the `id` of the question. In a browser window
+  on somebody's screen, only what an agent brought about is answered.
+- **A page that asks too much.** `often` marks the third window of a page in a
+  minute. `{ ok: false, again: false }` answers this one, and the page's next
+  ones at once, until the tab goes to another page. A page that is left is asked
+  to end what it asks first.
+- **An agent doesn't answer for the person who watches.** Its answer to a
+  `confirm`, a `prompt` or a `leave` is not taken while a person watches the
+  page: it is `{ ok: false, held: true, detail }`. `browser::handoff` waits
+  until the person answered.
+- **Files** come in pieces, one after another: `{ n, name, size, at, data }`,
+  `n` counting the files, `data` at most 512 KiB in base64, 200 MB a file and
+  1 GB a question. A piece can be sent again, and `at: 0` begins its file
+  again. In a folder the `name` is a path (`photos/2026/a.jpg`), and one that
+  leaves it is refused. A name that another file of the folder has already
+  (`a?.txt` and `a*.txt` are both `a_.txt` on disk) becomes `a_ (1).txt`. The
+  worker keeps them in a folder of the tab's, which goes with it, or once
+  sixteen newer ones came after the page got its files, as those of
+  `browser::upload` do. Whoever chooses files may be away from the page for it:
+  after `{ holding: true }`, and after each piece, the question stays for ten
+  minutes with nobody watching, and the tab does not sleep.
+- **Sites that may have no files.** Where the document that has the field, in
+  whatever page it is, comes from an origin with `uploads: deny`
+  ([Configuration](#configuration)), nobody is asked and the page hears that
+  nothing was chosen. `browser::act` says so in `asked`, with the rule in
+  `denied`. When the rule comes while files are being chosen,
+  `browser::ask::file` and `browser::ask::answer` fail with it, and the question
+  is over.
+- A list that the page draws itself (`appearance: base-select`, or a widget of
+  its own) is in the picture and is not asked about, nor is one that the page
+  opens with `showPicker()`.
+- **The log** has a line for each question that somebody answered: the tab, the
+  `kind`, yes or no, and how many options or files. What they chose or wrote,
+  and the page's own words, are not in it.
+
+## Windows that a site opens
+
+`window.open`, `target="_blank"` and a form that posts to a new window give a
+tab of its own, listed right below the one that opened it. It is the very page
+that the site opened: `window.opener`, `postMessage`, `window.close` and a
+sign-in that reports back work between the two. It has the size, the phone
+emulation, the incognito context and the lifetime of the tab that opened it.
+Both draw on, and neither covers the other.
+
+- **Who watches goes there.** `browser::on-session-started` has `opener` (the
+  tab whose page opened it) and `by`: `person` or `agent` for a window that
+  their act opened, `page` for one that the page opened on its own.
+  `browser::sessions::list` has `opener` while that tab is there. Who watches
+  that tab goes to the new one when an act opened it, theirs or an agent's, and
+  back when it closes; what the page opens on its own is only in the list.
+- **An agent reads it in `browser::act`.** `opened` lists the windows that came
+  since the last act, `{ session_id, url }`, and `detail` names the tab to go on
+  in. When the site of one is slow, the act returns after three seconds and
+  says so; the tab comes when the site answers.
+- **None is lost without a word.** A window that can't be a tab is closed, with
+  the reason in `opened[].refused` and in the log (`times` counts the ones
+  closed for the same reason). That is: the 11th window that a page opens on its
+  own (an act opens one, the rest are the page's), counted with those that its
+  windows open; one that no tab can sleep for, with ten awake above
+  `max_sessions` already; one of a site that the
+  [origin rules](#configuration) forbid; and one that stands still, as below.
+- **A file opens no tab.** A window that turns out to be a download closes, and
+  the file is one of the tab that asked for it. One that is opened empty and
+  then sent to a file stays, on `about:blank`.
+- **Sleep.** The tab that opened a window does not sleep while that is awake: it
+  may have something to say to it.
+
+Limits:
+
+- The first request of a window leaves before the worker reaches it, so a phone
+  gets what the site gives a computer, at the size of a phone. A reload asks
+  again as a phone. With a Chromium of a provider, and on Windows, that request
+  may say `HeadlessChrome`, which some sites refuse. One to a site that the
+  origin rules forbid has left too when the window is closed for it.
+- What a window asks (`alert`, `confirm`, `prompt`) before it is a tab is
+  answered at once, for nobody: an `alert` is accepted, the rest refused.
+  `asked` of the first `browser::act` there says so. A window that asks more
+  than 20 times by then is closed, and so is one that says nothing for ten
+  seconds after its site answered: it stands at a question that came before the
+  worker could hear of it, or is very busy.
+- A window whose site answers nothing for 30 seconds is closed.
+- In a browser with a window (`headless: false`), closing one there takes a
+  second to be noticed.
+- Lightpanda and Obscura have no such windows.
+
+## Who has a page
+
+Agents and the person who watches use the same pages. The person's fingers,
+keys, address and Back always go to the page, and take it from nobody: the
+next answer to the agent from that page has `person_acted: true`, and `detail`
+says once what they did ("2 touches, and typing"), never what they wrote. While
+they have the page to themselves, a look says only that, and leaves the rest for
+after. Not every answer can say so: `browser::downloads::list` and
+`browser::sessions::list`, for two, have no such flag, and one that is missing
+doesn't mean that the person did nothing. To have a page to themselves, a person takes it:
+
+| Function | Input | Output |
+|---|---|---|
+| `browser::sessions::take` | `{ session_id, viewer_id, by: "person" }` | `{ ok, holder }` |
+| `browser::sessions::give_back` | `{ session_id, by: "person" }` | `{ ok, holder }` |
+
+Only a person's screens call these. `holder`, in `browser::sessions::list` and
+in `browser::on-session-updated`, says who has a page now:
+
+| `holder` | Since | Until | An agent's act |
+|---|---|---|---|
+| `null` | | | Done |
+| `{ kind: "agent", conversation?, since, step? }` | Its first act | 2 minutes after its last | Done |
+| `{ kind: "asked", conversation?, since, request }` | `browser::handoff` asked for something | The person says that it is done, or 10 minutes after the last call that waited for it, or their last touch | Not done |
+| `{ kind: "person", conversation?, since, viewer_id, request? }` | They took it | They give it back, 3 minutes after the last screen that showed the page is gone, or 10 minutes after their last touch or key | Not done |
+
+- **What is not done.** `act`, `navigate`, `history`, `evaluate`, `execute`,
+  `run`, `upload`, `download::remove`, `resize`, `zoom`, `find-in-page`,
+  `styles::write`, `ask::answer`, `cookies::set` and `clear`, `clear-data`,
+  `sessions::stop`, and `clear-browser-data` while any page is a person's. They
+  answer at once:
+  `ok: false`, `held: true`, and in `detail` (`reason` in `browser::run`) why,
+  and how to go on. One that has no `ok` fails with these words. An act that
+  was under way ends, one that waited for its turn is not done any more (not
+  after the person gave the page back either), and `browser::run` stops before
+  its next step, with `status: "held"`.
+- **What is.** An agent can look all the time: snapshots, screenshots, the
+  console, the network and the lists. `detail` says that a person has the page.
+  A recording is a look too (`recording::start`, `stop` and `read`): an agent may
+  always have one, of a page that a person has as well.
+- **To wait for it**, an agent calls `browser::handoff` without `instructions`
+  or `handoff_id`. It returns once no person has the page and nobody asks them
+  for anything there, with `via: "given_back"` (or how its own request went),
+  where the page is now and where it `was`.
+- **Once it is free** an agent hears so by its next call there. If its turn is
+  over by then, its conversation gets one message (`harness::send`), and only if
+  the agent asked for the page (`browser::handoff`) or an act of its own was not
+  done there, and a person came. While the turn goes on it gets none: the worker
+  listens for its end, for ten minutes at most, and writes nothing if the agent
+  called for something on the page meanwhile, if a person or another agent has it,
+  or if the tab is closed. The message for a sub-agent goes to the conversation
+  that it is part of. One whose turn a person stopped gets none, nor does an
+  archived one or one below it. An agent that
+  names no conversation (see below) can't be written to, so it waits with
+  `browser::handoff`, or a person tells it. The message names the page by the
+  tab's id alone, not by its title or its address: it comes to the agent as a
+  person's messages do, and a page doesn't get to write in those. Without a
+  harness, or with one that refuses, the page is free all the same, and the
+  worker's log has a warning.
+- **It always comes back**, and with the tab when that closes. A worker that
+  starts again keeps a page a person's (in `tabs.json`, but for an incognito
+  tab, which is gone then) and counts its times anew.
+- **A window** that a page opens while a person has it is theirs with it.
+
+**Who calls.** A call that carries a conversation (`__harness_session` in its
+metadata, or `iii.session.id` in its baggage, as every call from a turn of the
+harness does) is that conversation's agent. The worker's own screens say
+`by: "person"` in their calls, which any function here takes (and
+`browser::sessions::take` and `give_back` ask for), and what comes over the
+video is a person's. Anybody else is an agent: of the tab's
+conversation, which `browser::sessions::start` and `attach` take in
+`conversation_id` (an agent in a shell passes `$III_SESSION_ID`). A row has it,
+with the name of that conversation in `conversation`. All of this decides who
+goes first, what the screen says, and which conversation hears that a page is
+free. It is no permission: any caller can use any tab, and one in a shell could
+call itself a person.
+
+## What agents do
+
+For the person who watches, the worker says in a few words what an agent does
+in a tab. Nobody passes them: they are made from the act itself.
+`browser::steps::read { session_id }` has the last 50, the newest first,
+`browser::on-step` tells each as it begins and as it ends, and `holder` in
+`browser::sessions::list` has the newest one of the agent that has the page, in
+`step` (`browser::on-session-updated` has none):
+
+```json
+{ "id": 1798642675605, "rev": 1798642675606, "kind": "write",
+  "text": "Writing in “Postcode”", "began": 1798642675605, "ended": null, "ok": null }
+```
+
+| The agent | While | After |
+|---|---|---|
+| Clicks, writes, chooses, uploads | Pressing “Place order”, Writing in “Postcode”, Choosing in “Delivery day”, Adding a file to “Photo” | Pressed, Wrote in, Chose in, Added a file to |
+| Points, drags | Pointing at “About us”, Dragging on the page | Pointed at, Dragged on |
+| Goes to an address, or in the history | Opening shop.example/checkout, Going back, Going forward, Loading the page again | Opened, Went back, Went forward, Loaded |
+| Scrolls, presses a key | Scrolling, Pressing Enter | Scrolled, Pressed Enter |
+| Takes a snapshot or a screenshot, or reads the page, its console or its network | Looking at the page | Looked at the page |
+| Runs a script | Running a script on the page | Ran a script on the page |
+| Calls `browser::run` | Each of its acts, and Waiting for the page | Waited for the page |
+| Fails at one | | Couldn't press “Place order” |
+
+- **Never there:** what was typed, chosen or uploaded, the query of an address and
+  a password in it, a script, and the goal of a `run`. A key is there by its name,
+  and a letter is writing.
+- **A name** is what a screen reader says, on one line and of 40 characters at
+  most. It is the page's own text. An element without one is "a button" or "a
+  field". An option, a radio button and an editor that has only its own text for
+  a name are told without it: that is what somebody chose or wrote. So is a link
+  or a button in an editor, and all that has a field in its label, as the
+  checkbox of "Other: ____": what is typed there would be in its name. The same
+  goes for a label that is itself in an editor, out of sight or not, and for a
+  button that opens a list and shows what was chosen in it. A single letter or
+  digit is no name either: on a keypad of the page's own it is part of a PIN.
+- **When:** a name that the worker doesn't have from a snapshot or from
+  `browser::elements` is asked for once the act is done. The answer to the act
+  waits for it, for a few milliseconds and 150 at most, or 400 where it waits for
+  the page to settle. A name that takes longer is not told.
+- **In a row**, writes are one step ("Wrote in “Email” and “Full name”", then
+  "Wrote in 5 fields"), and so are scrolls and looks. It keeps its `id`, so
+  whoever shows it changes the line that is there. After 50 fields the next write
+  is a step of its own.
+- **To follow them**, observe first, wait until the observer is active (`await
+  steps.ready()`), then read: a step that begins in between is in neither
+  otherwise. Go by `rev`: it rises with each change of a step, and events may
+  overtake one another on their way. Of two with one `id` the higher `rev` is so,
+  whether an event brought it or `browser::steps::read`. That holds for a step that has ended too: a lower one is
+  late, and a higher one goes on with it (`ended` is null again) or has a better
+  name for it. An `id` that isn't there yet is a step of its own, and it goes
+  where its `id` puts it: they rise from step to step.
+- A person's own acts are no steps, nor is an act that was not done because a
+  person has the page. A worker that starts again begins with none: only a
+  recording keeps its own ([Recording a tab](#recording-a-tab), `moments`).
+
+## What went wrong on a page
+
+A person who looks at a page wants to know why it is broken, without reading a
+console. `browser::wrong::read` has one row for each thing that went wrong on
+the page a tab shows, the latest first and 50 at most, and how many there are
+is `wrong` in the tab's row of `browser::sessions::list` and in
+`browser::on-session-updated`. The worker groups and counts, and makes no
+sentences: that is for the screen. Both functions are internal; an agent has
+`browser::network::read` and `browser::console::read`.
+
+```json
+{ "id": 1798642057693, "kind": "answered", "method": "GET", "host": "shop.example", "path": "/api/orders", "of": "data", "status": 500, "times": 2, "first": 1798642057684, "last": 1798642058292, "took_ms": 1200 }
+```
+
+| `kind` | What happened | It has |
+|---|---|---|
+| `answered` | A server answered with a 4xx or a 5xx | `method`, `host`, `path`, `of`, `status`, `took_ms` |
+| `unreachable` | A request got no answer that the page may use. One row for a host and an `error`, whatever was asked for | The same (`status` only when the answer broke off), and `error`, Chromium's word: `ERR_NAME_NOT_RESOLVED`, `ERR_CONNECTION_REFUSED`, or `ERR_BLOCKED_BY_RESPONSE…` and `ERR_BLOCKED_BY_ORB` where the other site keeps its answer from this page |
+| `threw` | A script threw, or a promise failed, and nothing caught it | `host`, `path`, `line` (from 1), `secret_text` |
+| `logged` | The page called `console.error`, or Chromium wrote an error of its own there: what CORS or the page's own rules stopped has such a line, and is no `unreachable` | The same |
+
+`of` is what the request was for: `page` (the page itself), `frame`, `picture`,
+`style`, `script`, `font`, `media`, `data` or `other`. `first` and `last` are the
+browser's own times, and an attached one on another machine has that machine's
+clock; when it doesn't say when, they are the worker's. What isn't known is
+absent.
+
+- **Of the page shown.** A new document begins the list again, with its own
+  failed request in it; a step inside a single-page app doesn't. So does a tab
+  that comes back from sleep, which opens its page anew: while it sleeps `wrong`
+  is 0 and the list empty. A page that Chromium kept and brings back (**Back**) has the rows
+  it had.
+- **Left out**: what the page cancelled, what a rule of the operator's blocked,
+  a missing `favicon.ico`, the icon this worker asks for, the console line in
+  which Chromium repeats a failed request, a promise that is caught late, and
+  extensions. A frame of another site has a process of its own and isn't heard,
+  as in `browser::network::read`; one of the page's own site is, from whatever
+  port or host of it.
+- **In full**: `browser::wrong::detail { session_id, id }` gives the last time
+  of a row: `secret_url`, the request with its query, and `secret_answer`, the
+  first 2,000 characters of what the server answered, when that is text; or
+  `secret_stack`, the error with its stack. `cut` says that there was more. The
+  answer is asked of Chromium at that moment and for a failed request alone.
+  `kept` is false once it is gone, or the tab shows another page.
+- **What a page writes may hold a person's data.** All of this is in memory
+  alone. The first line of an error (200 characters, with nothing in it that
+  turns the text around it), an address with its query, an answer and a stack go
+  out under names with `secret`, which the SDK leaves out of the engine's traces;
+  none is in the log, and neither function can be observed.
+- A tab asleep stays asleep, whoever asks, and reading keeps no tab awake.
 
 ## Element picking
 

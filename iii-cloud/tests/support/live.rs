@@ -875,22 +875,21 @@ pub fn fix_production() -> HandoffRequest {
 
 /// The agent's own check found this commit ready.
 pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
+    let env = s.handoff(handoff).environment_id;
+    check_of(s, &env, Some(handoff), commit)
+}
+
+/// A check of this environment found this commit ready, asked for in a hand-off or in none.
+pub fn check_of(s: &Setup, env: &str, handoff: Option<&str>, commit: &str) -> String {
     let id = format!("chk-{}", &commit[..7]);
     let (plan, _) = iii_cloud::check::plan_part(
         &json!({"can_deploy": true, "fingerprint": "fp-1", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
     );
     s.h.ctx.store.update(|st| {
-        let env = st
-            .handoffs
-            .iter()
-            .find(|h| h.id == handoff)
-            .unwrap()
-            .environment_id
-            .clone();
         st.put_check_for(
             Check {
                 id: id.clone(),
-                environment_id: env,
+                environment_id: env.into(),
                 commit: commit.into(),
                 base: s.v2.clone(),
                 checked_at: "t".into(),
@@ -907,7 +906,7 @@ pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
                 deployable: true,
                 report: String::new(),
                 manifest: None,
-                handoff_id: Some(handoff.into()),
+                handoff_id: handoff.map(str::to_owned),
                 commits: vec![],
             },
             false,

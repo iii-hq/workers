@@ -1,6 +1,7 @@
 /* The commit box under the change tree: Amend, recent messages, Generate
    (with a menu naming the model and instructions it uses), the message,
-   a line summing up what is ticked, and Commit / Commit and push with the
+   a line summing up what is ticked, with Shorter, Try again and Undo once a
+   message was written, and Commit / Commit and push with the
    commit options (sign-off, Git hooks, author) behind the gear. */
 
 import type { Host } from '@iii-dev/console-ui'
@@ -32,12 +33,13 @@ import {
   Square,
   TriangleAlert,
 } from '@iii-workers/icons'
-import { type Ref, useEffect, useState } from 'react'
+import { type Ref, useEffect, useRef, useState } from 'react'
 import { changeSummary } from './commit-tree'
 import { CONFIGURATION_ID, GenerateOptions } from './GenerateOptions'
 import { gitHeadMessage, gitRecentMessages } from './git-log'
+import { type MessageVersions, NO_MESSAGE, stepBack, typed, written } from './message-versions'
 import { TextDialog } from './TextDialog'
-import { modelLabel, useCommitMessage } from './use-commit-message'
+import { type MessageChange, modelLabel, useCommitMessage } from './use-commit-message'
 import { createPaneMemory, paneFolderKey } from './pane-memory'
 import type { SourceControlState } from './use-source-control'
 
@@ -48,18 +50,19 @@ const SUBJECT_LIMIT = 72
     sidebar view, or the page remounting), per pane and folder. In memory
     only (`pane-memory.ts`): a message or author is not for saving. */
 interface CommitDraft {
-  message: string
+  versions: MessageVersions
   amend: boolean
   amendSeed: string | null
   signOff: boolean
   runHooks: boolean
   author: string
-  replacedDraft: string | null
   /** The branch the message was written on: another one starts afresh. */
   branch: string | null
 }
 
 const commitDrafts = createPaneMemory<CommitDraft>()
+/** The box opened last for each draft: what is in it by now is that one's. */
+const lastBoxes = createPaneMemory<object>()
 
 interface CommitBoxProps {
   host: Host
@@ -75,7 +78,14 @@ interface CommitBoxProps {
 export function CommitBox({ host, root, conversationId, memoryKey, scm, messageRef }: CommitBoxProps) {
   const draftKey = memoryKey === undefined ? null : paneFolderKey(memoryKey, root)
   const [kept] = useState(() => (draftKey === null ? undefined : commitDrafts.read(draftKey)))
-  const [message, setMessage] = useState(kept?.message ?? '')
+  const [versions, setVersions] = useState(kept?.versions ?? NO_MESSAGE)
+  const message = versions.text
+  /** The model that wrote what stands in the field: it got the changes. */
+  const [writer, setWriter] = useState<string | null>(null)
+  const setMessage = (text: string) => {
+    setVersions((current) => typed(current, text))
+    setWriter(null)
+  }
   const [amend, setAmend] = useState(kept?.amend ?? false)
   const [amendSeed, setAmendSeed] = useState<string | null>(kept?.amendSeed ?? null)
   const [signOff, setSignOff] = useState(kept?.signOff ?? false)
@@ -83,7 +93,10 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
   const [author, setAuthor] = useState(kept?.author ?? '')
   const [authorOpen, setAuthorOpen] = useState(false)
   const [recent, setRecent] = useState<string[] | null>(null)
-  const [replacedDraft, setReplacedDraft] = useState<string | null>(kept?.replacedDraft ?? null)
+  /** The change asked for last, for Retry. */
+  const [asked, setAsked] = useState<MessageChange>()
+  /** What happened to the message, for a screen reader. */
+  const [said, setSaid] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const gen = useCommitMessage(host, root, conversationId)
 
@@ -102,10 +115,28 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
   // Kept as it changes (a map write, no render); an empty box keeps nothing.
   useEffect(() => {
     if (draftKey === null) return
-    const blank = message === '' && !amend && !signOff && runHooks && author === '' && replacedDraft === null
+    const noMessage = versions.text === '' && versions.earlier.length === 0
+    const blank = noMessage && !amend && !signOff && runHooks && author === ''
     if (blank) commitDrafts.forget(draftKey)
-    else commitDrafts.write(draftKey, { message, amend, amendSeed, signOff, runHooks, author, replacedDraft, branch: branchSeen })
-  }, [draftKey, message, amend, amendSeed, signOff, runHooks, author, replacedDraft, branchSeen])
+    else commitDrafts.write(draftKey, { versions, amend, amendSeed, signOff, runHooks, author, branch: branchSeen })
+  }, [draftKey, versions, amend, amendSeed, signOff, runHooks, author, branchSeen])
+
+  // A message for the branch before is not one for this one.
+  const { stop } = gen
+  const branchBefore = useRef(branchSeen)
+  useEffect(() => {
+    if (branchBefore.current !== null && branchBefore.current !== branchSeen) stop()
+    branchBefore.current = branchSeen
+  }, [branchSeen, stop])
+
+  const away = useRef(false)
+  useEffect(() => {
+    away.current = false
+    if (draftKey !== null) lastBoxes.write(draftKey, away)
+    return () => {
+      away.current = true
+    }
+  }, [draftKey])
 
   const writing = gen.state.phase === 'writing'
   const ticked = scm.included
@@ -128,29 +159,69 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
     }
   }
 
-  const generate = async () => {
-    const draft = message
-    const out = await gen.generate(ticked)
+  /** The page was left while the message was written: it waits in the box,
+      unless that was opened again meanwhile. */
+  const keepForReturn = (text: string) => {
+    if (draftKey === null || lastBoxes.read(draftKey) !== away) return
+    const blank = { amend: false, amendSeed: null, signOff: false, runHooks: true, author: '' }
+    const left = commitDrafts.read(draftKey) ?? { ...blank, versions: NO_MESSAGE, branch: branchSeen }
+    if (left.branch !== branchSeen) return
+    commitDrafts.write(draftKey, { ...left, versions: written(left.versions, text) })
+  }
+
+  const generate = async (change?: MessageChange) => {
+    setAsked(change)
+    setSaid('')
+    const revision = change && message.trim() !== '' ? { previous: message, change } : undefined
+    const out = await gen.generate(ticked, revision)
     if (out === null) return
-    setReplacedDraft(draft.trim() !== '' && draft !== out.message ? draft : null)
-    setMessage(out.message)
+    if (away.current) return keepForReturn(out.message)
+    setVersions((current) => written(current, out.message))
+    setWriter(out.model || null)
+    setSaid('Message written')
+  }
+
+  const undo = (button: HTMLButtonElement) => {
+    const back = stepBack(versions)
+    setVersions(back)
+    setWriter(null)
+    setSaid(back.own ? 'Your own text is back' : `Earlier version is back, ${back.earlier.length} more to undo`)
+    // Undo leaves with the last step, and must not take the focus with it.
+    if (back.earlier.length === 0) button.form?.querySelector('textarea')?.focus()
   }
 
   const submit = async (push: boolean) => {
     if (!canCommit) return
     const ok = await scm.commit({ message, amend, signOff, noVerify: !runHooks, author, push })
     if (ok) {
-      setMessage('')
+      setVersions(NO_MESSAGE)
+      setWriter(null)
       setAmend(false)
       setAmendSeed(null)
-      setReplacedDraft(null)
     }
   }
 
   const generateTitle =
     ticked.length === 0
       ? 'Tick the changes to describe'
-      : `Write a message for ${summary}${gen.model ? ` with ${modelLabel(gen.model)}${gen.usesChatDefault ? ' (chat default)' : ''}` : ''}`
+      : `Write a message for ${summary}${gen.model ? ` with ${modelLabel(gen.model)}` : ''}`
+
+  /** A quiet button on the status line. It stays while a message is written,
+      so that it keeps its place and the focus. */
+  const link = (label: string, enabled: boolean, onPress: (button: HTMLButtonElement) => void) => (
+    <button
+      type="button"
+      className="shui-commit-link"
+      aria-disabled={!enabled || undefined}
+      onClick={(event) => {
+        if (enabled) onPress(event.currentTarget)
+      }}
+    >
+      {label}
+    </button>
+  )
+  const canWrite = !writing && !scm.busy && ticked.length > 0
+  const hasLinks = !versions.own || versions.earlier.length > 0
 
   return (
     <form
@@ -225,9 +296,6 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
             <GenerateOptions
               host={host}
               config={gen.config}
-              model={gen.model}
-              usesChatDefault={gen.usesChatDefault}
-              chatModel={host.chat?.composerModel?.(conversationId ?? null) ?? null}
               onReload={gen.loadConfig}
               onOpenSettings={() => setSettingsOpen(true)}
             />
@@ -237,12 +305,13 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
 
       {gen.state.phase === 'error' ? (
         <StatusPanel
+          role="alert"
           variant={gen.state.noModel ? 'warn' : 'alert'}
           icon={gen.state.noModel ? <TriangleAlert aria-hidden /> : <CircleAlert aria-hidden />}
           headline={gen.state.noModel ? 'No model available' : "Couldn't write a message"}
           detail={
             gen.state.noModel
-              ? 'Pick a model in Settings › IDE › Commit messages, or choose one in the chat.'
+              ? 'Sign in to a provider, pick a model in Settings › IDE › Commit messages, or try again later.'
               : gen.state.message
           }
           action={
@@ -251,7 +320,7 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
                 Open settings
               </Button>
             ) : (
-              <Button type="button" variant="pill" size="sm" onClick={() => void generate()}>
+              <Button type="button" variant="pill" size="sm" onClick={() => void generate(asked)}>
                 Retry
               </Button>
             )
@@ -269,7 +338,10 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
         value={message}
         readOnly={writing}
         aria-busy={writing}
-        onChange={(event) => setMessage(event.target.value)}
+        onChange={(event) => {
+          setMessage(event.target.value)
+          setSaid('')
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()
@@ -279,46 +351,48 @@ export function CommitBox({ host, root, conversationId, memoryKey, scm, messageR
       />
 
       <div className="shui-commit-status">
-        {writing ? (
+        {gen.state.phase === 'writing' ? (
           <>
             <StatusDot tone="accent" pulse />
             <span className="shui-commit-writing">
-              Writing from{' '}
-              {gen.state.phase === 'writing' && gen.state.files === 1
-                ? '1 file'
-                : `${gen.state.phase === 'writing' ? gen.state.files : 0} files`}
+              {hasLinks ? 'Writing…' : `Writing from ${gen.state.files} ${gen.state.files === 1 ? 'file' : 'files'}`}
             </span>
-            <span className="spacer" />
-            {gen.model ? <span className="mono">{modelLabel(gen.model)}</span> : null}
           </>
         ) : (
+          <span className="shui-commit-summary num" title={summary || undefined}>
+            {summary || 'Nothing selected'}
+          </span>
+        )}
+        <span className="spacer" />
+        {/* Undo comes first: it can appear without moving the others. */}
+        {versions.earlier.length > 0
+          ? link(versions.own ? 'Restore draft' : 'Undo', !writing && !scm.busy, undo)
+          : null}
+        {versions.own ? null : (
           <>
-            <span className="num">{summary || 'Nothing selected'}</span>
-            {replacedDraft !== null ? (
-              <button
-                type="button"
-                className="shui-commit-link"
-                onClick={() => {
-                  setMessage(replacedDraft)
-                  setReplacedDraft(null)
-                }}
-              >
-                Restore draft
-              </button>
-            ) : null}
-            <span className="spacer" />
-            {subject.length > 0 ? (
-              <span
-                className="mono num"
-                data-over={subject.length > SUBJECT_LIMIT || undefined}
-                title="Subject line length"
-              >
-                {subject.length}/{SUBJECT_LIMIT}
-              </span>
-            ) : null}
+            {link('Shorter', canWrite, () => void generate('shorter'))}
+            {link('Try again', canWrite, () => void generate('again'))}
           </>
         )}
+        {writing && !hasLinks ? (
+          gen.model ? (
+            <span className="mono">{modelLabel(gen.model)}</span>
+          ) : null
+        ) : subject.length > 0 ? (
+          <span
+            className="mono num"
+            data-over={subject.length > SUBJECT_LIMIT || undefined}
+            title="Subject line length"
+          >
+            {subject.length}/{SUBJECT_LIMIT}
+          </span>
+        ) : null}
+        <span className="shui-sr-only" role="status">
+          {writing ? 'Writing a message' : said}
+        </span>
       </div>
+
+      {writer !== null && !writing ? <p className="shui-commit-writer">Written by {writer}</p> : null}
 
       {scm.note ? (
         <div className="shui-commit-note" data-failed={scm.note.failed || undefined} role="status">
