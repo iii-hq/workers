@@ -1091,9 +1091,12 @@ take up to 100 MiB this way, within the same 60 s, and show the person that
 they are on their way past 1 s, with Cancel (`cancelled`); bytes the script has
 already (`data`) and text need no touch. Another page doesn't end the 60 s, as
 it does the 5 s of `iii.mic.start`. An iii app that draws an older catalogue
-can't take a file, so there, and in an app that declares one, all three are
-`unsupported` at once, before anything is sent: offer the person something else
-(`clipboard.writeText` of a link).
+can't take a file, so there all three are `unsupported` at once, before
+anything is sent: offer the person something else (`clipboard.writeText` of a
+link). What `defineApp` declares doesn't matter: an app that declares less, to
+be seen in older iii apps too, asks `iii.env.catalog >= 7` first. Some iii apps
+for Android of catalogues 7 to 11 still answer `unsupported` to one that
+declares less than 7, so say what the person can do then too.
 
 **`iii.env.hinge`**: `{ at, size }`, where the screen bends, in dp of the
 page's box: from its start side when `posture` is `book`, from its top when it

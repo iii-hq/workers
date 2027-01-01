@@ -864,8 +864,8 @@ class TestHost {
     if (this.catalog < since) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
-    // An older host reads no file, and an app that declares less than 7 would meet one: the SDK refuses both before this.
-    if (TAKE_FILES.has(name) && args.file !== undefined && Math.min(this.catalog, this._declared()) < 7) {
+    // An older host reads no file: the SDK refuses it before this.
+    if (TAKE_FILES.has(name) && args.file !== undefined && this.catalog < 7) {
       return this._error(reqId, 'unsupported', `${name} takes a file from catalogue 7 on`)
     }
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
@@ -1057,12 +1057,6 @@ class TestHost {
       default:
         return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
-  }
-
-  /** The catalogue the app declares, for a page or for one of its widgets. */
-  _declared() {
-    const own = [...(this.ready?.widgets ?? []), ...(this.ready?.messages ?? [])]
-    return Math.max(this.ready?.catalog ?? 1, ...own.map((w) => w.catalog ?? 0))
   }
 
   /** An address of the app's own worker, `iii://<ns>/…`, in an app that opens them (catalogue 10). */

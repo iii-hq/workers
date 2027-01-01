@@ -9,7 +9,7 @@ import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
 import { ENUMS, type FileRefused, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { appCatalog, checkSince, declares, hostCatalog, sameValue } from './runtime/tree'
+import { checkSince, hostCatalog, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
@@ -193,9 +193,11 @@ export interface Clipboard {
    * `iii.mic.start` counts, and a press on a Canvas), so the script may first
    * ask its worker to make the picture; else `forbidden`, and always from a
    * widget. Another page on top doesn't take that touch away, as it does
-   * `iii.mic.start`'s. In an iii app that draws an older catalogue, and in an
-   * app that declares one, `unsupported` at once (`share` and `saveFile` of a
-   * file too). Rejects also with `too_big`, `unsupported` (another type),
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue,
+   * `unsupported` at once (`share` and `saveFile` of a file too); what
+   * `defineApp` declares doesn't matter, so ask `iii.env.catalog >= 7`, and
+   * have something to say: some iii apps for Android answer it to an app that
+   * declares less. Rejects also with `too_big`, `unsupported` (another type),
    * `cancelled` (a newer copy took its place) and what the file's function
    * fails with.
    */
@@ -571,20 +573,14 @@ function args(fields: Record<string, unknown>): JsonObject {
 }
 
 /**
- * A file of the worker (catalogue 7) as a request names it. Refused here where the iii app that runs this one draws
- * an older catalogue, which would take it for something else, and where this app declares one: it would fail only on
- * somebody else's.
+ * A file of the worker (catalogue 7) as a request names it, whatever this app declares. Refused here where the iii app
+ * that runs this one draws an older catalogue, which would take it for something else.
  */
 function fileOf(asked: string, file: HostFile): JsonObject {
   if (typeof file?.fn !== 'string' || !file.fn)
     throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
-  const draws = hostInfo?.catalog
-  if (!(Number(draws) >= 7 && declares(7))) {
-    throw new IiiError(
-      'unsupported',
-      `${asked}: a file is catalogue 7, this iii app draws ${draws} and defineApp says ${appCatalog.version}`,
-    )
-  }
+  const old = older(7, `${asked}: a file`)
+  if (old) throw old
   checkOwn('call', file.fn)
   return args({ fn: file.fn, payload: file.payload, key: file.key })
 }
