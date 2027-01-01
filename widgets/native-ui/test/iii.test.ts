@@ -83,6 +83,49 @@ test('a read that fails is no end of the widget, and is made again when what it 
   expect(host.errors).toEqual([])
 })
 
+test('a read that comes too soon keeps what is shown, and is made again by itself when it may be', async () => {
+  await shown()
+  const soon = (retry_ms: number) => ({ outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms })
+  answers['orders::count'] = soon(40_000)
+  await press('Read again')
+  expect(text('orders')).toContain('12')
+  const before = calls.length
+  await host.tick(39_000)
+  expect(calls.length).toBe(before)
+  // Still too soon, by a little.
+  answers['orders::count'] = soon(500)
+  await host.tick(1_000)
+  expect(calls.length).toBe(before + 1)
+  expect(text('orders')).toContain('12')
+  answers['orders::count'] = { outcome: 'done', value: { count: 14 } }
+  await host.tick(500)
+  expect(text('orders')).toContain('14')
+  await host.tick(120_000)
+  expect(calls.length).toBe(before + 2)
+  expect(host.errors).toEqual([])
+})
+
+test('the answer to something else never stands for one that comes too soon', async () => {
+  await shown()
+  answers['orders::count'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await press('Tuesday')
+  expect(text('orders')).toContain('failed: too_soon')
+  await host.tick(9_000)
+  expect(text('orders')).toContain('failed: too_soon')
+  answers['orders::count'] = { outcome: 'done', value: { count: 3 } }
+  await host.tick(9_000)
+  expect(text('orders')).toContain('3')
+  expect(calls.at(-1)).toEqual({ fn: 'orders::count', payload: { day: 'tuesday' } })
+  expect(host.errors).toEqual([])
+})
+
+test('a call from a handler says how long to wait', async () => {
+  await shown()
+  answers['orders::cancel'] = { outcome: 'refused', code: 'too_soon', message: 'Later.', retry_ms: 9_000 }
+  await press('Cancel')
+  expect(text('said')).toContain('IiiError too_soon: Later. 9000')
+})
+
 test('it observes the feed, and gets the event out of it', async () => {
   await shown()
   const source = { args: { fn: 'orders::on-placed', args: { shop: 'acme' }, filters: { status: 'placed' } } }

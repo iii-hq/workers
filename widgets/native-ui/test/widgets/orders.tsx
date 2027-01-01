@@ -13,7 +13,7 @@ export default function Main(props: { place: string; width(): number }) {
   const cancel = () =>
     iii.call<null>('orders::cancel').then(
       (value) => setSaid(`answered ${value}`),
-      (error) => setSaid(`${error.name} ${error.code}: ${error.message}`),
+      (error) => setSaid(`${error.name} ${error.code}: ${error.message} ${error.retryMs ?? ''}`),
     )
   return (
     <Column>

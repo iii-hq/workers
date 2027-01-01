@@ -26,7 +26,7 @@ export interface Iii {
    * reads: a function that changes something runs within 5 s of a touch, and
    * the app may ask the person first. Fails with an `IiiError`, whose `code`
    * says why: `not_listed`, `needs_a_tap`, `said_no`, `not_allowed`,
-   * `too_often`, or the function's own.
+   * `too_often`, `too_soon` (see `CallError`), or the function's own.
    */
   call<T = JsonValue>(fn: string, payload?: JsonValue, opts?: CallOptions): Promise<T>
   /**
@@ -47,11 +47,18 @@ export interface Iii {
   }
 }
 
+/**
+ * Why a call failed. With `too_soon`, which a read of a service outside gets
+ * when it comes again too early, `retryMs` is how long until it may.
+ */
+export type CallError = IiiError & { retryMs?: number }
+
 interface Answer {
   outcome?: unknown
   value?: unknown
   code?: unknown
   message?: unknown
+  retry_ms?: unknown
 }
 
 /** What the broker answered, as the function's own answer or its error. */
@@ -59,7 +66,9 @@ function opened<T>(given: JsonValue): T {
   const answer = (given ?? {}) as Answer
   if (answer.outcome === 'done') return (answer.value ?? null) as T
   const message = typeof answer.message === 'string' ? answer.message : 'The call did not run.'
-  throw new IiiError(typeof answer.code === 'string' ? answer.code : 'failed', message)
+  const error: CallError = new IiiError(typeof answer.code === 'string' ? answer.code : 'failed', message)
+  if (typeof answer.retry_ms === 'number') error.retryMs = answer.retry_ms
+  throw error
 }
 
 export const iii: Iii = {
@@ -86,13 +95,14 @@ export interface Reading<T> {
   (): T | undefined
   readonly loading: boolean
   /** Why it failed. Reading a failed one doesn't throw. */
-  readonly error: IiiError | undefined
+  readonly error: CallError | undefined
 }
 
 /**
  * Calls `fn` as a Solid resource, again whenever `payload` changes; `payload`
  * returning undefined (or `enabled` false) means "do not call now". For what
- * only reads: it runs without a touch.
+ * only reads: it runs without a touch. One that comes too soon is made again by
+ * itself when it may be, and the last answer to the same stays until then.
  */
 export function useCall<T>(
   fn: string,
@@ -104,7 +114,26 @@ export function useCall<T>(
     const given = payload ? payload() : {}
     return given === undefined ? undefined : { given }
   }
-  const [resource, { refetch, mutate }] = createResource(source, ({ given }) => iii.call<T>(fn, given, opts))
+  let waits: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(waits))
+  // What the last answer was for.
+  let answered: string | undefined
+  const [resource, { refetch, mutate }] = createResource(source, async ({ given }, { value }) => {
+    clearTimeout(waits)
+    const asked = JSON.stringify(given)
+    try {
+      const answer = await iii.call<T>(fn, given, opts)
+      answered = asked
+      return answer
+    } catch (error) {
+      const { retryMs } = error as CallError
+      if (retryMs === undefined) throw error
+      clearTimeout(waits)
+      waits = setTimeout(refetch, retryMs)
+      if (answered !== asked) throw error
+      return value as T
+    }
+  })
   // A resource throws what it failed with when it is read, which would end the
   // whole widget over one call.
   const reading = () => (resource.error ? undefined : (resource() as T | undefined))
