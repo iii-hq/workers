@@ -71,7 +71,7 @@ import {
   type ConversationListView,
   DEFAULT_CONVERSATION_LIST_VIEW,
   effectiveConversationKind,
-  filterConversationsByKind,
+  filterConversationsByType,
   loadConversationListView,
   sortConversationRoots,
 } from '@/lib/conversation-view'
@@ -704,8 +704,8 @@ export function ConversationSidebar({
   // panel until it is kept.
   const started = useMemo(() => hideSideChats(held), [held])
   const visible = useMemo(
-    () => filterConversationsByKind(started, view.kinds),
-    [started, view.kinds],
+    () => filterConversationsByType(started, view),
+    [started, view],
   )
   const byId = useMemo(
     () => new Map([...held, ...conversations].map((c) => [c.id, c])),

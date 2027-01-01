@@ -47,8 +47,10 @@ export function isConversationRows(value: unknown): value is ConversationRows {
 export const WORKING_SECTION_AT_FIRST = false
 
 export interface ConversationListView {
-  /** Kinds shown, in `CONVERSATION_KINDS` order. Empty hides every chat. */
+  /** Kinds shown, in `CONVERSATION_KINDS` order. */
   kinds: ConversationKind[]
+  /** Whether the chats saved schedules made are shown, whatever `kinds` says. */
+  schedules: boolean
   grouping: ConversationGrouping
   sort: ConversationSort
   rows: ConversationRows
@@ -58,6 +60,7 @@ export interface ConversationListView {
 
 export const DEFAULT_CONVERSATION_LIST_VIEW: ConversationListView = {
   kinds: ['user'],
+  schedules: true,
   grouping: DEFAULT_CONVERSATION_GROUPING,
   sort: DEFAULT_CONVERSATION_SORT,
   rows: DEFAULT_CONVERSATION_ROWS,
@@ -73,6 +76,9 @@ export const CONVERSATION_KIND_OPTIONS: readonly {
   { value: 'automation', label: 'Automation' },
   { value: 'e2e', label: 'E2E' },
 ]
+
+/** The Type submenu's last tick. */
+export const SCHEDULES_LABEL = 'Schedules'
 
 /** The orders the Sort by submenu offers, in menu order. */
 export const CONVERSATION_SORT_OPTIONS: readonly {
@@ -120,6 +126,7 @@ export function isDefaultConversationListView(
     view.sort === defaults.sort &&
     view.rows === defaults.rows &&
     view.workingSection === defaults.workingSection &&
+    view.schedules === defaults.schedules &&
     view.kinds.length === defaults.kinds.length &&
     view.kinds.every((kind, i) => kind === defaults.kinds[i])
   )
@@ -155,10 +162,16 @@ export function parseConversationListView(
     : isConversationGrouping(legacyGrouping)
       ? legacyGrouping
       : DEFAULT_CONVERSATION_GROUPING
+  const kinds = Array.isArray(record.kinds)
+    ? normalizeKinds(record.kinds)
+    : [...DEFAULT_CONVERSATION_LIST_VIEW.kinds]
   return {
-    kinds: Array.isArray(record.kinds)
-      ? normalizeKinds(record.kinds)
-      : [...DEFAULT_CONVERSATION_LIST_VIEW.kinds],
+    kinds,
+    // A record from before this setting keeps showing what it showed.
+    schedules:
+      typeof record.schedules === 'boolean'
+        ? record.schedules
+        : kinds.includes('user') || kinds.includes('automation'),
     grouping,
     sort: isConversationSort(record.sort)
       ? record.sort
@@ -191,15 +204,20 @@ export function loadConversationListView(): ConversationListView {
   }
 }
 
-/** What the Type row shows: `User`, `User, E2E`, `All`, or `None`. */
-export function kindsLabel(kinds: readonly ConversationKind[]): string {
-  if (kinds.length === 0) return 'None'
-  if (kinds.length === CONVERSATION_KINDS.length) return 'All'
-  return CONVERSATION_KIND_OPTIONS.filter((option) =>
-    kinds.includes(option.value),
-  )
-    .map((option) => option.label)
-    .join(', ')
+/** What the Type submenu ticks. */
+type ShownTypes = Pick<ConversationListView, 'kinds' | 'schedules'>
+
+const showsAll = ({ kinds, schedules }: ShownTypes): boolean =>
+  schedules && kinds.length === CONVERSATION_KINDS.length
+
+/** What the Type row shows: `User`, `User, Schedules`, `All`, or `None`. */
+export function typesLabel(view: ShownTypes): string {
+  if (showsAll(view)) return 'All'
+  const labels = CONVERSATION_KIND_OPTIONS.filter((option) =>
+    view.kinds.includes(option.value),
+  ).map((option) => option.label)
+  if (view.schedules) labels.push(SCHEDULES_LABEL)
+  return labels.join(', ') || 'None'
 }
 
 /** The trigger tooltip: one line naming every setting. */
@@ -216,7 +234,7 @@ export function describeConversationListView(
     CONVERSATION_ROWS_OPTIONS.find((o) => o.value === view.rows)?.label ??
     view.rows
   const working = view.workingSection ? ' · Working section' : ''
-  return `${kindsLabel(view.kinds)} · ${grouping} · ${sort} · ${rows} rows${working}`
+  return `${typesLabel(view)} · ${grouping} · ${sort} · ${rows} rows${working}`
 }
 
 /**
@@ -254,22 +272,24 @@ export function effectiveConversationKind(
 }
 
 /**
- * The conversations whose root's kind is one of `kinds`; order preserved. A
- * saved schedule's own chat is listed with the person's too: a person made
- * the schedule, and what it did, or asks, would otherwise stay out of sight.
+ * The conversations whose root the Type submenu ticks; order preserved. A
+ * saved schedule's own chat has a tick of its own, on by default: a person
+ * made the schedule, and what it did, or asks, would otherwise stay out of
+ * sight among the automations.
  */
-export function filterConversationsByKind(
+export function filterConversationsByType(
   conversations: Conversation[],
-  kinds: readonly ConversationKind[],
+  view: ShownTypes,
 ): Conversation[] {
-  if (kinds.length === CONVERSATION_KINDS.length) return conversations
+  if (showsAll(view)) return conversations
   const byId = new Map(conversations.map((c) => [c.id, c]))
-  return conversations.filter(
-    (c) =>
-      kinds.includes(effectiveConversationKind(c, byId)) ||
-      (kinds.includes('user') &&
-        isScheduleChat(rootConversation(c, byId).sessionMetadata)),
-  )
+  return conversations.filter((c) => {
+    const kind = effectiveConversationKind(c, byId)
+    return kind === 'automation' &&
+      isScheduleChat(rootConversation(c, byId).sessionMetadata)
+      ? view.schedules
+      : view.kinds.includes(kind)
+  })
 }
 
 const collator = new Intl.Collator(undefined, {

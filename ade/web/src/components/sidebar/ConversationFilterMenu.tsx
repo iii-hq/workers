@@ -29,8 +29,9 @@ import {
   isConversationRows,
   isConversationSort,
   isDefaultConversationListView,
-  kindsLabel,
+  SCHEDULES_LABEL,
   toggleKind,
+  typesLabel,
 } from '@/lib/conversation-view'
 import { cn } from '@/lib/utils'
 
@@ -69,21 +70,34 @@ function Setting({ label, value }: { label: string; value: string }) {
   )
 }
 
-function KindChoices({ view, onViewChange, className }: SettingProps) {
-  return CONVERSATION_KIND_OPTIONS.map((option) => (
-    <DropdownMenuCheckboxItem
-      key={option.value}
-      checked={view.kinds.includes(option.value)}
-      onCheckedChange={(checked) =>
-        onViewChange(toggleKind(view, option.value, checked === true))
-      }
-      /* Multi-select: the menu stays open across toggles. */
-      closeOnClick={false}
-      className={className}
-    >
-      {option.label}
-    </DropdownMenuCheckboxItem>
-  ))
+function TypeChoices({ view, onViewChange, className }: SettingProps) {
+  /* Multi-select: the menu stays open across toggles. */
+  const tick = { closeOnClick: false, className }
+  return (
+    <>
+      {CONVERSATION_KIND_OPTIONS.map((option) => (
+        <DropdownMenuCheckboxItem
+          key={option.value}
+          checked={view.kinds.includes(option.value)}
+          onCheckedChange={(checked) =>
+            onViewChange(toggleKind(view, option.value, checked === true))
+          }
+          {...tick}
+        >
+          {option.label}
+        </DropdownMenuCheckboxItem>
+      ))}
+      <DropdownMenuCheckboxItem
+        checked={view.schedules}
+        onCheckedChange={(checked) =>
+          onViewChange({ ...view, schedules: checked === true })
+        }
+        {...tick}
+      >
+        {SCHEDULES_LABEL}
+      </DropdownMenuCheckboxItem>
+    </>
+  )
 }
 
 function GroupingChoices({
@@ -251,7 +265,7 @@ export function ConversationFilterMenu({
           <>
             <DropdownMenuGroup>
               <DropdownMenuLabel>Type</DropdownMenuLabel>
-              <KindChoices {...choices} />
+              <TypeChoices {...choices} />
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
@@ -273,10 +287,10 @@ export function ConversationFilterMenu({
           <>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className={rowClass}>
-                <Setting label="Type" value={kindsLabel(view.kinds)} />
+                <Setting label="Type" value={typesLabel(view)} />
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[9rem]">
-                <KindChoices {...choices} />
+                <TypeChoices {...choices} />
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             {/* What is listed, then how it is arranged: two questions, two blocks. */}
