@@ -57,7 +57,9 @@ the answer says which row to look at.
 
 ## Results
 
-`claude-haiku-5-5`, 1 January 2027, five tries a case, with the contract of d54cf1767d. **11 of 13 cases pass.**
+`claude-haiku-5-5`, 1 January 2027, five tries a case. **11 of 13 cases pass.** The run had a longer contract than the
+one in this repository: two sentences were being tried, and are out again because they changed nothing (below). The two
+cases that fail were also run with the contract as it is here, and failed the same way.
 
 | Case | Right |
 |---|---|
@@ -74,11 +76,13 @@ the answer says which row to look at.
 - **Opening one certain message fails, in both cases.** All ten filtered for the function instead: failed imports (two
   rows are left), or every mail (three rows), and said which one to look for. Two of them said wrongly that the truck's
   mail is the last in the list. None looked up a `trace_id`.
-- **The contract's words didn't change that.** d54cf1767d tells an agent to look the id up first when the person asks for
-  one certain message. The contract before it got 0 of 5 in both cases too, in the same run. `one-mail-closed` was
-  written after that wording, and its author hadn't seen it. Both cases stay in, so that a change that repairs it shows.
-- **Before:** on 30 December 2026, with the contract of dd60267e69 and without `one-mail-closed`, 11 of 12 cases passed. The
-  one before that (05252c205b) got the same ones right and wrong.
+- **The contract's words didn't change that.** The longer one said at `trace_id`: "For when the person asks for one certain
+  message, or the one in which something happened: look its id up first, with `engine::traces::list`. A filter that
+  leaves another trace beside it doesn't show them that one." With it and without it both cases got 0 of 5, in the same
+  run. Whoever wrote that sentence hadn't seen `one-mail-closed`. Both cases stay in, so that a change that repairs it
+  shows.
+- **The other cases with the contract as it is here:** run on 30 December 2026, without `one-mail-closed`: 11 of 12 cases
+  passed, `failed` with 5 of 5. Since then only the sentence about `belongs_to: "chat"` has changed in it.
 - Every try was also read beside its grade, by Claude and not by a person.
 
 The pass rate of 4 in 5 and what counts as right in each case were fixed before this run.

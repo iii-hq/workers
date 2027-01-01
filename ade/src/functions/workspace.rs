@@ -835,7 +835,7 @@ pub struct OpenInput {
     /// comes up empty, and only `trace_id` opens it. The person sees that it
     /// is yours and can go back to their own. While they use the panel, or
     /// after they changed or turned down one of yours, it is only offered to
-    /// them: say what the list shows, too. With another page in front in your
+    /// them: say what to look for, too. With another page in front in your
     /// panel, Traces waits behind it as a tab. Not for an agent in a shell:
     /// the conversation has to come from the turn that makes the call.
     #[serde(default)]
