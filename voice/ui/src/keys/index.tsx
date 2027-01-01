@@ -157,7 +157,12 @@ export function installDictationKeys(host: Host, controller: DictationController
 
   const onEscape = createEscape({
     running: () => !isIdle(),
-    discard,
+    // A dictation that is finishing keeps its words: Escape is still used up (so
+    // it doesn't reach a running agent or the dialog the words are for), but only
+    // one still recording is thrown away.
+    discard: () => {
+      if (isListening()) discard()
+    },
     isFor: (dialog) => (target !== null && dialog.contains(target)) || dialog.querySelector('.voice-recording-bar') !== null,
     onlyHint: onlyHintOpen,
     holdFocus: () => {
