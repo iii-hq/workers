@@ -799,9 +799,10 @@ impl Worker {
                 .map(|s| s.session_id.clone())
                 .collect()
         };
+        let booted = std::time::SystemTime::now();
         for id in mains {
             let me = self.clone();
-            tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
+            tokio::spawn(async move { me.end_children_of_a_gone_process(&id, booted).await });
         }
 
         // Hooks: the dialogs as Chat cards.
