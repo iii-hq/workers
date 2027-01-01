@@ -882,6 +882,55 @@ async fn a_turn_goes_on_after_a_restart_once() {
     third.stop();
 }
 
+// A worker that stopped between the write and its note saved the UUID
+// beside a message it still called unsent.
+#[tokio::test]
+async fn a_queued_message_is_repeated_only_if_it_never_arrived() {
+    for (text, arrived) in [("wait here", true), ("unheard", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let w = worker(&root);
+        send(&w, "t0", "bake").await;
+        end_of(&w, "t0").await;
+        let open = free(&w).await;
+        let mut turn = Turn::new("t1", 0);
+        turn.want = Some(Want::default());
+        turn.untyped = true;
+        w.with("c1", |s| {
+            s.turn = Some(turn);
+            s.unsent = Some(json!({"role":"user", "content":text}));
+        });
+        open.say(Some("t1"), text, || true).unwrap();
+        let file = w.jsonl_path("c1").unwrap();
+        let ready = || {
+            if arrived {
+                std::fs::read_to_string(&file).unwrap().contains(text)
+            } else {
+                root.join("once").exists()
+            }
+        };
+        for _ in 0..200 {
+            if ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready());
+        stopped(w).await;
+        let again = worker_again(&root).await;
+        let saved = again.with("c1", |s| s.began.clone()).flatten().unwrap();
+        assert!(saved.unsent && saved.lines.len() == 1);
+        still_runs(&again, "t1");
+        again.resume_turns().await;
+        again.mark_resumed();
+        assert_eq!(end_of(&again, "t1").await["status"], "completed");
+        let lines = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(lines.matches(text).count(), 1, "{lines}");
+        assert_eq!(lines.contains("continue"), arrived, "{lines}");
+        again.stop();
+    }
+}
+
 // Prevents: a message Claude Code never got, taken for answered by the answer to
 // the one before it.
 #[tokio::test]

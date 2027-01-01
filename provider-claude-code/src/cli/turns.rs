@@ -1890,11 +1890,10 @@ impl Worker {
             self.watch_slash(id, &turn_id);
         }
         let link = self.links.get(id);
-        let over_the_stream = link.is_some();
         let typed = match (link, self.pane(id)) {
             (Some(open), _) => {
                 let content = self.content_for(id, &open, said, prompt).await;
-                open.say(Some(&turn_id), content, || self.turn_runs(id, &turn_id))
+                open.say_turn(self, id, &turn_id, entry.as_deref(), message, content)
                     .map_err(|_| "it just ended".to_string())
             }
             (None, Some(pane)) => {
@@ -1923,9 +1922,6 @@ impl Worker {
         };
         match typed {
             Ok(true) => {
-                if over_the_stream {
-                    self.began(id, &turn_id, entry.as_deref(), message);
-                }
                 // Handed over: a retry of this turn continues the conversation,
                 // and so does the same message handed over again.
                 self.with(id, |s| {

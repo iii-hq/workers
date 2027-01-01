@@ -54,11 +54,6 @@ pub struct Left {
 }
 
 impl Worker {
-    /// Notes the message `turn` began with over the stream.
-    pub(crate) fn began(&self, id: &str, turn: &str, entry: Option<&str>, message: &Value) {
-        self.with(id, |s| note(s, turn, entry, message, false));
-    }
-
     /// Whether the worker stops with the message of `turn` not sent: the next
     /// one begins the turn. Only over the stream, where Claude Code ends too.
     pub(crate) fn left_unsent(
@@ -184,8 +179,13 @@ impl Worker {
         let last = last.unwrap_or_default();
         // Else what stands there last is about a message before it.
         let waiting = self.links.said.waiting(turn_id);
-        let read = waiting.is_empty() || waiting.iter().any(|own| last.contains(own));
-        let arrived = read && !began.unsent;
+        // Older workers could save "unsent" together with a queued UUID.
+        // A matching user line still counts, including one read just above.
+        let arrived = if began.lines.is_empty() {
+            !began.unsent
+        } else {
+            waiting.len() < began.lines.len() || received(&last, &began.lines)
+        };
         if arrived && answered(&last) {
             self.end_left_turn(id, turn_id, "completed", json!({}));
             return true;
@@ -238,7 +238,7 @@ impl Worker {
     }
 }
 
-fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
+pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
     let again = s.began.as_ref().is_some_and(|b| b.turn == turn && b.again);
     let command = s.turn.as_ref().is_some_and(|t| t.slash);
     s.began = Some(Began {
@@ -262,6 +262,18 @@ pub(super) fn last_of(file: &Path) -> String {
     let length = size.min(LAST);
     let bytes = read_at(file, size - length, length).unwrap_or_default();
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn received(last: &str, sent: &[String]) -> bool {
+    last.lines().rev().any(|line| {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        entry["type"] == "user"
+            && entry["uuid"]
+                .as_str()
+                .is_some_and(|id| sent.iter().any(|own| own == id))
+    })
 }
 
 /// Whether the transcript that ends with `last` ends with a complete answer.

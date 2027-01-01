@@ -369,12 +369,48 @@ impl Open {
         if !wanted() {
             return Ok(false);
         }
+        self.queue(&mut course, turn, content.into())
+    }
+
+    /// Keep the queue, its UUID and the message together for a shutdown
+    /// snapshot. Stop takes the course lock before we look at the turn.
+    pub(crate) fn say_turn(
+        &self,
+        worker: &crate::cli::worker::Worker,
+        id: &str,
+        turn: &str,
+        entry: Option<&str>,
+        message: &Value,
+        content: Value,
+    ) -> Result<bool, Failed> {
+        let mut course = self.course();
+        worker
+            .with(id, |s| {
+                if !s.turn.as_ref().is_some_and(|t| t.id == turn && !t.stopping) {
+                    return Ok(false);
+                }
+                if worker.links.closed() {
+                    return Err(Failed::Gone);
+                }
+                self.queue(&mut course, Some(turn), content)?;
+                super::again::note(s, turn, entry, message, false);
+                Ok(true)
+            })
+            .unwrap_or(Ok(false))
+    }
+
+    fn queue(
+        &self,
+        course: &mut Course,
+        turn: Option<&str>,
+        content: Value,
+    ) -> Result<bool, Failed> {
         if self.ending() {
             return Err(Failed::Gone);
         }
         let line = course.send(Sent {
             turn: turn.map(str::to_string),
-            content: content.into(),
+            content,
             again: false,
             stopped: false,
         });
