@@ -156,13 +156,11 @@ export function installDictationKeys(host: Host, controller: DictationController
     .catch(() => {})
 
   const onEscape = createEscape({
-    running: () => !isIdle(),
-    // A dictation that is finishing keeps its words: Escape is still used up (so
-    // it doesn't reach a running agent or the dialog the words are for), but only
-    // one still recording is thrown away.
-    discard: () => {
-      if (isListening()) discard()
-    },
+    // Only a dictation still recording is thrown away by Escape. While it is
+    // finishing (stopping), Escape goes through to stop a running agent; the
+    // finishing text still arrives through the held place.
+    running: isListening,
+    discard,
     isFor: (dialog) => (target !== null && dialog.contains(target)) || dialog.querySelector('.voice-recording-bar') !== null,
     onlyHint: onlyHintOpen,
     holdFocus: () => {
@@ -256,6 +254,8 @@ const SHOWN_BY = '.voice-recording-bar, .voice-hero, .voice-chip-root'
 /** Whether one of them can be seen: on the screen, and not under a dialog, a sheet or another page. */
 function shownElsewhere(): boolean {
   return [...document.querySelectorAll(SHOWN_BY)].some((element) => {
+    // A held mic keeps its own bar; the pill's buttons must not land on it and lose the dictation.
+    if (element.hasAttribute('data-holding')) return true
     const box = element.getBoundingClientRect()
     if (box.width === 0 || box.height === 0) return false
     const there = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
