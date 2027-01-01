@@ -574,6 +574,7 @@ dependencies = [
  "iii-worker-paths",
  "jsonschema",
  "judge-contract",
+ "mention-contract",
  "regex",
  "schemars",
  "serde",

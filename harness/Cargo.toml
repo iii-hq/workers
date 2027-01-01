@@ -27,6 +27,8 @@ iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 # Judge routing keys (`iii.judge.provider` baggage, provider-name check).
 judge-contract = { path = "../crates/judge-contract" }
+# The chat mentions `@model` and `@project` (functions/mentions.rs).
+mention-contract = { path = "../crates/mention-contract" }
 # The accounts contract's wire types; the rest of the crate is for owners.
 iii-harness-accounts = { path = "../crates/harness-accounts", default-features = false }
 # Worker-side injectable console UI (content function + `ade::ui::asset`

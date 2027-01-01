@@ -557,6 +557,30 @@ fn rows_serving(models: &[Value], id: &str) -> ModelLookup {
     }
 }
 
+/// Takes out the models of providers that a `router::provider::list` answer
+/// says are not available, or lack the key they need. One it doesn't name
+/// stays, and so does one that signs in by itself.
+fn drop_unavailable(models: &mut Vec<Value>, providers: &Value) {
+    let unavailable: Vec<&str> = providers
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            let is_not = |field: &str| p.get(field).and_then(Value::as_bool) == Some(false);
+            let takes_a_key = p.get("credential_env_var").is_some_and(|v| !v.is_null());
+            is_not("available") || (is_not("configured") && takes_a_key)
+        })
+        .filter_map(|p| p.get("id").and_then(Value::as_str))
+        .collect();
+    models.retain(|model| {
+        model
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_none_or(|provider| !unavailable.contains(&provider))
+    });
+}
+
 /// Whether a `router::models::list` page holds `id`, bare or as
 /// `provider/model`.
 fn catalog_lists(models: &[Value], id: &str) -> bool {
@@ -1111,6 +1135,38 @@ impl RouterClient {
             Some(models) => rows_serving(models, id),
             None => ModelLookup::Failed("router::models::list answered no models".into()),
         }
+    }
+
+    /// The chat models of every provider that isn't known to be unavailable,
+    /// as `router::models::list` rows.
+    pub async fn offered_models(&self) -> Result<Vec<Value>, String> {
+        let (models, providers) = tokio::join!(
+            self.catalog_request("router::models::list", json!({})),
+            // Says only what to leave out: the models don't wait for a slow one.
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                self.catalog_request("router::provider::list", json!({})),
+            ),
+        );
+        let mut models = match models?.get_mut("models").map(Value::take) {
+            Some(Value::Array(models)) => models,
+            _ => return Err("router::models::list answered no models".into()),
+        };
+        let providers = providers.ok().and_then(Result::ok).unwrap_or_default();
+        drop_unavailable(&mut models, &providers);
+        Ok(models)
+    }
+
+    /// One `router::models::get` row, by `provider::model` or a bare id that
+    /// one provider serves; `None` when the router has no such model.
+    pub async fn model_row(&self, id: &str) -> Result<Option<Value>, String> {
+        let mut found = self
+            .catalog_request("router::models::get", json!({ "id": id }))
+            .await?;
+        Ok(found
+            .get_mut("model")
+            .map(Value::take)
+            .filter(|model| !model.is_null()))
     }
 
     async fn catalog_call(&self, function_id: &str, payload: Value) -> Option<Value> {
@@ -2435,6 +2491,24 @@ mod streaming_args_tests {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+
+    #[test]
+    fn models_of_an_unavailable_provider_are_not_offered() {
+        let row = |provider: &str| json!({ "id": "m", "provider": provider });
+        let mut models = ["on", "off", "keyless", "signs-in", "unnamed"]
+            .map(row)
+            .to_vec();
+        let providers = json!({ "providers": [
+            { "id": "on", "available": true, "configured": true, "credential_env_var": "KEY" },
+            { "id": "off", "available": false },
+            { "id": "keyless", "available": true, "configured": false, "credential_env_var": "KEY" },
+            { "id": "signs-in", "available": true, "configured": false },
+        ] });
+        drop_unavailable(&mut models, &providers);
+        assert_eq!(models, ["on", "signs-in", "unnamed"].map(row));
+        drop_unavailable(&mut models, &Value::Null);
+        assert_eq!(models.len(), 3, "no answer hides nothing");
+    }
 
     /// Prevents: a provider-less id that two providers serve (`models::get`
     /// answers `null`) reported as absent from the catalog.

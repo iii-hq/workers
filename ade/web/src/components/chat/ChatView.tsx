@@ -5531,6 +5531,9 @@ export function ChatView({
                 functionEntries={functionEntries}
                 searchFiles={searchFiles}
                 mentionContext={mentionContext}
+                chatTitle={(id) =>
+                  listedConversations?.find((c) => c.id === id)?.title
+                }
                 onOpenFileMention={
                   workingDirEnabled ? handleOpenFileMention : undefined
                 }

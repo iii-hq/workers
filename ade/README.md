@@ -217,6 +217,7 @@ The human window into the [`memory`](https://github.com/iii-hq/workers/tree/main
 The composer's `@`-mentions and the model picker pull from the engine in real time.
 
 - `coder::search` (shell worker, path-only, fuzzy, `respect_gitignore`, no dot-entries) — the files half of the `@` menu, one call per settled keystroke → [`web/src/lib/file-search.ts`](web/src/lib/file-search.ts)
+- `shell::workspace::list` and `shell::workspace::roots` — the folders a `#~/…` or `#/…` path lists in the same menus → [`web/src/lib/folder-paths.ts`](web/src/lib/folder-paths.ts)
 - `engine::functions::list` — TTL-cached function list (`VITE_FUNCTIONS_LIST_CACHE_MS`, default 10s) → [`web/src/lib/functions-catalog.ts`](web/src/lib/functions-catalog.ts)
 - `router::models::list` — provider-grouped model catalog, refreshed live by observing `router::models::on-changed` → [`web/src/lib/models-catalog.ts`](web/src/lib/models-catalog.ts)
 

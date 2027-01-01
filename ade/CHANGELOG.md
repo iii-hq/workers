@@ -104,6 +104,12 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **Drag a chat from the chat list into a message.** Dropped anywhere on another chat, it becomes the
+  same `@session` chip the `@` menu makes, where the caret is. Pinned chats and a project's chats
+  are still rearranged by dragging them within the list.
+- **Name a folder outside the project in a message.** `#~/` or `#/` lists the folders there, like the
+  folder picker does, and goes on with the path you type; `@` does too. The agent gets the path and
+  reads the folder itself, with the permissions it has. Nothing is uploaded.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.

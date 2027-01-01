@@ -360,6 +360,9 @@ rules:
   - '!harness::projects::assign'
   - '!harness::projects::upsert'
   - '!harness::projects::on-changed'
+  # The @model and @project chat mentions: plumbing for the console and the
+  # apps; agents read a named model through router::models::get.
+  - '!harness::mention::*'
   - '!harness::folders::upsert'
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'

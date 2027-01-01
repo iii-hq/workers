@@ -44,6 +44,11 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- **`@model` and `@project` in a chat.** The harness offers its projects and the
+  router's models to the `@` menu (`harness::mention::model::*` and
+  `harness::mention::project::*`, internal). Naming one tells iii's own agent
+  what is meant and changes nothing: the chat keeps its model, and a project's folders
+  get no more readable.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

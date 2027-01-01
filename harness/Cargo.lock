@@ -693,6 +693,7 @@ dependencies = [
  "iii-worker-paths",
  "jsonschema",
  "judge-contract",
+ "mention-contract",
  "opentelemetry_sdk",
  "regex",
  "schemars",

@@ -2,7 +2,8 @@
 //! function's id and schemars-derived request/response schemas. Golden-tested
 //! in `tests/schemas.rs`; keep in lockstep with `functions::register_all`.
 //!
-//! Internal observer targets (`harness::sweep-pending`,
+//! The chat mention functions (`harness::mention::*`) have the schemas of
+//! `mention-contract`. Internal observer targets (`harness::sweep-pending`,
 //! `harness::on-config-change`, `harness::observer::deliver`) are
 //! intentionally excluded — they are not part of the agent-facing surface.
 

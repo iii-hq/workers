@@ -79,7 +79,9 @@ import {
   formatBinding,
   shortcutPlatform,
 } from '@/lib/keybindings/bindings'
+import { findMentionProvider } from '@/lib/mentions/providers'
 import type { MentionSearchContext } from '@/lib/mentions/types'
+import { primeMentionView } from '@/lib/mentions/views'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
@@ -131,6 +133,7 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
+import { $insertWorkerMention } from './lexical/WorkerMentionNode'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
@@ -146,6 +149,9 @@ import { useFileDrop } from './use-file-drop'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
+
+/** The mention provider a chat is named through: `@session(id="…")`. */
+const SESSION_MENTION = 'session'
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
@@ -546,6 +552,11 @@ interface ComposerProps {
    */
   mentionContext?: MentionSearchContext
   /**
+   * The title of a chat dragged in from the chat list; `undefined` for one
+   * that is not known. Absent = no chat can be dropped here.
+   */
+  chatTitle?: (id: string) => string | undefined
+  /**
    * Open a mentioned file where it can be read (the shell explorer, on the
    * referenced lines) when its pill is clicked. Absent = clicking a pill
    * only selects it.
@@ -707,6 +718,7 @@ export function Composer({
   functionEntries,
   searchFiles,
   mentionContext,
+  chatTitle,
   onOpenFileMention,
   queuedForEdit,
   onEditQueued,
@@ -1426,6 +1438,19 @@ export function Composer({
     anchorRef: shell,
     disabled: Boolean(inputDisabled),
     onFiles: (files) => void attachFiles(files),
+    // As the `@` menu has it: chats can be mentioned while a worker provides
+    // `@session`, and never the chat the message is written in.
+    acceptsChat: (id) =>
+      chatTitle !== undefined &&
+      findMentionProvider(SESSION_MENTION) !== undefined &&
+      (id === null || (id !== sessionId && chatTitle(id) !== undefined)),
+    onChat: (id) => {
+      const editor = lexicalEditorRef.current
+      if (!editor) return
+      primeMentionView(SESSION_MENTION, { id, label: chatTitle?.(id) ?? id })
+      editor.update(() => $insertWorkerMention(SESSION_MENTION, id))
+      editor.focus()
+    },
   })
 
   const attachmentsContext = useMemo(
@@ -1679,8 +1704,9 @@ export function Composer({
         <div>
           {dragging ? (
             <div className="flex items-center justify-center border-b border-border px-3 py-2 font-mono text-xs text-ink-faint">
-              drop to attach · up to {formatMegabytes(MAX_ATTACHMENT_BYTES)}{' '}
-              each
+              {dragging === 'chat'
+                ? 'drop to mention this chat'
+                : `drop to attach · up to ${formatMegabytes(MAX_ATTACHMENT_BYTES)} each`}
             </div>
           ) : attachNotice ? (
             <div
