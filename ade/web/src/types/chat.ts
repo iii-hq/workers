@@ -709,16 +709,6 @@ export interface Conversation {
   /** flips to true after the user explicitly renames; otherwise auto-derived */
   titleManual?: boolean
   /**
-   * The conversation's one-line description (the session's `description`),
-   * written by the agent (`harness::set-description`) or by the user in
-   * Conversation details. Absent when empty.
-   */
-  description?: string
-  /** Who wrote the description (`metadata.description_by`). */
-  descriptionBy?: 'agent' | 'user'
-  /** When the description last changed (`metadata.description_at_ms`). */
-  descriptionAtMs?: number
-  /**
    * The chat project it belongs to (`metadata.project_id`): a project id, or
    * `none` when it was kept out of every project on purpose. Absent: none
    * stamped yet.
@@ -852,6 +842,9 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /** An unsent chat a page opened in a column with its own words: not the
+      person's draft until they write in it. */
+  placedDraft?: true
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

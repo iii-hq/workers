@@ -434,7 +434,8 @@ Errors come as one JSON object in the error's message, `{"code",
 | `rejected` | Anthropic refused the code (Claude Code's own sentence); the sign-in is over |
 | `expired` | 10 minutes went by |
 | `gone` | cancelled, replaced by a newer `login_start` for the account (that start's own answer too), the account removed, the worker stopping, or unknown; the message says which |
-| `failed` | Claude Code is not installed, could not start, printed no link within 45 seconds, ended without signing in (the person cancelled on the page: its sentence) or as if signed in with no new sign-in to show; `host` with no browser to open; a switch left half-way on the places it would sign in |
+| `not_installed` | `login_start` only: this computer has no `claude` program on `PATH` or in the folders the worker looks in after it; the message says how to install it |
+| `failed` | Claude Code could not start, printed no link within 45 seconds, ended without signing in (the person cancelled on the page: its sentence) or as if signed in with no new sign-in to show; `host` with no browser to open; a switch left half-way on the places it would sign in |
 
 `tmux::accounts::list` and the feed's `usage.claude` carry `logins`: the
 sign-ins under way and those that ended in the last minute, each with
@@ -1160,7 +1161,9 @@ other call carries it, `write` carries what is typed into the terminal and
 `login_code` and `credential`, whose calls hold a sign-in's link, its code or
 an account's token. No call of this worker leaves its input or its answer in
 the traces: a span says which function ran, how long it took and how it failed,
-without the error text for `write`, `upload` and those three.
+without the error text for `write`, `upload` and those three. The log never
+holds the websocket library's own lines, which are whole messages, whatever
+`RUST_LOG` asks for.
 
 `tmux::terminal::upload` is how a file is pasted into a terminal. It only
 writes a file: `data` (base64, any type, at most 12 MiB decoded) goes to a new

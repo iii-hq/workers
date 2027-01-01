@@ -761,7 +761,8 @@ pub struct DisplayConfig {
 /// validated against the system trust store, hostname verification skipped
 /// (matching libpq's `sslmode=require` semantics). Use `mode: verify-full`
 /// to additionally verify the certificate hostname matches the server host,
-/// and `mode: disable` to opt out of TLS entirely (local-dev only).
+/// and `mode: disable` to opt out of TLS entirely (local-dev only). On mysql
+/// every mode with TLS verifies the hostname.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct TlsConfig {
     /// TLS mode: `disable` (plaintext), `prefer` (TLS when the server offers
@@ -826,11 +827,13 @@ pub enum TlsMode {
     /// certificate check is an error, never a fallback.
     Prefer,
     /// TLS handshake required; certificate chain validated; hostname NOT
-    /// verified. Matches libpq's `sslmode=require`. The default.
+    /// verified, except on mysql. Matches libpq's `sslmode=require`. The
+    /// default.
     #[default]
     Require,
     /// Same checks as `require` (chain validated against the trust roots,
-    /// hostname not checked), named after libpq's `sslmode=verify-ca`.
+    /// hostname checked on mysql only), named after libpq's
+    /// `sslmode=verify-ca`.
     #[serde(rename = "verify-ca")]
     VerifyCa,
     /// TLS handshake required; certificate chain validated; certificate

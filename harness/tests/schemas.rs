@@ -116,6 +116,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "iii::background::read",
             "iii::background::stop",
             "harness::link-card",
+            "harness::tell",
+            "harness::peers",
             "harness::chat-key::register",
             "harness::chat-key::revoke",
             "harness::chat-key::check",
@@ -134,7 +136,6 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::metrics",
             "harness::observers::list",
             "harness::observers::dispose",
-            "harness::set-description",
             "harness::agent::extend",
             "harness::todo",
             "harness::folders::list",
@@ -147,6 +148,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::projects::assign",
             "harness::projects::upsert",
             "harness::context-items",
+            "harness::context-widgets",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::side-chat::open",
@@ -164,6 +166,10 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::limits::get",
             "harness::limits::forget",
             "harness::limits::always",
+            "harness::outside::call",
+            "harness::outside::judge",
+            "harness::outside::asked",
+            "harness::outside::answer",
             "harness::retry",
             "harness::metrics::account-split",
             "harness::metrics::usage",
@@ -179,6 +185,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::regenerate-title",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::list",
@@ -400,6 +407,21 @@ fn hook_function_formats_match_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What a worker observes for a conversation outside its turns, and gets of it.
+#[test]
+fn the_outside_feed_formats_match_their_golden() {
+    use harness::functions::outside::feed::{FEED_ID, Fed, FeedArgs, Feeding};
+    use harness::surface::schema_value;
+    let actual = serde_json::json!({
+        "function_id": FEED_ID,
+        "request_format": schema_value::<Feeding>(),
+        "response_format": schema_value::<Fed>(),
+        "args_format": schema_value::<FeedArgs>(),
+    });
+    let actual = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+    support::check_golden(&golden_file_name(FEED_ID), &actual).unwrap();
 }
 
 /// The inputs the harness calls the hook functions with validate against

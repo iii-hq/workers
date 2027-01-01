@@ -14,7 +14,6 @@ import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
-import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -44,7 +43,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
-import { sendDraftWhenReady } from '@/lib/composer-insert'
+import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
@@ -55,6 +54,7 @@ import {
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
 import { saveNewChatNoProject } from '@/lib/storage'
+import { offerUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
@@ -62,6 +62,10 @@ import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import {
+  TerminalSessionsButton,
+  TerminalSessionsNotice,
+} from './TerminalSessionsNotice'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -130,6 +134,7 @@ export function ChatPanel({
     active,
     watchConversation,
     createNew,
+    discardDraft,
     select,
     rename,
     saveDetails,
@@ -156,6 +161,7 @@ export function ChatPanel({
     retryConversations,
     conversationsHasMore,
     loadMoreConversations,
+    singleConversations,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -169,8 +175,6 @@ export function ChatPanel({
     chatProjects.available && chatProjects.loaded,
   )
   const chatCaps = useChatCapabilities(realBackend)
-  const chatSettings = useChatSettings(realBackend)
-  const agentSwitch = chatCaps.setDescription && chatSettings.agentWrites
   // An unpinned workspace pane keeps its own chat: picking another chat in
   // another tab or pane leaves this one where it was. Its first chat is one
   // an outside request opened it for, else the one it showed last, else the
@@ -406,9 +410,38 @@ export function ChatPanel({
 
   // Header-level actions can create/select a conversation outside this
   // component. On phones, follow that new active id into the chat page.
+  const stayOnListRef = useRef(false)
+  const displayedIdRef = useRef(displayedId)
+  displayedIdRef.current = displayedId
   useEffect(() => {
-    if (mobileViewport && displayedId) setNarrowView('chat')
+    const stay = stayOnListRef.current
+    stayOnListRef.current = false
+    if (mobileViewport && displayedId && !stay) setNarrowView('chat')
   }, [displayedId, mobileViewport])
+
+  const handleDiscardDraft = useCallback(
+    (id: string, keyboard: boolean) => {
+      const discarded = discardDraft(id)
+      if (!discarded) return
+      const { replacement } = discarded
+      // A blank chat takes the open one's place, and gives it back on undo: a
+      // phone stays on the list through both.
+      stayOnListRef.current = replacement !== null
+      offerUndo({
+        kind: 'discard-draft',
+        summary: (count) =>
+          count === 1 ? 'Draft discarded' : `${count} drafts discarded`,
+        undo: () => {
+          stayOnListRef.current =
+            replacement !== null && displayedIdRef.current === replacement
+          discarded.undo()
+        },
+        commit: discarded.commit,
+        focus: keyboard,
+      })
+    },
+    [discardDraft],
+  )
 
   // An outside request to show a chat (a setup wizard example, a page that
   // started a turn, a @session pill) also moves a narrow desktop pane off its
@@ -422,11 +455,13 @@ export function ChatPanel({
 
   const handleSelect = useCallback(
     (id: string) => {
+      // The list calls it a draft, so opening it must not send it.
+      if (id !== displayedId) claimDraftSend(id)
       showInPane(id)
       select(id)
       setNarrowView('chat')
     },
-    [select, showInPane],
+    [select, showInPane, displayedId],
   )
 
   // New chat opens what the person chose in Settings: a blank chat (the
@@ -737,14 +772,20 @@ export function ChatPanel({
                starts at the top instead of under an empty band. */
             headerRow={false}
             collapsedActions={
-              <IconButton
-                label="New chat"
-                tooltipSide={panelSide === 'left' ? 'right' : 'left'}
-                onClick={openNewChat}
-                size="sm"
-              >
-                <SquarePen aria-hidden />
-              </IconButton>
+              <>
+                <IconButton
+                  label="New chat"
+                  tooltipSide={panelSide === 'left' ? 'right' : 'left'}
+                  onClick={openNewChat}
+                  size="sm"
+                >
+                  <SquarePen aria-hidden />
+                </IconButton>
+                <TerminalSessionsButton
+                  side={panelSide === 'left' ? 'right' : 'left'}
+                  onOpened={handleSelect}
+                />
+              </>
             }
           >
             <ConversationSidebar
@@ -762,12 +803,20 @@ export function ChatPanel({
               onAddProject={() => setAddProjectOpen(true)}
               onCreateInProject={handleProjectAdded}
               onImport={() => setImportOpen(true)}
+              notice={
+                <TerminalSessionsNotice
+                  narrow={narrow}
+                  onOpened={handleSelect}
+                />
+              }
               onSelect={handleSelect}
               onLoadMore={
                 conversationsHasMore ? loadMoreConversations : undefined
               }
+              single={conversationsLoading ? undefined : singleConversations}
               onRename={rename}
               onRemove={requestRemoval}
+              onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
                   ? chatProjects.projects
@@ -776,7 +825,6 @@ export function ChatPanel({
               defaultFolder={defaultFolder}
               onSaveDetails={saveDetails}
               onMoveToProject={moveToProject}
-              agentSwitch={agentSwitch}
               onNewProject={() => requestProjectDialog({ mode: 'new' })}
               onEditProject={(projectId) =>
                 requestProjectDialog({ mode: 'edit', projectId })

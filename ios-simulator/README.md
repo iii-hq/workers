@@ -193,7 +193,9 @@ fire-and-forget, and nothing is built for a function nobody observes.
 (`NOT_OBSERVABLE`): they carry what a person types and touches, and the picture
 of their screen. No call of this worker leaves its input or its answer in the
 traces: a span says which function ran, how long it took and how it failed,
-without the error text for these five. An error does not repeat what was typed.
+without the error text for these five. An error does not repeat what was typed,
+and the log never holds the websocket library's own lines, which are whole
+messages, whatever `RUST_LOG` asks for.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
