@@ -34,12 +34,15 @@ export function ForkReplyButton({ reply }: { reply: AssistantMessage }) {
       tooltipSide="top"
       size="sm"
       data-message-action="fork"
-      className="relative max-sm:hidden aria-disabled:opacity-40"
+      className="max-sm:hidden"
       // Not `disabled`, which would take the focus along.
       aria-disabled={here.busy}
       onClick={here.run}
     >
-      <GitFork className="size-4 shrink-0" aria-hidden />
+      <GitFork
+        className="size-4 shrink-0 group-aria-disabled/button:opacity-40"
+        aria-hidden
+      />
     </IconButton>
   )
 }
