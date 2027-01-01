@@ -38,7 +38,7 @@ PEOPLE = {
     'ana': {'__typename': 'User', 'login': 'ana', 'name': 'Ana'},
     'leo': {'__typename': 'User', 'login': 'leo', 'name': 'Leo'},
     'mira': {'__typename': 'User', 'login': 'mira', 'name': 'Mira'},
-    'acme-agent': {'__typename': 'Bot', 'login': 'acme-agent', 'name': None},
+    'acme-agent': {'__typename': 'Bot', 'login': 'acme-agent', 'name': None, 'databaseId': 1042},
 }
 AGENT = 'acme-agent'
 LABELS = {
@@ -539,6 +539,12 @@ class Graph:
                         'closedIssueCount': m['closed'] + sum(i['state'] != 'OPEN' for i in items)}
         return None
 
+    @staticmethod
+    def comment_fields(row):
+        return {**row, 'lastEditedAt': row.get('lastEditedAt'),
+                'updatedAt': row.get('updatedAt') or row.get('createdAt'),
+                'authorAssociation': row.get('authorAssociation') or 'NONE'}
+
     def talk(self, i):
         """The conversation with its people and addresses, the oldest first."""
         out = []
@@ -551,6 +557,9 @@ class Graph:
                 author = t['commit']['author']
                 t['commit'] = {**t['commit'], 'author': {'name': author['name'], 'user': self.person(author['user']) if author['user'] else None}}
             if 'fullDatabaseId' in t:
+                t = self.comment_fields(t)
+                if t['__typename'] == 'PullRequestReview':
+                    t['comments'] = t.get('comments') or []
                 t.update(demo_work.of_comment(self, i, t, t['__typename']))
             if isinstance(t.get('closer'), str):
                 t['closer'] = self.item(self.tie(t['closer']))
@@ -598,7 +607,7 @@ class Graph:
         oid = i['sha'] + '0' * (40 - len(i['sha']))
         threads = []
         for t in i['threads']:
-            comments = [{'isMinimized': False, 'minimizedReason': None, **c, 'author': self.person(c['author']), **demo_work.of_comment(self, i, c, 'PullRequestReviewComment')} for c in t['comments']]
+            comments = [{'isMinimized': False, 'minimizedReason': None, **self.comment_fields(c), 'author': self.person(c['author']), **demo_work.of_comment(self, i, c, 'PullRequestReviewComment')} for c in t['comments']]
             started = {'originalStartLine': t['startLine'], 'startDiffSide': t['diffSide'] if t['startLine'] else None, 'subjectType': 'LINE'}
             threads.append({**started, **t, 'id': demo_work.thread_id(i, t), 'viewerCanResolve': self.writes() and not t['isResolved'], 'viewerCanUnresolve': self.writes() and t['isResolved'], 'comments': [{**c, 'replyTo': comments[0] if n else None} for n, c in enumerate(comments)]})
         # GitHub works it out once somebody asks: `unsettled` more times it does not know.

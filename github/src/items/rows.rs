@@ -243,6 +243,42 @@ fn merge(node: &Value, checks: Option<&Checks>) -> Merge {
     }
 }
 
+/// The first that fits. While GitHub is still working out whether it can go in,
+/// only what is known without that.
+fn waits_for(
+    node: &Value,
+    draft: bool,
+    checks: Option<&Checks>,
+    review: &Review,
+    merge: &Merge,
+) -> Option<WaitsFor> {
+    // Before its checks are read one by one there is their one word.
+    let (failed, running) = match checks {
+        Some(c) => (c.failed > 0, c.running > 0),
+        None => match rollup(node) {
+            "FAILURE" | "ERROR" => (true, false),
+            "PENDING" | "EXPECTED" => (false, true),
+            _ => (false, false),
+        },
+    };
+    let name = merge.name.as_deref();
+    Some(match (merge.state, review.state) {
+        (MergeState::Conflict, _) => WaitsFor::Conflict,
+        _ if failed => WaitsFor::FailedChecks,
+        (_, ReviewState::ChangesRequested) => WaitsFor::ChangesRequested,
+        _ if draft => WaitsFor::Draft,
+        _ if review.wants_me == Some(true) => WaitsFor::MyReview,
+        _ if running => WaitsFor::RunningChecks,
+        (_, ReviewState::Waiting) => WaitsFor::Review,
+        (MergeState::Blocked, _) if name == Some("behind") => WaitsFor::Behind,
+        (MergeState::Waiting, _) if name == Some("queued") => WaitsFor::Queue,
+        (MergeState::Waiting, _) => WaitsFor::Checks,
+        (MergeState::Ready, _) => WaitsFor::Ready,
+        (MergeState::Blocked, _) => WaitsFor::Blocked,
+        (MergeState::Unknown, _) => return None,
+    })
+}
+
 /// The row of a node of [`FIELDS`], with its [`PARTS`] once they are read.
 /// `wants_me`: the search that found it says that this account's review is
 /// asked for, which counts its teams too. Nothing for a node GitHub kept back.
@@ -258,6 +294,12 @@ pub(super) fn row(me: &Me, node: &Value, parts: Option<&Value>, wants_me: bool) 
     let pull = kind == Kind::PullRequest;
     let open = matches!(state.category, Category::Open | Category::Draft);
     let checks = parts.and_then(|p| checks(&newest_commit(p)["statusCheckRollup"]));
+    let review = pull.then(|| review(node, parts, me, wants_me));
+    let merge = (pull && open).then(|| merge(node, checks.as_ref()));
+    let waits_for = review.as_ref().zip(merge.as_ref()).and_then(|(r, m)| {
+        let draft = state.category == Category::Draft;
+        waits_for(node, draft, checks.as_ref(), r, m)
+    });
     let milestone = some(&node["milestone"]["title"]).map(|value| {
         vec![Field {
             name: "milestone".into(),
@@ -289,8 +331,9 @@ pub(super) fn row(me: &Me, node: &Value, parts: Option<&Value>, wants_me: bool) 
             base_sha: some(&node["baseRefOid"]),
             fork: (node["isCrossRepository"] == true).then_some(true),
         }),
-        review: pull.then(|| review(node, parts, me, wants_me)),
-        merge: (pull && open).then(|| merge(node, checks.as_ref())),
+        review,
+        merge,
+        waits_for,
         size: parts.filter(|_| pull).and_then(size),
         private: node["repository"]["isPrivate"].as_bool(),
         fields: milestone,
@@ -436,6 +479,82 @@ mod tests {
             (queue.position, queue.state.as_str()),
             (3, "awaiting_checks")
         );
+    }
+
+    /// What GitHub says of a case of the shared table.
+    #[cfg(unix)]
+    fn waits_for_of(case: &Value) -> Value {
+        let item = &case["item"];
+        let status = match item["merge"]["state"].as_str().unwrap() {
+            _ if case["behind"] == true => "BEHIND",
+            "ready" => "CLEAN",
+            "conflict" => "DIRTY",
+            "blocked" | "waiting" => "BLOCKED",
+            _ => "UNKNOWN",
+        };
+        let queue = &item["merge"]["queue"];
+        let waiting = item["merge"]["state"] == "waiting";
+        let category = &item["state"]["category"];
+        let node = pull(json!({
+            "state": if category == "merged" { "MERGED" } else { "OPEN" },
+            "isDraft": category == "draft",
+            "mergeStateStatus": status,
+            "mergeable": match status { "DIRTY" => "CONFLICTING", "UNKNOWN" => "UNKNOWN", _ => "MERGEABLE" },
+            "isInMergeQueue": queue.is_object(),
+            "mergeQueueEntry": queue,
+            "statusCheckRollup": { "state": if waiting { "PENDING" } else { "SUCCESS" } },
+            "reviewDecision": match item["review"]["state"].as_str() {
+                Some("approved") => "APPROVED",
+                Some("changes_requested") => "CHANGES_REQUESTED",
+                Some("waiting") => "REVIEW_REQUIRED",
+                _ => "",
+            },
+        }));
+        let runs = [
+            ("passed", "SUCCESS"),
+            ("failed", "FAILURE"),
+            ("running", ""),
+        ];
+        let runs = runs.iter().flat_map(|(field, end)| {
+            let count = item["checks"][field].as_u64().unwrap_or(0);
+            (0..count).map(move |n| {
+                let name = format!("{field} {n}");
+                let at = "2026-12-18T16:00:00Z";
+                match *end {
+                    "" => run(&name, "IN_PROGRESS", Value::Null, at),
+                    end => run(&name, "COMPLETED", json!(end), at),
+                }
+            })
+        });
+        let rollup = rolled(runs.collect());
+        let parts =
+            json!({ "commits": { "nodes": [{ "commit": { "statusCheckRollup": rollup } }] } });
+        let mine = item["review"]["wants_me"] == true;
+        let row = row(&me(), &node, Some(&parts), mine).unwrap();
+        serde_json::to_value(row).unwrap()["waits_for"].clone()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_it_waits_for_is_the_shared_word() {
+        for case in super::super::vectors::cases("waits_for") {
+            assert_eq!(waits_for_of(&case), case["word"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn what_it_waits_for_before_its_checks_are_read() {
+        let of = |state: &str| {
+            let node = pull(json!({ "statusCheckRollup": { "state": state } }));
+            row(&me(), &node, None, false).unwrap().waits_for
+        };
+        assert_eq!(of("FAILURE"), Some(WaitsFor::FailedChecks));
+        assert_eq!(of("PENDING"), Some(WaitsFor::RunningChecks));
+        assert_eq!(of("SUCCESS"), Some(WaitsFor::Ready));
+        // An issue says that it waits for nothing, and doesn't leave it out.
+        let issue = json!({ "__typename": "Issue", "issueState": "OPEN" });
+        let said = serde_json::to_value(row(&me(), &pull(issue), None, false)).unwrap();
+        assert_eq!(said.get("waits_for"), Some(&Value::Null));
     }
 
     #[test]

@@ -168,6 +168,10 @@
             }
           }
         },
+        "waits_for": {
+          "description": "Null when there is nothing to say. Left out only by a worker that doesn't know this field.",
+          "enum": ["conflict", "failed_checks", "changes_requested", "draft", "my_review", "running_checks", "review", "behind", "queue", "checks", "ready", "blocked", null]
+        },
         "size": {
           "type": "object",
           "required": ["additions", "deletions", "files"],

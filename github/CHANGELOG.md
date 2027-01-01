@@ -31,3 +31,6 @@
   with `changed` when somebody else changed the old one meanwhile.
 - Working on a pull request and on comments, reading files and commits, and
   lists for a page: see the README.
+- Watch a pull request or issue without setting up webhooks.
+- `watch`, `unwatch` and `watch-status` return a `title` such as `acme/shop#12`
+  for both pull requests and issues.

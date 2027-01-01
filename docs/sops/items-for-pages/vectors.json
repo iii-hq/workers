@@ -547,6 +547,193 @@
       }
     ]
   },
+  "waits_for": {
+    "says": "`word` is what `waits_for` says of `item`. `behind`: the service wants its branch updated first, in its own word. Leave out a case for something that the service does not have.",
+    "cases": [
+      {
+        "name": "a conflict, whatever its older checks say",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 1, "running": 0 },
+          "review": { "state": "changes_requested" },
+          "merge": { "state": "conflict" }
+        },
+        "word": "conflict"
+      },
+      {
+        "name": "a failed check comes before everything but a conflict",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 0, "failed": 1, "running": 1 },
+          "review": { "state": "changes_requested" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "failed_checks"
+      },
+      {
+        "name": "a check has failed that nobody requires",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 1, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "ready" }
+        },
+        "word": "failed_checks"
+      },
+      {
+        "name": "changes are asked for, in a draft too",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "changes_requested" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "changes_requested"
+      },
+      {
+        "name": "a draft, though its checks still run",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 1, "failed": 0, "running": 1 },
+          "review": { "state": "waiting", "wants_me": true },
+          "merge": { "state": "blocked" }
+        },
+        "word": "draft"
+      },
+      {
+        "name": "my review, though its checks still run",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 0, "running": 1 },
+          "review": { "state": "waiting", "wants_me": true },
+          "merge": { "state": "blocked" }
+        },
+        "word": "my_review"
+      },
+      {
+        "name": "its checks run before anybody else reviews",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 0, "running": 1 },
+          "review": { "state": "waiting" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "running_checks"
+      },
+      {
+        "name": "a review is missing",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "waiting" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "review"
+      },
+      {
+        "name": "its branch has to be updated",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "blocked" }
+        },
+        "behind": true,
+        "word": "behind"
+      },
+      {
+        "name": "a missing review comes before the update",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "waiting" },
+          "merge": { "state": "blocked" }
+        },
+        "behind": true,
+        "word": "review"
+      },
+      {
+        "name": "its turn in the queue",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "waiting", "queue": { "position": 2, "state": "queued" } }
+        },
+        "word": "queue"
+      },
+      {
+        "name": "checks that have not begun",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "waiting" }
+        },
+        "word": "checks"
+      },
+      {
+        "name": "nothing is missing",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "ready" }
+        },
+        "word": "ready"
+      },
+      {
+        "name": "nobody asks for a review",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "none" },
+          "merge": { "state": "ready" }
+        },
+        "word": "ready"
+      },
+      {
+        "name": "refused for a reason the service keeps",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "blocked" }
+        },
+        "word": "blocked"
+      },
+      {
+        "name": "not worked out yet",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "unknown" }
+        },
+        "word": null
+      },
+      {
+        "name": "not worked out yet, and a check has failed",
+        "item": {
+          "state": { "category": "open" },
+          "checks": { "total": 2, "passed": 1, "failed": 1, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "unknown" }
+        },
+        "word": "failed_checks"
+      },
+      {
+        "name": "not worked out yet, and a draft",
+        "item": {
+          "state": { "category": "draft" },
+          "checks": { "total": 2, "passed": 2, "failed": 0, "running": 0 },
+          "review": { "state": "approved" },
+          "merge": { "state": "unknown" }
+        },
+        "word": "draft"
+      }
+    ]
+  },
   "failures": {
     "says": "A list was read. Then `given` happens, and the same page and the one after it are asked for. The next page was never read: it has no items, a problem with `code` and `has`, and the `next` it was asked with. The same page is an older answer when `late` is true: its rows, and `late.problem` with that code. With `rows` it is a new list of two places: the rows of the other one are there, and a problem has `code` and `has`. The call itself fails only for a wrong question, with the code before its words.",
     "cases": [
