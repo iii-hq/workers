@@ -1023,21 +1023,143 @@ pub struct ContextReport {
     pub usable: u64,
 }
 
+/// What a call held for folder access asks for.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AccessRequest {
+    /// The folder an allow opens to the call.
+    #[serde(default)]
+    pub requested_root: String,
+}
+
 /// A function call held by approval-gate until a person decides.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Approval {
     pub session_id: String,
     pub function_call_id: String,
     #[serde(default)]
     pub function_id: String,
-    #[serde(default, alias = "args")]
+    /// As approval-gate passes them on: values under known credential names
+    /// hidden, long ones cut.
+    #[serde(default, alias = "args", alias = "arguments_excerpt")]
     pub arguments: Value,
+    /// The engine namespace the call runs in.
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Where a call that names no namespace runs.
+    #[serde(default)]
+    pub implicit_namespace: Option<String>,
+    /// `function`, or `filesystem_access` for a call that reached a folder
+    /// outside the ones it may use. An older gate sends none.
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub access_request: Option<AccessRequest>,
+    #[serde(default)]
+    pub pending_at: i64,
+}
+
+impl Approval {
+    /// The namespace of a call held for another one than a call that names
+    /// none runs in: the person must see it, and the decision must name it.
+    pub fn other_namespace(&self) -> Option<&str> {
+        let namespace = self.namespace.as_deref();
+        namespace.filter(|_| self.namespace != self.implicit_namespace)
+    }
+
+    /// An allow gives more than the call itself: a folder, or something this
+    /// client does not know.
+    pub fn asks_for_access(&self) -> bool {
+        !matches!(self.kind.as_deref(), None | Some("function"))
+    }
+
+    /// The folder an allow opens to the call.
+    pub fn folder(&self) -> Option<&str> {
+        let request = self.access_request.as_ref()?;
+        let folder = request.requested_root.as_str();
+        (self.kind.as_deref() == Some("filesystem_access") && !folder.is_empty()).then_some(folder)
+    }
+
+    /// What the person must have seen in full before an allow counts, a line
+    /// each: where the call runs, when that is not the usual place, and the
+    /// folder it opens.
+    pub fn target(&self) -> Vec<String> {
+        let namespace = self
+            .other_namespace()
+            .map(|n| format!("runs in the namespace {}", visible(n)));
+        let folder = match self.folder() {
+            Some(folder) => Some(format!("opens the folder {}", visible(folder))),
+            None if self.asks_for_access() => {
+                Some("asks for access this client can't show: decide in the console".to_string())
+            }
+            None => None,
+        };
+        namespace.into_iter().chain(folder).collect()
+    }
+}
+
+/// `text` with each character that is not seen, or that moves the others,
+/// written out: a name must not look like another one.
+fn visible(text: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut out = String::new();
+    for c in text.chars() {
+        match hidden(c) {
+            true => out.extend(c.escape_unicode()),
+            false => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A record as `approval::list-pending` and `on-pending-created` give it.
+    #[test]
+    fn a_held_call_keeps_its_arguments_and_the_namespace_it_runs_in() {
+        let held = |namespace: &str| -> Approval {
+            serde_json::from_value(json!({
+                "session_id": "s", "turn_id": "t", "function_call_id": "c",
+                "function_id": "shell::exec", "namespace": namespace, "implicit_namespace": "default",
+                "arguments_excerpt": { "command": "rm", "args": ["-r", "build"] },
+                "pending_at": 1, "depth": 0, "kind": "function", "status": "pending",
+            }))
+            .unwrap()
+        };
+        assert_eq!(held("default").arguments["args"][1], "build");
+        assert_eq!(held("default").other_namespace(), None);
+        assert_eq!(held("laptop").other_namespace(), Some("laptop"));
+        assert!(held("default").target().is_empty());
+    }
+
+    #[test]
+    fn a_call_held_for_a_folder_names_it() {
+        let held = |kind: &str, root: &str| -> Approval {
+            serde_json::from_value(json!({
+                "session_id": "s", "function_call_id": "c", "function_id": "shell::exec",
+                "namespace": "laptop", "implicit_namespace": "default", "kind": kind,
+                "access_request": { "requested_root": root, "attempted_path": "x", "error_code": "S215" },
+            }))
+            .unwrap()
+        };
+        let folder = held("filesystem_access", "/srv/data");
+        assert_eq!(
+            folder.target(),
+            ["runs in the namespace laptop", "opens the folder /srv/data"]
+        );
+        // A name that would read as another one is written out.
+        let odd = held("filesystem_access", "/srv/\u{202e}atad\n");
+        assert_eq!(odd.target()[1], "opens the folder /srv/\\u{202e}atad\\u{a}");
+        for unknown in [held("filesystem_access", ""), held("later", "/srv/data")] {
+            assert!(unknown.asks_for_access() && unknown.folder().is_none());
+            assert!(unknown.target()[1].contains("decide in the console"));
+        }
+    }
 
     #[test]
     fn an_image_only_reply_has_a_visible_source_for_artifacts() {

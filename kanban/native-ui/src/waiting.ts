@@ -5,7 +5,7 @@
 
 import { batch, createSignal } from '@iii-dev/native-ui'
 import { type AskAnswer, type ChangeEvent, kanban, type OpenAsk, type Outcome, openAsk, type Summary } from './api'
-import { type Asks, applyAsk, endOf, endWords, isOwn, refusal, UNHEARD } from './asks'
+import { type Asks, applyAsk, endOf, endWords, forMe, isOwn, refusal, UNHEARD } from './asks'
 import { last } from './format'
 import {
   agentOf,
@@ -17,7 +17,9 @@ import {
   OFFLINE,
   onChange,
   online,
+  onSwitch,
   readable,
+  signed,
   toast,
   unsure,
 } from './state'
@@ -70,6 +72,13 @@ export async function readAsks(): Promise<void> {
   }
 }
 
+onSwitch(() => {
+  asked += 1
+  came = new Map()
+  setAsks(new Map())
+  void readAsks()
+})
+
 /** A burst of events that bring more than they say is one read. */
 function soon(): void {
   if (timer !== undefined) clearTimeout(timer)
@@ -97,7 +106,7 @@ function hear(event: ChangeEvent, late: boolean): void {
 export function settle(): void {
   if (!loaded()) return
   const held = new Set(boardRows().map((t) => t.id))
-  const lost = [...asks().values()].filter((a) => !held.has(a.ticket_id))
+  const lost = [...asks().values()].filter((a) => forMe(a) && !held.has(a.ticket_id))
   if (!lost.length) return
   if (!complete()) {
     needWhole('asks', true)
@@ -111,11 +120,18 @@ export function settle(): void {
 /** Keeps the questions while the app is on screen. */
 export const followAsks = (): (() => void) => onChange(hear)
 
-/** The open questions of each ticket, the oldest first: they are answered in the order they were asked. */
+/** The person's open questions of each ticket, the oldest first: they are answered in the order they were asked. */
 export function byTicket(all: Asks): Map<string, OpenAsk[]> {
   const out = new Map<string, OpenAsk[]>()
-  for (const ask of all.values()) out.set(ask.ticket_id, [...(out.get(ask.ticket_id) ?? []), ask])
+  for (const ask of all.values()) if (forMe(ask)) out.set(ask.ticket_id, [...(out.get(ask.ticket_id) ?? []), ask])
   for (const list of out.values()) list.sort((a, b) => a.asked_at - b.asked_at)
+  return out
+}
+
+/** How many of a ticket's open questions wait for somebody else of the team. */
+export function forOthers(all: Asks): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const ask of all.values()) if (!forMe(ask)) out.set(ask.ticket_id, (out.get(ask.ticket_id) ?? 0) + 1)
   return out
 }
 
@@ -123,24 +139,31 @@ export function byTicket(all: Asks): Map<string, OpenAsk[]> {
 export function waitsOf(
   rows: readonly Summary[],
   asksOf: ReadonlyMap<string, readonly OpenAsk[]>,
+  others: ReadonlyMap<string, number> = new Map(),
 ): Map<string, number> {
   const out = new Map<string, number>()
   for (const t of rows) {
     const newest = last(asksOf.get(t.id) ?? [])
     if (newest) out.set(t.id, newest.asked_at)
-    else if (t.open_questions > 0) out.set(t.id, 0)
+    else if (t.open_questions > (others.get(t.id) ?? 0)) out.set(t.id, 0)
   }
   return out
 }
 
-/** Who asks: an agent by its name; a session without a profile, by whose ticket it is. */
-export const askerOf = (ask: Pick<OpenAsk, 'author'>, assignee: string | null | undefined): string =>
-  agentOf(ask.author)?.name ?? agentOf(assignee)?.name ?? 'An agent'
+/** Who asks: an agent by its name; a session without a profile, by whose ticket it is, or by whose agent. */
+export function askerOf(ask: Pick<OpenAsk, 'author' | 'owner'>, assignee: string | null | undefined): string {
+  if (agentOf(ask.author)) return signed(ask.author, ask.owner)
+  if (!forMe(ask)) return `An agent of ${nameOf(ask.owner as string)}`
+  const holder = agentOf(assignee)
+  return holder && !holder.person ? holder.name : 'An agent'
+}
 
 /** Where an answer given outside the board says it came from. */
 const PERSON: readonly string[] = ['user', 'chat', 'message', 'kanban']
-/** Who wrote something on a ticket, to the person reading it. */
-export const writerOf = (id: string): string => (PERSON.includes(id) ? 'You' : nameOf(id))
+/** Who wrote something on a ticket, to the person reading it; `owner`: whose agent, or who, on a team's board. */
+export const writerOf = (id: string, owner?: string | null): string =>
+  !PERSON.includes(id) ? signed(id, owner) : owner && owner !== 'user' ? nameOf(owner) : 'You'
+export const isPerson = (id: string): boolean => PERSON.includes(id) || !!agentOf(id)?.person
 
 /** What to do about an answer that only the ticket has. */
 export const WRITE_TO_IT = 'Your answer is on the ticket. Write to the agent in the conversation.'
@@ -230,7 +253,7 @@ export async function answer(
       if (arrived) return done(reply.answer.outcome, arrived)
       batch(() => close(ask.id))
       if (over) tell(`${key}: ${why}`, 'error')
-      else tell(`${key}: ${endWords(reply.answer, writerOf(reply.author))}`)
+      else tell(`${key}: ${endWords(reply.answer, writerOf(reply.author, reply.owner))}`)
       return null
     }
     // It ended while this answer was on its way, by an event that said so.

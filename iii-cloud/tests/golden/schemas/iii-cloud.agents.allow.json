@@ -1,0 +1,42 @@
+{
+  "description": "The page's own, from a screen: let any agent on this machine deploy a ready check to one environment that is not production (`deploy: true`), until it is taken back (`deploy: false`). Refuses with PERSON_ONLY or PRODUCTION_IS_THE_PERSONS. Agents never call it.",
+  "function_id": "iii-cloud::agents::allow",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::agents::allow` input: the page's own.",
+    "properties": {
+      "deploy": {
+        "description": "Any agent on this machine may deploy a ready check there, until it is false again. Never production.",
+        "type": "boolean"
+      },
+      "environment_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy",
+      "environment_id"
+    ],
+    "title": "AgentsAllow",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What agents may do in the environment after `iii-cloud::agents::allow`.",
+    "properties": {
+      "deploy": {
+        "type": "boolean"
+      },
+      "environment_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "deploy",
+      "environment_id"
+    ],
+    "title": "AgentsAllowed",
+    "type": "object"
+  }
+}

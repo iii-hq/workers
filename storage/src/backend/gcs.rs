@@ -45,6 +45,8 @@ pub struct GcsBackend {
     /// Two buckets with the same scope (endpoint and credentials) are
     /// reachable with one client, so one can copy from the other.
     copy_scope: String,
+    /// See [`Backend::source`].
+    source: String,
     rewrite: RewriteClient,
 }
 
@@ -79,6 +81,8 @@ impl GcsBackend {
             "{}|{credentials}",
             opts.endpoint_url.as_deref().unwrap_or("")
         );
+        // Google's bucket names are one list for everybody.
+        let source = super::source_name("gcs", opts.endpoint_url.as_deref(), &[&bucket]);
         let mut config = if let Some(json) = opts.credentials_json.as_deref() {
             // The parse error never quotes the input (it may be a key).
             let creds = gcloud_auth::credentials::CredentialsFile::new_from_str(json)
@@ -146,6 +150,7 @@ impl GcsBackend {
             can_sign,
             host_key_file: uses_host_key_file,
             copy_scope,
+            source,
         })
     }
 
@@ -154,6 +159,7 @@ impl GcsBackend {
     pub fn anonymous(endpoint_url: &str, bucket: String) -> Self {
         let mut config = ClientConfig::default().anonymous();
         config.storage_endpoint = endpoint_url.to_string();
+        let source = super::source_name("gcs", Some(endpoint_url), &[&bucket]);
         Self {
             rewrite: RewriteClient::new(&config),
             client: Client::new(config),
@@ -162,6 +168,7 @@ impl GcsBackend {
             can_sign: false,
             host_key_file: false,
             copy_scope: format!("{endpoint_url}|anonymous"),
+            source,
         }
     }
 
@@ -526,6 +533,7 @@ impl Backend for GcsBackend {
             etag: object.etag,
             last_modified,
             size,
+            may_need_key: object.kms_key_name.is_some(),
         })
     }
 
@@ -736,6 +744,10 @@ impl Backend for GcsBackend {
 
     fn provider(&self) -> &'static str {
         "gcs"
+    }
+
+    fn source(&self) -> String {
+        self.source.clone()
     }
 
     fn direct_downloads(&self) -> bool {
@@ -1223,6 +1235,26 @@ mod tests {
         );
         assert!(sent[1].body == body[6 * MIB..8 * MIB]);
         assert!(sent[2].body == body[8 * MIB..]);
+    }
+
+    #[tokio::test]
+    async fn head_tells_an_object_encrypted_with_a_key_of_kms() {
+        for may_need_key in [true, false] {
+            let provider = FakeProvider::start(move |_, _| {
+                let mut object = object_json("a.jpg", 1);
+                if may_need_key {
+                    object["kmsKeyName"] = "projects/p/locations/l/keyRings/r/cryptoKeys/k".into();
+                }
+                reply(200, &[], object.to_string())
+            })
+            .await;
+            let backend = GcsBackend::anonymous(&provider.url, "bucket".into());
+            let head = backend.head(HeadReq {
+                key: "a.jpg".into(),
+                ..HeadReq::default()
+            });
+            assert_eq!(head.await.unwrap().may_need_key, may_need_key);
+        }
     }
 
     #[tokio::test]

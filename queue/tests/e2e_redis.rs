@@ -106,7 +106,7 @@ async fn publish_delivers_unwrapped_payload_to_subscriber_connect_or_skip() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     adapter
-        .enqueue(&topic, json!({"hello": "world"}), None, None)
+        .enqueue(&topic, json!({"hello": "world"}), None, None, None)
         .await;
     wait_for_fires(&fires, 1).await;
 
@@ -152,7 +152,7 @@ async fn each_subscription_receives_one_copy_connect_or_skip() {
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     adapter
-        .enqueue(&topic, json!({"event": 1}), None, None)
+        .enqueue(&topic, json!({"event": 1}), None, None, None)
         .await;
 
     wait_for_fires(&invoker.fires, 2).await;

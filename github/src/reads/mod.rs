@@ -276,11 +276,40 @@ pub fn documents() -> Vec<(&'static str, String)> {
 #[cfg(all(test, unix))]
 pub(crate) mod demo {
     use std::path::PathBuf;
+    use std::sync::LazyLock;
 
+    use chrono::{Duration, NaiveDate, Utc};
     use serde_json::{Map, Value, json};
 
     use super::*;
     use crate::functions::{issue, pr, writes};
+
+    /// The day is always yesterday: what waits goes back 30 days from now, and
+    /// one of a fixed date would be past that some day.
+    static YESTERDAY: LazyLock<NaiveDate> =
+        LazyLock::new(|| (Utc::now() - Duration::days(1)).date_naive());
+    /// The date it has in `native-ui/test/day.json`.
+    const WRITTEN: NaiveDate = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+
+    /// A moment of the day.
+    fn at(time: &str) -> String {
+        format!("{}T{time}Z", *YESTERDAY)
+    }
+
+    /// An answer with the dates that `day.json` has for them.
+    fn as_written(answer: &Value) -> Value {
+        let days = || (-60..=60).map(Duration::days);
+        let mark = |by: Duration| format!("<{}>T", by.num_days());
+        let mut text = answer.to_string();
+        // To a mark first: a date of the one may also be one of the other.
+        for by in days() {
+            text = text.replace(&format!("{}T", *YESTERDAY + by), &mark(by));
+        }
+        for by in days() {
+            text = text.replace(&mark(by), &format!("{}T", WRITTEN + by));
+        }
+        serde_json::from_str(&text).unwrap()
+    }
 
     /// One day at a time: what is kept belongs to one login, and these are
     /// several.
@@ -298,7 +327,7 @@ pub(crate) mod demo {
             let one = ONE.lock().await;
             let dir = tempfile::tempdir().unwrap();
             let state = dir.path().join("state.json");
-            std::fs::write(&state, r#"{"now":"2026-12-18T17:26:00Z"}"#).unwrap();
+            std::fs::write(&state, json!({ "now": at("17:26:00") }).to_string()).unwrap();
             let mut cfg = Config {
                 gh_executable: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/demo-gh.py")
                     .into(),
@@ -372,7 +401,7 @@ pub(crate) mod demo {
             if let Some(answer) = answer.as_object_mut()
                 && answer.contains_key("read_at")
             {
-                answer.insert("read_at".into(), json!("2026-12-18T17:26:00Z"));
+                answer.insert("read_at".into(), json!(at("17:26:00")));
             }
             calls.insert(format!("{id} {payload}"), answer);
         };
@@ -443,7 +472,7 @@ pub(crate) mod demo {
             let got = artifacts::artifact(cfg, &asked(r.clone())).await.unwrap();
             add(artifacts::ARTIFACT_ID, r, whole(serde_json::to_value(got)));
         }
-        let actual = Value::Object(calls);
+        let actual = as_written(&Value::Object(calls));
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/test/day.json");
         if std::env::var("UPDATE_GOLDENS").as_deref() == Ok("1") {
             std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/test"))
@@ -483,7 +512,7 @@ pub(crate) mod demo {
         let checks = item.card.pr.as_ref().unwrap().checks.clone();
         assert_eq!((checks.passed, checks.running, checks.failed), (4, 1, 0));
         // It passed, and the merge closes the issue tied to it.
-        day.change(|s| s["now"] = json!("2026-12-18T17:28:00Z"));
+        day.change(|s| s["now"] = json!(at("17:28:00")));
         let left = day.pending().await;
         assert_eq!(numbers(&left)[0], 482);
         assert!(
@@ -518,7 +547,7 @@ pub(crate) mod demo {
         ]))
         .await;
         day.change(|s| {
-            s["now"] = json!("2026-12-18T17:28:00Z");
+            s["now"] = json!(at("17:28:00"));
             s["unsettled"] = json!(1);
         });
         let r = day.pending().await;
@@ -570,7 +599,7 @@ pub(crate) mod demo {
             let day = Day::new().await;
             day.pending().await;
             day.change(|s| {
-                many(s, "docs", n, "2026-12-18T17:25:00Z");
+                many(s, "docs", n, &at("17:25:00"));
                 s["hidden"] = json!(["acme/docs"]);
             });
             let first = day.pending().await;
@@ -590,12 +619,13 @@ pub(crate) mod demo {
     /// A robot touched them all at once.
     #[tokio::test]
     async fn all_that_was_updated_in_one_second_is_in_the_page() {
-        let at = "2026-12-01T10:00:00Z";
+        let then = *YESTERDAY - Duration::days(17);
+        let at = &format!("{then}T10:00:00Z");
         let day = Day::new().await;
         day.pending().await;
         day.change(|s| many(s, "shop", 25, at));
         let first = day.pending().await;
-        assert_eq!(first.next.as_deref(), Some(at));
+        assert_eq!(first.next.as_ref(), Some(at));
         let r = page_before(&day, at).await;
         let robots =
             |r: &pending::PendingResponse| numbers(r).into_iter().filter(|n| *n >= 1000).count();
@@ -606,7 +636,7 @@ pub(crate) mod demo {
         let r = page_before(&day, at).await;
         assert_eq!((robots(&r), r.left_out), (50, 20));
         assert_eq!(r.problems[0].code, "too_many");
-        assert_eq!(r.next.as_deref(), Some("2026-12-01T09:59:59Z"));
+        assert_eq!(r.next, Some(format!("{then}T09:59:59Z")));
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::field::ask::Asked;
 use crate::session::BeganDownload;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -15,7 +16,7 @@ pub struct NavigateInput {
     pub timeout_ms: Option<u64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct NavigateOutput {
     /// False when the tab shows Chromium's error page instead of the site;
     /// see `error`.
@@ -40,4 +41,8 @@ pub struct NavigateOutput {
     /// guid once it completes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download: Option<BeganDownload>,
+    /// What a page asked meanwhile: `leave` is the page the tab was on, which
+    /// has something unsaved, and stays in the tab unless the answer was ok.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<Asked>,
 }

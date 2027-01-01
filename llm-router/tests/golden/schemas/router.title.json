@@ -1,0 +1,119 @@
+{
+  "description": "Write a title for any text with a small model. Needs no conversation and stores nothing. With previous_title, the text is a conversation and the title is kept when it still fits. The error code says what to do: router/no_model, nothing could write now, try again later; router/bad_answer, the model gave no usable title, keep your own; router/invalid_request, the call is wrong. Can take up to 100 seconds.",
+  "function_id": "router::title",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "kind": {
+        "description": "What the text is, as one short lowercase word, such as `capture`, `note` or `email`. `chat` is the first message of a chat with an agent.",
+        "pattern": "^[a-z][a-z0-9-]{0,39}$",
+        "type": "string"
+      },
+      "previous_title": {
+        "description": "The title a conversation has now. `text` is then that conversation, in USER and ASSISTANT sections, best at most 8,000 characters: of a longer one, only the end is read. The answer is the same title when it still fits.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scope": {
+        "description": "Where the text belongs, from general to specific, such as `[\"project:prj_1\", \"repo:owner/name\"]`. The person can have settings for each.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "text": {
+        "description": "The text to name. A long one is shortened, never refused.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "text"
+    ],
+    "title": "TitleRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Usage": {
+        "description": "What the router reported for a call, in its own field names, added up over every answer that was read, the unusable ones included.",
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "input": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "model": {
+        "description": "The model that wrote it, as `provider::model`.",
+        "type": "string"
+      },
+      "title": {
+        "description": "One line of at most 60 characters, never empty.",
+        "type": "string"
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Usage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Left out when the router reported nothing."
+      }
+    },
+    "required": [
+      "model",
+      "title"
+    ],
+    "title": "TitleResponse",
+    "type": "object"
+  }
+}

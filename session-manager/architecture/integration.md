@@ -103,6 +103,9 @@ type SessionMeta = {
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at
                                           // creation, changed only by session::set-harness;
                                           // absent = metadata.agent, else "iii"
+  earlier_harnesses?: { harness: string; message_count: number }[];
+                                          // the harnesses that ran it before a set-harness, each once,
+                                          // last run last, at most 8; may name the current one
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
@@ -166,7 +169,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
+// metadata.archived_at (only archive/unarchive write it) and metadata.context_kept (written
+// with patch-meta), which keep their stored value or their absence.
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
@@ -190,6 +194,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
 // `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+// Records the harness it replaces in earlier_harnesses when messages were added since the last
+// recorded move.
 { session_id, harness, unset? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
@@ -519,11 +525,11 @@ match.
 
 | Function | Called when | Filter on | Event |
 |---|---|---|---|
-| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, created_at, session_metadata? }` |
+| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
-| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, timestamp, session_metadata? }` |
+| `session::on-meta-updated` | title/description/metadata or harness changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | session removed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, timestamp, session_metadata? }` |
 
 Filters (iii's filter language; every clause must hold):

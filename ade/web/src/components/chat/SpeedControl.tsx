@@ -89,18 +89,25 @@ export function SpeedControl({
       title={description}
       className={cn(
         'flex min-h-8 items-center justify-between gap-3 font-inter',
-        disabled && 'pointer-events-none opacity-40',
+        disabled && 'pointer-events-none',
         className,
       )}
     >
-      <label htmlFor={id} className="text-sm font-medium text-ink">
+      {/* The switch dims itself. */}
+      <label
+        htmlFor={id}
+        className={cn('text-sm font-medium text-ink', disabled && 'opacity-50')}
+      >
         Fast
       </label>
       <span className="flex items-center gap-3">
         <span
           aria-hidden
           data-speed-shortcut
-          className="text-sm tracking-wide text-ink-faint"
+          className={cn(
+            'text-sm tracking-wide text-ink-faint',
+            disabled && 'opacity-50',
+          )}
         >
           {formatBinding(TOGGLE_FAST_BINDING).join('')}
         </span>

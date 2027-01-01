@@ -9,12 +9,19 @@
  * Assets typically return within a second of the tab's
  * `ade::ui::on-assets-changed` sync;
  * keeping the route stable prevents that transient gap from opening Traces.
+ * On an engine the person has not marked as trusted no such page comes: the
+ * notice says so and opens Engines.
  */
 
+import { engineUi } from '@/components/engine/engine-ui'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { PageHeader, PageShell } from '@/components/ui/PageChrome'
 import { usePanelContext } from '@/lib/panel-context'
-import { useExtPages } from '@/lib/ui-slots'
+import {
+  useExtPages,
+  useWorkerPagesOff,
+  WORKER_PAGES_OFF,
+} from '@/lib/ui-slots'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 
 interface ExtPageProps {
@@ -69,6 +76,7 @@ export function ExtPage({
 }: ExtPageProps) {
   const panelContext = usePanelContext(pageId)
   const pages = useExtPages()
+  const pagesOff = useWorkerPagesOff()
   const page = [...pages].reverse().find((p) => p.id === pageId)
 
   if (!page) {
@@ -76,14 +84,21 @@ export function ExtPage({
       <PageShell aria-label={pageId}>
         <PageHeader
           title={pageId}
-          description="Waiting for worker"
+          description={pagesOff ? undefined : 'Waiting for worker'}
           onClose={onRequestClose}
         />
         <div className="flex flex-1 items-center justify-center">
-          <EmptyState
-            title="Waiting for worker page"
-            description={`This page will open when the worker registers '${pageId}'.`}
-          />
+          {pagesOff ? (
+            <EmptyState
+              {...WORKER_PAGES_OFF}
+              action={{ label: 'Open Engines', onClick: engineUi.openList }}
+            />
+          ) : (
+            <EmptyState
+              title="Waiting for worker page"
+              description={`This page will open when the worker registers '${pageId}'.`}
+            />
+          )}
         </div>
       </PageShell>
     )

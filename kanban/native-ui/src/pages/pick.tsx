@@ -30,7 +30,7 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { kanban, type Project, type Release, type Summary, type Ticket } from '../api'
+import { type Agent, kanban, type Project, type Release, type Summary, type Ticket } from '../api'
 import { scene } from '../derived'
 import { allLabels, fold, toggled } from '../filters'
 import { listed, plural, projectHue, shortDate, statusLabel } from '../format'
@@ -184,22 +184,39 @@ export function PickPage(props: { params: JsonObject }) {
 
   const all = createMemo((): PickRow[] => {
     switch (kind) {
-      case 'agent':
+      case 'agent': {
+        const row = (a: Agent) =>
+          choice({
+            key: a.id,
+            title: a.name,
+            subtitle: a.person ? '' : a.id,
+            icon: a.person ? 'user-round' : 'bot',
+            hue: faceHue(a.name, a.color),
+            value: a.id,
+            selected: a.id === current,
+          })
+        const found = (list: PickRow[]) => list.filter((r) => matchesQuery(r.title, r.subtitle))
+        // Nothing new goes to somebody who left.
+        const people = found(
+          agents()
+            .filter((a) => a.person && !a.gone)
+            .map(row),
+        )
+        const profiles = found(
+          agents()
+            .filter((a) => !a.person)
+            .map(row),
+        )
         return [
-          choice({ key: '@none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
-          choice({ key: 'user', title: 'You', icon: 'user-round', value: 'user', selected: current === 'user' }),
-          ...agents().map((a) =>
-            choice({
-              key: a.id,
-              title: a.name,
-              subtitle: a.id,
-              icon: 'bot',
-              hue: faceHue(a.name, a.color),
-              value: a.id,
-              selected: a.id === current,
-            }),
-          ),
-        ].filter((r) => matchesQuery(r.title, r.subtitle))
+          ...found([
+            choice({ key: '@none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
+            choice({ key: 'user', title: 'You', icon: 'user-round', value: 'user', selected: current === 'user' }),
+          ]),
+          ...people,
+          ...(people.length && profiles.length ? [header('Your agents')] : []),
+          ...profiles,
+        ]
+      }
       case 'project': {
         // Active projects; the current one stays listed even when archived.
         const list = projects().filter((p) => (!p.archived || p.id === current) && matchesQuery(p.name))

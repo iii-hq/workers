@@ -1,0 +1,37 @@
+/* focus */
+
+/* One ring for all that can be pressed: in the colour of the words, a little away from its edge. */
+[data-iii-ui="chat-client"] :where(a, button, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [role="slider"]):focus-visible {
+  /* the console's own pale one, about 1.5:1 on white */
+  --tw-ring-shadow: 0 0 transparent;
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+/* The console draws an edge on its bare buttons then, which would be a second ring. */
+[data-iii-ui="chat-client"] .tc-head button:focus-visible {
+  border-color: transparent;
+}
+/* Among words there is no edge to stand on. */
+[data-iii-ui="chat-client"] :where(.tc-text, .tc-event, .tc-quote, .tc-message__head, .tc-section__head) :where(a, button):focus-visible {
+  border-radius: var(--radius-sm);
+}
+/* What scrolls, or is cut off at its edge, has no room around it. */
+[data-iii-ui="chat-client"] :where(.tc-menu, .tc-side, .tc-beside, .tc-emoji, .tc-uploads, .tc-marks) :where(a, button, [role="tab"]):focus-visible {
+  outline-offset: -2px;
+}
+/* The whole card, also where its picture is. */
+[data-iii-ui="chat-client"] .tc-preview__open:focus-visible {
+  outline: 0;
+}
+[data-iii-ui="chat-client"] .tc-preview:has(> .tc-preview__open:focus-visible) {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+/* The same for a result that has more to press in it. */
+[data-iii-ui="chat-client"] .tc-hit__open:focus-visible {
+  outline: 0;
+}
+[data-iii-ui="chat-client"] .tc-hit--acts:has(> .tc-hit__open:focus-visible) {
+  outline: 2px solid var(--color-ink);
+  outline-offset: -2px;
+}

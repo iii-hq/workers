@@ -46,6 +46,7 @@ import {
   Ticket as TicketIcon,
   Trash2,
   TriangleAlert,
+  Users,
   X,
 } from '@iii-workers/icons'
 import {
@@ -74,6 +75,7 @@ import {
   type Change,
   CONFIG_EVENT,
   type Column,
+  hasCode,
   NeedsYouMark,
   noteOwnWrite,
   Pills,
@@ -97,9 +99,11 @@ import {
   subtaskSentence,
 } from './subtask-rules'
 import { type Act, DoneWarning, ParentStrip, SubtasksSection, TicketRef } from './subtasks'
+import { TicketOnItsBoard, useBoards } from './team/boards'
+import { EditConflict } from './team/edit-conflict'
 import { LabelAdder } from './ticket/label-adder'
 import { QuestionCard } from './ticket/question-card'
-import { assigneeName } from './ui/avatar'
+import { signedName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { StatusIcon } from './ui/glyphs'
 import { IconAction } from './ui/icon-action'
@@ -129,7 +133,9 @@ const FIELD_LABELS: Record<string, string> = {
   labels: 'the labels',
 }
 
-function describeChange(change: Change, columns: Column[], nameOf: (id: string) => string): string {
+type NameOf = (id: string, owner?: string | null) => string
+
+function describeChange(change: Change, columns: Column[], nameOf: NameOf): string {
   const field = FIELD_LABELS[change.field] ?? change.field
   if (change.field === 'status') {
     return `moved this from ${statusLabel(columns, String(change.from))} to ${statusLabel(columns, String(change.to))}`
@@ -137,6 +143,9 @@ function describeChange(change: Change, columns: Column[], nameOf: (id: string) 
   if (change.field === 'assignee') {
     return change.to ? `assigned this to ${nameOf(String(change.to))}` : 'unassigned this'
   }
+  // Between a person's own board and their team's.
+  if (change.field === 'board') return `moved this from ${change.from} to ${change.to}`
+  if (change.field === 'claim') return change.to ? 'started working on this' : 'stopped working on this'
   return `changed ${field}`
 }
 
@@ -165,8 +174,8 @@ function mentionsKey(ticket: Ticket, key: string): boolean {
 
 /** The one-line view of a ticket, as a subtask's `parent` carries it. */
 function briefOf(ticket: Ticket): Brief {
-  const { id, key, title, status, priority, assignee, deleted_at, project_id, release_id } = ticket
-  return { id, key, title, status, priority, assignee, deleted_at, project_id, release_id }
+  const { id, key, title, status, priority, assignee, assignee_owner, deleted_at, project_id, release_id } = ticket
+  return { id, key, title, status, priority, assignee, assignee_owner, deleted_at, project_id, release_id }
 }
 
 /** Set when a ticket opens another: the next screen to show a ticket puts focus on its title, the clicked control is gone. */
@@ -203,14 +212,14 @@ function renderParts(parts: Part[], ref: KeyRef): ReactNode {
   )
 }
 
-function describeField(change: Change, columns: Column[], nameOf: (id: string) => string, ref: KeyRef): ReactNode {
+function describeField(change: Change, columns: Column[], nameOf: NameOf, ref: KeyRef): ReactNode {
   if (change.field === 'labels') return describeLabelChange(change)
   if (change.field === 'parent') return renderParts(parentSentence(change), ref)
   if (change.field === 'project' || change.field === 'release') return planSentence(change)
   return describeChange(change, columns, nameOf)
 }
 
-function activitySentence(entry: Activity, columns: Column[], nameOf: (id: string) => string, ref: KeyRef): ReactNode {
+function activitySentence(entry: Activity, columns: Column[], nameOf: NameOf, ref: KeyRef): ReactNode {
   switch (entry.type) {
     case 'ticket.created':
       return `created this in ${statusLabel(columns, String(entry.changes?.[0]?.to ?? ''))}`
@@ -494,6 +503,8 @@ export function TicketScreen({
   const [draft, setDraft] = useState('')
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
+  // What each text was when its edit began: when the ticket's is another one now, somebody wrote meanwhile.
+  const [before, setBefore] = useState({ title: '', description: '' })
   const [replyTo, setReplyTo] = useState<{ id: string; author: string } | null>(null)
   const [pending, setPending] = useState(0)
   const [board, setBoard] = useState<BoardData | null>(null)
@@ -661,6 +672,13 @@ export function TicketScreen({
 
   useEffect(() => {
     return subscribeChanges(host.iii, (event) => {
+      // Also how a team board says it is back: this ticket may have changed while it was away.
+      if (event?.event === CONFIG_EVENT) {
+        refreshSelf()
+        refreshParent()
+        refetchLinks()
+        return
+      }
       const incoming = event?.ticket
       if (!incoming) return
       const wanted = ticketId.toLowerCase()
@@ -750,12 +768,14 @@ export function TicketScreen({
   const startEditing = useCallback(() => {
     if (!ticket || ticket.deleted_at) return
     setDraft(ticket.description)
+    setBefore((now) => ({ ...now, description: ticket.description }))
     setEditingDescription(true)
   }, [ticket])
 
   const startEditingTitle = useCallback(() => {
     if (!ticket || ticket.deleted_at) return
     setTitleDraft(ticket.title)
+    setBefore((now) => ({ ...now, title: ticket.title }))
     setEditingTitle(true)
   }, [ticket])
 
@@ -798,7 +818,8 @@ export function TicketScreen({
         show(updated)
         return true
       } catch (caught) {
-        setActionError(errorMessage(caught))
+        // The read that follows brings the other text, and the editor asks which one stays.
+        if (!hasCode(caught, 'EDIT_CONFLICT')) setActionError(errorMessage(caught))
         void load()
         return false
       } finally {
@@ -836,6 +857,7 @@ export function TicketScreen({
     [host, ticketId, show],
   )
 
+  const boards = useBoards()
   const { confirm, dialog: confirmDialog } = useConfirm()
   const detachFromParent = async () => {
     const parent = ticketRef.current?.parent
@@ -848,14 +870,18 @@ export function TicketScreen({
     if (yes) void patch({ parent: null })
   }
 
+  /** A text somebody else changed after what is on screen is not written over unseen. */
+  const patchText = (changes: { title: string } | { description: string }) =>
+    patch({ ...changes, if_unchanged_since: ticketRef.current?.updated_at })
+
   const saveDescription = async () => {
-    if (await patch({ description: draft })) setEditingDescription(false)
+    if (await patchText({ description: draft })) setEditingDescription(false)
   }
 
   const saveTitle = async () => {
     const next = titleDraft.trim()
     if (!ticket || !next) return
-    if (next === ticket.title || (await patch({ title: next }))) setEditingTitle(false)
+    if (next === ticket.title || (await patchText({ title: next }))) setEditingTitle(false)
   }
 
   const submitComment = async (body: string): Promise<boolean> => {
@@ -1023,7 +1049,13 @@ export function TicketScreen({
   }
 
   const deleted = Boolean(ticket.deleted_at)
-  const agentName = (id: string) => assigneeName(id, agents)
+  const agentName: NameOf = (id, owner) => signedName(id, owner, agents)
+  /** Who last wrote a field, for the edit that finds it changed. */
+  const writerOf = (field: string) => {
+    const entry = [...ticket.activity].reverse().find((one) => one.changes?.some((change) => change.field === field))
+    return entry ? agentName(entry.actor, entry.owner) : 'Somebody'
+  }
+  const created = ticket.activity.find((entry) => entry.type === 'ticket.created')
   const commentTotal = timeline.filter(({ comment }) => comment).length
   const visibleTimeline = timeline.filter(
     ({ comment }) => activityFilter === 'all' || (activityFilter === 'comments') === Boolean(comment),
@@ -1102,6 +1134,12 @@ export function TicketScreen({
                     <Copy size={16} />
                     Copy key
                   </ShadcnDropdownMenuItem>
+                  {boards?.share && !deleted ? (
+                    <ShadcnDropdownMenuItem onClick={() => boards.share?.({ name: ticket.key, tickets: [ticket.key] })}>
+                      <Users size={16} />
+                      Move to the team board…
+                    </ShadcnDropdownMenuItem>
+                  ) : null}
                   <ShadcnDropdownMenuItem onClick={() => void load()}>
                     <RefreshCw size={16} />
                     Refresh
@@ -1217,6 +1255,14 @@ export function TicketScreen({
                 ticket={ticket}
               />
 
+              {editingTitle && ticket.title !== before.title ? (
+                <EditConflict
+                  field="title"
+                  onTheirs={() => setEditingTitle(false)}
+                  theirs={ticket.title}
+                  who={writerOf('title')}
+                />
+              ) : null}
               {editingTitle ? (
                 <div className="kb-title-edit">
                   <input
@@ -1247,7 +1293,7 @@ export function TicketScreen({
                       size="sm"
                       type="button"
                     >
-                      Save
+                      {ticket.title === before.title ? 'Save' : 'Save mine'}
                     </ShadcnButton>
                   </div>
                 </div>
@@ -1272,6 +1318,14 @@ export function TicketScreen({
               )}
 
               <section aria-label="Description" className="kb-description">
+                {editingDescription && ticket.description !== before.description ? (
+                  <EditConflict
+                    field="description"
+                    onTheirs={() => setEditingDescription(false)}
+                    theirs={ticket.description}
+                    who={writerOf('description')}
+                  />
+                ) : null}
                 {editingDescription ? (
                   <div
                     className="kb-description__edit"
@@ -1310,7 +1364,7 @@ export function TicketScreen({
                         Cancel
                       </ShadcnButton>
                       <ShadcnButton disabled={busy} onClick={() => void saveDescription()} size="sm" type="button">
-                        Save
+                        {ticket.description === before.description ? 'Save' : 'Save mine'}
                       </ShadcnButton>
                     </div>
                   </div>
@@ -1426,7 +1480,7 @@ export function TicketScreen({
                             <ListTree size={16} />
                           </span>
                           <span className="kb-event__text">
-                            <strong>{agentName(first.actor)}</strong> added {row.keys.length} subtasks{' '}
+                            <strong>{agentName(first.actor, first.owner)}</strong> added {row.keys.length} subtasks{' '}
                             <span title={row.keys.join(', ')}>
                               {keyRef(row.keys[0] ?? '')} … {keyRef(row.keys[row.keys.length - 1] ?? '')}
                             </span>
@@ -1464,7 +1518,7 @@ export function TicketScreen({
                           key={entry.id}
                         >
                           <div className="kb-comment__head">
-                            <span className="kb-comment__author">{agentName(comment.author)}</span>
+                            <span className="kb-comment__author">{agentName(comment.author, comment.owner)}</span>
                             <time
                               className="kb-comment__time"
                               dateTime={comment.created_at}
@@ -1476,7 +1530,9 @@ export function TicketScreen({
                             <ShadcnButton
                               className="kb-comment__reply"
                               disabled={deleted}
-                              onClick={() => setReplyTo({ id: comment.id, author: agentName(comment.author) })}
+                              onClick={() =>
+                                setReplyTo({ id: comment.id, author: agentName(comment.author, comment.owner) })
+                              }
                               size="xs"
                               type="button"
                               variant="ghost"
@@ -1495,7 +1551,7 @@ export function TicketScreen({
                           <EventIcon size={16} />
                         </span>
                         <span className="kb-event__text">
-                          <strong>{agentName(entry.actor)}</strong>{' '}
+                          <strong>{agentName(entry.actor, entry.owner)}</strong>{' '}
                           {activitySentence(entry, columns, agentName, keyRef)}
                         </span>
                         <time className="kb-event__time" dateTime={entry.at} title={absoluteTime(entry.at)}>
@@ -1551,10 +1607,20 @@ export function TicketScreen({
                     agents={agents}
                     disabled={deleted}
                     onChange={(next) => void patch({ assignee: next })}
+                    owner={ticket.assignee_owner}
                     quiet
                     value={ticket.assignee}
                   />
                 </SideRow>
+                {ticket.claim ? (
+                  <p className={`tw:m-0 tw:px-2 tw:text-xs ${FAINT}`}>
+                    {agentName(ticket.claim.by, ticket.claim.owner)} took this{' '}
+                    <time dateTime={ticket.claim.at} title={absoluteTime(ticket.claim.at)}>
+                      {ago(ticket.claim.at)}
+                    </time>{' '}
+                    and is working on it
+                  </p>
+                ) : null}
               </SideSection>
 
               <SideSection title="Labels">
@@ -1674,7 +1740,7 @@ export function TicketScreen({
                       <time dateTime={ticket.created_at} title={absoluteTime(ticket.created_at)}>
                         {ago(ticket.created_at)}
                       </time>{' '}
-                      by {agentName(ticket.created_by)}
+                      by {agentName(ticket.created_by, created?.owner)}
                     </dd>
                   </div>
                   <div className="tw:flex tw:gap-1">
@@ -1754,18 +1820,58 @@ function SideRow({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function TicketPage({
-  host,
-  onRequestClose,
-  panelContext,
-  paneId,
-  tabId,
-  setDirty,
-  commands,
-}: PageRenderProps & { host: Host }) {
+export function TicketPage(props: PageRenderProps & { host: Host }) {
+  const { host, onRequestClose, panelContext, paneId, tabId } = props
   const key = `kanban:ticket:${paneId ?? tabId ?? 'default'}`
   const [storedId, setStoredId] = usePaneState<string | null>(key, null)
   const contextId = readContextId(panelContext?.context)
+  // A ticket that went to the team board from here goes on under its new key, until something else is asked for.
+  const [moved, setMoved] = useState<{ request: number | undefined; key: string } | null>(null)
+  const movedTo = moved && moved.request === panelContext?.id ? moved.key : null
+
+  useEffect(() => {
+    if (contextId) setStoredId(contextId)
+  }, [contextId, panelContext?.id, setStoredId])
+
+  return (
+    <TicketOnItsBoard
+      context={movedTo ? { board: 'team' } : panelContext?.context}
+      host={host}
+      id={movedTo ?? contextId ?? storedId}
+      onBoardPage={(board) => host.panels?.open({ pageId: BOARD_PAGE_ID, context: { board } })}
+      onTicket={(next) => {
+        setMoved({ request: panelContext?.id, key: next })
+        setStoredId(next)
+      }}
+      waiting={
+        <PageShell className="kb kb-shell">
+          <PageHeader icon={<TicketIcon size={16} />} onClose={onRequestClose} title="Ticket" />
+          <PageMain>
+            <div aria-busy="true" aria-label="Loading the ticket" className="kb-ticket" />
+          </PageMain>
+        </PageShell>
+      }
+    >
+      {(scoped) => (
+        <TicketPane
+          {...props}
+          host={scoped}
+          id={movedTo ?? contextId ?? storedId}
+          revealKey={contextId && !movedTo ? panelContext?.id : undefined}
+        />
+      )}
+    </TicketOnItsBoard>
+  )
+}
+
+function TicketPane({
+  host,
+  id,
+  revealKey,
+  onRequestClose,
+  setDirty,
+  commands,
+}: PageRenderProps & { host: Host; id: string | null; revealKey: number | undefined }) {
   const [columns, setColumns] = useState<Column[]>([])
   const [priorities, setPriorities] = useState<string[]>([])
   const [doneStatus, setDoneStatus] = useState('')
@@ -1774,10 +1880,6 @@ export function TicketPage({
   const { props: shell } = useShell()
   // Bumped when the worker says its configuration changed: columns and statuses are read again.
   const [configVersion, setConfigVersion] = useState(0)
-
-  useEffect(() => {
-    if (contextId) setStoredId(contextId)
-  }, [contextId, panelContext?.id, setStoredId])
 
   useEffect(
     () =>
@@ -1809,8 +1911,6 @@ export function TicketPage({
       cancelled = true
     }
   }, [host, configVersion])
-
-  const id = contextId ?? storedId
 
   if (!id) {
     return (
@@ -1851,7 +1951,7 @@ export function TicketPage({
       key={id}
       onRequestClose={onRequestClose}
       priorities={priorities}
-      revealKey={contextId === id ? panelContext?.id : undefined}
+      revealKey={revealKey}
       setDirty={setDirty}
       ticketId={id}
     />

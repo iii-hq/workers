@@ -11,6 +11,7 @@ import {
   FactList,
   FactMeter,
 } from '@/components/ui/FactCard'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   type AutocompactRule,
   meterLabel,
@@ -112,14 +113,14 @@ export function ContextUsage({
 
   const label = `context: ${estimated ? 'approximately ' : ''}${tokens.toLocaleString()} tokens${hasCapacity ? ` of ${capacity.toLocaleString()} (${pct}%)` : ''}${autoLabel ? `, ${autoLabel}` : ''} — click for details`
 
+  // The meter is the control: the popover only hears its clicks.
+  const meter = (
+    <Pressable className="flex items-center gap-1.5 self-stretch rounded-sm px-0.5 font-inter text-xs text-ink-faint transition-colors duration-[var(--motion-duration-control)] hover:text-ink aria-expanded:text-ink" />
+  )
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        aria-label={label}
-        className={cn(
-          'flex self-stretch items-center gap-1.5 rounded-sm px-0.5 font-inter text-xs text-ink-faint transition-colors duration-[var(--motion-duration-control)] hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:text-ink',
-        )}
-      >
+      <PopoverTrigger aria-label={label} render={meter}>
         <span
           role="progressbar"
           aria-label="context window usage"
@@ -171,12 +172,7 @@ export function ContextUsage({
           )}
         />
       </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        sideOffset={6}
-        aria-label="context details"
-        className="w-72 gap-3 p-4"
-      >
+      <PopoverContent align="end" sideOffset={6} aria-label="context details">
         <FactCardHeader
           icon={Gauge}
           accent={ACCENT_TONE[tone]}
@@ -218,8 +214,8 @@ export function ContextUsage({
         ) : null}
 
         <FactList>
-          <Fact label="Conversation" mono align="end" className="font-medium">
-            {formatTokenCount(tokens)}
+          <Fact label="Conversation" mono align="end">
+            <span className="font-medium">{formatTokenCount(tokens)}</span>
           </Fact>
           {hasCapacity && available !== null ? (
             <>
