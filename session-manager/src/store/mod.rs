@@ -449,27 +449,36 @@ pub trait SessionStore: Send + Sync {
     /// SAME id, so one id can live (byte-identical) in several sessions.
     ///
     /// The default walks every session (`list_metas` + `list_attachments`,
-    /// oldest session first): O(sessions), what a bridged instance pays per
-    /// lookup. [`FsStore`] answers from an index built by one walk of its
-    /// attachment folders and kept by put/delete.
+    /// oldest session first): O(sessions). [`FsStore`] answers from an index
+    /// built by one walk of its attachment folders and kept by put/delete;
+    /// [`BridgeStore`] asks its main, and walks only when that one is from
+    /// before `session::store::attachment-owners`.
     async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
-        let mut metas = self.list_metas().await?;
-        metas.sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
-                .then_with(|| a.session_id.cmp(&b.session_id))
-        });
-        let mut owners = Vec::new();
-        for meta in metas {
-            let held = self
-                .list_attachments(&meta.session_id)
-                .await?
-                .iter()
-                .any(|a| a.attachment_id == attachment_id);
-            if held {
-                owners.push(meta.session_id);
-            }
-        }
-        Ok(owners)
+        scan_attachment_owners(self, attachment_id).await
     }
+}
+
+/// [`SessionStore::attachment_owners`] by a look at every session.
+pub(crate) async fn scan_attachment_owners<S: SessionStore + ?Sized>(
+    store: &S,
+    attachment_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    let mut metas = store.list_metas().await?;
+    metas.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    let mut owners = Vec::new();
+    for meta in metas {
+        let held = store
+            .list_attachments(&meta.session_id)
+            .await?
+            .iter()
+            .any(|a| a.attachment_id == attachment_id);
+        if held {
+            owners.push(meta.session_id);
+        }
+    }
+    Ok(owners)
 }

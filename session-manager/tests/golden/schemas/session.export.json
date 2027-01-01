@@ -1,0 +1,47 @@
+{
+  "function_id": "session::export",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "cursor": {
+        "description": "`next_cursor` of the part before; absent for the first part.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ExportRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "lines": {
+        "description": "This part's records, each a line of JSON without its newline. All parts together, in order, are the chat and, one per line, its file. Text, so that nobody on the way parses a number and rounds it.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "next_cursor": {
+        "description": "Set while more follows; the last part ends with the `end` record.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "lines"
+    ],
+    "title": "ExportResponse",
+    "type": "object"
+  }
+}

@@ -11,7 +11,7 @@ in-process.
 
 | Path | Responsibility |
 |---|---|
-| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 37 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
+| [src/main.rs](../src/main.rs) | Boot: CLI (`--config` seed, `--url`, `--manifest`), engine connection, configuration register/fetch (**fatal** on an invalid bridge `config`), builds the initial `SessionRuntime` via `build_runtime` and wraps it in the hot-swappable `AppState`, registration order (event functions + store protocol + 39 functions + `session::on-config-change` with its `configuration::on-updated` observer + `session::config-status`), Ctrl+C shutdown (the bridge relay's observer and the remote connection too when a bridge runtime is live). |
 | [src/config.rs](../src/config.rs) | `WorkerConfig { adapter, default_list_limit, max_list_limit, max_attachment_bytes, max_upload_bytes, search_cache_mb }` with serde + `schemars::JsonSchema`. `adapter` is an adjacently tagged enum `StorageAdapter` (`name` + `config`, `rename_all = "snake_case"`) → `Fs(FsBackendConfig)` / `Bridge(BridgeBackendConfig)`, each `config` a typed `deny_unknown_fields` struct; `schemars` emits a `oneOf` so the console shows a variant picker plus the selected adapter's fields. `resolve_adapter()` returns the typed selection; bridge `url` is required at parse time. `~/` expansion for `data_dir`; `${VAR}` seed expansion; `json_schema()` / `to_json` / `from_json` / `from_file`; `boot_signature()` = the `adapter` half, compared on reload to decide rebuild-vs-tune. |
 | [src/configuration.rs](../src/configuration.rs) | Integration with the `configuration` worker: `register_config` (schema + seed), `fetch_config`, the hot-swappable `AppState` (live `SessionRuntime` + reload lock + `ReloadStatus`), `apply_runtime` / `reload_serialized` (build a candidate then swap; last-good on failure), `register_config_observer` (registers `session::on-config-change` and observes `configuration::on-updated` with it, filtered to this entry's `configuration:updated` events), `register_config_status` (`session::config-status`), `ConfigCell` (per-call list-limit snapshot). |
 | [src/runtime.rs](../src/runtime.rs) | `SessionRuntime` (store + service + sink + local emitter + `AdapterMode` + optional bridge remote and relay; `close_bridge` retires both), `SessionBuildContext`, `build_runtime` (constructs the runtime for an adapter; pure, so the reload path builds a candidate and only swaps on success). |
@@ -29,11 +29,13 @@ in-process.
 | [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk, and the one place a session's file gets its name. |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
+| [src/service/chat_file.rs](../src/service/chat_file.rs) | `session::export` / `session::import`: the pages of an export (stateless, the cursor carries the log's length), the imports under way (in memory), the checks on what comes in. |
+| [src/chat_file.rs](../src/chat_file.rs) | The records of a whole chat (`ChatRecord`), their version and which metadata comes along. |
 | [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: what a request may ask, and what each refusal says. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 37 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 39 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (27 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (29 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -328,12 +330,12 @@ and refuses an upload when it is started.
 
 ### 5.4 The store protocol (`session::store::*`, fs mode only)
 
-Twenty-eight functions registered by `store_protocol::register_store_protocol`:
+Thirty functions registered by `store_protocol::register_store_protocol`:
 the raw store trait methods 1:1 (`get_meta`, `put_meta`, `delete_meta`,
 `list_metas`, `get_entry`, `put_entry`, `commit_append`, `list_entries`,
 `list_entry_summaries`, `get_entries`, `delete_entries`, `get_active_leaf`,
-`set_active_leaf`, `delete_active_leaf`, the attachment and upload calls and
-`stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
+`set_active_leaf`, `delete_active_leaf`, the attachment and upload calls,
+`attachment_owners` and `stored_sizes`) plus `publish_events` (§6.3). They bypass all domain logic by design — they are
 deployment plumbing for bridges, not an app API. Bridge-mode instances never
 serve them (a bridge forwarding to itself would recurse; boot also fails when
 the bridge adapter's `config.url` equals the local `--url`). Deployments must
@@ -476,7 +478,7 @@ Boot rules (see `main.rs` header for the full sequence):
   `session::store::on-events` feed (both registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the
-  37 functions → `session::on-config-change` and its observer of
+  39 functions → `session::on-config-change` and its observer of
   `configuration::on-updated` → `session::config-status`.
   Handlers read the live runtime from `AppState` per call, so registration
   happens once and never needs to repeat across a reload.
@@ -512,7 +514,7 @@ contract (see [integration.md §6](integration.md)). Mapping happens once, in
 `session/not_found`, `session/entry_not_found`, `session/parent_not_found`,
 `session/invalid_entry_kind`, `session/details_not_supported`,
 `session/empty_batch`, `session/invalid_cursor`, `session/invalid_request`,
-`session/storage`. Adding a variant means: add the code, a `Display` test in
+`session/changed`, `session/import_not_started`, `session/storage`. Adding a variant means: add the code, a `Display` test in
 `error.rs`, and an `errors.feature` scenario.
 
 ## 9. Determinism hooks recap

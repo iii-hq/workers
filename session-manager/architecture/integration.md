@@ -348,6 +348,34 @@ events keep appending at the tail.
 // afterwards. Calls session::on-created (with forked_from). title defaults to the source's.
 { session_id, entry_id, title? } -> { session_id, meta }
 
+// session::export — the whole session as lines of JSON, one record each, about
+// 4 MiB a call (one larger entry comes alone): { record: "chat" }, every entry of every branch
+// with its parent before it, each attachment an entry points at ("file", then
+// "file_bytes"), { record: "end" } with the counts. Entries are verbatim: id,
+// parent_id, timestamp, revision, origin. The draft and all metadata but
+// title_by and title_manual stay behind. end.missing_files names attachments
+// the store no longer has, end.missing_entries counts entries whose parent is.
+// Written to meanwhile => session/changed: begin again without a cursor.
+{ session_id, cursor? } -> { lines, next_cursor? }
+
+// session::import — a new session from those lines, cut into parts anywhere.
+// part counts from 0; title, harness and metadata count in part 0 only and go
+// over the chat's own. No list and no event shows the session before its end
+// record is in; then session::on-created. created_at is the chat's, updated_at is
+// now. The same import_id never makes a second session: a later part taken
+// before is answered again, part 0 begins again, a finished import answers its
+// meta. A refused part ends
+// the import and removes what it wrote; after that, or after a restart,
+// session/import_not_started asks for part 0. An attachment id another file on
+// the engine has => session/invalid_request; a file above both
+// max_upload_bytes and max_attachment_bytes => session/attachment_too_large. A
+// file over 8 MiB is staged like an upload; with as many uploads open as there
+// may be it is held in memory, and one above max_attachment_bytes =>
+// session/too_many_uploads.
+// last: true refuses a chat whose end record has not come.
+{ import_id, part, lines, last?, title?, harness?, metadata?, cancel? }
+  -> { session_id, next_part?, meta? }
+
 // session::set-active-leaf — branch switch: the active path now ends here;
 // subsequent appends chain from it. No event (the spec'd exception).
 { session_id, entry_id } -> { active_leaf }
@@ -531,7 +559,7 @@ match.
 
 | Function | Called when | Filter on | Event |
 |---|---|---|---|
-| `session::on-created` | create / ensure-created / fork | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
+| `session::on-created` | create / ensure-created / fork / import | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | an entry was appended | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | a message's content changed | `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | status (or its reason) actually changed | `input.session_id`, `input.session_metadata.<key>` | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
@@ -588,6 +616,8 @@ Filters (iii's filter language; every clause must hold):
 | `session/too_many_uploads` | 32 uploads open in the session, or 128 in all. |
 | `session/uploads_unavailable` | A bridged instance whose main is older than uploads in parts. |
 | `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id; an `upload-start` whose `client_key` is another file's). |
+| `session/changed` | The session was written to while `export` read it. Begin again without a cursor. |
+| `session/import_not_started` | A later `import` part, but no such import is under way. Begin again with part 0. |
 | `session/storage` | Backend failure (disk error; bridge main unreachable). Retryable. |
 
 Not errors: `get` / `get_message` return `null` for unknown ids;

@@ -1,4 +1,4 @@
-//! The 37 `session::*` functions: 33 session operations (among them
+//! The 39 `session::*` functions: 35 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
 //! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
@@ -19,10 +19,12 @@ pub mod create;
 pub mod delete;
 pub mod delete_attachment;
 pub mod ensure;
+pub mod export;
 pub mod fork;
 pub mod get;
 pub mod get_attachment;
 pub mod get_message;
+pub mod import;
 pub mod list;
 pub mod list_attachments;
 pub mod mention;
@@ -103,17 +105,19 @@ fn register<Req, Resp, F, Fut>(
     } else {
         json!({ "trace_hidden": true })
     };
-    register_with_metadata(iii, state, id, description, metadata, handler);
+    register_with_metadata(iii, state, id, description, metadata, true, handler);
 }
 
 /// [`register`] with explicit registration metadata (the mention provider's
-/// get function carries its descriptor there).
+/// get function carries its descriptor there), and whether the function's
+/// calls can be observed.
 fn register_with_metadata<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     state: &AppState,
     id: &str,
     description: &str,
     metadata: serde_json::Value,
+    observable: bool,
     handler: F,
 ) where
     Req: DeserializeOwned + JsonSchema + Send + 'static,
@@ -140,6 +144,11 @@ fn register_with_metadata<Req, Resp, F, Fut>(
     })
     .description(description)
     .metadata(metadata);
+    let reg = if observable {
+        reg
+    } else {
+        reg.observable(false)
+    };
     iii.register_function(id, reg);
 }
 
@@ -308,6 +317,26 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         true,
         |d, r| async move { fork::handle(&d, r).await },
     );
+    // An export is an answer to whoever asked for it, not an event to follow.
+    register_with_metadata(
+        iii,
+        state,
+        "session::export",
+        "Read a whole session, part by part: every branch with ids and times as stored, and the bytes of the attachments its messages point at. Pass next_cursor back until it is absent; session/changed means the session was written to meanwhile, begin again.",
+        json!({ "internal": true, "trace_hidden": true }),
+        false,
+        |d, r| async move { export::handle(&d, r).await },
+    );
+    // What goes in is a whole chat, and it's a call and not an event.
+    register_with_metadata(
+        iii,
+        state,
+        "session::import",
+        "Make a new session from the lines of session::export, part by part, on this engine or another. The session exists once the last part is in; calls session::on-created then. The same import_id never makes a second session.",
+        json!({ "internal": true, "trace_hidden": true }),
+        false,
+        |d, r| async move { import::handle(&d, r).await },
+    );
     register(
         iii,
         state,
@@ -436,6 +465,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         mention::GET_FN,
         "Resolve a @session(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the session mention provider.",
         mention::provider().metadata(),
+        true,
         |d, r| async move { mention::get(&d, r).await },
     );
     // The `@attachment` provider: a chat's files, mentioned by attachment id.
@@ -455,6 +485,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         attachment_mention::GET_FN,
         "Resolve an @attachment(id=…) chat mention to its pill, preview card and agent summary by attachment id alone; null for an unknown id. Declares the attachment mention provider.",
         attachment_mention::provider().metadata(),
+        true,
         |d, r| async move { attachment_mention::get(&d, r).await },
     );
 

@@ -670,6 +670,22 @@ impl SessionStore for BridgeStore {
         }
         Ok(all)
     }
+
+    async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
+        let Some(v) = self
+            .call_if_served(
+                store_protocol::ATTACHMENT_OWNERS,
+                json!({ "attachment_id": attachment_id }),
+            )
+            .await?
+        else {
+            return super::scan_attachment_owners(self, attachment_id).await;
+        };
+        let owners = v.get("session_ids").cloned().ok_or_else(|| {
+            StoreError("bridge attachment_owners response missing `session_ids`".into())
+        })?;
+        Self::parse(store_protocol::ATTACHMENT_OWNERS, owners)
+    }
 }
 
 #[cfg(test)]
@@ -775,6 +791,15 @@ mod tests {
             let field = |name: &str| request.payload[name].as_str().unwrap_or_default();
             let session_id = field("session_id").to_string();
             let reply = match id.as_str() {
+                store_protocol::LIST_METAS => json!({
+                    "metas": self.store.list_metas().await.map_err(failed)?
+                }),
+                store_protocol::ATTACHMENT_OWNERS if !self.legacy => {
+                    let id = request.payload["attachment_id"].as_str().unwrap();
+                    json!({
+                        "session_ids": self.store.attachment_owners(id).await.map_err(failed)?
+                    })
+                }
                 store_protocol::GET_META => {
                     json!(self.store.get_meta(&session_id).await.map_err(failed)?)
                 }
@@ -910,6 +935,47 @@ mod tests {
                 assert_eq!(full_reads, 0, "{calls:?}");
                 assert_eq!(summaries, expected_summaries, "sizes come from the main");
             }
+        }
+    }
+
+    /// One call against a main that can say who holds an attachment; a look at
+    /// every session against an older one, with the same answer.
+    #[tokio::test]
+    async fn the_main_says_which_sessions_hold_an_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::FsStore::new(dir.path()).unwrap();
+        for (n, id) in ["s_1", "s_2", "s_3"].into_iter().enumerate() {
+            let meta: SessionMeta = serde_json::from_value(json!({
+                "session_id": id, "title": "t", "description": "", "status": "idle",
+                "created_at": n, "updated_at": n, "message_count": 0
+            }))
+            .unwrap();
+            store.put_meta(&meta).await.unwrap();
+            if id != "s_2" {
+                let file: AttachmentMeta = serde_json::from_value(json!({
+                    "attachment_id": "a_1", "session_id": id, "name": "a.png",
+                    "mime": "image/png", "size": 1, "sha256": "00", "created_at": 1
+                }))
+                .unwrap();
+                store.put_attachment(&file, b"x").await.unwrap();
+            }
+        }
+        drop(store);
+        for legacy in [false, true] {
+            let main = Arc::new(FakeMain {
+                store: Arc::new(crate::store::FsStore::new(dir.path()).unwrap()),
+                legacy,
+                calls: Default::default(),
+            });
+            let bridge = BridgeStore {
+                remote: main.clone(),
+                timeout_ms: 1_000,
+            };
+            let owners = bridge.attachment_owners("a_1").await.unwrap();
+            assert_eq!(owners, ["s_1", "s_3"], "legacy: {legacy}");
+            assert!(bridge.attachment_owners("a_2").await.unwrap().is_empty());
+            let calls = main.calls.lock().unwrap().len();
+            assert_eq!(calls, if legacy { 10 } else { 2 }, "legacy: {legacy}");
         }
     }
 

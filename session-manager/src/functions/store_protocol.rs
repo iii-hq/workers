@@ -68,6 +68,9 @@ pub const LIST_UPLOADS: &str = "session::store::list-uploads";
 pub const APPEND_UPLOAD: &str = "session::store::append-upload";
 pub const FINISH_UPLOAD: &str = "session::store::finish-upload";
 pub const DELETE_UPLOAD: &str = "session::store::delete-upload";
+/// Added after `list-attachments`: a bridge falls back to that one when the
+/// main does not serve this.
+pub const ATTACHMENT_OWNERS: &str = "session::store::attachment-owners";
 pub const STORED_SIZES: &str = "session::store::stored-sizes";
 /// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
 /// bridge asks for a larger set page by page.
@@ -446,6 +449,17 @@ pub(crate) async fn delete_upload(
         .await
         .map_err(storage_err)?;
     Ok(DeletedResponse { deleted })
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AttachmentOwnersRequest {
+    pub attachment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AttachmentOwnersResponse {
+    /// Every session holding the attachment; empty when none does.
+    pub session_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -923,6 +937,24 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         DELETE_UPLOAD,
         "Internal store protocol: remove an open upload (deleted: false when unknown).",
         delete_upload,
+    );
+
+    let st = state.clone();
+    iii.register_function(
+        ATTACHMENT_OWNERS,
+        RegisterFunction::new_async(move |req: AttachmentOwnersRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                let session_ids = store
+                    .attachment_owners(&req.attachment_id)
+                    .await
+                    .map_err(storage_err)?;
+                Ok::<_, Error>(AttachmentOwnersResponse { session_ids })
+            }
+        })
+        .description("Internal store protocol: the sessions holding an attachment.")
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
     let st = state.clone();

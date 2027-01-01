@@ -269,3 +269,56 @@ Feature: bridge backend — storage deferral and event propagation
       { "session_id": "${S1}", "name": "report.pdf", "mime": "", "size": 5, "client_key": "k" }
       """
     Then the engine response field "name" is "report-3.pdf"
+
+  # Prevents: a chat that only travels between two file stores. Out over the
+  # bus, in through a bridged instance, and out again there.
+  Scenario: a chat goes out over the engine and comes in through the bridge
+    Given the iii engine is reachable
+    And a fresh unique marker as "M1"
+    And a bridged instance "B1"
+    When over the engine I call "session::create" with:
+      """
+      { "title": "travels", "metadata": { "test_run": "${M1}", "title_by": "person" } }
+      """
+    Then over the engine I alias the response field "session_id" as "S1"
+    When over the engine I call "session::put-attachment" with:
+      """
+      { "session_id": "${S1}", "name": "a.png", "mime": "image/png", "data": "cGljdHVyZQ==" }
+      """
+    Then over the engine I alias the response field "block" as "FILE"
+    And over the engine I alias the response field "attachment.attachment_id" as "A1"
+    When over the engine I call "session::append" with:
+      """
+      { "session_id": "${S1}", "entry_id": "t-1",
+        "message": { "role": "user", "content": [${FILE}], "timestamp": 1 } }
+      """
+    And over the engine I call "session::export" with:
+      """
+      { "session_id": "${S1}" }
+      """
+    Then the engine call succeeds
+    And the engine response field "lines" has length 5
+    And over the engine I alias the response field "lines" as "CHAT"
+    When via bridged instance "B1" I call "session::import" with:
+      """
+      { "import_id": "${M1}", "lines": ${CHAT}, "metadata": { "test_run": "${M1}" } }
+      """
+    Then the call succeeds
+    And the response field "meta.metadata.title_by" is "person"
+    And I alias the response field "session_id" as "S2"
+    When over the engine I call "session::get-attachment" with:
+      """
+      { "session_id": "${S2}", "attachment_id": "${A1}" }
+      """
+    Then the engine response field "data" is "cGljdHVyZQ=="
+    When via bridged instance "B1" I call "session::export" with:
+      """
+      { "session_id": "${S2}" }
+      """
+    Then the call succeeds
+    And the response field "lines" has length 5
+    When via bridged instance "B1" I call "session::messages" with:
+      """
+      { "session_id": "${S2}" }
+      """
+    Then the response field "messages.0.entry_id" is "t-1"

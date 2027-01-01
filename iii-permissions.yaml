@@ -247,6 +247,10 @@ rules:
   - '!session::append-many'
   - '!session::update-message'
   - '!session::fork'
+  # A chat goes out whole, and comes in with every id and time as its file
+  # says: the person's to do.
+  - '!session::export'
+  - '!session::import'
   - '!session::set-active-leaf'
   # Uploading/deleting attachments are transcript writes too (the stored file
   # is what a `file` block resolves to). get-/list-attachments are reads and

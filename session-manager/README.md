@@ -97,8 +97,8 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (37 `session::*` functions: lifecycle,
-messages, branching/fork, attachments, archive) is documented in the spec and on each
+The full function surface (39 `session::*` functions: lifecycle,
+messages, branching/fork, export/import, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
 Two functions write a session's title, description and metadata.
@@ -120,6 +120,29 @@ calls `session::on-meta-updated` once, with the merged metadata, and answers
 (the harness moving a conversation into a project) and must not re-order
 lists; the write and its event happen all the same. Write metadata with
 `patch-meta` unless you mean to replace it all.
+
+`session::export { session_id, cursor? }` reads a whole session, part by
+part, as `lines` of JSON: the chat, every entry of every branch, the attachments
+its messages point at, and an `end` that counts them. Pass `next_cursor`
+back until it is absent; the lines are a file, one record each. They are text
+so that no client on the way rounds a large number. A
+write to the session in between is `session/changed`: begin again.
+`session::import { import_id, part, lines }` makes a new session of them, on
+the same engine or another, with every entry id, time and branch as it was.
+Nobody sees the session before the last part is in. `import_id` is the
+caller's: the same one never makes a second session, so a part whose answer
+got lost is simply sent again, and `cancel: true` gives up and removes what was
+written. A file as large as a session takes one (`max_upload_bytes`, or
+`max_attachment_bytes` where that is more) travels in pieces, and one over 8 MiB is staged on disk like an upload in parts, so nobody holds it whole; it
+gets the time of the import. `session/import_not_started` (the worker restarted, or the part
+before was refused) means: begin again with part 0, which removes what the
+first try wrote. After a restart only that or `cancel` does: an import
+nobody comes back to leaves its unfinished files in the data folder. `last: true`
+on the last part refuses a file whose end is missing. `title`, `harness` and
+`metadata` in part 0 say what is different in the new place. What a session
+says about its old one stays behind: its project and folder, the chat above
+it, the draft, that it was archived or forked. A chat file is not signed:
+whoever can edit it can put words into the chat.
 
 `session::list` accepts `roots: true` to keep only sessions whose metadata
 has no `spawned_by` key (missing or empty metadata qualifies). Omit `roots`
@@ -389,7 +412,7 @@ deletion.
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
+| `session::on-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A session is created (create / ensure / fork / import) | `{ session_id, title, description, status, forked_from?, harness?, earlier_harnesses?, created_at, session_metadata? }` |
 | `session::on-message-added` | none; filter on `input.session_id`, `input.message.role`, `input.session_metadata.<key>` | An entry is appended | `{ session_id, entry_id, parent_id, message?, custom?, origin?, sender?, timestamp, session_metadata? }` |
 | `session::on-message-updated` | none; filter as `session::on-message-added` | A message's content changes (streaming deltas) | `{ session_id, entry_id, message, revision, origin?, timestamp, session_metadata? }` |
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |

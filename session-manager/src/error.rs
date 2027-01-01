@@ -73,6 +73,15 @@ pub enum SessionError {
     #[error("session/uploads_unavailable: {0}")]
     UploadsUnavailable(String),
 
+    /// The session was written to while it was being exported.
+    #[error("session/changed: {0}")]
+    Changed(String),
+
+    /// A later part of an import this worker knows nothing of (it was never
+    /// begun, failed, or the worker restarted): begin again with part 0.
+    #[error("session/import_not_started: {0}")]
+    ImportNotStarted(String),
+
     /// A storage backend call failed.
     #[error("session/storage: {0}")]
     Storage(String),
@@ -98,6 +107,8 @@ impl SessionError {
             SessionError::UploadChecksumMismatch(_) => "session/upload_checksum_mismatch",
             SessionError::TooManyUploads(_) => "session/too_many_uploads",
             SessionError::UploadsUnavailable(_) => "session/uploads_unavailable",
+            SessionError::Changed(_) => "session/changed",
+            SessionError::ImportNotStarted(_) => "session/import_not_started",
             SessionError::Storage(_) => "session/storage",
         }
     }
@@ -142,6 +153,8 @@ mod tests {
             SessionError::UploadChecksumMismatch("m".into()),
             SessionError::TooManyUploads("m".into()),
             SessionError::UploadsUnavailable("m".into()),
+            SessionError::Changed("m".into()),
+            SessionError::ImportNotStarted("m".into()),
             SessionError::Storage("m".into()),
         ];
         for v in variants {

@@ -224,3 +224,23 @@ Feature: engine roundtrip — every function over the bus, persisted as JSONL
       { "session_id": "${S1}", "upload_id": "${U1}" }
       """
     Then the engine response field "aborted" is false
+
+  # An export is an answer to whoever asked for it, not an event to follow.
+  Scenario: an export is an answer to whoever asked for it
+    Given the iii engine is reachable
+    When over the engine I call "engine::functions::info" with:
+      """
+      { "function_id": "session::export" }
+      """
+    Then the engine call succeeds
+    And the engine response field "observable" is false
+
+  # What goes in is a whole chat, and it's a call and not an event.
+  Scenario: an import is a call and not an event
+    Given the iii engine is reachable
+    When over the engine I call "engine::functions::info" with:
+      """
+      { "function_id": "session::import" }
+      """
+    Then the engine call succeeds
+    And the engine response field "observable" is false

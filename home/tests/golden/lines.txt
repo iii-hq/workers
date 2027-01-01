@@ -739,10 +739,12 @@ session::create  never
 session::delete  never
 session::delete-attachment  never
 session::ensure  never
+session::export  never
 session::fork  never
 session::get  asks
 session::get-attachment  asks
 session::get-message  asks
+session::import  never
 session::list  asks
 session::list-attachments  asks
 session::mention::get  read
@@ -769,6 +771,7 @@ session::set-status  never
 session::sizes  read
 session::store::add-attachment  never
 session::store::append-upload  never
+session::store::attachment-owners  never
 session::store::commit-append  never
 session::store::copy-attachment  never
 session::store::create-upload  never
