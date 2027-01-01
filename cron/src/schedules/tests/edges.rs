@@ -204,18 +204,44 @@ fn the_next_run_is_after_what_was_dealt_with() {
 /// apart.
 #[test]
 fn the_chat_a_schedule_makes_is_not_one_that_was_chosen() {
-    let agent = |more: Value| {
+    let agent_after = |more: Value, log: Value| {
         let mut agent = json!({ "prompt": "Look at the failed runs", "model": "m" });
         for (key, value) in more.as_object().unwrap() {
             agent[key] = value.clone();
         }
         let target = json!({ "target": { "agent": agent } });
-        row(&of("0 0 9 * * *", target, json!({})))["target"]["agent"].clone()
+        row(&of("0 0 9 * * *", target, log))["target"]["agent"].clone()
     };
+    let agent = |more: Value| agent_after(more, json!({}));
     assert_eq!(agent(json!({})), json!({ "model": "m", "chat": "cron-s1" }));
     assert_eq!(
         agent(json!({ "session_id": "s-7" })),
         json!({ "model": "m", "chat": "s-7", "session_id": "s-7" })
+    );
+    // Where its newest run went, of those that went to a chat of its own.
+    let run = |id: &str, started_at: i64, chat: &str| json!({ "id": id, "status": "ok", "started_at": started_at, "session_id": chat });
+    let runs = [
+        run("r3", 3, "s-7"),
+        run("r2", 2, "cron-s1-new-r2"),
+        run("r1", 1, "cron-s1"),
+    ];
+    assert_eq!(
+        agent_after(json!({}), json!({ "runs": runs })),
+        json!({ "model": "m", "chat": "cron-s1-new-r2" })
+    );
+    let runs = [
+        run("r4", 4, "cron-s1-new-r4"),
+        run("r3", 3, "cron-s1-claude-code-new-r3"),
+    ];
+    let history = json!({ "runs": runs });
+    assert_eq!(
+        agent_after(json!({ "harness": "claude-code" }), history.clone())["chat"],
+        "cron-s1-claude-code-new-r3"
+    );
+    assert!(
+        agent_after(json!({ "each_run": "new_chat" }), history)
+            .get("chat")
+            .is_none()
     );
 }
 
@@ -394,4 +420,55 @@ fn a_run_in_progress_is_told_beside_the_hours() {
     let running = json!([{ "id": "r1", "status": "running", "scheduled_at": at(30) }]);
     // Nor does the stretch end where the run began.
     assert_eq!(ran(running), (61, end));
+}
+
+/// While it waits for its model the history has no row yet of what passed.
+#[test]
+fn the_times_that_wait_for_a_limit_did_not_run() {
+    let at = |ago: i64| ms(now()) / 10_000 * 10_000 - ago * 10_000;
+    let ran = |waiting: Value| {
+        let planned = of(
+            "*/10 * * * * *",
+            json!({ "enabled": false, "armed_at": at(1000) }),
+            json!({ "last_scheduled_at": at(0), "waiting": waiting }),
+        );
+        last_hours(&planned, 2, 20)["band"]["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let waiting = json!({
+        "id": "w", "reason": "limit", "since": at(300), "until": ms(now()) + HOUR,
+        "provider_named": true, "tries": 0, "at": at(0), "before": at(1), "passed": 301,
+    });
+    assert_eq!(ran(Value::Null) - ran(waiting.clone()), 301);
+    // One of them was skipped before: it did not run once, not twice.
+    let short = |runs: Value| {
+        let mut wait = waiting.clone();
+        (wait["since"], wait["passed"]) = (json!(at(5)), json!(6));
+        let planned = of(
+            "*/10 * * * * *",
+            json!({ "enabled": false, "armed_at": at(1000) }),
+            json!({ "last_scheduled_at": at(0), "waiting": wait, "runs": runs }),
+        );
+        last_hours(&planned, 2, 20)["band"]["count"].clone()
+    };
+    let skipped = json!([{ "id": "s", "status": "skipped", "scheduled_at": at(3) }]);
+    assert_eq!(short(json!([])), json!(ran(Value::Null) - 6));
+    assert_eq!(short(skipped), json!(ran(Value::Null) - 6));
+
+    let told = |more: Value| {
+        let log = json!({ "last_scheduled_at": at(0), "waiting": waiting });
+        row(&of("*/10 * * * * *", more, log))
+    };
+    let on = told(json!({}));
+    assert_eq!(
+        on["waiting"],
+        json!({
+            "reason": "limit", "since": at(300), "until": ms(now()) + HOUR,
+            "provider_named": true, "passed": 301,
+        })
+    );
+    assert_eq!(on["next_at"], json!(at(-1)));
+    // A paused one waits for nothing.
+    assert_eq!(told(json!({ "enabled": false })).get("waiting"), None);
 }

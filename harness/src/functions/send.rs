@@ -73,6 +73,13 @@ pub struct SendOptions {
     /// delivery uses this so an answer cannot resurrect a deleted session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_existing_session: bool,
+    /// The message is for now or not at all. In another harness, a turn
+    /// refused before its agent got the message (its account could not be
+    /// read, say) then holds no later message back, and neither a later send
+    /// nor `harness::retry` hands this one over again. iii's own loop never
+    /// holds one back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_if_refused: bool,
     /// Explicit continuation of a user entry on this session's active path.
     /// Resolved and bounded by Harness; never inferred from message text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -315,6 +322,11 @@ pub struct SendResponse {
     /// in the transcript when the stream ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
+    /// With `queued`: the id the waiting message has in the queue and will
+    /// have in the transcript. `harness::unqueue` takes it back by this id
+    /// until a turn has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     /// True when `idempotency_key` matched an earlier send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deduplicated: Option<bool>,
@@ -659,7 +671,7 @@ async fn handle_with_delivery_lock(
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
     }
-    let out = boxed(|| {
+    let (out, queued_entry_id) = boxed(|| {
         start_with_delivery_lock(
             deps,
             req,
@@ -677,6 +689,7 @@ async fn handle_with_delivery_lock(
         accepted: true,
         merged: out.merged.then_some(true),
         queued: out.queued.then_some(true),
+        entry_id: queued_entry_id,
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
@@ -856,6 +869,7 @@ async fn start_compaction(
             accepted: true,
             merged: None,
             queued: None,
+            entry_id: None,
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
@@ -903,6 +917,7 @@ async fn start_compaction(
             accepted: true,
             merged: None,
             queued: None,
+            entry_id: None,
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
@@ -971,6 +986,7 @@ async fn start_compaction(
         accepted: true,
         merged: None,
         queued: None,
+        entry_id: None,
         deduplicated: None,
         reasoning: None,
         compaction: Some(CompactionStarted {
@@ -1008,9 +1024,12 @@ async fn remember_compact_send(
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
     let direct = DeliveryChannel::Direct;
-    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None)).await
+    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None))
+        .await
+        .map(|(outcome, _)| outcome)
 }
 
+/// [`start`], with the entry id of a message that was queued.
 async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
@@ -1019,7 +1038,7 @@ async fn start_with_delivery_lock(
     asked_by: Option<&str>,
     written_at: Option<i64>,
     sender: Option<&Sender>,
-) -> Result<StartOutcome, HarnessError> {
+) -> Result<(StartOutcome, Option<String>), HarnessError> {
     // Only the workflow worker's own direct send joins a run ledger: an
     // agent's send is dispatched by the harness, so it cannot escape its cap.
     if req
@@ -1100,7 +1119,7 @@ async fn start_with_delivery_lock(
             .as_ref()
             .is_some_and(|options| options.skills.is_some()),
     )? {
-        return Ok(outcome);
+        return Ok((outcome, None));
     }
     let voice = req
         .options
@@ -1588,10 +1607,12 @@ async fn start_with_delivery_lock(
         crate::side_chat::after_send(deps, &session_id, prepared).await;
     }
 
-    Ok(StartOutcome {
+    let queued_entry_id = outcome.queued.then_some(entry);
+    let outcome = StartOutcome {
         reasoning: resolved_reasoning,
         ..outcome
-    })
+    };
+    Ok((outcome, queued_entry_id))
 }
 
 /// Label the send's own root span with the message preview. The turn step
@@ -1817,12 +1838,15 @@ async fn claim_parked(
     entry_id: &str,
     timeout_ms: u64,
 ) -> Result<Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>, HarnessError> {
-    let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
-    let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
-        return Ok(None);
-    };
-    let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? else {
-        return Ok(None);
+    let (row, guard) = loop {
+        let rows = crate::state::list_queued(&deps.iii, session_id, timeout_ms).await?;
+        let Some(row) = rows.into_iter().find(|r| r.entry_id == entry_id) else {
+            return Ok(None);
+        };
+        if let Some(guard) = crate::state::claim_queued(&deps.iii, &row, timeout_ms).await? {
+            break (row, guard);
+        }
+        // Edited or moved since it was listed, or gone: look again.
     };
     let session = deps.session().await;
     if session.entry(session_id, entry_id).await?.is_some() {
@@ -1838,11 +1862,35 @@ async fn claim_parked(
 /// delete by the row's own id.
 pub async fn unqueue(deps: &Deps, req: UnqueueRequest) -> Result<UnqueueResponse, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let Some((row, _guard)) = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?
-    else {
+    let claimed = claim_parked(deps, &req.session_id, &req.entry_id, timeout).await?;
+    take_out(deps, claimed, timeout).await
+}
+
+/// [`unqueue`] for a caller that holds a lock which whoever has the message's
+/// claim may wait for: it gives up after `wait`, with the message left where
+/// it is. Only the claim is waited for so: a removed message is always told.
+pub(crate) async fn unqueue_within(
+    deps: &Deps,
+    req: UnqueueRequest,
+    wait: std::time::Duration,
+) -> Result<UnqueueResponse, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let claiming = claim_parked(deps, &req.session_id, &req.entry_id, timeout);
+    let claimed = tokio::time::timeout(wait, claiming)
+        .await
+        .map_err(|_| HarnessError::State(format!("message {} is in use", req.entry_id)))??;
+    take_out(deps, claimed, timeout).await
+}
+
+async fn take_out(
+    deps: &Deps,
+    claimed: Option<(crate::state::QueuedMessage, crate::locks::LockGuard)>,
+    timeout_ms: u64,
+) -> Result<UnqueueResponse, HarnessError> {
+    let Some((row, _guard)) = claimed else {
         return Ok(UnqueueResponse { removed: false });
     };
-    crate::state::delete_queued(&deps.iii, &req.session_id, &row.id, timeout).await?;
+    crate::state::delete_queued(&deps.iii, &row.session_id, &row.id, timeout_ms).await?;
     Ok(UnqueueResponse { removed: true })
 }
 

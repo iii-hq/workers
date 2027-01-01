@@ -7,6 +7,9 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::definition::Definition;
 
 /// Runs kept, the newest first.
 pub const KEPT_RUNS: usize = 200;
@@ -26,13 +29,15 @@ pub enum RunStatus {
     Ok,
     Failed,
     /// The harness refused it: whoever made the schedule may not make that
-    /// call any more. Nothing was called.
+    /// call any more. Or no saved schedule may call a function here
+    /// ([`SavedTargets`](crate::targets::SavedTargets)). Nothing was called.
     Blocked,
     /// The worker, or the engine, stopped before the answer. The target may
     /// have done its work or not; it is not called again for this fire.
     Interrupted,
-    /// The fire came while the run before it was still in progress, or
-    /// somebody asked for it not to run ([`Run::skipped_by`]).
+    /// The fire came while the previous run or its agent was still at work, or
+    /// somebody asked for it not to run ([`Run::skipped_by`]), or its model
+    /// could not work ([`Run::waited_for`]).
     Skipped,
     /// Nothing could run it: the computer, the engine or this worker was off,
     /// or State did not answer.
@@ -79,6 +84,75 @@ pub struct Skip {
     pub by: Asker,
 }
 
+/// Why a schedule waits instead of running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Its model is at its usage limit.
+    Limit,
+    /// Its provider does not answer.
+    ProviderAway,
+    /// Nobody is signed in there any more: a person has to.
+    SignedOut,
+    /// Something a newer harness or cron worker names and this one doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Reason {
+    /// As the harness names it. `None` when it names none.
+    pub fn named(name: &Value) -> Option<Self> {
+        Self::deserialize(name).ok()
+    }
+}
+
+/// A schedule that waits until its model can work, and then runs once,
+/// however many fires passed. It is kept with the runs, as a [`Skip`] is: the
+/// compare-and-set that claims the run it owes is the one that ends the wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waiting {
+    /// Of the run that will say which fires did not run for it.
+    pub id: String,
+    pub reason: Reason,
+    /// The first fire that waits.
+    pub since: i64,
+    /// When it goes on, or tries again if nobody named a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    /// Whether the provider named `until`.
+    pub provider_named: bool,
+    /// How often it was put off since anybody named a time.
+    pub tries: u32,
+    /// The latest fire that waits: the one it owes a run for.
+    pub at: i64,
+    /// The one before that, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+    /// How many wait, `at` included.
+    pub passed: u64,
+    /// The schedule it was last written under, and since when that one's fires
+    /// counted: they tell whether a pause ended the wait ([`Self::is_over`]).
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub armed_at: i64,
+}
+
+impl Waiting {
+    /// Whether the schedule was paused since, or came back after its end. Read
+    /// from the schedule itself, so it holds after a restart too, and when a
+    /// change could not be written here. Its fires count anew then, as with
+    /// other times, which keep the run it owes: those are the one change since.
+    /// With more than one nobody can tell, and it counts as a pause.
+    pub fn is_over(&self, definition: &Definition) -> bool {
+        let changed = definition.revision != self.revision && self.armed_at > 0;
+        let other_times = definition.revision == self.revision + 1
+            && definition.times_revision == definition.revision;
+        !definition.enabled || (changed && definition.armed_at > self.armed_at && !other_times)
+    }
+}
+
 /// One fire, or a stretch of fires nothing ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Run {
@@ -100,19 +174,27 @@ pub struct Run {
     /// The chat it went to, for a schedule that starts an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Its agent found nothing to report, and the schedule asked it to say so.
+    /// Only of an `ok` one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
-    /// How many fires this stands for, when more than one was missed.
+    /// How many fires this stands for, when it is more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     /// The last of them, epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
-    /// Who asked for it not to run. Absent for one skipped because the run
-    /// before it was still in progress.
+    /// Who asked for it not to run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<Asker>,
+    /// What the schedule waited for instead of running. A `skipped` one with
+    /// neither this nor `skipped_by` came while the previous run or its agent
+    /// was still at work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<Reason>,
 }
 
 /// A run as its event tells it, to whoever observes: when it was, and how it
@@ -132,10 +214,13 @@ pub struct RunNews {
     /// From its start to its end. Absent while it is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
+    /// It went well and found nothing to report: nobody has to be told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The one run made on return for the fires that were missed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
-    /// How many fires this stands for, when more than one was missed.
+    /// How many fires this stands for, when it is more than one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
     /// The last of them, epoch ms.
@@ -144,6 +229,9 @@ pub struct RunNews {
     /// Somebody asked for it not to run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_request: bool,
+    /// What the schedule waited for instead of running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_for: Option<Reason>,
 }
 
 impl From<&Run> for RunNews {
@@ -154,10 +242,12 @@ impl From<&Run> for RunNews {
             scheduled_at: run.scheduled_at,
             started_at: run.started_at,
             took_ms: run.took_ms,
+            quiet: run.quiet,
             late: run.late,
             count: run.count,
             until: run.until,
             on_request: run.skipped_by.is_some(),
+            waited_for: run.waited_for,
         }
     }
 }
@@ -172,10 +262,12 @@ impl Run {
             took_ms: None,
             error: None,
             session_id: None,
+            quiet: false,
             late: false,
             count: None,
             until: None,
             skipped_by: None,
+            waited_for: None,
         }
     }
 
@@ -238,6 +330,9 @@ pub struct Hour {
     /// The time the runs took, together.
     #[serde(default)]
     pub took_ms: u64,
+    /// When the last of the good ones started that had an agent answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +348,10 @@ pub struct Log {
     /// writes it down as skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<Skip>,
+    /// While its model cannot work. The fires that wait are dealt with: the
+    /// cursor is past them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
     /// Scheduled fires that ran, against the schedule's `max_fires`.
     #[serde(default)]
     pub fired: u64,
@@ -289,9 +388,9 @@ impl Log {
         }
     }
 
-    /// Whether more was dealt with, or ended, here than in `other`.
+    /// Whether more was dealt with, ran, or ended, here than in `other`.
     pub fn is_ahead_of(&self, other: &Self) -> bool {
-        let reach = |log: &Self| (log.last_scheduled_at, log.totals.all());
+        let reach = |log: &Self| (log.last_scheduled_at, log.fired, log.totals.all());
         reach(self) > reach(other)
     }
 
@@ -301,6 +400,7 @@ impl Log {
         self.last_scheduled_at.filter(|at| *at > latest)?;
         Some(Self {
             last_scheduled_at: Some(now),
+            waiting: self.waiting.clone().filter(|wait| wait.at <= latest),
             ..self.clone()
         })
     }
@@ -347,6 +447,7 @@ impl Log {
                 return None;
             }
             next.pass(at);
+            next.let_go(false);
             next.fired += 1;
         }
         if let Some(gap) = missed {
@@ -359,6 +460,20 @@ impl Log {
     /// Whether older runs may have been dropped to keep the history short.
     pub fn is_full(&self) -> bool {
         self.runs.len() >= KEPT_RUNS
+    }
+
+    /// The chat the newest run went to, of the runs that went to one `of_these`.
+    pub fn newest_chat(&self, of_these: impl Fn(&str) -> bool) -> Option<&str> {
+        // By their order: a clock may have been put back.
+        let newest_first = self
+            .active
+            .iter()
+            .rev()
+            .chain(&self.latest)
+            .chain(&self.runs);
+        newest_first
+            .filter_map(|run| run.session_id.as_deref())
+            .find(|chat| of_these(chat))
     }
 
     /// Whether the run `id` is in it, answered or not.
@@ -393,6 +508,74 @@ impl Log {
             next.hour(at).skipped += 1;
         }
         Some(next)
+    }
+
+    /// Has the fire at `at` wait, with the `others` before it that nobody dealt
+    /// with. `begins` is the wait of a schedule that does not wait yet, with no
+    /// fire in it.
+    pub fn held(&self, at: i64, others: Option<Gap>, begins: Option<Waiting>) -> Option<Self> {
+        if self.last_scheduled_at.is_some_and(|last| at <= last) || self.skips(at) {
+            return None;
+        }
+        let mut next = self.clone();
+        let mut waiting = next.waiting.take().or(begins)?;
+        next.pass(at);
+        waiting.before = (waiting.passed > 0).then_some(waiting.at);
+        if let Some(gap) = others {
+            waiting.since = waiting.since.min(gap.first);
+            waiting.before = Some(gap.last);
+            waiting.passed += gap.count;
+        }
+        waiting.passed += 1;
+        waiting.at = at;
+        next.waiting = Some(waiting);
+        Some(next)
+    }
+
+    /// Takes the last of the fires that wait for `run`, and ends the wait. `None` when nothing waits any more: somebody
+    /// took it, or nobody wants it.
+    pub fn claimed_after_wait(&self, run: &Run) -> Option<Self> {
+        if self.holds(&run.id) {
+            return Some(self.clone());
+        }
+        let at = self.waiting.as_ref()?.at;
+        let mut next = self.clone();
+        next.let_go(true);
+        next.fired += 1;
+        next.active.push(Run {
+            scheduled_at: Some(at),
+            ..run.clone()
+        });
+        Some(next)
+    }
+
+    /// Ends the wait, and nothing is owed any more. `None` when nothing waits.
+    pub fn waited_in_vain(&self) -> Option<Self> {
+        self.waiting.as_ref()?;
+        let mut next = self.clone();
+        next.let_go(false);
+        Some(next)
+    }
+
+    /// Ends the wait, and writes down the fires that did not run for it: all of
+    /// them, or all but the last when that one `runs`.
+    fn let_go(&mut self, runs: bool) {
+        let Some(waiting) = self.waiting.take() else {
+            return;
+        };
+        let (count, until) = match (runs, waiting.before) {
+            (false, _) => (waiting.passed, waiting.at),
+            (true, Some(before)) => (waiting.passed.saturating_sub(1), before),
+            (true, None) => return,
+        };
+        self.totals.skipped += count;
+        let mut run = Run::new(waiting.id, RunStatus::Skipped, Some(waiting.since));
+        run.waited_for = Some(waiting.reason);
+        if count > 1 {
+            run.count = Some(count);
+            run.until = Some(until);
+        }
+        self.push(run);
     }
 
     /// Writes off fires that passed with nothing to run them.
@@ -460,6 +643,8 @@ impl Log {
                 hour.failed += 1;
             } else {
                 hour.ok += 1;
+                let answered = run.started_at.filter(|_| run.session_id.is_some());
+                hour.answered_at = hour.answered_at.max(answered);
                 return;
             }
         }
@@ -501,7 +686,11 @@ pub fn cut(error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use chrono::DateTime;
+    use serde_json::json;
+
     use super::*;
+    use crate::definition::Wanted;
 
     const HOUR: i64 = HOUR_MS;
 
@@ -519,6 +708,78 @@ mod tests {
             error: status.went_wrong().then(|| "broken".to_string()),
             ..run(id, at)
         }
+    }
+
+    #[test]
+    fn a_wait_is_over_with_a_pause_and_not_with_other_times() {
+        let agent = json!({ "agent": { "prompt": "Look", "model": "small" } });
+        let wanted = |expression: &str| Wanted {
+            name: Some("Look".to_string()),
+            expression: Some(expression.to_string()),
+            target: Some(serde_json::from_value(agent.clone()).unwrap()),
+            ..Wanted::default()
+        };
+        let at = |second: i64| DateTime::from_timestamp(second, 0).unwrap();
+        let made = Definition::draft("s1".into(), wanted("0 0 9 * * *"), "Acme".into(), at(1));
+        let made = made.unwrap_or_else(|refusal| panic!("{refusal:?}"));
+        let waiting = Waiting {
+            revision: made.revision,
+            armed_at: made.armed_at,
+            ..begins(1500)
+        };
+        let change = |definition: &Definition, wanted: Wanted, second: i64| {
+            let changed = definition.changed(wanted, 0, at(second));
+            changed.unwrap_or_else(|refusal| panic!("{refusal:?}"))
+        };
+        let on = |enabled: bool| Wanted {
+            enabled: Some(enabled),
+            ..Wanted::default()
+        };
+        assert!(!waiting.is_over(&made));
+        let paused = change(&made, on(false), 2);
+        assert!(waiting.is_over(&paused));
+        assert!(waiting.is_over(&change(&paused, on(true), 3)));
+        let later = change(&made, wanted("0 0 10 * * *"), 2);
+        assert!(!waiting.is_over(&later));
+        // Resumed with other times in one go, or after them.
+        let at_once = Wanted {
+            enabled: Some(true),
+            ..wanted("0 0 10 * * *")
+        };
+        assert!(waiting.is_over(&change(&paused, at_once, 3)));
+        let off = change(&later, on(false), 3);
+        assert!(waiting.is_over(&change(&off, on(true), 4)));
+        // Another name is no pause, nor is a clock that was put right.
+        let named = Wanted {
+            name: Some("Other".to_string()),
+            ..Wanted::default()
+        };
+        assert!(!waiting.is_over(&change(&made, named, 2)));
+        let put_right = Definition {
+            armed_at: made.armed_at + 60_000,
+            ..made
+        };
+        assert!(!waiting.is_over(&put_right));
+    }
+
+    /// What says that a limit is lifted stays when a failure comes after it.
+    #[test]
+    fn an_hour_keeps_when_an_agent_last_answered() {
+        let mut log = Log::of("s1");
+        for (at, status) in [
+            (1000, RunStatus::Ok),
+            (3000, RunStatus::Ok),
+            (4000, RunStatus::Failed),
+        ] {
+            let run = Run {
+                session_id: Some("cron-s1".to_string()),
+                started_at: Some(at),
+                ..ended("r", at, status)
+            };
+            log.end(run, false);
+        }
+        assert_eq!((log.hours[0].ok, log.hours[0].answered_at), (2, Some(3000)));
+        assert_eq!(log.latest.unwrap().status, RunStatus::Failed);
     }
 
     #[test]
@@ -593,6 +854,105 @@ mod tests {
         }
     }
 
+    fn begins(at: i64) -> Waiting {
+        Waiting {
+            id: "w".to_string(),
+            reason: Reason::Limit,
+            since: at,
+            until: Some(9000),
+            provider_named: true,
+            tries: 0,
+            at,
+            before: None,
+            passed: 0,
+            revision: 0,
+            armed_at: 0,
+        }
+    }
+
+    #[test]
+    fn fires_that_wait_make_one_run_and_one_row_for_the_others() {
+        let mut log = Log::of("s1");
+        assert_eq!(log.held(1000, None, None), None, "nothing says it waits");
+        for n in 1..=5 {
+            let first = (n == 1).then(|| begins(1000));
+            log = log.held(n * 1000, None, first).unwrap();
+            assert_eq!(log.held(n * 1000, None, None), None, "a time waits once");
+        }
+        // Two that nobody dealt with join them.
+        let gap = Gap {
+            first: 6000,
+            last: 6500,
+            count: 2,
+        };
+        log = log.held(7000, Some(gap), None).unwrap();
+        let waiting = log.waiting.clone().unwrap();
+        assert_eq!((waiting.since, waiting.at), (1000, 7000));
+        assert_eq!((waiting.before, waiting.passed), (Some(6500), 8));
+        assert_eq!((log.fired, log.totals.skipped), (0, 0));
+        assert!(log.runs.is_empty() && log.active.is_empty());
+
+        let owed = Run {
+            scheduled_at: None,
+            ..run("a", 9100)
+        };
+        let ran = log.claimed_after_wait(&owed).unwrap();
+        assert_eq!((ran.fired, &ran.waiting), (1, &None));
+        assert_eq!(ran.active[0].scheduled_at, Some(7000));
+        assert_eq!(
+            serde_json::to_value(&ran.runs).unwrap(),
+            serde_json::json!([{
+                "id": "w", "status": "skipped", "scheduled_at": 1000, "count": 7, "until": 6500,
+                "waited_for": "limit",
+            }])
+        );
+        // The answer to an earlier try was lost: the same claim. Another run is
+        // not made.
+        assert_eq!(ran.claimed_after_wait(&owed), Some(ran.clone()));
+        assert_eq!(ran.claimed_after_wait(&run("b", 9200)), None);
+        // A State that forgot the claim does not bring the wait back.
+        assert!(ran.is_ahead_of(&log));
+
+        // Nobody wants it any more: none of the eight ran.
+        let over = log.waited_in_vain().unwrap();
+        assert_eq!((over.fired, over.totals.skipped), (0, 8));
+        assert_eq!(
+            (over.runs[0].count, over.runs[0].until),
+            (Some(8), Some(7000))
+        );
+        assert_eq!(over.waited_in_vain(), None);
+        // One fire alone leaves no row when it runs.
+        let one = Log::of("s1").held(1000, None, Some(begins(1000))).unwrap();
+        assert!(one.claimed_after_wait(&owed).unwrap().runs.is_empty());
+        assert_eq!(one.waited_in_vain().unwrap().runs[0].count, None);
+        // A run of a later time is for them too.
+        let later = log.claimed(&run("c", 8000), None, "g").unwrap();
+        assert_eq!((&later.waiting, later.totals.skipped), (&None, 8));
+    }
+
+    /// An older worker refuses a log with a field it does not know.
+    #[test]
+    fn a_log_says_that_it_waits_only_while_it_does() {
+        let log = Log::of("s1").held(1000, None, Some(begins(1000))).unwrap();
+        let stored = serde_json::to_value(&log).unwrap();
+        assert_eq!(stored["waiting"]["until"], 9000);
+        assert_eq!(Log::deserialize(&stored).unwrap(), log);
+        let after = serde_json::to_value(log.waited_in_vain().unwrap()).unwrap();
+        assert!(after.get("waiting").is_none());
+        // A reason of a newer worker does not make the schedule unreadable.
+        let mut newer = stored;
+        newer["waiting"]["reason"] = "asleep".into();
+        let read = Log::deserialize(&newer).unwrap();
+        assert_eq!(read.waiting.unwrap().reason, Reason::Unknown);
+    }
+
+    #[test]
+    fn a_wait_for_times_a_wrong_clock_brought_is_none() {
+        let log = Log::of("s1").held(9000, None, Some(begins(9000))).unwrap();
+        assert_eq!(log.put_right(1000, 2000).unwrap().waiting, None);
+        assert_eq!(log.put_right(9000, 9000), None);
+    }
+
     #[test]
     fn what_was_missed_is_one_row() {
         let gap = Gap {
@@ -648,6 +1008,8 @@ mod tests {
         assert_eq!((log.hours[0].ok, log.hours[0].skipped), (0, 1));
         assert_eq!((log.hours[2].ok, log.hours[2].failed), (356, 4));
         assert_eq!(log.hours[2].took_ms, 360 * 40);
+        // A function answers for no model.
+        assert_eq!(log.hours[2].answered_at, None);
         assert_eq!(log.runs.len(), 8);
         assert_eq!(
             (log.totals.ok, log.totals.failed, log.totals.skipped),

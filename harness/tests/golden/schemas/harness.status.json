@@ -1654,6 +1654,10 @@
               "null"
             ]
           },
+          "drop_if_refused": {
+            "description": "`options.drop_if_refused` of the send. For the harness alone: the worker never gets it.",
+            "type": "boolean"
+          },
           "instructions": {
             "description": "`options.system_prompt`, for a harness that declares `instructions`: what its agent is told beside its own system prompt. The conversation's later turns keep it until a send brings another (chat-harnesses H47).",
             "type": [

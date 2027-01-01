@@ -2,12 +2,15 @@
 //! the profiles that name a model (`directory::agents::list`) and the models
 //! (`router::models::list`). A chat of the schedule's own needs one of them.
 
+use std::time::Duration;
+
 use iii_sdk::CallRequest;
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::bus::{Bus, Outgoing};
 use crate::definition::{Definition, Work};
 use crate::fire::FUNCTION_INFO_FN;
 use crate::reader::{Reader, Told};
@@ -100,6 +103,15 @@ fn profiles(listing: &Value) -> Vec<ProfileChoice> {
         .collect()
 }
 
+/// The model a new chat of the profile starts on. `None` when it names none, or
+/// nobody can say.
+pub async fn model_of_profile(bus: &dyn Bus, id: &str, patience: Duration) -> Option<String> {
+    let call = Outgoing::new(PROFILES_FN, json!({}), patience);
+    let listing = bus.call(call).await.ok()?;
+    let mut profiles = profiles(&listing).into_iter();
+    profiles.find(|it| it.id == id).map(|it| it.model)
+}
+
 /// The models of a `router::models::list` answer, each id once.
 fn models(listing: &Value) -> Vec<ModelChoice> {
     let mut seen = std::collections::HashSet::new();
@@ -123,7 +135,9 @@ fn last_of(saved: &[impl AsRef<Definition>]) -> Option<AsWhat> {
         .iter()
         .map(AsRef::as_ref)
         .filter_map(|definition| match &definition.target {
-            Work::Agent { agent } if agent.session_id.is_none() => {
+            Work::Agent { agent }
+                if agent.session_id.is_none() && agent.other_harness().is_none() =>
+            {
                 Some((definition.updated_at, agent))
             }
             _ => None,
@@ -207,6 +221,9 @@ mod tests {
                     session_id: None,
                     profile: profile.map(str::to_string),
                     model: model.map(str::to_string),
+                    harness: None,
+                    each_run: None,
+                    quiet: None,
                 },
             }),
             ..Wanted::default()

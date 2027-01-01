@@ -209,7 +209,7 @@ describe('an agent’s', () => {
     expect(host.find('schedule').props?.subtitle).toBe('Active · Made by an agent')
     expect(visible('checked')).toBe(true)
     expect(read(host, 'run-note')).toEqual([
-      'The agent that made this schedule may not make this call any more: backup::run needs a person’s approval. Nothing was called.',
+      'This call is not allowed: backup::run needs a person’s approval. Nothing was called.',
     ])
   })
 })

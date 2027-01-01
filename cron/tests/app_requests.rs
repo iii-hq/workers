@@ -16,7 +16,7 @@ fn requests() -> Value {
 
 fn made(create: &Value) -> Definition {
     let request = create_request(create.clone()).unwrap_or_else(|e| panic!("{e}: {create}"));
-    let (wanted, by) = request.wanted(None, || None);
+    let (wanted, by) = request.wanted(None, || None).unwrap();
     Definition::new(ID.to_string(), wanted, by, Utc::now())
         .unwrap_or_else(|refusal| panic!("{}: {}: {create}", refusal.code, refusal.message))
 }
@@ -37,7 +37,7 @@ fn the_worker_takes_what_the_app_changes() {
     update["id"] = json!(ID);
     let request = update_request(update.clone()).unwrap_or_else(|e| panic!("{e}: {update}"));
     before
-        .changed(request.wanted(None), 0, Utc::now())
+        .changed(request.wanted(None).unwrap(), 0, Utc::now())
         .unwrap_or_else(|refusal| panic!("{}: {}: {update}", refusal.code, refusal.message));
 }
 
@@ -49,7 +49,7 @@ fn what_the_app_must_not_send_is_refused_here_too() {
         .unwrap()
         .remove("profile");
     let request = create_request(without).unwrap();
-    let (wanted, by) = request.wanted(None, || None);
+    let (wanted, by) = request.wanted(None, || None).unwrap();
     let refused = Definition::new(ID.to_string(), wanted, by, Utc::now()).unwrap_err();
     assert_eq!(refused.code, "INVALID_TARGET");
 }

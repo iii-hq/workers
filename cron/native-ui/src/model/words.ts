@@ -154,7 +154,7 @@ export function noteOf(run: Run, clock: Clock): string {
   }
   switch (run.status) {
     case 'blocked':
-      return `The agent that made this schedule may not make this call any more: ${run.error ?? 'the harness refused it'}. Nothing was called.`
+      return `This call is not allowed: ${(run.error ?? 'the harness refused it').replace(/\.$/, '')}. Nothing was called.`
     case 'interrupted':
       return `${sentence(run.error ?? 'the engine or the cron worker stopped before the answer')}. It may have done its work or not, and is not run again by itself.`
     case 'skipped':
@@ -168,6 +168,7 @@ export function noteOf(run: Run, clock: Clock): string {
     case 'sent':
       return 'The tick went out. Whoever listens does not say how it went.'
     default: {
+      if (run.quiet) return 'It found nothing to report.'
       const late =
         run.scheduledAt !== null && run.startedAt !== null ? Math.max(0, run.startedAt - run.scheduledAt) : null
       if (run.late) return 'Run once for the times missed while this was off.'

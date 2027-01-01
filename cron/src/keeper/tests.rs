@@ -10,9 +10,12 @@ use iii_sdk::errors::Error;
 
 use super::*;
 use crate::bus::Answer;
-use crate::definition::{FunctionWork, Work};
+use crate::definition::FunctionWork;
 
+mod overtime;
 mod skip;
+mod targets;
+mod waits;
 
 #[derive(Clone, Copy, PartialEq)]
 enum StateIs {
@@ -43,6 +46,8 @@ struct World {
     says: Mutex<Value>,
     /// An older State: a deleted key stays, with a `null`.
     keeps_nulls: AtomicBool,
+    /// The runs of a schedule cannot be written, the schedule can.
+    refuses_runs: AtomicBool,
     connected: AtomicBool,
     targets: Mutex<HashMap<String, Target>>,
     /// They answer, and the engine does not list them yet.
@@ -69,6 +74,7 @@ impl World {
             on_the_way: tokio::sync::Mutex::default(),
             says: Mutex::new(json!({ "durable": true })),
             keeps_nulls: AtomicBool::new(false),
+            refuses_runs: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             targets: Mutex::default(),
             unlisted: AtomicBool::new(false),
@@ -187,6 +193,7 @@ impl World {
 
 /// One worker's connection to the world.
 struct Wire {
+    changes: crate::bus::ChatChanges,
     world: Arc<World>,
     /// The worker was killed: nothing it was doing goes on.
     dead: Arc<AtomicBool>,
@@ -207,13 +214,18 @@ struct Worker {
 
 impl Worker {
     fn new(world: &Arc<World>) -> Self {
+        Self::with(world, SavedTargets::default())
+    }
+
+    fn with(world: &Arc<World>, targets: SavedTargets) -> Self {
         let dead = Arc::new(AtomicBool::new(false));
         let wire = Wire {
+            changes: Default::default(),
             world: world.clone(),
             dead: dead.clone(),
         };
         Self {
-            keeper: Keeper::start_with(Arc::new(wire), patience()),
+            keeper: Keeper::start(Arc::new(wire), patience(), targets),
             dead,
         }
     }
@@ -234,6 +246,10 @@ impl std::ops::Deref for Worker {
 }
 
 impl Bus for Wire {
+    fn chat_changes(&self) -> &crate::bus::ChatChanges {
+        &self.changes
+    }
+
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
         let world = self.world.clone();
         Box::pin(async move {
@@ -247,6 +263,11 @@ impl Bus for Wire {
                 tokio::time::sleep(Duration::from_millis(2)).await;
                 if id == "cron::state::compare-and-set" && call.payload["scope"] == SCHEDULES {
                     drop(world.on_the_way.lock().await);
+                }
+                let of_runs =
+                    id == "cron::state::compare-and-set" && call.payload["scope"] != SCHEDULES;
+                if of_runs && world.refuses_runs.load(Ordering::SeqCst) {
+                    return Err(remote("internal", "the disk is full"));
                 }
                 let state = *lock(&world.state);
                 return match state {
@@ -314,11 +335,17 @@ fn patience() -> Patience {
     Patience {
         grace: TimeDelta::seconds(4),
         starting: Duration::from_millis(600),
+        after: TimeDelta::milliseconds(50),
+        apart: TimeDelta::milliseconds(400),
+        look: TimeDelta::milliseconds(200),
     }
 }
 
 async fn start(world: &Arc<World>) -> Worker {
-    let worker = Worker::new(world);
+    ready(Worker::new(world)).await
+}
+
+async fn ready(worker: Worker) -> Worker {
     until("State is found", || worker.store() == Store::Ready).await;
     worker
 }
@@ -1064,6 +1091,87 @@ async fn a_schedule_runs_by_hand_once_at_a_time_paused_or_not() {
     assert_eq!(log.runs[0].id, run.id);
     let refused = keeper.run_now("nobody", None).await;
     assert_eq!(code(refused), codes::SCHEDULE_NOT_FOUND);
+    keeper.shutdown();
+}
+
+/// Prevents: a run whose chat nobody finds, since its schedule has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_a_chat_of_its_own_says_which() {
+    let world = World::new();
+    world.serves(
+        "harness::send",
+        Duration::ZERO,
+        Ok(json!({ "accepted": true })),
+    );
+    world.serves(
+        "harness::status",
+        Duration::ZERO,
+        Ok(json!({ "status": "completed" })),
+    );
+    let keeper = start(&world).await;
+    let agent = json!({ "prompt": "Look", "model": "acme/small", "each_run": "new_chat" });
+    let agents = Wanted {
+        target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+        ..wanted(HOURLY)
+    };
+    let id = create(&keeper, agents).await;
+    let run = keeper.run_now(&id, None).await.unwrap().run;
+    let chat = Some(format!("cron-{id}-{}", run.id));
+    assert_eq!(log(&keeper, &id).active[0].session_id, chat);
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(log(&keeper, &id).runs[0].session_id, chat);
+    let sent = world.calls_of("harness::send");
+    assert_eq!(sent[0].payload["session_id"], json!(chat));
+    keeper.shutdown();
+}
+
+/// Prevents: a client that tells a person of a run that found nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
+    let world = World::new();
+    let turn = json!({ "accepted": true, "status": "completed", "turn_id": "t-1" });
+    for function in ["harness::send", "harness::status"] {
+        world.serves(function, Duration::ZERO, Ok(turn.clone()));
+    }
+    world.serves(
+        "session::list",
+        Duration::ZERO,
+        Ok(json!({ "sessions": [] })),
+    );
+    let says = |role: &str, text: &str| json!({ "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
+    let keeper = start(&world).await;
+    for quiet in [true, false] {
+        let agent = json!({ "prompt": "Look", "model": "acme/small", "quiet": quiet });
+        let agents = Wanted {
+            target: Some(serde_json::from_value(json!({ "agent": agent })).unwrap()),
+            ..wanted(HOURLY)
+        };
+        let id = create(&keeper, agents).await;
+        let before = world.calls_of("harness::send").len();
+        keeper.run_now(&id, None).await.unwrap();
+        // The chat has the prompt as it was sent, with the time in it. Cron
+        // looks at it some seconds later.
+        until("it is sent", || {
+            world.calls_of("harness::send").len() > before
+        })
+        .await;
+        let sent = &world.calls_of("harness::send")[before].payload;
+        let chat = json!({ "messages": [
+            says("user", sent["message"].as_str().unwrap()),
+            says("assistant", "Nothing to report."),
+        ] });
+        world.serves("session::messages-tail", Duration::ZERO, Ok(chat));
+        until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+        assert_eq!(log(&keeper, &id).runs[0].quiet, quiet);
+        until("it is told", || {
+            world.events_of(ON_RUN_FN).iter().any(|event| {
+                event["schedule_id"] == json!(id)
+                    && event["run"]["status"] == "ok"
+                    && (event["run"]["quiet"] == true) == quiet
+            })
+        })
+        .await;
+    }
     keeper.shutdown();
 }
 

@@ -158,7 +158,7 @@ mod tests {
             ),
             (
                 "cron::schedules::create",
-                serde_json::json!(["expression", "name", "target"]),
+                serde_json::json!(["name", "target"]),
             ),
             ("cron::schedules::update", serde_json::json!(["id"])),
             ("cron::schedules::resume", serde_json::json!(["id"])),

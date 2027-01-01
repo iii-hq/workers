@@ -38,6 +38,51 @@ async fn the_last_fire_runs_also_when_its_claims_answer_was_lost() {
     keeper.shutdown();
 }
 
+/// Prevents: the only time of a schedule being skipped for a run that somebody
+/// asked for by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_time_comes_after_a_run_by_hand() {
+    let world = World::new();
+    world.serves(SYNC, Duration::from_secs(5), Ok(Value::Null));
+    let keeper = start(&world).await;
+    let at = Utc::now() + TimeDelta::milliseconds(4200);
+    let request = json!({
+        "name": "Call the customer back",
+        "at": at.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "target": { "function_id": SYNC },
+    });
+    let request = crate::manage::create_request(request).unwrap();
+    let (wanted, _) = request.wanted(None, || None).unwrap();
+    let id = create(&keeper, wanted).await;
+    keeper.run_now(&id, None).await.unwrap();
+    until("the one by hand ran", || log(&keeper, &id).totals.ok == 1).await;
+    until("its time ran", || log(&keeper, &id).totals.ok == 2).await;
+    let log = log(&keeper, &id);
+    assert_eq!(
+        (log.fired, log.totals.skipped, log.totals.missed),
+        (1, 0, 0)
+    );
+    keeper.shutdown();
+}
+
+/// Prevents: one saved whose only time came while it waited for another to be
+/// made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_that_passes_before_it_is_saved_is_refused() {
+    let world = World::new();
+    let keeper = start(&world).await;
+    let another = keeper.membership.lock().await;
+    let (refused, ()) = tokio::join!(
+        keeper.create(None, wanted(&once_in(2200)), "test".to_string()),
+        async {
+            tokio::time::sleep(Duration::from_millis(2300)).await;
+            drop(another);
+        }
+    );
+    assert_eq!(code(refused), definition::codes::NO_FUTURE_FIRE);
+    keeper.shutdown();
+}
+
 /// A machine that started with its clock ahead, and was put right.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clock_that_was_ahead_stops_nothing() {
@@ -1220,5 +1265,67 @@ async fn an_older_fire_does_not_take_a_newer_one_back_from_the_late_run() {
     assert_eq!(*log(&keeper, &id), Log::of(&id));
     assert_eq!(entry.late_due().map(|due| due.at), Some(last));
     drop(turn);
+    keeper.shutdown();
+}
+
+/// No chat gets the id of a deleted one again: the schedule goes on in a new
+/// one, and stays in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_whose_own_chat_was_deleted_makes_a_new_one() {
+    let world = World::new();
+    world.serves("harness::send", Duration::ZERO, Err(("BUSY", "not now")));
+    let keeper = start(&world).await;
+    let of_chat = |chosen: Option<&str>| Wanted {
+        target: Some(Work::Agent {
+            agent: AgentWork {
+                prompt: "Look at the failed runs".to_string(),
+                session_id: chosen.map(str::to_string),
+                profile: None,
+                model: Some("m".to_string()),
+                harness: None,
+                each_run: None,
+                quiet: None,
+            },
+        }),
+        ..wanted(HOURLY)
+    };
+    let there = || Ok(json!({ "meta": {} }));
+    for chosen in [None, Some("chat-7")] {
+        let id = create(&keeper, of_chat(chosen)).await;
+        let mut went_to = Vec::new();
+        let answers = [
+            Ok(Value::Null),
+            there(),
+            Ok(Value::Null),
+            Err(("GONE", "?")),
+        ];
+        for (nth, chat) in (1u64..).zip(answers) {
+            world.serves("session::get", Duration::ZERO, chat);
+            let run = keeper.run_now(&id, None).await.unwrap().run;
+            until("it ended", || log(&keeper, &id).totals.failed == nth).await;
+            went_to.push((run.session_id.unwrap(), run.id));
+        }
+        let own = format!("cron-{id}");
+        let expected = match chosen {
+            Some(chosen) => [
+                chosen.to_string(),
+                chosen.into(),
+                chosen.into(),
+                chosen.into(),
+            ],
+            None => {
+                let third = format!("{own}-new-{}", went_to[2].1);
+                [own.clone(), own, third.clone(), third]
+            }
+        };
+        let chats: Vec<_> = went_to.iter().map(|(chat, _)| chat.clone()).collect();
+        assert_eq!(chats, expected, "{chosen:?}");
+        let sent = world.calls_of("harness::send");
+        let sent: Vec<_> = sent[sent.len() - 4..]
+            .iter()
+            .map(|call| call.payload["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(sent, expected);
+    }
     keeper.shutdown();
 }

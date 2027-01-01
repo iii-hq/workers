@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::send::{UnqueueRequest, unqueue};
+use crate::functions::send::{UnqueueRequest, unqueue_within};
 use crate::state::QueuedMessage;
 use crate::types::turn::{FunctionPolicy, TurnOptions, TurnRecord, TurnStatus};
 use crate::window::Window;
@@ -175,6 +175,11 @@ pub fn parks(voice: Option<&SpokenMessage>, status: TurnStatus) -> bool {
     returnable(voice) && !status.is_terminal()
 }
 
+/// How long [`give_back`] waits for a message somebody else has. Its callers
+/// hold the session's lock or a card's, and the end of a turn that starts the
+/// message can wait for a deletion that waits for the card.
+const GIVE_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Something waits for the person in the tree of `session_id`: the messages
 /// to give back that no turn has read leave its queue.
 pub async fn give_back(deps: &Deps, session_id: &str) {
@@ -191,7 +196,7 @@ pub async fn give_back(deps: &Deps, session_id: &str) {
             session_id: session_id.to_string(),
             entry_id: row.entry_id.clone(),
         };
-        match unqueue(deps, request).await {
+        match unqueue_within(deps, request, GIVE_BACK_WAIT).await {
             Ok(answer) if answer.removed => {
                 deps.events.emit_returned(session_id, &row.entry_id).await;
             }
