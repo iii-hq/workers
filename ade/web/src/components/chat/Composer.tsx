@@ -1586,12 +1586,9 @@ export function Composer({
         lexicalEditorRef={lexicalEditorRef}
         ariaLabel={inputLabel}
         onChange={(text) => {
-          // Focus alone is an update of the editor. Reported as a change, it
-          // would replace a draft written on another device with this one.
-          const changed = text !== textRef.current
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (changed && browseIdRef.current === null) onTextChange?.(text)
+          if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
