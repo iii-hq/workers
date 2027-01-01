@@ -2920,7 +2920,10 @@ export function useConversations(
         // Still as it was saved from here.
         if (here.text === there.text && sameIds(here.files, there.files)) return
         if (!isDraftIn(here, there)) {
+          const turn = draftSync.turnOf(id)
           const tail = await fetchTranscriptTail(id, { limit: SENT_READ_LIMIT })
+          // Another window saved the next words meanwhile: `meta` is older.
+          if (draftSync.turnOf(id) !== turn) return readAgainRef.current(id)
           const sent = sentMessages(tail.items)
           // Written on here meanwhile, or not sent yet: it stays.
           if (savesDraft(id) || !isDraftIn(here, there, ...sent)) return
@@ -2935,7 +2938,7 @@ export function useConversations(
       publishLiveDraft(id, undefined)
       patchConversation(id, (c) => withServerDraft(c, meta))
     },
-    [patchConversation, savesDraft, emptySentBox],
+    [patchConversation, savesDraft, emptySentBox, draftSync],
   )
   const readUpdatedAt = useCallback(
     (sessionId: string, after = UPDATED_AT_READ_DELAY_MS) => {

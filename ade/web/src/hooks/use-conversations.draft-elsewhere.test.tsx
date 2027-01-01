@@ -711,6 +711,28 @@ describe('an open composer, once its words were sent elsewhere', () => {
     expect(text() ?? '').toBe('')
   })
 
+  it('keeps the next words of another window in a closed chat', async () => {
+    await show('water')
+    await type('water the beds')
+    await wait(600)
+    await act(async () => close())
+    elsewhere()
+    let tell = (_page: unknown) => {}
+    vi.mocked(fetchTranscriptTail).mockReturnValue(
+      new Promise((resolve) => {
+        tell = resolve as typeof tell
+      }),
+    )
+    await turnBegins()
+    expect(fetchTranscriptTail).toHaveBeenCalled()
+    await otherWindow('and the roses')
+    await act(async () =>
+      tell({ items: [message('water the beds')], hasMore: false }),
+    )
+    await wait(5_000)
+    expect(text()).toBe('and the roses')
+  })
+
   it('is empty also when an older answer fills it after the send', async () => {
     await show('water')
     const older = answersLater()
