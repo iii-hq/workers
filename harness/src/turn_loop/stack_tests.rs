@@ -1181,7 +1181,11 @@ async fn a_turns_own_call_names_its_chat_for_stop_own() {
         .expect("the target runs");
     assert_eq!(
         *metadata,
-        json!({"__harness_session": "s", "__harness_own_turn": "s"})
+        json!({
+            "__harness_session": "s",
+            "__harness_own_turn": "s",
+            "__harness_agent_call": true
+        })
     );
 }
 
