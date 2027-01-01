@@ -28,9 +28,15 @@ interface CatalogRow {
 
 function efforts(value: unknown): ReasoningEffortOption[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const rows = value.flatMap((raw: { effort?: unknown; description?: unknown }) =>
+  const rows = value.flatMap((raw: { effort?: unknown; description?: unknown; default?: unknown }) =>
     typeof raw?.effort === 'string' && raw.effort
-      ? [{ effort: raw.effort, ...(typeof raw.description === 'string' ? { description: raw.description } : {}) }]
+      ? [
+          {
+            effort: raw.effort,
+            ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
+            ...(raw.default === true ? { default: true } : {}),
+          },
+        ]
       : [],
   )
   return rows.length ? rows : undefined

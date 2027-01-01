@@ -14,7 +14,9 @@ use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::types::model::Model;
-use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
+use llm_router::types::router::RefreshModelsResponse;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::Value;
 
 /// Derive the models endpoint from the chat completions endpoint
@@ -127,15 +129,22 @@ async fn probe_model(http: &reqwest::Client, api_url: &str, bearer: &str, model:
 /// then answered from cache until the TTL lapses. That matters for cost: a
 /// successful probe on a premium model spends a premium request, not just a
 /// token, and a refresh runs at boot, on every `router::on-ready` event, and
-/// after each sign-in.
+/// after each sign-in. A `timed` one, which nobody asked for, only probes models
+/// it has never seen.
 async fn retain_callable(
     iii: &IIIClient,
     http: &reqwest::Client,
     api_url: &str,
     bearer: &str,
     models: Vec<Model>,
-) -> Vec<Model> {
-    let mut results = state::load_probe_results(iii).await;
+    timed: bool,
+) -> Result<Vec<Model>, Error> {
+    let mut results = match state::load_probe_results(iii).await {
+        // Without them every model would look new.
+        Err(error) if timed => return Err(error),
+        Ok(results) if timed || !results.expired() => results,
+        _ => state::ProbeResults::default(),
+    };
     if results.taken_at == 0 {
         results.taken_at = crate::now_ms() / 1000;
     }
@@ -161,7 +170,7 @@ async fn retain_callable(
     if !unknown.is_empty() {
         state::store_probe_results(iii, &results).await;
     }
-    models
+    let callable = models
         .into_iter()
         .filter(|m| {
             results
@@ -170,7 +179,8 @@ async fn retain_callable(
                 .copied()
                 .unwrap_or(true)
         })
-        .collect()
+        .collect();
+    Ok(callable)
 }
 
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
@@ -284,11 +294,13 @@ async fn fetch_live_models(http: &reqwest::Client, url: &str, bearer: &str) -> F
     }
 }
 
-/// The refresh flow; returns the reconciled slice size.
+/// The refresh flow; returns the reconciled slice size. `timed`: the router asks
+/// again by itself.
 pub async fn refresh_models(
     iii: &IIIClient,
     http: &reqwest::Client,
     cache: &BearerCache,
+    timed: bool,
 ) -> Result<usize, Error> {
     let token = state::load_token(iii).await;
     let resolved = router_client::resolve(iii, token.as_deref()).await?;
@@ -322,7 +334,7 @@ pub async fn refresh_models(
             let listed = models.len();
             // The listing advertises models this plan cannot call; verify
             // rather than guess, so the picker only ever offers what works.
-            let models = retain_callable(iii, http, &api_url, &bearer.token, models).await;
+            let models = retain_callable(iii, http, &api_url, &bearer.token, models, timed).await?;
             let count = models.len();
             if count < listed {
                 println!(
@@ -345,6 +357,15 @@ pub async fn refresh_models(
     }
 }
 
+/// Input of `provider::github-copilot::refresh_models`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct RefreshModelsRequest {
+    /// The router asks by itself, as it does every so often: verdicts older than
+    /// a day stay, since a probe can cost a premium request.
+    #[serde(default)]
+    pub timed: bool,
+}
+
 pub fn make_refresh_models(
     iii: IIIClient,
     http: reqwest::Client,
@@ -353,10 +374,10 @@ pub fn make_refresh_models(
 + Send
 + Sync
 + 'static {
-    move |_req: RefreshModelsRequest| {
+    move |req: RefreshModelsRequest| {
         let (iii, http, cache) = (iii.clone(), http.clone(), cache.clone());
         Box::pin(async move {
-            let count = refresh_models(&iii, &http, &cache).await?;
+            let count = refresh_models(&iii, &http, &cache, req.timed).await?;
             Ok(RefreshModelsResponse { ok: true, count })
         })
     }

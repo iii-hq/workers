@@ -176,6 +176,7 @@ fn chat_body(cfg: &KimiConfig, s: &Shape) -> Value {
         tools: s.tools.clone(),
         response_format: s.response_format.clone(),
         prompt_cache_key: None,
+        reasoning_effort: None,
     })
 }
 

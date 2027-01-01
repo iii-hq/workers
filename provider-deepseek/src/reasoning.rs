@@ -17,6 +17,7 @@
 //!     DeepSeek also accepts the router's own words and coerces server-side
 //!     (`minimal`→low, `medium`→high, `xhigh`→**high**), so the ladder is
 //!     mapped here, where `xhigh` gets `max`.
+use llm_router::provider_scaffold::effort;
 use llm_router::types::model::ThinkingLevel;
 use serde_json::Value;
 
@@ -36,14 +37,16 @@ pub fn is_reasoning_model(model: &str, catalog_supports_thinking: Option<bool>) 
 /// the chain of thought off entirely; `"enabled"` is accepted for symmetry.
 /// Anything else is a hard error — a misspelt off switch must not silently
 /// run at full effort (the codex provider takes the same line on its native
-/// `reasoning_effort`).
+/// `reasoning_effort`). An effort of `none` is that switch too, whether a row
+/// lists it or not, and wins over `"enabled"`.
 pub fn native_thinking(provider_options: Option<&Value>) -> Result<Option<&'static str>, String> {
+    let off = effort::is_off(provider_options).then_some("disabled");
     let Some(value) = provider_options.and_then(|options| options.get("thinking")) else {
-        return Ok(None);
+        return Ok(off);
     };
     match value.as_str().map(str::trim) {
         Some("disabled") => Ok(Some("disabled")),
-        Some("enabled") => Ok(Some("enabled")),
+        Some("enabled") => Ok(off.or(Some("enabled"))),
         _ => Err(format!(
             "provider_options.thinking must be \"enabled\" or \"disabled\", got {value}"
         )),
@@ -161,6 +164,13 @@ mod tests {
             native_thinking(Some(&json!({ "thinking": " enabled " }))),
             Ok(Some("enabled"))
         );
+        // Prevents: an exact `none` that goes to the API as an effort.
+        for off in [
+            json!({ "reasoning_effort": "none" }),
+            json!({ "reasoning_effort": "none", "thinking": "enabled" }),
+        ] {
+            assert_eq!(native_thinking(Some(&off)), Ok(Some("disabled")), "{off}");
+        }
         // A typo on the off switch must fail the turn, not run at full effort.
         for bad in [
             json!({ "thinking": "off" }),

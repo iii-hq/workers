@@ -4,8 +4,8 @@ xAI Chat Completions provider worker behind [llm-router](https://github.com/iii-
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::xai::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel) and
-`provider::xai::refresh_models` (live `GET /v1/models` filtered to
-chat/reasoning families ∪ curated capability snapshot →
+`provider::xai::refresh_models` (live `GET /v1/models` without
+older generations and the non-chat kinds ∪ curated capability snapshot →
 `router::models::reconcile`).
 
 `provider::xai::count_tokens` counts a prompt behind `router::count_tokens`:
@@ -52,8 +52,10 @@ through the router leave the schema out and assume the default effort.
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per xAI's rules). Every curated
   record declares `supports_structured_output: true`.
-- **Reasoning:** `thinking_level` maps to `reasoning_effort` per grok family
-  (`src/reasoning.rs`, verified against api.x.ai): `grok-4.3` takes the full
+- **Reasoning:** a level the model's row lists is sent as it is with
+  `provider_options.xai.reasoning_effort`, and `thinking_level` goes to the
+  nearest one listed. Where a row lists none, `thinking_level` maps to
+  `reasoning_effort` per grok family (`src/reasoning.rs`, verified against api.x.ai): `grok-4.3` takes the full
   ladder `none`/`low`/`medium`/`high`/`xhigh`, `grok-3-mini` takes `low`/`high`,
   and every other current model (`grok-build`, the `grok-4.20-*` snapshots)
   rejects the param with a 400, so it is omitted. Reasoning models stream their
@@ -68,8 +70,9 @@ through the router leave the schema out and assume the default effort.
   derived from the session id; the `x-grok-conv-id` header always stays the
   session. `prompt_tokens_details.cached_tokens` lands on `usage.cache_read`.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
-  capability flags / pricing (USD per MTok). Update it against models.dev
-  when xAI ships new models — discovery only supplies bare ids.
+  capability flags / pricing (USD per MTok), for what xAI's list leaves open.
+  The window, the effort levels with their default, and the prices come from the
+  list, so a new model needs no edit here.
 
 ## Fast mode
 

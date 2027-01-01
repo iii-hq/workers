@@ -25,16 +25,46 @@
   provider you left out. Remove both settings, with `configuration::set` or in
   the entry's YAML file, before you go back to an older router: it doesn't start
   while one of them is saved.
+- **New models show while the router runs.** Every provider that lists its
+  models is asked again every 15 minutes (`settings.models_refresh_s`, `0` for
+  never). One that cannot be reached keeps the list it has, and one that loses
+  all its models at once is asked again every minute, five times. Update
+  `provider-github-copilot` too: an older one probes all its models on that
+  timer once a day, and a probe can cost a premium request.
+  `provider-openai-codex` keeps its own three minutes, with `0` too.
+- **For provider workers:** `provider_scaffold::listed` reads what a row of a
+  vendor's list says about a model (name, limits, effort levels and their
+  default, what it takes), and `provider_scaffold::effort` holds a request's
+  effort against it.
+- **What can be chosen for a model, as one list.** A row of
+  `router::models::list` carries `option_descriptors`: the effort, the speed
+  and whatever comes later, each a choice or a switch with its label and
+  default. `legacy: true` marks an older model.
+- **A model's own effort is marked.** One of its `reasoning_efforts` may carry
+  `default: true`: the level the model runs at when a request names none. The
+  model file has it for the Claude models, from Anthropic's documentation.
+- **The model file is downloaded every hour,** so a new model gets its effort
+  choices without a new router. The last good copy is kept for the next start
+  and the built-in one covers a machine that was never online.
+  `settings.model_manifest_url` points the download elsewhere; `""` turns it
+  off.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
   where a provider's row leaves them open, so a Claude model behind a gateway
   that sends ids and limits only has its effort choices again. What a provider
-  reports always wins, and requests that name no level go out as before. Update
+  reports always wins. Update
   `provider-anthropic` and this worker together: an older provider ignores a
   chosen `max` without a warning, and with an older router the new provider
   sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
   are listed without `capabilities`.
+- **The GPT models' own reasoning efforts.** The model file lists them too, from
+  OpenAI's model pages, so a picker offers each model its levels, `max` included,
+  instead of one list for all. Models without a published list stay as they were.
+  Update `provider-openai` and this worker together: an older provider ignores a
+  chosen `max` without a warning. A newer provider with an older router keeps Off
+  and the levels it had. It now sends `minimal` as `low`, not `none`, to models
+  without `minimal`, and `off` as the lowest level to models that always reason.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far
@@ -86,6 +116,23 @@
   the new optional `provider::<id>::check`; a provider without it is
   `supported: false`. It spends nothing unless `spend: true` asks to settle an
   `unknown` with the smallest real request.
+
+### Changed
+
+- **Default is the model's own effort** with `provider-anthropic`,
+  `provider-openai` and `provider-openai-codex`. They no longer declare
+  `default_thinking_level: minimal`, which the harness gave to every new chat
+  that named no level. Most Claude models then think at medium or high instead
+  of low, and GPT-5.5 and later at medium instead of low or not at all: better
+  answers, more tokens. Conversations that exist keep their level. To have the
+  old one, choose Low on a Claude model. On a GPT model choose Off where it can
+  be turned off, which is what `minimal` became there, else Minimal if it is
+  offered (GPT-5), else Low. The same now holds for `provider-claude-code`,
+  `provider-deepseek`, `provider-github-copilot`, `provider-opencode-go`,
+  `provider-openrouter`, `provider-sarvam` and `provider-xai`: no provider
+  declares a level any more. DeepSeek then thinks at high instead of low, and
+  Grok 4.3 at xAI's default, where `minimal` had turned its reasoning off:
+  choose Off to have that back.
 
 ## 1.7.0
 

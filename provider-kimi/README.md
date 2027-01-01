@@ -8,8 +8,8 @@ and adds Kimi's `reasoning_content` thinking stream.
 Implements the provider protocol from
 `tech-specs/2026-06-agentic/llm-router.md`: `provider::kimi::stream`
 (SSE chunks → `AssistantMessageEvent` frames into a router-owned channel) and
-`provider::kimi::refresh_models` (live `GET /v1/models` filtered to Kimi /
-Moonshot chat families, enriched with a curated capability snapshot →
+`provider::kimi::refresh_models` (live `GET /v1/models` without
+the non-chat kinds, enriched with a curated capability snapshot →
 `router::models::reconcile`).
 
 `provider::kimi::count_tokens` counts a prompt through Moonshot's own
@@ -73,7 +73,11 @@ to compare it with what chat bills.
   windows / output ceilings / capability flags / pricing for known Kimi and
   Moonshot families; conservative defaults for unknown ones. Context windows
   and pricing are best-effort placeholders — **verify against
-  platform.moonshot.ai before release**. Discovery supplies only bare ids.
+  platform.moonshot.ai before release**. What Moonshot's list says itself (the
+  window, images) goes over it.
+- **Effort:** the K3 models take `low`, `high` or `max`, sent as
+  `reasoning_effort`. Moonshot's list does not name the levels, so they come
+  from the router's model file.
 
 ## Tests
 

@@ -1,9 +1,9 @@
 //! Resolve the provider session, build a Responses request, and relay frames.
 use crate::accounts::{CodexAuth, requested_account};
 use crate::config::build_config;
-use crate::discovery::PRIORITY_TIER;
+use crate::discovery::tier_of;
 use crate::errors::classify_bus_error;
-use crate::reasoning::{is_reasoning_model, native_reasoning_effort, reasoning_effort_for};
+use crate::reasoning::{asks_off, is_reasoning_model, native_reasoning_effort, shared_effort};
 use crate::request::{BodyArgs, build_body, build_headers, resolve_cache_routing};
 use crate::session::SessionError;
 use crate::sse::synthetic_error_event;
@@ -14,12 +14,13 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
-use llm_router::chat::speed::{FAST, SpeedDecision, StandardFallback, decide_speed};
+use llm_router::chat::speed::{SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::http::refuse_local_only;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
+use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     CredentialSource, ProviderResolveResponse, ProviderStreamInput, ProviderStreamOutput,
 };
@@ -148,17 +149,21 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let native_effort =
-        match native_reasoning_effort(input.provider_options.as_ref(), model_meta.as_ref()) {
-            Ok(effort) => effort,
-            Err(message) => {
-                let _ = send_event(
-                    sink,
-                    &synthetic_error_event(&message, &model, ErrorKind::Permanent),
-                );
-                return;
-            }
-        };
+    let native_effort = match native_reasoning_effort(
+        input.thinking_level,
+        input.provider_options.as_ref(),
+        model_meta.as_ref(),
+        &cfg.model,
+    ) {
+        Ok(effort) => effort,
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
     let supports_thinking = is_reasoning_model(
         &cfg.model,
         model_meta.as_ref().and_then(|m| m.supports_thinking),
@@ -166,14 +171,20 @@ async fn run_stream_call(
     let reasoning_effort = if native_effort.is_some() {
         native_effort
     } else if supports_thinking {
-        let effort = reasoning_effort_for(input.thinking_level, &cfg.model);
-        if input.thinking_level.is_some() && effort.is_none() {
+        let row = model_meta.as_ref();
+        // Off as the exact effort wins over a level beside it.
+        let level = match asks_off(input.provider_options.as_ref()) {
+            true => Some(ThinkingLevel::Off),
+            false => input.thinking_level,
+        };
+        let effort = level.and_then(|level| shared_effort(level, row, &cfg.model));
+        if level.is_some() && effort.is_none() {
             warnings.push(format!(
                 "thinking_level ignored: {} does not accept reasoning effort",
                 cfg.model
             ));
         }
-        effort.map(str::to_string)
+        effort
     } else {
         if input.thinking_level.is_some() {
             warnings.push(format!(
@@ -184,19 +195,19 @@ async fn run_stream_call(
         None
     };
 
-    // Fast mode = the backend's `priority` tier, offered per model by the
+    // The backend's tiers (`priority` is fast mode), offered per model by the
     // Codex catalog (`service_tiers`); never sent without a catalog row.
-    let fast = match decide_speed(
+    let speed = match decide_speed(
         input.provider_options.as_ref(),
         &model,
         model_meta.as_ref(),
         |_| false,
     ) {
-        SpeedDecision::Standard => false,
-        SpeedDecision::Route(_) => true,
+        SpeedDecision::Standard => None,
+        SpeedDecision::Route(speed) => Some(speed),
         SpeedDecision::Unsupported { warning } => {
             warnings.push(warning);
-            false
+            None
         }
     };
 
@@ -223,11 +234,11 @@ async fn run_stream_call(
         supports_thinking,
         reasoning_effort,
         prompt_cache_key,
-        service_tier: fast.then_some(PRIORITY_TIER),
+        service_tier: speed.as_deref().map(tier_of).map(str::to_string),
     });
-    let standard_fallback = fast
-        .then(|| StandardFallback::without(&body, "service_tier", FAST))
-        .flatten();
+    let standard_fallback = speed
+        .as_deref()
+        .and_then(|speed| StandardFallback::without(&body, "service_tier", speed));
 
     // Aborted while we were setting up — never start the upstream request.
     if abort_reg.is_some_and(|g| g.is_fired()) {

@@ -14,9 +14,10 @@
 
 use llm_router::types::router::{
     ProviderAbortRequest, ProviderAbortResponse, ProviderReadyAck, ProviderStreamInput,
-    ProviderStreamOutput, RefreshModelsRequest, RefreshModelsResponse, RouterReadyEvent,
+    ProviderStreamOutput, RefreshModelsResponse, RouterReadyEvent,
 };
 
+use crate::discovery::RefreshModelsRequest;
 use crate::login::{LoginPollRequest, LoginPollResponse, LoginStartRequest, LoginStartResponse};
 
 pub const STREAM_ID: &str = "provider::github-copilot::stream";

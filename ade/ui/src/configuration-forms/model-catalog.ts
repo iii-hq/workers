@@ -25,7 +25,9 @@ function reasoningEfforts(value: unknown): ModelOption['reasoningEfforts'] {
     if (!raw || typeof raw !== 'object') return []
     const row = raw as Record<string, unknown>
     const effort = trimmed(row.effort)
-    return effort ? [{ effort, description: trimmed(row.description) || undefined }] : []
+    if (!effort) return []
+    const own = row.default === true ? { default: true } : {}
+    return [{ effort, description: trimmed(row.description) || undefined, ...own }]
   })
   return efforts.length > 0 ? efforts : undefined
 }

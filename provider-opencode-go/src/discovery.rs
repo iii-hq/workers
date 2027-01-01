@@ -13,6 +13,7 @@ use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use llm_router::provider_scaffold::listed;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -31,22 +32,21 @@ pub fn models_url(api_url: &str) -> Option<String> {
 }
 
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
-    let ids: Vec<String> = json
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|raw| {
-                    raw.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .collect()
+    let rows = json.get("data").and_then(Value::as_array);
+    (rows.into_iter().flatten())
+        // It lists embeddings and classifiers too.
+        .filter(|row| {
+            row.get("type")
+                .and_then(Value::as_str)
+                .is_none_or(|kind| kind == "chat")
         })
-        .unwrap_or_default();
-
-    ids.iter().map(|id| enrich(id)).collect()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            let mut model = (!id.is_empty()).then(|| enrich(id))?;
+            listed::read(&mut model, row);
+            Some(model)
+        })
+        .collect()
 }
 
 enum FetchOutcome {
@@ -81,7 +81,7 @@ async fn fetch_live_models(
 }
 
 /// The refresh flow; returns the reconciled slice size.
-/// Fetches the live id list and enriches it from the curated metadata table.
+/// Fetches the live list; the curated table fills what a row leaves open.
 pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<usize, Error> {
     let token = state::load_token(iii).await;
     let resolved = router_client::resolve(iii, token.as_deref()).await?;
@@ -195,6 +195,41 @@ mod tests {
             assert!(m.reasoning_efforts.is_none());
             assert_eq!(m.supports_tools, Some(true));
             assert_eq!(m.supports_structured_output, None);
+        }
+    }
+
+    // Rows as its list has them, with a level nobody knows.
+    // Prevents: a new model on the 128K defaults, with no level to pick.
+    #[test]
+    fn what_a_row_says_wins_and_a_new_model_needs_no_table() {
+        let row = |id: &str, kind: &str| {
+            serde_json::json!({ "id": id, "type": kind, "name": "Novel One",
+                "modalities": { "input": ["text", "image/png"], "output": ["text"] },
+                "capabilities": { "tools": { "supported": true }, "structured_output": true,
+                    "reasoning": { "supported": true, "effort": ["low", "warp"], "default": { "type": "effort", "value": "warp" } } },
+                "limit": { "context": 1_050_000, "input": 922_000, "output": 128_000 } })
+        };
+        let rows = [
+            row("novel-1", "chat"),
+            row("grok-4.5", "chat"),
+            row("embed-1", "embedding"),
+        ];
+        let models = parse_live_models(&serde_json::json!({ "data": rows }));
+        assert_eq!(models.len(), 2);
+        for model in models {
+            assert_eq!(model.display_name.as_deref(), Some("Novel One"));
+            assert_eq!(
+                (model.context_window, model.max_output_tokens),
+                (1_050_000, 128_000)
+            );
+            assert_eq!(model.input_limit, Some(922_000));
+            assert_eq!(model.supports_vision, Some(true));
+            let efforts = model.reasoning_efforts.unwrap();
+            let efforts: Vec<_> = efforts
+                .iter()
+                .map(|e| (e.effort.as_str(), e.default))
+                .collect();
+            assert_eq!(efforts, [("low", false), ("warp", true)]);
         }
     }
 }

@@ -16,9 +16,11 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
+use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
 
 pub fn make_stream(
@@ -165,15 +167,37 @@ async fn run_stream_call(
             return;
         }
     };
-    if native == Some("disabled") && input.thinking_level.is_some() {
+    let level = input.thinking_level;
+    if native == Some("disabled") && level.is_some_and(|level| level != ThinkingLevel::Off) {
         // Report-and-continue: off was asked for explicitly, so off wins.
-        warnings
-            .push("thinking_level ignored: provider_options.thinking is \"disabled\"".to_string());
+        warnings.push("thinking_level ignored: provider_options turn thinking off".to_string());
     }
+    let options = input.provider_options.as_ref();
     let ReasoningParams {
         thinking,
         reasoning_effort,
     } = resolve(input.thinking_level, reasoning, native);
+    let exact = match effort::exact(input.thinking_level, options, model_meta.as_ref()) {
+        Ok(exact) => exact.filter(|_| reasoning && thinking != Some("disabled")),
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
+    // The model's own word beats what the shared one comes nearest to.
+    let thinking = thinking.or(exact.as_ref().map(|_| "enabled"));
+    let row = model_meta.as_ref();
+    let reasoning_effort = exact.or_else(|| {
+        // The table's word where the row has it, else the row's nearest.
+        let word = reasoning_effort?;
+        match effort::takes(word, row) {
+            true => Some(word.to_string()),
+            false => effort::nearest(input.thinking_level?, row),
+        }
+    });
 
     let body = build_body(&BodyArgs {
         model: cfg.model.clone(),

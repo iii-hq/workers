@@ -1,9 +1,7 @@
-//! Hardcoded curated metadata for the OpenCode Go catalog. Unlike Anthropic's
-//! models API, OpenCode Go's `GET /v1/models` returns bare ids — no capability
-//! tree, no display names, no limits — so live discovery owns the *id list*
-//! while this module fills in everything the API cannot provide: per-model
-//! metadata for the maintainer's curated model set, conservative defaults for
-//! unknown ids.
+//! Metadata for the OpenCode Go catalog where a row of its `GET /v1/models`
+//! leaves something open: per-model metadata for the maintainer's curated model
+//! set, conservative defaults for unknown ids. The list has names, limits and
+//! effort levels by now, and what it says goes over this (`discovery`).
 //!
 //! Source: models.dev api.json — the `opencode-go` ("OpenCode Go") provider
 //! entry (24 models, fetched 2026-08-03) — plus the maintainer's OpenCode Go
@@ -269,6 +267,7 @@ pub fn enrich(id: &str) -> Model {
                         .map(|e| ReasoningEffort {
                             effort: (*e).to_string(),
                             description: None,
+                            default: false,
                         })
                         .collect(),
                 )

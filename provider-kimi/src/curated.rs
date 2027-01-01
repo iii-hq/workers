@@ -1,8 +1,8 @@
-//! Local catalog metadata for the Kimi (Moonshot) slice. Like OpenAI's,
-//! Moonshot's `GET /v1/models` returns bare ids — no capability tree, no
-//! display names, no limits — so live discovery owns the *id list* while this
-//! module fills in everything the API cannot provide: a per-id display name,
-//! per-family capability/pricing metadata, and conservative defaults.
+//! Local catalog metadata for the Kimi (Moonshot) slice, for what a row of
+//! Moonshot's `GET /v1/models` leaves open: a per-id display name, output
+//! ceilings, prices and conservative defaults. The window and images a row
+//! names go over it (`discovery`); the effort levels of the K3 models,
+//! which no row has, are in the router's model file.
 //!
 //! Display names are derived from the id itself (`pretty_name`) so every model
 //! gets a distinct, readable label — `kimi-k2.5`, `kimi-k2.6`, and

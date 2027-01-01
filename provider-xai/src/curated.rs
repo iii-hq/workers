@@ -1,15 +1,16 @@
-//! Local catalog metadata for the xAI slice. Like OpenAI's, xAI's
-//! `GET /v1/models` returns bare ids — no capability tree, no display names,
-//! no limits — so live discovery owns the *id list* while this module fills
-//! in everything the API cannot provide: per-family metadata for known grok
-//! families, conservative defaults for unknown ones, and the legacy denylist.
+//! Local catalog metadata for the xAI slice, for what a row of xAI's
+//! `GET /v1/models` leaves open (names, output ceilings, vision): per-family
+//! metadata for known grok families, conservative defaults for unknown ones,
+//! and the legacy denylist. The window, the effort levels and the prices a row
+//! has go over it (`discovery`).
 //!
 //! Pricing for grok-4.5, grok-4.3 and grok-build is taken from docs.x.ai;
 //! other rows are best-effort and only affect cost display, never routing.
 //! A missing row degrades display polish, not behaviour.
 use crate::PROVIDER_ID;
 use llm_router::chat::speed::{FAST, scaled_card};
-use llm_router::types::model::{Model, Pricing, SpeedTier};
+use llm_router::types::model::{Model, PriceTier, Pricing, SpeedTier};
+use serde_json::Value;
 
 /// Priority processing (`service_tier: "priority"`) covers every text model
 /// on Chat Completions and Responses, billed at 2x the standard rate on all
@@ -30,6 +31,34 @@ fn price(input: f64, output: f64) -> Pricing {
         cache_write: None,
         tiers: None,
     }
+}
+
+/// The prices of a row of xAI's list, in USD cents per 100 million tokens
+/// there; `None` where it has none.
+pub fn listed_pricing(row: &Value) -> Option<Pricing> {
+    let rate = |key: &str| Some(row.get(key)?.as_f64()? / 10_000.0);
+    let long = |key: &str| rate(&format!("{key}_long_context"));
+    let (input, output, cached) = (
+        "prompt_text_token_price",
+        "completion_text_token_price",
+        "cached_prompt_text_token_price",
+    );
+    let threshold = row.get("long_context_threshold").and_then(Value::as_u64);
+    let tier = threshold.map(|threshold| PriceTier {
+        // Listed as the first size it applies to, kept as the last it does not.
+        above_prompt_tokens: threshold.saturating_sub(1),
+        input: long(input),
+        output: long(output),
+        cache_read: long(cached),
+        cache_write: None,
+    });
+    Some(Pricing {
+        input: Some(rate(input)?),
+        output: Some(rate(output)?),
+        cache_read: rate(cached),
+        cache_write: None,
+        tiers: tier.map(|tier| vec![tier]),
+    })
 }
 
 /// Legacy grok generations (grok-1, grok-2). Kept permissive: an unrecognized

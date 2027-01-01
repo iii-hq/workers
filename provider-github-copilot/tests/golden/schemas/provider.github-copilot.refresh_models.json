@@ -3,7 +3,14 @@
   "function_id": "provider::github-copilot::refresh_models",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Input of a provider's `provider::<id>::refresh_models` — takes no arguments. A struct (not `Value`) keeps the request schema concrete; unknown fields (e.g. the engine-injected `_caller_worker_id`) are ignored.",
+    "description": "Input of `provider::github-copilot::refresh_models`.",
+    "properties": {
+      "timed": {
+        "default": false,
+        "description": "The router asks by itself, as it does every so often: verdicts older than a day stay, since a probe can cost a premium request.",
+        "type": "boolean"
+      }
+    },
     "title": "RefreshModelsRequest",
     "type": "object"
   },

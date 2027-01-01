@@ -123,10 +123,9 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let thinking_build = match build_thinking_config(
-        requested(input.thinking_level, input.provider_options.as_ref()),
-        model_meta.as_ref(),
-    ) {
+    let thinking_build = match requested(input.thinking_level, input.provider_options.as_ref())
+        .and_then(|asked| build_thinking_config(asked, model_meta.as_ref()))
+    {
         Ok(build) => build,
         Err(refused) => {
             let _ = send_event(

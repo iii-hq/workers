@@ -1,8 +1,8 @@
 //! Full Chat Completions request assembly: body (messages, tools,
 //! response_format) + headers. Moonshot is OpenAI Chat Completions-compatible
-//! with two relevant differences from OpenAI: it accepts the classic
-//! `max_tokens` param, and it has no `reasoning_effort` knob (thinking is
-//! implicit per model — surfaced via the `reasoning_content` stream).
+//! with one relevant difference from OpenAI: it accepts the classic
+//! `max_tokens` param. The K3 models take `reasoning_effort`; in the others
+//! thinking is implicit (surfaced via the `reasoning_content` stream).
 use crate::config::KimiConfig;
 use crate::wire::messages::to_wire_messages;
 use crate::wire::tools::functions_to_wire;
@@ -19,6 +19,8 @@ pub struct BodyArgs {
     pub tools: Vec<AgentFunction>,
     pub response_format: Option<ResponseFormat>,
     pub prompt_cache_key: Option<String>,
+    /// A level the model's row lists; None omits the param.
+    pub reasoning_effort: Option<String>,
 }
 
 /// Moonshot supports only JSON mode (`{"type":"json_object"}`) — there is no
@@ -32,8 +34,7 @@ pub fn build_response_format(_rf: &ResponseFormat) -> Value {
 }
 
 /// The classic `max_tokens` param (Moonshot accepts it directly). No
-/// `reasoning_effort`: Moonshot has no such knob. No `temperature`: the API
-/// default applies.
+/// `temperature`: the API default applies.
 pub fn build_body(args: &BodyArgs) -> Value {
     let mut body = json!({
         "model": args.model,
@@ -51,6 +52,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     }
     if let Some(key) = &args.prompt_cache_key {
         body["prompt_cache_key"] = json!(key);
+    }
+    if let Some(effort) = &args.reasoning_effort {
+        body["reasoning_effort"] = json!(effort);
     }
     body
 }
@@ -81,6 +85,7 @@ mod tests {
             tools: vec![],
             response_format: None,
             prompt_cache_key: None,
+            reasoning_effort: None,
         }
     }
 
@@ -101,7 +106,7 @@ mod tests {
         assert!(body.get("tools").is_none(), "empty tools array omitted");
         assert!(
             body.get("reasoning_effort").is_none(),
-            "moonshot has no reasoning_effort knob"
+            "only a level somebody asked for is sent"
         );
         assert!(body.get("response_format").is_none());
         assert!(body.get("temperature").is_none());

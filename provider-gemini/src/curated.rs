@@ -1,15 +1,16 @@
 //! Local catalog metadata for the Gemini slice. `GET /models` gives the ids,
 //! limits and the thinking flag (discovery.rs); this module adds what the
-//! list cannot give: pricing, and the thinking levels from `reasoning.rs`.
+//! list cannot give: pricing and the speeds. The thinking levels are in the
+//! router's model file.
 //!
 //! Prices: USD per million tokens, from ai.google.dev pricing, read
 //! 2026-11-19. The catalog has one price per model and no time dimension, so
 //! each row ships one figure; rows are updated in a normal PR when a price
 //! changes.
 use crate::PROVIDER_ID;
-use crate::reasoning::{longest_row, supported_levels, wire_level};
+use crate::reasoning::longest_row;
 use llm_router::chat::speed::{FAST, scaled_card};
-use llm_router::types::model::{Model, Pricing, ReasoningEffort, SpeedTier, ThinkingLevel};
+use llm_router::types::model::{Model, Pricing, SpeedTier};
 
 /// Context window and max output for ids the live list does not describe.
 const UNKNOWN_CONTEXT_WINDOW: u64 = 1_048_576;
@@ -99,7 +100,6 @@ fn pricing(id: &str) -> Option<Pricing> {
 /// One id → catalog Model with the defaults `discovery` overrides from the
 /// live row.
 pub fn enrich(id: &str) -> Model {
-    let levels = supported_levels(id);
     Model {
         id: id.into(),
         provider: PROVIDER_ID.into(),
@@ -108,18 +108,12 @@ pub fn enrich(id: &str) -> Model {
         max_output_tokens: UNKNOWN_MAX_OUTPUT_TOKENS,
         input_limit: None,
         supports_thinking: Some(true),
-        supports_xhigh: Some(levels.contains(&ThinkingLevel::Xhigh)),
+        supports_xhigh: None,
         // No off switch exists in the Interactions schema.
         supports_thinking_off: Some(false),
-        reasoning_efforts: Some(
-            levels
-                .iter()
-                .map(|&l| ReasoningEffort {
-                    effort: wire_level(l).into(),
-                    description: None,
-                })
-                .collect(),
-        ),
+        // Google's list does not name the levels: left open for the router's
+        // model file, so a new model needs no release of this worker.
+        reasoning_efforts: None,
         supports_tools: Some(true),
         supports_vision: Some(true),
         supports_cache: Some(true),
@@ -135,6 +129,8 @@ pub fn enrich(id: &str) -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reasoning::{supported_levels, wire_level};
+    use llm_router::catalog::model_manifest::ModelManifest;
 
     fn price(id: &str) -> Option<(f64, f64, f64)> {
         pricing(id).map(|p| (p.input.unwrap(), p.cache_read.unwrap(), p.output.unwrap()))
@@ -186,20 +182,29 @@ mod tests {
         assert_eq!(price("gemini-3.8-flashy"), None);
     }
 
+    // Prevents: the model file and what this worker knows by name drifting
+    // apart, and a level here hiding the file's.
     #[test]
-    fn thinking_flags_follow_the_level_table() {
-        let m = enrich("gemini-4-hydrogen");
-        assert_eq!(m.supports_xhigh, Some(true));
-        assert_eq!(m.supports_thinking_off, Some(false));
-        let efforts: Vec<String> = m
-            .reasoning_efforts
-            .unwrap()
-            .into_iter()
-            .map(|e| e.effort)
-            .collect();
-        assert_eq!(efforts, ["low", "medium", "high", "xhigh"]);
-        let m = enrich("gemini-3.6-flash");
-        assert_eq!(m.supports_xhigh, Some(false));
-        assert_eq!(m.reasoning_efforts.unwrap()[0].effort, "minimal");
+    fn the_levels_are_the_model_files_and_match_the_ones_checked_live() {
+        let file = ModelManifest::bundled();
+        for id in [
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-3.6-flash",
+            "gemini-3.1-pro-preview",
+        ] {
+            let mut row = enrich(id);
+            assert_eq!((&row.reasoning_efforts, row.supports_xhigh), (&None, None));
+            assert_eq!(row.supports_thinking_off, Some(false));
+            file.fill(&mut row);
+            let listed: Vec<String> = (row.reasoning_efforts.unwrap().into_iter())
+                .map(|level| level.effort)
+                .collect();
+            let known: Vec<&str> = supported_levels(id)
+                .iter()
+                .map(|level| wire_level(*level))
+                .collect();
+            assert_eq!(listed, known, "{id}");
+        }
     }
 }

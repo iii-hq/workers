@@ -14,6 +14,7 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::derive_affinity_id;
+use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::pump_abortable;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
@@ -121,10 +122,23 @@ async fn run_stream_call(
         return;
     }
 
-    // Moonshot has no reasoning_effort knob — thinking is implicit per model
-    // (Kimi K2 Thinking / kimi-thinking-preview) and streamed back as
-    // `reasoning_content` (see sse.rs). thinking_level is therefore advisory
-    // here; the model alone decides whether it thinks.
+    // Only a model whose row lists levels takes one (the K3 series). The
+    // others decide alone whether they think, and stream it back as
+    // `reasoning_content` (see sse.rs): there a level is advisory.
+    let row = input.model_meta.as_ref();
+    let options = input.provider_options.as_ref();
+    let exact = match effort::exact(input.thinking_level, options, row) {
+        Ok(exact) => exact,
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
+    let nearest = || effort::nearest(input.thinking_level?, row);
+    let reasoning_effort = exact.filter(|_| effort::lists(row)).or_else(nearest);
 
     // Moonshot supports only json_object mode, not strict json_schema. A
     // requested schema is mapped to json_object (request.rs) and reported here.
@@ -152,6 +166,7 @@ async fn run_stream_call(
             input.cache_intent.as_ref(),
             input.session_id.as_deref(),
         ),
+        reasoning_effort,
     });
     let headers = build_headers(&cfg);
 

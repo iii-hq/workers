@@ -23,11 +23,6 @@ use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// Periodic catalog refresh cadence. Anthropic's catalog moves slowly, so a
-/// coarse interval is plenty; boot and router::on-ready refreshes cover the rest.
-const MODELS_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// Derive the models endpoint from the configured messages endpoint
 /// (`…/v1/messages` → `…/v1/models`). The page size covers Anthropic's
@@ -279,28 +274,6 @@ pub fn make_refresh_models(
             let count = refresh_models(&iii, &http, accounts.as_ref()).await?;
             Ok(RefreshModelsResponse { ok: true, count })
         })
-    }
-}
-
-/// Periodic catalog reconcile while the worker runs. A transient failure keeps
-/// the last known slice; the next tick retries.
-pub async fn refresh_models_periodically(
-    iii: IIIClient,
-    http: reqwest::Client,
-    accounts: Arc<dyn AccountSource>,
-) {
-    let mut ticker = tokio::time::interval(MODELS_REFRESH_INTERVAL);
-    ticker.tick().await; // consume the immediate first tick (boot already refreshed)
-    loop {
-        ticker.tick().await;
-        match refresh_models(&iii, &http, accounts.as_ref()).await {
-            Ok(count) => {
-                println!("[provider-claude-code] periodic catalog refresh: {count} models")
-            }
-            Err(e) => eprintln!(
-                "[provider-claude-code] periodic catalog refresh failed ({e}); keeping last known catalog"
-            ),
-        }
     }
 }
 

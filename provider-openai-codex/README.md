@@ -237,7 +237,8 @@ is removed by hand.
   `registration_token` persisted in state (scope `provider-openai-codex`).
 - **Models:** fetches the account-scoped Codex catalog from authenticated
   `GET /backend-api/codex/models?client_version=…` at startup, on explicit
-  refresh, after successful sign-in, after router readiness, and every three minutes. The backend
+  refresh, after successful sign-in, after router readiness, and every three minutes, as the Codex app does. The
+  router's own rounds (`models_refresh_s`) get what was read last. The backend
   was observed (2026-12-11) to list and serve a model only to clients at or
   above that model's minimum version, so a model missing here usually means
   the pinned Codex CLI version (`CODEX_COMPAT_VERSION`) needs raising. Picker-visible
@@ -309,14 +310,16 @@ is removed by hand.
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
 
-## Fast mode
+## Speeds
 
-The Codex `/models` catalog lists each model's `service_tiers`; a model with
-a `priority` tier gets a `fast` speed in the router catalog, with the
-catalog's own description. `provider_options.openai-codex.speed: "fast"` then
-sends `service_tier: "priority"` (what the Codex CLI's Fast sends). Models
-without the tier never get the field. A 400/403 about the tier is retried
-once at standard; a 429 is not (the plan's limits are shared).
+The Codex `/models` catalog lists each model's `service_tiers`. They are the
+model's speeds in the router catalog, with the catalog's own descriptions:
+`priority` as `fast`, any other (`ultrafast`) by its own name.
+`provider_options.openai-codex.speed` picks one, and the request carries its
+tier: `"fast"` sends `service_tier: "priority"`, as the Codex CLI's Fast does.
+A speed the model does not have is not sent, and the reply says so. A 400/403
+about the tier is retried once at standard; a 429 is not (the plan's limits are
+shared).
 
 ## Image generation
 

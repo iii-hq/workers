@@ -72,8 +72,10 @@ dev sessions).
   24 hours, so a model is probed once and answered from cache after that —
   a refresh runs at boot, on every `router::on-ready` event, and after each
   sign-in, and a probe that *succeeds* on a premium model spends a premium
-  request, not just a token. When the TTL lapses everything is re-checked,
-  so enabling more models upstream (or changing plan) needs no code change.
+  request, not just a token. When the TTL lapses, the next of these re-checks
+  everything, and so does pressing refresh, so enabling more models upstream
+  (or changing plan) needs no code change. The router also asks again by
+  itself (`models_refresh_s`); that only probes models never seen before.
 - **Self-healing:** if a model refuses between refreshes, the stream returns
   an actionable permanent error, the row is removed from the catalog, and
   the verdict is recorded — so the picker never offers the same dead model

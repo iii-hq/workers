@@ -15,7 +15,7 @@ pub struct BodyArgs {
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
     /// Pre-resolved effort string (Task 6); None omits the param.
-    pub reasoning_effort: Option<&'static str>,
+    pub reasoning_effort: Option<String>,
     pub response_format: Option<ResponseFormat>,
     /// `service_tier` (`"priority"` = fast mode); None omits it.
     pub service_tier: Option<&'static str>,
@@ -56,7 +56,7 @@ pub fn build_body(args: &BodyArgs) -> Value {
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
     }
-    if let Some(effort) = args.reasoning_effort {
+    if let Some(effort) = &args.reasoning_effort {
         body["reasoning_effort"] = json!(effort);
     }
     if let Some(rf) = &args.response_format {
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn reasoning_effort_and_tools_serialize_when_present() {
         let mut a = args();
-        a.reasoning_effort = Some("high");
+        a.reasoning_effort = Some("high".into());
         a.tools = vec![AgentFunction {
             name: "agent::call".into(),
             description: "d".into(),

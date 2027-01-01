@@ -75,9 +75,9 @@ const STUB_SSE: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nco
 const STUB_401: &str = "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"Invalid Authentication.\",\"type\":\"invalid_authentication_error\"}}";
 
 // kimi-k2-0905-preview: known family (metadata). moonshot-v1-128k: known.
-// kimi-future-9000: unknown kimi family (conservative defaults). The embedding
-// id and the non-kimi gpt id must both be filtered out by the chat-family rule.
-const STUB_MODELS: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"data\":[{\"id\":\"kimi-k2-0905-preview\",\"object\":\"model\"},{\"id\":\"moonshot-v1-128k\",\"object\":\"model\"},{\"id\":\"kimi-future-9000\",\"object\":\"model\"},{\"id\":\"moonshot-embedding-v1\",\"object\":\"model\"},{\"id\":\"gpt-5.2\",\"object\":\"model\"}]}";
+// kimi-future-9000 and novel-1: unknown families (conservative defaults). Only
+// the embedding id is left out.
+const STUB_MODELS: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"data\":[{\"id\":\"kimi-k2-0905-preview\",\"object\":\"model\"},{\"id\":\"moonshot-v1-128k\",\"object\":\"model\"},{\"id\":\"kimi-future-9000\",\"object\":\"model\"},{\"id\":\"moonshot-embedding-v1\",\"object\":\"model\"},{\"id\":\"novel-1\",\"object\":\"model\"}]}";
 
 async fn stub_upstream(messages_response: &'static str) -> StubUpstream {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -329,8 +329,8 @@ async fn refresh_models_reconciles_filtered_live_catalog() {
     let models = list["models"].as_array().unwrap().clone();
     let ids: Vec<&str> = models.iter().filter_map(|m| m["id"].as_str()).collect();
 
-    // exactly the filtered live list: kimi/moonshot chat families stay,
-    // embedding and non-kimi ids are gone.
+    // everything the live list names, also a family with a new name, but the
+    // embedding model.
     assert!(ids.contains(&"kimi-k2-0905-preview"), "got {ids:?}");
     assert!(ids.contains(&"moonshot-v1-128k"), "got {ids:?}");
     assert!(
@@ -342,8 +342,8 @@ async fn refresh_models_reconciles_filtered_live_catalog() {
         "embedding model should be filtered: {ids:?}"
     );
     assert!(
-        !ids.contains(&"gpt-5.2"),
-        "non-kimi model should be filtered: {ids:?}"
+        ids.contains(&"novel-1"),
+        "a family with a new name shows: {ids:?}"
     );
 
     // known family carries the local metadata; unknown family stays default
