@@ -16,7 +16,9 @@ import type { Said } from './as-said'
 import { type CaptureHandle, MIC_DENIED, MIC_INSECURE, startCapture } from './capture'
 import { dictationStart, dictationStop } from './client'
 import { base64FromInt16, problemOf } from './format'
-import type { TranscriptEvent } from './types'
+import { KeptSound } from './kept-sound'
+import type { MicSilence } from './mic-watch'
+import type { DictationStopResponse, TranscriptEvent } from './types'
 
 const LOCAL_FN = 'iii::voice-ui::transcript'
 const MAX_INFLIGHT_PUSHES = 4
@@ -42,6 +44,24 @@ export interface DictationState {
   help?: MicHelpKind
   /** What the last dictation came to, when the text does not say it: shown in a small bar for a while. */
   outcome?: string
+  /** The recording goes on and hears nothing: why, and what to do. */
+  silence?: string
+  /** A dictation was not written, or not all of it, and can be: its sound is still here. The newest, and how many `others` wait behind it. */
+  unwritten?: { why: string; heard: string; others: number }
+}
+
+interface Failed {
+  sound: KeptSound
+  why: string
+  heard: string
+}
+
+const LOST_FOR_GOOD = 'Part of the sound was lost on its way and could not be sent again, so words may be missing.'
+
+const SILENCES: Record<MicSilence, string> = {
+  gone: 'The microphone is gone. Finish keeps what you said.',
+  muted: 'The microphone is muted. Nothing is heard.',
+  stopped: 'The browser stopped the microphone. Finish keeps what you said.',
 }
 
 /** Internal reducer state: `lastSeq` guards ordering and is not exposed. */
@@ -148,6 +168,11 @@ export class DictationController {
   private inflight = 0
   private queue: PushQueueItem[] = []
   private drainWaiters: Array<() => void> = []
+  private kept = new KeptSound()
+  /** What was not written, the newest last. Each stays until the person decides about it. */
+  private failed: Failed[] = []
+  /** Sound of this dictation did not arrive. */
+  private gap = false
 
   constructor(private readonly host: Host) {}
 
@@ -165,9 +190,63 @@ export class DictationController {
     if (this.state.help) this.set((s) => ({ ...s, help: undefined }))
   }
 
+  /** Say something about the dictation that just ended. */
+  tell = (outcome: string): void => this.set((s) => ({ ...s, outcome }))
+
   dismissOutcome = (): void => {
     if (this.state.outcome) this.set((s) => ({ ...s, outcome: undefined }))
   }
+
+  dismissUnwritten = (): void => {
+    if (!this.state.unwritten) return
+    this.failed = this.failed.slice(0, -1)
+    // Another dictation may run meanwhile.
+    this.set((s) => ({ ...s, unwritten: this.unwritten(), ...(s.status === 'error' ? { status: 'idle' as const, error: undefined } : {}) }))
+  }
+
+  /** What is shown of the failed ones. */
+  private unwritten(): DictationState['unwritten'] {
+    const last = this.failed.at(-1)
+    return last && { why: last.why, heard: last.heard, others: this.failed.length - 1 }
+  }
+
+  /** What stands for the newest failed dictation, for who keeps its place. */
+  newestKept = (): object | null => this.failed.at(-1)?.sound ?? null
+
+  isKept = (one: object): boolean => this.failed.some(({ sound }) => sound === one)
+
+  /** `sound` was written, or thrown away. */
+  private settled(sound: KeptSound): void {
+    this.failed = this.failed.filter((one) => one.sound !== sound)
+  }
+
+  /** Write the newest failed dictation again from its sound. Empty when that failed too: it can be tried again. */
+  writeAgain = (): Promise<string> => {
+    const failed = this.failed.at(-1)
+    if (!failed || this.starting || this.stopping || this.sessionId) return Promise.resolve('')
+    const { sound, heard } = failed
+    const thrownAway = () => {
+      this.settled(sound)
+      return this.thrownAway()
+    }
+    this.lastDiscard = false
+    this.set({ ...initialDictationReduceState, status: 'stopping' })
+    return this.end(false, async (mode) => {
+      try {
+        const res = await sound.write(this.host.iii, this.output(), () => mode.discard)
+        if (mode.discard) return thrownAway()
+        if (res.error) throw new Error(res.error)
+        return this.written(res, sound)
+      } catch (err) {
+        if (mode.discard) return thrownAway()
+        this.set(this.lost(sound, err, heard))
+        return ''
+      }
+    })
+  }
+
+  /** Whether the dictation that is ending brings a text. Whoever ended it puts it where it goes. */
+  bringsText = async (): Promise<boolean> => ((await this.stopPromise) ?? '').trim() !== ''
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -226,7 +305,9 @@ export class DictationController {
           seq: item.seq,
           pcm16_base64: item.pcm16Base64,
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (generation === this.generation && sessionId === this.sessionId) this.gap = true
+        })
         .finally(() => {
           // A timed-out push from an old session must not drain the next one's queue.
           if (generation !== this.generation || sessionId !== this.sessionId) return
@@ -291,11 +372,14 @@ export class DictationController {
     if (this.starting || this.stopping || this.sessionId) return this.startPromise ?? Promise.resolve()
     this.starting = true
     this.said = null
+    this.lastDiscard = false
     const generation = ++this.generation
     this.seq = 0
     this.queue = []
     this.inflight = 0
-    this.set({ ...initialDictationReduceState, status: 'starting' })
+    this.kept = new KeptSound()
+    this.gap = false
+    this.set({ ...this.anew(), status: 'starting' })
     let cancel!: () => void
     const cancelled = new Promise<void>((resolve) => { cancel = resolve })
     const attempt: StartAttempt = { generation, cancelled: false, discard: true, cancel }
@@ -319,7 +403,19 @@ export class DictationController {
         if (!active || obsolete() || event.session_id !== this.sessionId) return
         const next = reduceTranscriptEvent(this.state, event)
         if (next === this.state) return
+        if (event.kind === 'error' && this.stopping && this.kept.canBeSent) {
+          // The answer to Stop is on its way. It says so too, or all of it is written again and brings a text.
+          this.set({ ...next, status: 'stopping', error: undefined })
+          return
+        }
         if (event.kind === 'closed' || event.kind === 'error') this.releaseSession()
+        // It ended without us: a sentence could not be written, or nothing was heard for too long.
+        const ended = event.kind === 'error' || (event.kind === 'closed' && !this.stopping)
+        if (ended && this.kept.canBeSent) {
+          const why = next.error ?? 'It ended before you did.'
+          this.set(this.lost(this.kept, new Error(why), next.committed.join(' ')))
+          return
+        }
         // Final/closed events may arrive before the Stop response. Keep every
         // surface out of listening until that one shared shutdown has settled.
         this.set(this.stopping && event.kind !== 'error' ? { ...next, status: 'stopping' } : next)
@@ -333,11 +429,19 @@ export class DictationController {
         onChunk: ({ pcm16 }) => {
           if (obsolete()) return
           if (this.starting && this.stopping) return
-          if (!this.sessionId && this.queue.length >= MAX_EARLY_CHUNKS) return
+          const pcm16Base64 = base64FromInt16(pcm16)
+          this.kept.add(pcm16Base64)
+          if (!this.sessionId && this.queue.length >= MAX_EARLY_CHUNKS) {
+            this.gap = true
+            return
+          }
           const seq = this.seq++
-          this.queue.push({ seq, pcm16Base64: base64FromInt16(pcm16) })
+          this.queue.push({ seq, pcm16Base64 })
           this.drainQueue()
           if (this.state.status === 'listening') this.setLevel(levelFromPcm16(pcm16))
+        },
+        onSilence: (silence) => {
+          if (!obsolete()) this.set((s) => ({ ...s, silence: silence ? SILENCES[silence] : undefined }))
         },
       })
       opening.catch(() => undefined)
@@ -348,7 +452,7 @@ export class DictationController {
       let res: Awaited<ReturnType<typeof dictationStart>>
       try {
         res = await dictationStart(this.host.iii, {
-          output_function_id: `${LOCAL_FN}::${this.host.iii.browserId}`,
+          output_function_id: this.output(),
         })
       } catch (err) {
         releaseLate()
@@ -405,21 +509,35 @@ export class DictationController {
     if (!this.sessionId && !this.capture && !this.opening && !this.starting) {
       const text = discard ? '' : this.state.committed.join(' ')
       this.lastDiscard = discard
-      this.set(discard ? { ...initialDictationReduceState }
+      this.set(discard ? this.anew()
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
       return Promise.resolve(text)
     }
+    return this.end(discard, (mode) => this.closeSession(mode))
+  }
+
+  /** One ending at a time: a Finish or Discard that comes meanwhile joins it. */
+  private end(discard: boolean, write: (mode: { discard: boolean }) => Promise<string>): Promise<string> {
     const mode = { discard, opening: this.opening }
     this.stopMode = mode
     this.stopping = true
     this.cancelOpening(discard)
     this.set((s) => ({ ...s, status: 'stopping', partial: '' }))
-    this.stopPromise = this.closeSession(mode).finally(() => {
+    this.stopPromise = write(mode).finally(() => {
       this.stopping = false
       this.stopPromise = null
       this.stopMode = null
     })
     return this.stopPromise
+  }
+
+  /** Nothing of the last dictation, but the failed ones stay until the person decides. */
+  private anew = (): DictationReduceState => ({ ...initialDictationReduceState, unwritten: this.unwritten() })
+
+  private thrownAway(): string {
+    this.lastDiscard = true
+    this.set(this.anew())
+    return ''
   }
 
   private async closeSession(mode: { discard: boolean }): Promise<string> {
@@ -431,26 +549,68 @@ export class DictationController {
       this.capture = null
       await capture?.stop()
       if (!mode.discard) await this.flushPushes(FLUSH_PUSHES_MS)
+      if (this.queue.length > 0 || this.inflight > 0) this.gap = true
       this.queue = []
       // Keep sessionId attached until the response so final events stay scoped.
-      const res = sessionId ? await dictationStop(this.host.iii,
-        mode.discard ? { session_id: sessionId, discard: true } : { session_id: sessionId }) : null
+      let res = sessionId ? await this.stopOrWriteAgain(sessionId, mode) : null
+      // A later Cancel suppresses the result even if Stop was already sent.
+      if (mode.discard) res = null
       this.releaseSession()
       this.lastDiscard = mode.discard
-      const [text, raw] = [res?.text.trim() ?? '', res?.raw_text?.trim() ?? '']
-      this.said = !mode.discard && text && raw && raw !== text ? { text, raw } : null
-      // What was said while the words came is not said again.
-      const outcome = res?.error ?? (res?.problem?.message === this.state.notice ? undefined : res?.problem?.message)
-      // A later Cancel suppresses the result even if Stop was already sent.
-      this.set(mode.discard ? { ...initialDictationReduceState }
-        : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
-      return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
+      if (res?.error && this.kept.canBeSent) {
+        this.set(this.lost(this.kept, new Error(res.error), res.text))
+        return ''
+      }
+      if (res) return this.written(res, this.kept, this.gap && !this.kept.canBeSent)
+      if (mode.discard) return this.thrownAway()
+      this.said = null
+      this.set({ ...this.state, status: this.state.error ? 'error' : 'idle', partial: '' })
+      return this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
       this.lastDiscard = mode.discard
-      this.set((s) => failedState(mode.discard ? initialDictationReduceState : s, err))
-      return mode.discard ? '' : this.state.committed.join(' ')
+      if (mode.discard) this.set(failedState(this.anew(), err))
+      else if (this.kept.canBeSent) this.set(this.lost(this.kept, err, this.state.committed.join(' ')))
+      else {
+        this.set((s) => failedState(s, err))
+        return this.state.committed.join(' ')
+      }
+      return ''
     }
+  }
+
+  /**
+   * End the dictation. Where sound got lost on its way, or the session with it,
+   * the words are written once more from all of it.
+   */
+  private async stopOrWriteAgain(sessionId: string, mode: { discard: boolean }): Promise<DictationStopResponse> {
+    if (mode.discard) return dictationStop(this.host.iii, { session_id: sessionId, discard: true })
+    if (!this.gap || !this.kept.canBeSent) return dictationStop(this.host.iii, { session_id: sessionId })
+    void dictationStop(this.host.iii, { session_id: sessionId, discard: true }).catch(() => undefined)
+    return this.kept.write(this.host.iii, this.output(), () => mode.discard)
+  }
+
+  private output = (): string => `${LOCAL_FN}::${this.host.iii.browserId}`
+
+  /** The state after the text of `sound` came, and the text. `lostForGood`: not all of the sound is in it. */
+  private written(res: DictationStopResponse, sound: KeptSound, lostForGood = false): string {
+    this.settled(sound)
+    const [text, raw] = [res.text.trim(), res.raw_text?.trim() ?? '']
+    this.said = text && raw && raw !== text ? { text, raw } : null
+    // What was said while the words came is not said again.
+    const problem = res.error ?? (res.problem?.message === this.state.notice ? undefined : res.problem?.message)
+    const outcome = [lostForGood && LOST_FOR_GOOD, problem].filter(Boolean).join(' ') || undefined
+    this.set((s) => ({ ...s, status: s.error ? 'error' : 'idle', partial: '', silence: undefined, outcome, unwritten: this.unwritten() }))
+    return res.text
+  }
+
+  /** Nothing is put anywhere yet: the person says whether to write it again or to take what was `heard`. */
+  private lost(sound: KeptSound, err: unknown, heard: string): DictationReduceState {
+    const failed = failedState(this.state, err)
+    // Beside the ones from before, once: the worker's event and its answer can both say that it failed.
+    this.settled(sound)
+    this.failed.push({ sound, why: failed.error ?? 'It could not be written.', heard: heard.trim() })
+    return { ...failed, help: undefined, silence: undefined, outcome: undefined, unwritten: this.unwritten() }
   }
 
   cancel = async (): Promise<void> => {
@@ -485,6 +645,7 @@ export function useDictation(controller: DictationController): UseDictationResul
       committedIds: state.committedIds,
       error: state.error,
       notice: state.notice,
+      silence: state.silence,
     },
     start: controller.start,
     stop: controller.stop,

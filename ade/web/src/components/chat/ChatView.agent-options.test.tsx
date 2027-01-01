@@ -13,7 +13,7 @@ import {
 } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 // The hook has its own tests; here only what a send does with the changes out.
 const hook = vi.hoisted(() => ({

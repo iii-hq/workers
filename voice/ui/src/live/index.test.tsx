@@ -6,10 +6,10 @@ import { createVoiceLiveSummary } from '.'
 
 vi.mock('@iii-dev/console-ui', () => ({ StatusDot: () => null }))
 
-function row(state: Partial<typeof initialDictationReduceState>, besideTheBar: boolean): string {
+function row(state: Partial<typeof initialDictationReduceState>, besideTheBar: boolean, forField = false): string {
   const now = { ...initialDictationReduceState, status: 'listening' as const, ...state }
   const controller = { subscribe: () => () => undefined, getState: () => now } as unknown as DictationController
-  const { render: Row } = createVoiceLiveSummary(controller, besideTheBar)
+  const { render: Row } = createVoiceLiveSummary(controller, besideTheBar, () => forField)
   return renderToStaticMarkup(<Row {...({} as SessionTurnSummaryProps)} />).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
@@ -27,4 +27,10 @@ it('leaves the bar alone until there is something to show', () => {
   // Without the bar the row is all that says it listens.
   expect(row({}, false)).toBe('listening')
   expect(row({ status: 'starting' }, false)).toBe('starting…')
+})
+
+it('shows no words that are for another box, but still what to know', () => {
+  expect(row({ committed: ['For the comment.'], committedIds: [0], partial: 'And' }, true, true)).toBe('')
+  expect(row({ status: 'stopping' }, false, true)).toBe('')
+  expect(row({ partial: 'And', notice: 'The microphone is gone.' }, true, true)).toBe('The microphone is gone.')
 })

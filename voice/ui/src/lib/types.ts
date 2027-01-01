@@ -274,6 +274,15 @@ export interface SessionMessagesResponse {
 export interface ComposerActionProps {
   sessionId: string | null
   isStreaming: boolean
+  /** The composer's own send, on consoles that lend it. */
+  sending?: ComposerSending
+}
+
+export interface ComposerSending {
+  /** What the Send button does: the draft goes, or joins the queue. */
+  send(): void
+  /** Finish something before the next send; the draft goes on `true`. Asked once. The answer takes it back. */
+  finishFirst(finish: () => Promise<boolean>): () => void
 }
 
 /** A key in the console's shortcut syntax, one chord or one per platform. */

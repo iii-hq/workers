@@ -50,6 +50,7 @@ import {
   saveCompletionBellEnabled,
   subscribeCompletionBellPreference,
 } from '@/lib/completion-bell'
+import { saveComposerChoice, useComposerChoice } from '@/lib/composer-choice'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -60,6 +61,10 @@ import {
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
+import {
+  saveSkillPhrasesOn,
+  useSkillPhrasesOn,
+} from '@/lib/skill-phrase-source'
 import {
   loadUiSoundsEnabled,
   playUiSound,
@@ -75,6 +80,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { SkillMeaningRow } from './SkillMeaningRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
 
@@ -171,6 +177,8 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const composer = useComposerChoice()
+  const skillPhrasesOn = useSkillPhrasesOn()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -556,6 +564,37 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <SettingsRow
+            id={GENERAL_ANCHOR.composer}
+            label="Rich text composer"
+            description="Try the new message box. It shows bold, headings, lists and code as you type. Unsent messages stay when you switch."
+            control={
+              <Switch
+                aria-label="Rich text composer"
+                checked={composer === 'rich'}
+                onCheckedChange={(on) =>
+                  saveComposerChoice(on ? 'rich' : 'classic')
+                }
+              />
+            }
+          />
+          {composer === 'rich' ? (
+            <SettingsRow
+              id={GENERAL_ANCHOR.skillPhrases}
+              label="Skill phrases"
+              description="The phrases you gave a skill light up as you type and take it along. Escape in the words takes it back. Phrases from a skill’s own file are only offered."
+              control={
+                <Switch
+                  aria-label="Skill phrases"
+                  checked={skillPhrasesOn}
+                  onCheckedChange={saveSkillPhrasesOn}
+                />
+              }
+            />
+          ) : null}
+          {composer === 'rich' && skillPhrasesOn ? (
+            <SkillMeaningRow probe={realBackend} />
+          ) : null}
         </SettingsList>
       </SettingsSection>
 

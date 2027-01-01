@@ -682,6 +682,20 @@ export interface ComposerActionProps {
   /** Active session id, or `null` while the conversation has none yet. */
   sessionId: string | null
   isStreaming: boolean
+  /** The composer's own send. Absent on consoles that predate it. */
+  sending?: ComposerSending
+}
+
+/** For an action whose words are still on their way, such as a dictation. */
+export interface ComposerSending {
+  /** What the Send button does: the draft goes, or joins the queue. */
+  send(): void
+  /**
+   * Finish something before the next send, by button or key: the draft goes
+   * once `finish` says `true`, and stays when it says `false`, fails, or
+   * another chat is open by then. Asked once. The answer takes it back.
+   */
+  finishFirst(finish: () => Promise<boolean>): () => void
 }
 
 /**
@@ -862,6 +876,45 @@ export interface MentionRendererRegistration {
     because that chat's composer is not mounted. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
+/** Words put into a chat's draft, followed for as long as nobody changes them. */
+export interface PlacedWords {
+  /** The box they are in. */
+  element(): Element | null
+  /** The wording that stands there, also after an undo; null once it was changed, sent or left. */
+  text(): string | null
+  /** Another wording in its place, in one undo step. False when `text` is null. */
+  replace(text: string): boolean
+  release(): void
+}
+
+/** A marked place in a chat's draft (`host.chat.holdPlace`). */
+export interface ComposerPlace {
+  /** The chat whose draft it is in; absent for one that has no id yet. */
+  readonly sessionId?: string
+  /** The draft on either side of it. A chip is U+FFFC. */
+  around(): { before: string; after: string; code: boolean }
+  /**
+   * Put the text there, as it is, in one undo step; once. False when nothing
+   * was written: the chat is gone, or its box didn't take it. True can also
+   * mean that it waits until a queued message leaves the box; `lost` is called
+   * if it finds no place after all. `placed` is called with the words once they
+   * stand in a box on screen; release them when done. `heard` is what the
+   * recogniser wrote. Give it with all dictated text, also where no clean-up
+   * changed it: without it the words count as somebody else's, and light up no
+   * phrase of a skill. Nor do words that come while the chat is off screen.
+   */
+  insert(
+    text: string,
+    dictation?: {
+      heard?: string
+      lost?(): void
+      placed?(words: PlacedWords): void
+    },
+  ): boolean
+  /** Give the place up. */
+  release(): void
+}
+
 export interface Host {
   iii: ExtensionIii
   components: ConsoleApi['components']
@@ -950,6 +1003,17 @@ export interface Host {
       options?: { show?: boolean },
       // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
     ): string | void
+    /**
+     * Mark where the caret (or the selection) is in a chat's composer, for
+     * text that comes later: dictation starts there and has its words a while
+     * after. The place moves with what is typed meanwhile, nothing changed
+     * since is replaced, and it stays with its chat when another one is
+     * opened. `near`: an element drawn with the composer that is meant, such
+     * as the button pressed; without it the composer in focus, else the one
+     * used last. Null when there is none. Absent on older consoles;
+     * feature-detect and use `compose`.
+     */
+    holdPlace?(at?: { near?: Element | null }): ComposerPlace | null
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used

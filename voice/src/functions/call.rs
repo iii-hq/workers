@@ -18,6 +18,7 @@ use crate::config::{TtsBackend, WorkerConfig};
 use crate::language_choice;
 use crate::problem::{Problem, Side};
 use crate::router::{self, Asked};
+use crate::sent_from::SentFrom;
 use crate::session::validate_output_function_id;
 use crate::tts::{self, HOST_MISSING};
 
@@ -79,6 +80,10 @@ pub struct StartRequest {
     /// knows only that one.
     #[serde(default)]
     pub agreed_for: Option<AgreedFor>,
+    /// The device and app the person speaks on: it goes along with each message
+    /// of theirs, so that "here" means that device.
+    #[serde(default)]
+    pub from: Option<SentFrom>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -306,6 +311,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
                 most: cfg.max_sessions,
                 cfg,
                 agreed,
+                from: req.from,
             },
         )
         .await?;

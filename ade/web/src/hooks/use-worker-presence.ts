@@ -22,6 +22,8 @@ export interface WorkerPresence {
   present: boolean
   /** Initial presence probe in flight. */
   loading: boolean
+  /** The probe got no answer: `present` is false, and nobody knows. */
+  failed?: boolean
 }
 
 /** Whether an `engine::workers::list` answer lists a worker named `name`. */
@@ -61,14 +63,16 @@ export function useWorkerPresence({
 }: UseWorkerPresenceOptions): WorkerPresence {
   const [present, setPresent] = useState<boolean>(!enabled)
   const [loading, setLoading] = useState<boolean>(enabled)
+  const [failed, setFailed] = useState(false)
 
   // Overlapping reads can resolve out of order: a reply older than one
   // already applied is dropped so it never overwrites newer presence.
   const reads = useRef({ issued: 0, applied: 0 })
-  const applyPresence = useCallback((seq: number, found: boolean) => {
+  const applyPresence = useCallback((seq: number, found: boolean | null) => {
     if (seq <= reads.current.applied) return
     reads.current.applied = seq
-    setPresent(found)
+    setPresent(found === true)
+    setFailed(found === null)
   }, [])
 
   // A re-read after a worker change keeps the last answer when it fails.
@@ -91,6 +95,7 @@ export function useWorkerPresence({
     if (!enabled) {
       setLoading(false)
       setPresent(true)
+      setFailed(false)
       return
     }
     let cancelled = false
@@ -101,7 +106,7 @@ export function useWorkerPresence({
         const found = await checkWorkerPresent(client, workerName)
         if (!cancelled) applyPresence(seq, found)
       } catch {
-        if (!cancelled) applyPresence(seq, false)
+        if (!cancelled) applyPresence(seq, null)
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -111,7 +116,10 @@ export function useWorkerPresence({
     }
   }, [enabled, workerName, applyPresence])
 
-  return useMemo(() => ({ present, loading }), [present, loading])
+  return useMemo(
+    () => ({ present, loading, failed }),
+    [present, loading, failed],
+  )
 }
 
 /**
