@@ -2657,7 +2657,8 @@ row it goes on from, its eight colours and when they are read, a mark's part
 and outline, and when one that is scrolled starts and stops),
 `vectors/message.json` (that of `message`: which commands of the agent's shell
 are a call of this engine, which calls of an answer are one message, when it may
-take another height, and what waits for a touch) and
+take another height, what waits for a touch, and which words are one line in the
+Context) and
 `vectors/files.json` (the person's files, `media.files` and `media.pieces`:
 what is left of a name, the type, what `accept` takes, the ways a phone offers,
 what a pick says of the files chosen, the placeholders filled, where the pieces
