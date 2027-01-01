@@ -46,7 +46,7 @@ const STOP: &str = "harness::stop";
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// What the stubs answer from memory.
-const STORE_FUNCTIONS: [&str; 22] = [
+const STORE_FUNCTIONS: [&str; 23] = [
     "state::get",
     "state::set",
     "state::delete",
@@ -69,6 +69,7 @@ const STORE_FUNCTIONS: [&str; 22] = [
     "session::update-message",
     "session::set-status",
     "context::assemble",
+    "context::count-tokens",
 ];
 
 /// An in-memory session-manager, state worker and context-manager, and what
@@ -188,6 +189,8 @@ impl Store {
                 "usable": 100_000,
                 "effective_max_output_tokens": 1_000,
             }),
+            // A request with a note behind it is counted once more.
+            "context::count-tokens" => json!({ "tokens": 1_000 }),
             other => panic!("no stub for {other}"),
         }
     }
