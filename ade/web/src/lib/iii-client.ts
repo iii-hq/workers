@@ -158,18 +158,22 @@ export interface IiiClient {
    *     `foo::${client.browserId}`,
    *   )
    * The observer stays pending until its function registers, so observing a
-   * source whose worker is absent never fails here.
+   * source whose worker is absent never fails here. What is returned ends it,
+   * and its `ready()` says when calls reach the handler.
    */
   observe(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
-  ): () => void
+  ): EndObserver
   addConnectionStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void
   dispose(): Promise<void>
 }
+
+/** Ends an observer. */
+export type EndObserver = (() => void) & { ready?: () => Promise<void> }
 
 interface Deps {
   resolveWsUrl: () => string
@@ -464,7 +468,7 @@ export function wrapSdk(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
-  ): () => void {
+  ): EndObserver {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
     const namespace =
@@ -500,7 +504,7 @@ export function wrapSdk(
       })
     }
     observerDisposers.add(disposeObserver)
-    return disposeObserver
+    return Object.assign(disposeObserver, { ready: () => handle.ready() })
   }
 
   function addConnectionStateListener(

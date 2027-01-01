@@ -73,6 +73,7 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
+import { useChatListSwitch } from '@/lib/chat-parts'
 import { requestChatDialog } from '@/lib/chat-requests'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
@@ -595,6 +596,7 @@ export function App({
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
+  useChatListSwitch()
   useKeybindings({
     'palette.toggle': () => {
       setPaletteQuery('')

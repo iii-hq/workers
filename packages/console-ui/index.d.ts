@@ -762,6 +762,103 @@ export interface OverlayRenderProps {
  * What `setup(host)` receives. Every registrar returns an unregister fn AND
  * is auto-tracked: the loader runs all of them on dispose.
  */
+/** A chat as a list part gets it: what a list needs, never a message. */
+export interface ChatListItem {
+  id: string
+  title: string
+  /**
+   * `needs-you`: it, or a chat under it, needs something only the person can
+   * give or do: a yes, an answer, a step somewhere else. Mostly it stands still
+   * until then; an agent that asked a question may go on working meanwhile.
+   * `waiting`: it goes on once an observer notifies it.
+   * `finished`: done while the person was elsewhere, not opened since.
+   */
+  state: 'working' | 'needs-you' | 'waiting' | 'failed' | 'finished' | 'idle'
+  /** Who the chat is for; a sub-agent's is under its parent. */
+  kind: string
+  parentId: string | null
+  projectId: string | null
+  folder: string | null
+  createdAt: number
+  /** While it works: when it started. */
+  updatedAt: number
+  pinned: boolean
+  /** By itself, or with its project or main chat. */
+  archived: boolean
+}
+
+export interface ChatListProject {
+  id: string
+  name: string
+  color: string
+  folders: string[]
+}
+
+/** What `Section` of a chat list takes. */
+export interface ChatListSectionProps {
+  /** Unique in the list, and the same every time: the fold is kept by it. */
+  id: string
+  title: string
+  /** Every chat in it, also those `children` doesn't draw yet. */
+  chatIds: readonly string[]
+  /** Folded until the person opens it. */
+  startsFolded?: boolean
+  children: React.ReactNode
+}
+
+export interface ChatListProps {
+  /** Every chat of the list, sub-agents included. The same array while none
+      changed, and the same object for a chat that didn't. */
+  chats: readonly ChatListItem[]
+  activeId: string | null
+  projects: readonly ChatListProject[]
+  /** The list is the whole page (a phone): touch sizes. */
+  narrow: boolean
+  /** The same object for the part's whole life. */
+  actions: {
+    open(chatId: string): void
+    /** A new chat, in `folder` when given. */
+    create(folder?: string): void
+  }
+  /**
+   * The console's own row: title, state, age, and the menu with everything a
+   * chat can do. Deleting asks first, as everywhere.
+   */
+  Row: React.ComponentType<{ chatId: string }>
+  /**
+   * Chats under one of the console's headings: name, number, and a click folds
+   * it. The person's folds are kept in this browser, and a folded one says so
+   * when a chat in it needs them.
+   */
+  Section: React.ComponentType<ChatListSectionProps>
+}
+
+/** The parts of the console a worker can offer a look for, and what the look
+ *  brings along. */
+export interface LookParts {
+  /**
+   * It draws the chats alone: search and New chat stand above it and stay the
+   * console's. `load` runs once the list is chosen, so keep it in a `module`
+   * asset: `load: () => host.importModule('mywork/list.js')`. While it is
+   * missing, late or broken, the console's own stands in.
+   */
+  'chat-list': {
+    load(): Promise<{ default: React.ComponentType<ChatListProps> }>
+  }
+}
+
+/**
+ * A look for a part of the console, which the person chooses in Settings.
+ * Offering changes nothing on screen, and any number of workers can offer
+ * looks for the same part.
+ */
+export type LookOffer<P extends keyof LookParts = keyof LookParts> = {
+  /** kebab-case, unique in the worker. */
+  id: string
+  title: string
+  description?: string
+} & LookParts[P]
+
 /** One labelled value of a mention preview card. */
 export interface MentionField {
   label: string
@@ -911,6 +1008,11 @@ export interface Host {
    * with `host.chat?.registerSessionChip` — newer slot namespaces are always
    * declared optional so worker scripts degrade without casts.
    */
+  /** Looks for parts of the console, the console's own beside them. A part
+   *  this console doesn't know is left out. */
+  looks?: {
+    offer<P extends keyof LookParts>(part: P, look: LookOffer<P>): () => void
+  }
   chat?: {
     /**
      * Open a new, editable human chat draft without sending or creating a

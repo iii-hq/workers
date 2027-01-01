@@ -116,6 +116,17 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A worker can offer another chat list, and you choose it.** Settings, Workspace, Chat list, or
+  "Chat list" in the command palette; the choice follows you to every device. Search and New chat
+  stay above any list, and so do a line for the chats that need you and the chats you wrote but never
+  sent. When the chosen list isn't there, or
+  stops working, the ADE's own takes its place. Ctrl+Cmd+L on a Mac, Alt+Shift+L elsewhere, goes to
+  the ADE's own list and back. Workers: `host.looks.offer('chat-list', …)`, any number of them; the
+  console's rows and its headings, which fold, are theirs to place. Without such a worker nothing
+  changes.
+- **Which chat list is drawn is one entry in `configuration`, `console-chat-list`,** so every device
+  follows: `ade:own` for the console's own, `WORKER/ID` for a worker's, `null` while none was
+  chosen. A worker's list chosen on another device asks once before it is drawn on this one.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
