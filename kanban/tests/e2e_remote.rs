@@ -261,7 +261,11 @@ impl Identity {
                     })
                     .collect();
                 let (host, url) = team.host.clone().unzip();
-                Ok(json!({ "team": host.is_some(), "host": host, "url": url, "members": members }))
+                Ok(json!({
+                    "team": host.is_some(), "host": host, "url": url, "members": members,
+                    // Of the accounts that `join` knows.
+                    "accounts": "acme",
+                }))
             },
             false,
         );
@@ -280,7 +284,8 @@ impl Identity {
             "member::invite",
             move |team, input| {
                 let code = uuid::Uuid::new_v4().simple().to_string();
-                let name = text(input, "name");
+                // One for anybody has no name.
+                let name = input["name"].as_str().unwrap_or_default().to_string();
                 team.invites
                     .push((code.clone(), name.clone(), input["admin"] == true));
                 let (_, url) = team.host.clone().unwrap();
@@ -342,9 +347,17 @@ impl Identity {
                     invite.split_once('#').map_or("", |(_, code)| code)
                 };
                 let at = team.invites.iter().position(|(open, _, _)| open == code);
-                let (_, name, admin) = team
-                    .invites
-                    .remove(at.ok_or_else(|| Error::Handler("this invite was used".into()))?);
+                if joined.lock().unwrap().is_some() && at.is_none() && code != "gone" {
+                    return Err(remote_error("ALREADY_JOINED"));
+                }
+                let at = at.ok_or_else(|| Error::Handler("this invite was used".into()))?;
+                let (_, name, admin) = match team.invites[at].1.is_empty() {
+                    true => {
+                        let name = input["name"].as_str().unwrap();
+                        (String::new(), name.to_string(), false)
+                    }
+                    false => team.invites.remove(at),
+                };
                 let seat = Seat {
                     id: uuid::Uuid::new_v4().to_string(),
                     token: uuid::Uuid::new_v4().to_string(),
@@ -650,6 +663,85 @@ async fn without_the_identity_worker_only_the_team_is_missing() {
     assert_eq!(people["team"], false);
     assert_eq!(column(&people["people"], "id"), ["user"]);
     machine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_link_joins_under_a_name_and_opens_the_board_again() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::beside(&engine, "ana", &server).await;
+    server.caller.register_function(
+        "identity::servers::list",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "servers": [] }))),
+    );
+    quiet().await;
+    // Where identity is older than such links, what to update is said.
+    let refused = server.refused("kanban::member::invite", json!({})).await;
+    assert_eq!(code(&refused), "OLD_IDENTITY_WORKER");
+    let link = json!({ "invite": "https://team.test/#idl_1", "name": "eva" });
+    let refused = ana.refused("kanban::team::join", link).await;
+    assert_eq!(code(&refused), "OLD_IDENTITY_WORKER");
+    for machine in [&server, &ana] {
+        machine.caller.register_function(
+            "identity::invite-page",
+            RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "body": "" }))),
+        );
+    }
+    quiet().await;
+
+    let made = server.call("kanban::member::invite", json!({})).await;
+    assert_eq!(made["name"], "");
+    let invite = made["invite"].as_str().unwrap();
+    // The console of whoever opens it, asked to join with the same invite.
+    let link = made["link"].as_str().unwrap();
+    let (console, context) = link.split_once("?context=").unwrap();
+    assert_eq!(
+        console,
+        "http://localhost:3113/#/worker/kanban/kanban-board"
+    );
+    assert!(
+        context.starts_with("%7B%22join%22%3A%22ws%3A%2F%2F"),
+        "{context}"
+    );
+    assert!(context.ends_with(&format!("%23{}%22%7D", invite.split_once('#').unwrap().1)));
+
+    // Pasted, for the app opens no such link.
+    let join = json!({ "invite": link, "name": "eva" });
+    ana.call("kanban::team::join", join.clone()).await;
+    ana.connected().await;
+    assert_eq!(ana.info().await["remote"]["user"], "eva");
+    // For who has an account there is a link with no secret, which a member passes on too.
+    for (of, board) in [(&server, "local"), (&ana, "team")] {
+        let people = of
+            .call("kanban::member::list", json!({ "board": board }))
+            .await;
+        let link = people["team_link"].as_str().unwrap();
+        assert!(link.starts_with(console) && !link.contains("%23"), "{link}");
+    }
+    // The link again: the board is open, or was closed here.
+    let again = ana.call("kanban::team::join", join).await;
+    assert_eq!(again["user"], "eva");
+
+    // Another team that does not let this machine in: the one that is open stays.
+    let gone = json!({ "invite": "wss://other.test#gone", "switch": true });
+    ana.refused("kanban::team::join", gone).await;
+    let remote = ana.info().await["remote"].clone();
+    assert_eq!(
+        (&remote["user"], &remote["connected"]),
+        (&json!("eva"), &json!(true))
+    );
+
+    // What nobody new may be called: an agent that is on the board.
+    let ticket = json!({ "title": "Login", "assignee": "tech-lead" });
+    server.call("kanban::ticket::create", ticket).await;
+    let names = server.call("kanban::team::names", json!({})).await;
+    let names = names["names"].as_array().unwrap();
+    assert!(
+        names.contains(&json!("tech-lead")) && !names.contains(&json!("")),
+        "{names:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1291,6 +1383,54 @@ async fn the_board_knows_whose_agent_wrote() {
     assert_eq!(links["count"], 1, "{links}");
     assert_eq!(links["links"][0]["actor"], "tech-lead");
     assert_eq!(links["links"][0]["turn_id"], "t-1");
+
+    // Its project is asked of the team's board, and nobody else's is: the team learns no conversation's id from it.
+    let project = json!({ "name": "Web", "board": "team" });
+    ana.call("kanban::project::create", project).await;
+    let on = json!({ "id": "TEAM-1", "project": "Web" });
+    ana.call("kanban::ticket::update", on).await;
+    let title = |title: &str| json!({ "id": "TEAM-1", "title": title, "actor": "tech-lead" });
+    let theirs = server.call("kanban::ticket::update", title("By theirs"));
+    run_with_baggage(&[(SESSION_KEY, "s-clara")], theirs).await;
+    let asked = async |machine: &Machine, session: &str| {
+        let ask = json!({ "session_id": session });
+        machine.call("kanban::sessions::project", ask).await
+    };
+    assert!(!asked(&server, "s-clara").await.is_null());
+    assert!(asked(&ana, "s-clara").await.is_null());
+    let about = asked(&ana, "s-1").await;
+    assert_eq!(about["params"]["project"]["board"], "team", "{about}");
+    let read = ana.call("kanban::ticket::get", json!({ "id": "TEAM-1" }));
+    run_with_baggage(&[(SESSION_KEY, "s-reads")], read).await;
+    let kept = std::fs::read_to_string(ana.folder.path().join("data/team-sessions.json"));
+    let kept: Value = serde_json::from_str(&kept.unwrap()).unwrap();
+    let wrote: Vec<_> = kept.as_object().unwrap().values().collect();
+    assert_eq!(wrote, [&json!(["s-1"])], "only who wrote there");
+    // What only says it is that conversation moves nothing of it, on either board.
+    let mut said = title("Said");
+    said["session_id"] = json!("s-1");
+    ana.call("kanban::ticket::update", said).await;
+    let links = json!({ "session_id": "s-1" });
+    let links = server.call("kanban::sessions::links", links).await;
+    let board = server.ctx.store.read().await.unwrap();
+    let known = |title: &str| {
+        let activity = board.tickets.values().flat_map(|ticket| &ticket.activity);
+        let entry = activity.into_iter().rfind(|entry| {
+            let to = entry
+                .changes
+                .iter()
+                .flatten()
+                .any(|change| change.to == title);
+            to && entry.session_id.as_deref() == Some("s-1")
+        });
+        entry.map(|entry| entry.session_known)
+    };
+    assert_eq!(
+        (known("By an agent"), known("Said")),
+        (Some(true), Some(false)),
+        "{links}"
+    );
+    drop(board);
 
     // Who shares, invites, moves and restores is a person, whatever the chat allows.
     run_with_baggage(&[(SESSION_KEY, "s-1")], async {

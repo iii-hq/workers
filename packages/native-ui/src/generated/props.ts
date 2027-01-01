@@ -2,9 +2,11 @@
 
 import type { JSX } from 'solid-js'
 import type {
+  ArrivedWords,
   Binding,
   Block,
   Board,
+  BoardFile,
   CanvasCursor,
   CanvasInset,
   CanvasLabel,
@@ -20,6 +22,7 @@ import type {
   ChartTones,
   ComparePin,
   DialMark,
+  FaceOver,
   FlowLink,
   FlowNode,
   GridSort,
@@ -30,6 +33,8 @@ import type {
   LaneMark,
   LineMarks,
   MarkdownImages,
+  MoreFiles,
+  MosaicRule,
   NodeRef,
   Padding,
   PageResize,
@@ -58,6 +63,7 @@ import type {
   AvatarShape,
   Axis,
   BadgeVariant,
+  BandGround,
   BarStack,
   BlockState,
   BlocksSize,
@@ -72,6 +78,7 @@ import type {
   Curve,
   DiffKind,
   DotTone,
+  DragWay,
   GaugeKind,
   HoldPhase,
   Hue,
@@ -112,6 +119,8 @@ export interface CommonProps {
   padding?: Prop<Padding>
   /** Overrides the parent's cross-axis alignment for this child; null = the parent's. */
   alignSelf?: Prop<CrossAlign>
+  /** Catalogue 12. Where files of the person's that are dropped on this node go: an address of the worker's own, iii://<ns>/…, that the app itself can send files to (env.sendsFiles; today iii://storage/<bucket>/<folder>/, a bucket's root iii://storage/<bucket>/, and iii://storage/, where the app asks which bucket: the README says why Storage's alone, and what another worker has). The innermost node under the pointer that has one takes them, outlined, and the app says in its own words where they go. The app does all of it, questions, progress and failures included, and goes on when the page closes. The script is never told that files are held over the page, nor what they are: it says where a place leads as it draws the place. They go where the app's words said as the pointer last moved, or nowhere: when what is under it changed since, the app takes none and says so. null, an address of another worker's or one the app can't send to: the node takes none, and the one around it does. Not in a Sheet, a widget or a message. */
+  filesTo?: Prop<string>
   /** The node, as an anchor for `iii.ui.actionMenu` or a target for `iii.ui.focus` (`ref={variable}` assigns it). */
   ref?: NodeRef | ((node: NodeRef) => void)
 }
@@ -172,6 +181,41 @@ export interface DividerProps extends CommonProps {
   zone?: Prop<string>
 }
 
+/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the bright one it has on a dark ground, in a light app too: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. With press subscribed all of it is one button: a shade deeper again while the pointer is over it, and read as one by a screen reader (a11yLabel, else the words in it). */
+export interface BandProps extends CommonProps {
+  gap?: Prop<number>
+  /** As Column.align. */
+  align?: Prop<CrossAlign>
+  /** As Column.justify. */
+  justify?: Prop<MainArrange>
+  /** Catalogue 12. worker: as above. black: #0A0A0A with #FAFAFA for its ink, in both themes, for words over a picture or a FileFace: what it is called, the buttons it has. Everything else is as in any Band (message.band, with this ground and this ink); one inside it is a shade lighter. With alignSelf start it is as wide as its words. */
+  ground?: Prop<BandGround>
+  onPress?: (item?: any) => void
+  children?: JSX.Element
+}
+
+/** Head (8). Catalogue 10: the first line of a message: the worker's glyph, what the message is about, what that is called, and one small control. 46 dp tall, all of it on one line, with its own padding: 14 dp at the start, and at the end 8 with children or a code that is pressed, else 14. The glyph is on the worker's tile at rest, 22 dp, and the title 9 dp after it, 13 dp in semibold, cut with …; the rest stands at the end. In a Band there is no tile: the glyph alone, 18 dp, in the ink. */
+export interface HeadProps extends CommonProps {
+  /** null: the worker's own name. */
+  title?: Prop<string>
+  /** Another glyph in the place of the worker's. */
+  icon?: Prop<IconName>
+  /** What it is called where it lives (ACME-23, #482), in code, muted. With press subscribed it is a link, and only it takes the touch: the way to the thing's own page. */
+  code?: Prop<string>
+  onPress?: (item?: any) => void
+  children?: JSX.Element
+}
+
+/** Places (9). Catalogue 10: one thing in the place it is in, out of a few: a ticket in its column, an order on its way. The places stand side by side and share the width, 8 dp apart and 138 dp tall, each with corners of 12 dp in the colour of a pressed row, its title at the top, muted, 12 dp in from the side and 10 from the top. The one the thing is in has the ground of the worker's tile, and its title in the ink of the text. There, 6 dp from its foot and its sides, is a sheet 98 dp tall, with corners of 8 dp, in the colour the worker has on a dark ground, on a light one too: the children, from its top to its foot (spaceBetween), in black (message.band says what tones become), with 12 dp of padding at the sides, 10 at the top and 9 at the foot. Under 412 dp of its own width (a message of 440): 6 dp apart, 158 tall, the titles in small, 10 dp in and 9 from the top, the sheet 115 tall, 5 dp from the edges, 8 dp of padding. On the sheet a Text of role title is 15 dp in semibold on lines of 19, narrow 13 on 16, and one of role small is in medium. When at changes the sheet goes there in 550 ms, a little past it and back (at once with reduced motion). With select subscribed each other place is a button, Move to and its title, and select sends its index: nothing is optimistic, so the script moves at. */
+export interface PlacesProps extends CommonProps {
+  /** The places, in order: 2 to 5. */
+  titles?: Prop<readonly string[]>
+  /** The one it is in; any other number: none of them, and the children aren't drawn. */
+  at?: Prop<number>
+  onSelect?: (index: number) => void
+  children?: JSX.Element
+}
+
 /** Text (10). */
 export interface TextProps extends CommonProps {
   text?: Prop<string>
@@ -185,6 +229,8 @@ export interface TextProps extends CommonProps {
   overflow?: Prop<Overflow>
   /** Catalogue 6: the size of the letters, for a figure larger than the largest role: 16 to 120 (clamped), in the unit a role's size has, so it grows with the person's text size; null = the role's. The role gives the face and the weight. From 32 up a line is 1.1 times as tall and letters 0.02 em closer; under 32 the role's own line to size and its letters. It wraps, cuts and takes maxLines as any Text, and never shrinks to fit. */
   size?: Prop<number>
+  /** Catalogue 10: what its last picture says in the place of text (message.life): for words that are on screen because a person asked to see them now, and shouldn't stay there once nobody looks. null = text. */
+  still?: Prop<string>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
@@ -261,6 +307,8 @@ export interface ImageProps extends CommonProps {
   zoom?: Prop<boolean>
   /** Catalogue 6: which part of the picture stays with fit cover: center, or top: its top edge stays and the bottom is cut (a phone's screen in a small frame). The sides are cut evenly in both. Ignored with contain, and with region or zoom. */
   anchor?: Prop<ImageAnchor>
+  /** Catalogue 9: an outline around a part of the picture, the rest dimmed (media.mark). */
+  mark?: Prop<PictureRegion>
   onPress?: (x: number, y: number) => void
   onRegion?: (x: number, y: number, w: number, h: number) => void
   onError?: (message: string) => void
@@ -581,6 +629,31 @@ export interface SpineProps extends CommonProps {
   children?: JSX.Element
 }
 
+/** Mosaic (37). Catalogue 12: pieces of different sizes that touch, as many as a List may have, scrolling together. The script gives the items, as a List's (createList), and a rule that says how large the first, the second and every other piece is; the host places them (mosaic.rule), draws those near the screen, moves them and finds the next one an arrow takes. So one item more is one item sent, and another width sends nothing. piece fills a place (a FileFace, an Image, a Column); label stands on it at its bottom start corner: always on the piece in the first place, on another only under the pointer or with the keyboard's focus. actions stands at the bottom end corner of the first piece, on a wide Mosaic: its buttons. It takes the height it is given and scrolls inside it. Not in a List's template, and in a widget it is its first pieces, still. */
+export interface MosaicBaseProps extends CommonProps {
+  /** The rule on a wide Mosaic (mosaic.rule). Without one: narrow. */
+  wide?: Prop<MosaicRule>
+  /** The rule under narrowUnder. Without one: wide. */
+  narrow?: Prop<MosaicRule>
+  /** The Mosaic's own width decides, never the window's. */
+  narrowUnder?: Prop<number>
+  /** The key of the item in the first place; the ones before it move one place on. null, or a key no item has: the order they are in. Another value brings the Mosaic back to its top. */
+  lead?: Prop<string | number>
+  /** {one, many}: what the button says when items wait (mosaic.waits): 1 new file, {n} new files. Without it, + and how many. */
+  arrived?: Prop<ArrivedWords>
+  refreshing?: Prop<boolean>
+  onSelect?: (key: string | number) => void
+  onOpen?: (key: string | number) => void
+  onLongPress?: (key: string | number) => void
+  onEndReached?: (item?: any) => void
+  onRefresh?: (item?: any) => void
+  header?: JSX.Element
+  empty?: JSX.Element
+  footer?: JSX.Element
+  /** Slot 0 (`header`). */
+  children?: JSX.Element
+}
+
 /** Avatar (70). */
 export interface AvatarProps extends CommonProps {
   /** Whose avatar: the initials (the first letter of the first and of the last word, uppercased; one letter for one word) and, with hue none, the color. Also what a screen reader says. */
@@ -785,7 +858,7 @@ export interface BlocksProps extends CommonProps {
   label?: Prop<string>
   /** [{state?, w?, hue?, id?, ask?, live?, label?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the ink at 35 %, so that what is new stands out. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays as it is. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. Catalogue 8: review: 52 % of the ink (of its hue) over what the node stands on. ask true: it waits for the person (parts.ask). live true: somebody is on it now (parts.live). id: a string, unique, what select sends. label: what the readout and a screen reader say of it. */
   items?: Prop<readonly Block[]>
-  /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. square (catalogue 8): each block side dp wide and tall, whatever its w, from the start, onto further rows when they don't fit; it has no +N but past the limit, or for the rows that a height given to the node leaves no room for. */
+  /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. square (catalogue 8): each block side dp wide and tall, whatever its w, from the start, onto further rows when they don't fit; it has no +N but past the limit, or for the rows that a height given to the node leaves no room for. stack (catalogue 10): squares in rows of columns that share the node's width, 4 dp apart, filled from the bottom like a pile: the first of items at the start of the lowest row, each further row on top of the one before. As tall as its rows. Square corners. done: the ink (its hue, when it has one). review: 52 % of it over what the node stands on. doing: a line 3 dp thick inside its edge, empty in the middle. todo and past: 16 % and 35 % of it. w is ignored; there is no +N but past the limit, on top of the pile. A block whose state becomes done, while the node is there, falls into its place from above in 0.6 s (at once with reduced motion). face true on a block: two eyes in what the node stands on, for the head of a figure (columns 1, two blocks). */
   size?: Prop<BlocksSize>
   /** Catalogue 8: one hue for every block that has none of its own, drawn as parts.colors says: todo is filled with the empty track of a Meter instead of an outline, and the lines of doing stand still. none too is a choice, the muted tone, for a thing with no colour; only null, or no prop, is as in catalogue 7. In a line and a square, corners are then a quarter of the height, from 1 to 5 dp, and the blocks stand 3 dp apart, 4 from 16 dp of height on, 5 from 20 on. */
   hue?: Prop<Hue>
@@ -793,6 +866,8 @@ export interface BlocksProps extends CommonProps {
   selected?: Prop<string>
   /** Catalogue 8, square only: how wide and tall a block is, held within 6 and 64. With no hue it is as with hue none. The blocks and the rows are as far apart as hue says. */
   side?: Prop<number>
+  /** Catalogue 10, stack only: how many blocks stand side by side, held within 1 and 24. */
+  columns?: Prop<number>
   onSelect?: (id: string) => void
 }
 
@@ -993,6 +1068,18 @@ export interface RoadProps extends CommonProps {
   words?: Prop<RoadWords>
 }
 
+/** Crew (91). Catalogue 10: an i for each thing, side by side on one line: the checks of a pull request, the runs of a day. An i is a body and a head as wide as it, half a width over it, with two eyes in what it stands on: the figure of iii. Where each stands and how tall it is: messages.mjs › crewOf, in dp, with vectors. It is as wide as its parent and takes no touch. */
+export interface CrewProps extends CommonProps {
+  /** Required: what a screen reader says for all of it (4 of 5 checks passed). */
+  label?: Prop<string>
+  /** [{state?, label?}], at most limits.maxCrew; the ones after it aren't drawn. state: a name of enums.stepState. done, missing or unknown: there, in the ink. active: its outline, and its head nods. pending: its outline. failed and blocked: its body, and a cross in its head's place. skipped: there, in the ink at 35 %. label: small, on one line 6 dp under it, cut with …; with one label or more each i stands at the start of its share of the width, else in the middle of it. */
+  items?: Prop<JsonValue>
+  /** How wide an i is, held within 4 and 40; less where they don't fit (crewOf). */
+  size?: Prop<number>
+  /** The words of the line they stand on (00:00, 12:00, 24:00): 2 dp of the ink under their feet, as wide as the node, and 6 dp under it the words in codeSmall, the first from its start, the last to its end and the others evenly between. The labels aren't drawn then. */
+  axis?: Prop<readonly string[]>
+}
+
 /** Page (40). */
 export interface PageProps extends CommonProps {
   title?: Prop<string>
@@ -1007,6 +1094,8 @@ export interface PageProps extends CommonProps {
   top?: JSX.Element
   bottom?: JSX.Element
   leading?: JSX.Element
+  /** Catalogue 12: right after the title and before the space: what chooses between two ways to see the page. The title stays the page's, for a screen reader, the tab and the way back. */
+  titleEnd?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element
 }
@@ -1038,6 +1127,21 @@ export interface WidgetProps extends CommonProps {
   open?: Prop<string>
   /** The params of that page. */
   openParams?: Prop<JsonValue>
+  /** Catalogue 10: the widget in words, from its declaration's text, at most limits.maxMessageTextChars: read aloud, and shown where its body can't be. The SDK writes it, in the Context; a script doesn't. */
+  text?: Prop<string>
+  body?: JSX.Element
+  /** Slot 0 (`body`). */
+  children?: JSX.Element
+}
+
+/** Message (43). Catalogue 10: the root of a message of the Chat (the message section). The SDK makes it around what the view renders: a script doesn't. With nothing in its body the message can't be drawn (message.cant). */
+export interface MessageProps extends CommonProps {
+  /** The message in words, from its declaration's text, at most limits.maxMessageTextChars: what is found, copied, read aloud, and drawn where the body can't be. null: there is none. */
+  text?: Prop<string>
+  /** [index, …]: the calls of params.calls that the message says nothing of, which keep their rows (message.rows). null: none. */
+  left?: Prop<JsonValue>
+  /** How many of params.calls all of this is of: a host that gave it more keeps the rows of those until they are counted here (message.rows). null: every one it was given. */
+  calls?: Prop<number>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element
@@ -1070,12 +1174,17 @@ export interface RemoteScreenProps extends CommonProps {
   region?: Prop<PictureRegion>
   /** Catalogue 6: a pointer on the picture (media.point): where the last press was. */
   point?: Prop<PicturePoint>
+  /** Catalogue 9: the lowest dp of the node aren't the page's, for a bar of the script's that lies there; under it the page goes on with its colours (remoteScreen.foot). */
+  foot?: Prop<number>
+  /** Catalogue 9: an outline around a part of the picture, the rest dimmed (media.mark). */
+  mark?: Prop<PictureRegion>
   onLongPress?: (x: number, y: number) => void
   onFrame?: (width: number, height: number, modeChanged: boolean) => void
   onError?: (message: string) => void
   onKeyboard?: (open: boolean) => void
   onReady?: (item?: any) => void
   onRegion?: (x: number, y: number, w: number, h: number) => void
+  onDrag?: (way: DragWay) => void
 }
 
 /** Video (65). Catalogue 6: a recording the worker has, played in the page. Nothing is fetched until the person taps it or at asks for a moment: before that it is poster (or a dark box), a round play button in the middle and, at the bottom end, how long it is when seconds says so. A tap plays it in place, with the app's own player: play and pause, a bar to move along with the time played and the whole, the sound on or off when it has any, full screen (where the bar, the marks and Back work too). While it loads, a ring on the play button with how much has come. It plays as soon as enough is there. One Video plays at a time in the app. It pauses when it leaves the screen or the app goes to the background, and never plays in the background or in picture in picture. The device's silent switch counts. As wide as its box, tall as the recording's shape (then black bars never show unless the height is given). In a widget: the poster and the play mark, whatever at says; nothing is fetched. Not for a List template. A screen reader: label, how long, then the player's own controls; the marks as a list of buttons. */
@@ -1161,6 +1270,48 @@ export interface CanvasProps extends CommonProps {
   /** What can be done with the selected board, in one row of small buttons that the host keeps by it (surface.bar). */
   bar?: JSX.Element
   /** Slot 0 (`bar`). */
+  children?: JSX.Element
+}
+
+/** FileFace (69). Catalogue 12: what a file looks like, small: a picture, the first page of a PDF, the bars of a table, the colours of a palette, the wave of a sound, its first words. The host reads it, draws it and keeps it; the script says which file it is. It is never blank and never spins: until something is read, and when nothing can be, it is the title face (face.title). It fills the box its parent gives (a Box or a Column with a height, a piece of a Mosaic), 160 dp tall where nothing says how tall; it has no corners and no border of its own, and what doesn't fit is cut. In a List's template and a Mosaic's too. A screen reader says a11yLabel, else the name and the kind (kyoto.png, picture); the words on a face are neither read out nor selected. */
+export interface FileFaceProps extends CommonProps {
+  /** The file's name, without its folders. Its ending says the kind when mime doesn't (face.kinds). */
+  name?: Prop<string>
+  /** The type of the file, when it is known. */
+  mime?: Prop<string>
+  /** In bytes. A log is read from its end and a sound at a few places, so with it a call less is made; what is larger than face.reads says isn't asked for at all. */
+  size?: Prop<number>
+  /** {fn, payload?, key?}, as media.file, and only what face.reads says is asked of it. With a key the face is there again without asking (media.cache). null: the title face. */
+  file?: Prop<HostFile>
+  /** [{w, fn, payload?, key?}]: copies of a picture, w wide in px, or frames of a film; the narrowest that is wide enough for the box is fetched, as surface.pictures says. A film has no other frame than one of these. */
+  pictures?: Prop<readonly BoardFile[]>
+  /** How long a sound or a film is, when the script knows. A sound's own is read where the host can (face.sound). */
+  seconds?: Prop<number>
+  /** {title, detail?}: the face under #0A0A0A at 62 %, with these words on it in light ink, large and small (+48, nightly): it stands for more than itself. */
+  over?: Prop<FaceOver>
+  onPress?: (item?: any) => void
+  onLongPress?: (item?: any) => void
+}
+
+/** FileView (63). Catalogue 12: one file, whole, in the app's own viewer: the pages of a PDF, a text with its colours, a table, JSON, Markdown, what is in a ZIP (media.view). The host reads it, draws it and has the find, the zoom, the wrap and the line to go to; the script says which file it is and hears of nothing that is in it. It fills the box its parent gives (weight, height; 400 dp with neither) and scrolls inside itself. Another file: from its start. One reads on a page: the first in the page's order that has a file; any other is the title face of a FileFace and asks for nothing. A page that comes over another: the one under it asks for nothing more, goes on showing what it had while it can be seen, and lets go of its memory once it is covered; back, it is where it was. Not in a List's template, a message nor a widget. A screen reader: name and the kind, then what is in it. */
+export interface FileViewProps extends CommonProps {
+  /** {fn, payload?, key?}, as media.file. key says which version of the file this is: its etag, or its size and the time it was last written, together; never the name alone. Without one it is read each time it is opened, and nothing is kept (media.cache). null: the title face, and nothing under it. */
+  file?: Prop<HostFile>
+  /** The file's name, without its folders. Its ending says the kind when mime doesn't. */
+  name?: Prop<string>
+  /** The type of the file, when it is known. */
+  mime?: Prop<string>
+  /** In bytes. With it a file that is too large to show is told without asking for any of it. */
+  size?: Prop<number>
+  /** {before?, after?}, true where there is another file to go to: the left and the right arrow, or a swipe, are step. null: no step. */
+  more?: Prop<MoreFiles>
+  /** A preview beside a list the arrows run through. Nothing is asked for until it has been the same file for 300 ms; a file of media.view.asks bytes or more that has to be copied waits for a press, with its size; and one that may hold keys (face.secret) is its title face. */
+  rest?: Prop<boolean>
+  onStep?: (by: number) => void
+  onError?: (message: string) => void
+  /** In the place of a file of a kind that has no viewer. Without one: the title face and No preview. What went wrong with a file of a kind that has one, the host says itself. */
+  none?: JSX.Element
+  /** Slot 0 (`none`). */
   children?: JSX.Element
 }
 

@@ -163,8 +163,8 @@ the catch-up feed for the control plane.
 Every change also records **which agent session made it**. The harness runs
 each agent turn with `iii.session.id` (and the turn id, `iii.message.id`) in
 the call's baggage; the activity entry a write appends carries them as
-`session_id` and `turn_id`. A change made outside an agent turn — a person on
-the console board, cron, a workflow — carries neither.
+`session_id` and `turn_id`, with `session_known: true`. A change made outside an
+agent turn — a person on the console board, cron, a workflow — carries neither.
 
 An agent that runs outside iii (Claude Code, Codex) calls with the `iii`
 command, which says nothing of its turn: it gives its conversation in
@@ -172,13 +172,25 @@ command, which says nothing of its turn: it gives its conversation in
 it: `kanban::ticket::create`, `update`, `claim`, `move`, `criterion` and `plan`,
 `kanban::comment::create`, `kanban::question::record`,
 `kanban::milestone::create` and `update`. The session of the turn wins when
-both are there. A conversation that iii runs (Claude Code or Codex in the Chat)
-shows as working on the ticket while its turn runs. One that iii doesn't know
-(an agent in a terminal of its own) is only linked, and never shows as working:
+both are there. What a call says is the caller's word, also when what runs the
+agent filled it in (`III_CALL_DEFAULTS`): such an entry has no `session_known`.
+An agent has no word for `turn_id` or `session_known`, by a call through the
+harness or by `iii call`. A program that connects to the engine by itself can
+pass for the harness, as it can for any worker.
+
+A conversation that iii runs (Claude Code or Codex in the Chat) shows as working
+on the ticket while its turn runs. One that iii doesn't know (an agent in a
+terminal of its own) is only linked, and never shows as working:
 
 ```bash
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
 ```
+
+In a conversation that iii runs, `iii call` (0.27 or later) gives it by itself:
+these functions say in their metadata which field takes the caller's own
+conversation (`caller_session_field`), and what runs the agent fills it
+([crates/caller-session](../crates/caller-session/README.md)). A call from that
+shell is the agent's then, also for what only a person does with a milestone.
 
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
@@ -193,6 +205,22 @@ iii call kanban::sessions::links project_id="Usage-based billing"
 iii call kanban::sessions::links ticket_id=KAN-45
 iii call kanban::sessions::links --json '{"session_ids":["chat-7f3a","chat-7f3a-sub-1"]}'
 ```
+
+`kanban::sessions::project { session_id }` says which project a conversation
+works on: the one of the ticket it wrote on last, on this machine's board or
+the team's. It answers `null`, or `{ params, line, quiet?, pip? }`, as the iii
+app asks of a worker with a widget in the Context of a conversation
+(`packages/native-ui/README.md`): `params.project` has the milestones with
+their counts, when it is due and the ticket the conversation is on,
+`params.more` the projects it changed before, `line` the same in a few words.
+Only what the conversation wrote counts: not what a person or another agent
+did, nor its subagents, which have a session of their own. Any agent can say
+any `session_id`, so once a write of the conversation is known to be its own
+(the harness told it) only such writes count; a conversation that only ever said
+who it is has the last one. The team's board is asked only about a conversation
+that wrote there from this machine (`team-sessions.json`, below).
+`kanban::sessions::on-project-changed { session_id }` is called when the answer
+for a conversation asked about may be another one.
 
  Pass `actor` on writes and `author` on comments: the timeline
 reads honestly, and the comment filters key on exactly that string. Deleting
@@ -274,13 +302,19 @@ and the ticket page.
 
 ## The board's files
 
-`data_path` holds two files:
+`data_path` holds the board, and beside it what goes with it:
 
 - **`board.json`** (version 4): projects, releases, milestones and tickets with
   their criteria, comments and activity.
 - **`plans.json`** (version 1): the plan of each ticket an agent planned. It is
   apart because a plan may change every minute and the board is a large file to
   write. It comes with the first plan.
+- **`team-sessions.json`**, on a machine with a team's board open: the ids of
+  the conversations that wrote there from this machine, under the team's name,
+  and nothing else of them. Only those are asked about on the team's board. It
+  keeps the last 2,000 and only the team that is open. The id of a conversation
+  that was deleted stays until then, as it does in the history of the tickets it
+  changed. Without the file a conversation is known again from its next write.
 
 A write goes to a file beside the old one, is put on the disk, and then takes
 its place: a crash or a power cut leaves the old file or the new one, whole.
@@ -351,22 +385,28 @@ pages, agents ─▲                                    ▲─ its own pages and
 
 Who is on the team is kept by the
 [`identity`](https://github.com/iii-hq/workers/tree/main/identity) worker, on
-every machine: `iii call compose::add worker=identity`. One invite lets a person
-into everything the team shares on that engine, such as its chat, and removing
-them closes all of it. Without that worker only the team is missing.
+every machine; it comes with kanban. One invite lets a person into everything
+the team shares on that engine, such as its chat, and removing them closes all
+of it.
 
 ### Join a team
 
-Somebody on the team sends you an invite, `wss://team.example.com#…`. In the
-console or the iii app, open Kanban, choose **Team…** in its menu and paste it.
-Or:
+Open the link somebody on the team sent you, on the computer your iii runs on.
+It takes you to your own Kanban, which asks what the team calls you: press
+**Join** and the team's board is there.
+
+In the iii app, or where your console is not at `localhost:3113`, open Kanban,
+choose **Team…** in its menu and paste the link. Or:
 
 ```bash
-iii call kanban::team::join invite='wss://team.example.com#…'
+iii call kanban::team::join invite='https://team.example.com/#…' name=ana
 ```
 
-Where an `identity-<provider>` worker vouches for the accounts of the team, the
-address alone is enough. Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
+Where the team knows accounts, such as those of iii cloud, its **team link** has
+no secret in it and asks for no name: sign in here with your account, and it
+lets you in if that server does.
+
+Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
 team's off this machine and keeps you on the team, so `kanban::team::join
 server=team.example.com` opens it again with no invite.
 
@@ -378,11 +418,21 @@ at. Or:
 
 ```bash
 iii call kanban::team::setup name=clara url=wss://team.example.com
-iii call kanban::member::invite name=ana        # admin=true: may invite and remove others
+iii call kanban::member::invite                 # one link for the whole team
+iii call kanban::member::invite name=ana        # for one person; admin=true: may invite and remove others
 ```
 
-Give a new person a name of their own. An invite with the name of somebody on the
-team lets its reader in as them, on one more machine; the answer then has
+**Create an invite link** in **Team…** does the first. Post the link where only
+your team reads it: whoever has it can join, under a new name, for a week or
+until you turn it off there. Removing somebody turns it off too, since they may
+still have it.
+
+Where the `provider` of `identity` vouches for accounts, **Team…** also has the
+**team link**, for everybody on the team to pass on. An address of iii cloud
+lets in accounts only, so invites need a door of their own there, below.
+
+An invite with a name works once. With the name of somebody on the team it lets
+its reader in as them, on one more machine; the answer then has
 `existing: true`.
 
 Everybody on the team sees and edits every ticket of that board. To keep your
@@ -397,7 +447,13 @@ of it, behind TLS; its whole configuration for this is
 rbac:
   auth_function_id: identity::authenticate
   session_max_age_ms: 3600000   # ask again who is there every hour
+page_function_id: identity::invite-page   # what a browser sees that opens an invite
 ```
+
+and `invite_door: https://team.example.com` in the settings of `identity`, which
+[also works through a tunnel](https://github.com/iii-hq/workers/tree/main/identity#a-link-to-click).
+Without a door the link opens the reader's Kanban directly, with no page in
+between that helps who has none yet.
 
 A member's machine then reaches two functions, `kanban::team::hello` and
 `kanban::team::call`, which run the board functions for it and nothing else.
@@ -1145,6 +1201,13 @@ or a computer:
   `project` (params `{ "project", "milestone"?, "alone": true }`), the project's
   own page. `alone` is said by whoever makes the tab; a page opened with no root
   mounted is alone as well.
+- **In the Chat**: where an agent made or moved a ticket
+  (`kanban::ticket::create`, `move`; also `iii call` in a shell), the Chat shows
+  it in its column instead of the call, with what has to be true for it to be
+  done. It follows the ticket; a press on another column moves it and a box
+  ticks a line, as `user`, and its key opens it. Several of one answer are a
+  list. Giving it to an agent is on the ticket's page: that may start one. The
+  Chat shows it in an app with catalogue 10.
 - **A milestone** is made and edited on a page of its own: its name, what it
   is, the day it is due and its place among the others. Completing one asks
   where its open tickets go; deleting one leaves its tickets where they are.

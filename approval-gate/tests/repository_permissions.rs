@@ -201,6 +201,7 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::handoff::stop",
             "iii-cloud::agent::send",
             "iii-cloud::agent::answer",
+            "iii-cloud::agents::allow",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",
@@ -954,6 +955,19 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
             check(id),
             Decision::NeedsApproval,
             "{id} should wait for a person"
+        );
+    }
+}
+
+#[test]
+fn a_paid_text_of_the_router_is_denied_to_agents() {
+    for id in ["router::complete", "router::draft", "router::title"] {
+        assert!(
+            matches!(
+                repository_permissions().check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
         );
     }
 }

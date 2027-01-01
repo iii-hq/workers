@@ -1,0 +1,23 @@
+{
+  "name": "@iii-workers/storage-native-ui",
+  "private": true,
+  "version": "0.0.0",
+  "description": "What the iii app's Chat shows where a file was put in a bucket (the picture, the video or the file, with its link and its place in Storage), built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "watch": "node build.mjs --watch",
+    "screens": "node build.mjs --screens",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@iii-dev/native-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^25.8.0",
+    "solid-js": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

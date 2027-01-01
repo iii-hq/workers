@@ -142,6 +142,12 @@ export interface Attachment {
    * the place is not known.
    */
   offset?: number
+  /**
+   * Read after all the words of an older message, where a chip without a
+   * place was put too: its `offset` is the end, but nobody may have put it
+   * there, so the message shows it above the words.
+   */
+  trailing?: true
 }
 
 interface BaseMessage {
@@ -319,6 +325,11 @@ export interface FunctionCallMessage extends BaseMessage {
     errorCode?: string
     onceOnly?: boolean
   }
+  /**
+   * When the approval gate held this call. The gate can hold one call again,
+   * so an answer names the hold the person was shown with it.
+   */
+  pendingAt?: number
   /**
    * A placeholder from a paged transcript read: the call's arguments and
    * result were left out of the page (`TranscriptItem.elided`) because it
@@ -596,6 +607,7 @@ export interface MessagePatch {
     errorCode?: string
     onceOnly?: boolean
   }
+  pendingAt?: number
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'
   kind?: 'notice' | 'compaction' | 'turn-failure' | 'working-dir' | 'skills'
@@ -840,6 +852,9 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /** An unsent chat a page opened in a column with its own words: not the
+      person's draft until they write in it. */
+  placedDraft?: true
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

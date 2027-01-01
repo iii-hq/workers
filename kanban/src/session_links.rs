@@ -27,6 +27,9 @@ pub const TURN_KEY: &str = "iii.message.id";
 const STAMP: &str = "__harness_session";
 /// What an agent outside iii says, in the payload.
 pub const SAYS: &str = "session_id";
+/// In a function's metadata: the field of its payload that is the caller's own conversation, and nobody else's. What
+/// runs an agent outside iii fills it for the agent (crates/caller-session/README.md).
+pub const FIELD: &str = "caller_session_field";
 /// Characters in a conversation's id.
 const MAX_SESSION_CHARS: usize = 200;
 
@@ -39,6 +42,9 @@ tokio::task_local! {
 pub struct Caller {
     pub session_id: String,
     pub turn_id: Option<String>,
+    /// The harness told it. What the call says in its payload is the caller's word, which any agent can write, also
+    /// when what runs the agent filled it in (`III_CALL_DEFAULTS`).
+    pub known: bool,
 }
 
 /// The agent session behind the call this task is handling: the one of the turn that made it, else the one the
@@ -59,6 +65,7 @@ fn told(baggage: Option<&str>, metadata: Option<serde_json::Value>) -> Option<Ca
         Some(Caller {
             session_id,
             turn_id: None,
+            known: true,
         })
     })
 }
@@ -69,10 +76,19 @@ pub async fn serve<T>(
     session_id: Option<&str>,
     work: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
+    serve_for(session_id, false, work).await
+}
+
+/// [`serve`] for a call of another machine, which may know the session where only its id arrives here.
+pub async fn serve_for<T>(
+    session_id: Option<&str>,
+    is_known: bool,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
     let said = match known() {
         Some(_) => None,
         // One that says nothing keeps what the call around it said.
-        None => parse_said(session_id)
+        None => parse_said(session_id, is_known)
             .map_err(|message| Error::Remote {
                 code: "invalid_request".to_string(),
                 message,
@@ -83,7 +99,7 @@ pub async fn serve<T>(
     SAID.scope(said, work).await
 }
 
-fn parse_said(session_id: Option<&str>) -> Result<Option<Caller>, String> {
+fn parse_said(session_id: Option<&str>, is_known: bool) -> Result<Option<Caller>, String> {
     let Some(said) = session_id.map(str::trim).filter(|said| !said.is_empty()) else {
         return Ok(None);
     };
@@ -99,6 +115,7 @@ fn parse_said(session_id: Option<&str>) -> Result<Option<Caller>, String> {
     Ok(Some(Caller {
         session_id: said.to_string(),
         turn_id: None,
+        known: is_known,
     }))
 }
 
@@ -142,6 +159,7 @@ pub fn parse_baggage(header: &str) -> Option<Caller> {
     session.map(|session_id| Caller {
         session_id,
         turn_id: turn,
+        known: true,
     })
 }
 
@@ -304,6 +322,18 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn what_the_call_says_is_not_what_the_harness_knows() {
+        let caller = async || Ok::<_, Error>(caller());
+        let said = serve(Some("s-1"), caller()).await.unwrap().unwrap();
+        assert_eq!((said.session_id.as_str(), said.known), ("s-1", false));
+        // Another machine's harness told that machine.
+        let there = serve_for(Some("s-1"), true, caller()).await.unwrap();
+        assert!(there.unwrap().known);
+        let mark = serde_json::json!({ "__harness_session": "s-1" });
+        assert!(told(None, Some(mark)).unwrap().known);
+    }
+
     #[test]
     fn reads_the_session_and_turn_from_w3c_baggage() {
         let caller = parse_baggage(
@@ -313,7 +343,8 @@ mod tests {
             caller,
             Some(Caller {
                 session_id: "kan12-backend".into(),
-                turn_id: Some("t_1".into())
+                turn_id: Some("t_1".into()),
+                known: true,
             })
         );
     }

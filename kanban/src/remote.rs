@@ -236,6 +236,11 @@ impl Link {
         }
     }
 
+    /// The team, as the configuration names it.
+    pub(crate) fn team(&self) -> &str {
+        &self.config.server
+    }
+
     pub fn host(&self) -> String {
         let url = self.url.read().unwrap_or_else(|p| p.into_inner());
         match host_of(&url) {
@@ -376,11 +381,17 @@ impl Link {
     /// [`Link::call`] for an answer that can do without the team's part.
     pub async fn call_if_ready(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
         let client = self.connected()?;
-        let session = session_links::caller().map(|caller| caller.session_id);
+        let caller = session_links::caller();
+        if let (Some(caller), Some(ctx)) = (&caller, self.ctx.upgrade())
+            && crate::functions::SAYING.contains(&function_id)
+        {
+            crate::session_project::went_there(&ctx, self.team(), &caller.session_id).await;
+        }
         let door = json!({
             "function_id": function_id,
             "payload": payload,
-            "session_id": session,
+            "session_id": caller.as_ref().map(|caller| &caller.session_id),
+            "session_known": caller.as_ref().is_some_and(|caller| caller.known),
         });
         let mut answer = self.send(&client, CALL_FN, door.clone()).await;
         // The server's kanban restarted: it ran nothing, so say hello again.
@@ -652,16 +663,19 @@ async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Resu
         .wait_until_registered(REGISTER_WAIT)
         .await
         .map_err(|_| format!("cannot reach {host}, or it refused the token"))?;
-    let (local, from) = (ctx.iii.clone(), link.clone());
+    let (local, from, own) = (ctx.iii.clone(), link.clone(), Arc::downgrade(ctx));
     client.register_function(
         team::sink(&link.id).expect("the id is a uuid"),
         RegisterFunction::new_async(move |change: Value| {
-            let (local, from) = (local.clone(), from.clone());
+            let (local, from, own) = (local.clone(), from.clone(), own.clone());
             async move {
                 // People, columns or prefixes may be others: a hello tells,
                 // to a machine that was removed as well.
                 if events::is_config(&change) {
                     from.doubt.notify_one();
+                }
+                if let Some(ctx) = own.upgrade() {
+                    crate::session_project::team_changed(&ctx, &change).await;
                 }
                 events::relay(&local, change, &from.user().unwrap_or_default()).await;
                 Ok::<Value, Error>(json!({ "ok": true }))
@@ -758,11 +772,23 @@ async fn keep_connected(ctx: &Arc<Ctx>, link: &Arc<Link>) {
 
 /* ── joining and leaving ──────────────────────────────────────────────── */
 
+/// What `identity::join` says of a team that this machine is on.
+const ALREADY_JOINED: &str = "ALREADY_JOINED";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JoinInput {
-    /// The invite as it was sent: an address, `#` and a code. On a team that knows your account, its address alone.
+    /// The invite as it was sent, a link or an address up to `#` and a code. On a team that knows your account, its
+    /// link or its address alone.
     #[serde(default)]
     pub invite: Option<String>,
+    /// What the team will call you, for an invite for anybody: one word, which signs what you write and never changes.
+    /// Left out: the name of this computer's user. An invite with a name has it already.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Close the team board that is open here, once this one let the machine in. Without it, another open one is an
+    /// error.
+    #[serde(default)]
+    pub switch: bool,
     /// Or a server this machine joined already, as `identity::servers::list` calls it.
     #[serde(default)]
     pub server: Option<String>,
@@ -771,27 +797,45 @@ pub struct JoinInput {
 /// Join a team with an invite, or take one this machine is on, and open its
 /// board next to the local one.
 pub async fn join(ctx: Arc<Ctx>, input: JoinInput) -> Result<RemoteInfo, Error> {
+    let (invite, server) = (
+        board::trimmed(input.invite.as_deref())
+            .map(|text| team::in_console_link(&text).unwrap_or(text)),
+        board::trimmed(input.server.as_deref()),
+    );
     if let Some(link) = ctx.remote.link() {
         // One this machine was removed from is only in the way.
         if link.info().code.as_deref() != Some(NOT_A_MEMBER) {
-            return Err(Error::Handler(format!(
-                "the team board of {} is open already; close it first (kanban::team::leave)",
-                link.host()
-            )));
+            // The link of the invite, opened again.
+            if invite.as_deref().map(host_of) == Some(link.host().as_str()) {
+                return Ok(link.info());
+            }
+            if !input.switch {
+                return Err(Error::Handler(format!(
+                    "the team board of {} is open already; close it first (kanban::team::leave)",
+                    link.host()
+                )));
+            }
         }
     }
-    let server = match (
-        board::trimmed(input.invite.as_deref()),
-        board::trimmed(input.server.as_deref()),
-    ) {
+    let server = match (invite, server) {
         (Some(invite), None) => {
             let how = if invite.contains('#') {
                 "invite"
             } else {
                 "url"
             };
-            let joined = identity(&ctx.iii, "join", json!({ how: invite })).await?;
-            joined["server"].as_str().map(str::to_string)
+            if invite.contains("#idl_") || invite.starts_with("https://") {
+                members::knows_links(&ctx.iii).await?;
+            }
+            let ask = json!({ how: invite, "name": board::trimmed(input.name.as_deref()) });
+            match identity(&ctx.iii, "join", ask).await {
+                Ok(joined) => joined["server"].as_str().map(str::to_string),
+                // On that team, whose board was closed here.
+                Err(Error::Remote { code, .. }) if code == ALREADY_JOINED => {
+                    Some(host_of(&invite).to_string())
+                }
+                Err(error) => return Err(error),
+            }
         }
         (None, server) => server,
         (Some(_), Some(_)) => None,

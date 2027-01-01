@@ -49,6 +49,7 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::agent::feed",
     "iii-cloud::agent::send",
     "iii-cloud::agent::answer",
+    "iii-cloud::agents::allow",
     "iii-cloud::deploy",
     "iii-cloud::promote",
     "iii-cloud::api::write",
@@ -116,8 +117,10 @@ const KANBAN_PERSONS: &[&str] = &[
 /// meets the approval gate; a guest's call passes neither.
 const HARNESS_PERSONS: &[&str] = &[
     "harness::chat-settings::set",
+    "harness::compact",
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
+    "harness::link-card",
     "harness::retry",
     // An agent spawns under its own turn, with that turn's limits. From here
     // the new agent would have no parent.
@@ -312,6 +315,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         // The runs of every chat, for the console's page. An agent lists those
         // of its own chat with `workflow::list`.
         || matches!(function_id, "workflow::list-all" | "workflow::on-run-changed")
+        // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
+        || function_id == "storage::readForMessage"
         || [
             // What waits for the person, their decision about it, how much is
             // asked at all, and the events that carry the waiting calls.
@@ -352,6 +357,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs Home's chat and what it may do: a guest
             // must not say yes in their place.
             "harness::limits::",
+            // Calls made for a conversation outside its turns, and the
+            // person's yes to them.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name, and
+            // the widgets themselves: a guest's call doesn't say whose it is,
+            // so another conversation's would be open to it.
+            "widget::",
+            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
@@ -366,6 +379,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
+            // It runs Anthropic's installer on the person's computer.
+            "provider::claude-code::install",
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
