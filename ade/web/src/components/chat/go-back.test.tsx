@@ -241,6 +241,10 @@ it('has no pencil without an answer, but can still bring a part back', async () 
   points.mockRejectedValueOnce(new Error('unavailable'))
   await show(<Chat message={typed} />)
   expect(edit()).toBeNull()
+  // One call that failed doesn't take the pencil away for good.
+  await show(<Chat message={typed} more={[imported]} />)
+  expect(points).toHaveBeenLastCalledWith('s1', [typed.id, imported.id])
+  expect(edit()).not.toBeNull()
 })
 
 it('is there only where it works, and says why not now', async () => {

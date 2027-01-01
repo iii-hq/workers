@@ -85,7 +85,10 @@ function usePoints(
             setPoints((known) => new Set([...known, ...allowed]))
           }
         },
-        () => undefined, // No answer, no pencil.
+        // No answer, no pencil. They are asked about again with the next message.
+        () => {
+          for (const id of batch) asked.current.delete(id)
+        },
       )
     }
   }, [ask, cache, key, messages, saved, sessionId])
