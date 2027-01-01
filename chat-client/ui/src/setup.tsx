@@ -20,7 +20,7 @@ import {
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type { Found, FoundTeam, Status } from './api'
 import { ActButton, Tile } from './bits'
-import { Field } from './dialogs'
+import { Field } from './form'
 import { ADDRESS, Server } from './invites'
 import type { ChatModel } from './model'
 import { needsSignIn, say } from './say'
