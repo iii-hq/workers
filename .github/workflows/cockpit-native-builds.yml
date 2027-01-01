@@ -1,0 +1,110 @@
+name: cockpit native builds
+
+# The release builds cockpit for eight targets, and CI's lint + test job runs it
+# on Linux x86-64 alone. What differs between systems is the compiler of a
+# widget, a process of its own with bounds of its own (crates/widget-compiler),
+# and the folder that the widgets are kept in. This links the worker on Windows
+# and on a Mac with an Intel processor when one of these changes, and runs their
+# tests where the runner can run the target, so that a system they don't work on
+# fails the pull request and not the release. Nothing is published.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'cockpit/Cargo.toml'
+      - 'cockpit/Cargo.lock'
+      - 'cockpit/src/main.rs'
+      - 'cockpit/src/widgets/shelf.rs'
+      - 'crates/widget-compiler/**'
+      - '.github/workflows/cockpit-native-builds.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cockpit-native-builds-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # What the compiler embeds is the same for every target, and the release builds
+  # it on Linux too.
+  sdk:
+    name: the SDK of a widget
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Build it
+        working-directory: crates/widget-compiler/native-ui
+        run: pnpm install --frozen-lockfile && pnpm build
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: widget-sdk
+          path: crates/widget-compiler/native-ui/dist
+          retention-days: 1
+
+  build:
+    name: ${{ matrix.target }}
+    needs: sdk
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The systems of TARGET_RUNNERS in .github/scripts/deployment_targets.py.
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, runs: true }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, runs: false }
+          - { target: x86_64-apple-darwin, os: macos-15-intel, runs: true }
+    env:
+      BUILD_TARGET: ${{ matrix.target }}
+      SKIP_UI_BUILD: '1'
+    defaults:
+      run:
+        # Windows runners default to pwsh; the hosted images ship bash too.
+        shell: bash
+        working-directory: cockpit
+    steps:
+      # Tests compare files byte for byte.
+      - name: Keep line endings
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+          targets: ${{ matrix.target }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: widget-sdk
+          path: crates/widget-compiler/native-ui/dist
+
+      - name: Build the release binary
+        run: cargo build --locked --release --target "$BUILD_TARGET"
+
+      - name: Start it
+        if: matrix.runs
+        run: target/"$BUILD_TARGET"/release/cockpit --manifest
+
+      - name: Compile widgets, also hostile ones
+        if: matrix.runs
+        working-directory: crates/widget-compiler
+        run: cargo test --locked --release --target "$BUILD_TARGET" --lib --test hostile
+
+      - name: Keep widgets in a folder
+        if: matrix.runs
+        run: cargo test --locked --release --target "$BUILD_TARGET" --lib

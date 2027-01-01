@@ -1,6 +1,7 @@
 //! `session-manager` client: ensure/create a session, append and update
 //! messages, set status, and load the active path. Required dependency.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -12,6 +13,9 @@ use serde_json::{Value, json};
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
+
+/// The page [`SessionClient::first_user_messages`] reads.
+pub const FIRST_MESSAGES: usize = 20;
 
 /// One active-path entry as returned by `session::messages`.
 #[derive(Debug, Clone, Deserialize)]
@@ -30,7 +34,28 @@ pub struct LoadedEntry {
     pub origin: Option<Value>,
 }
 
+/// In an entry's `origin`: only the person sees it. What the harness reads of
+/// a chat leaves it out, and so does all it gives a model.
+pub const PERSON_ONLY: &str = "person_only";
+
+/// Whether an entry, as session-manager answers it, is [`PERSON_ONLY`].
+pub fn is_person_only(item: &Value) -> bool {
+    item["origin"][PERSON_ONLY] == Value::Bool(true)
+}
+
 impl LoadedEntry {
+    /// One item of a page. None: only the person sees it, or it can't be read.
+    pub fn read(session_id: &str, item: Value) -> Option<Self> {
+        if is_person_only(&item) {
+            return None;
+        }
+        serde_json::from_value(item)
+            .inspect_err(
+                |error| tracing::warn!(session_id, %error, "skipping unparseable session entry"),
+            )
+            .ok()
+    }
+
     /// An observer's notification or a child report, sent in the user role.
     pub fn is_notification(&self) -> bool {
         self.origin
@@ -169,14 +194,12 @@ struct ListSessionsResponse {
 }
 
 /// One session as `session::get` / `session::list` report it: the fields
-/// the projects, descriptions and context pane read.
+/// the projects, names and context pane read.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct SessionSummary {
     pub session_id: String,
     #[serde(default)]
     pub title: String,
-    #[serde(default)]
-    pub description: String,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
@@ -195,6 +218,9 @@ pub struct SessionSummary {
     /// predates it.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The harness it runs in; `None` or empty: iii's own.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
@@ -251,6 +277,9 @@ pub struct MetaPatch {
     pub description: Option<String>,
     pub set: serde_json::Map<String, Value>,
     pub unset: Vec<String>,
+    /// Write only while the title is still this one. An older session-manager
+    /// ignores it and writes all the same.
+    pub expected_title: Option<String>,
     /// Bump the session's `updated_at` (the default). `false` for writes that
     /// are not activity and must not re-order lists sorted by it: project
     /// membership (chat-projects D50). A session-manager without
@@ -265,6 +294,7 @@ impl Default for MetaPatch {
             description: None,
             set: serde_json::Map::new(),
             unset: Vec::new(),
+            expected_title: None,
             touch: true,
         }
     }
@@ -306,6 +336,9 @@ impl MetaPatch {
         if !self.unset.is_empty() {
             payload["unset"] = json!(self.unset);
         }
+        if let Some(title) = &self.expected_title {
+            payload["expected_title"] = json!(title);
+        }
         if !self.touch {
             payload["touch"] = json!(false);
         }
@@ -334,11 +367,26 @@ pub struct TurnHints {
 pub struct SessionClient {
     iii: Arc<IIIClient>,
     timeout_ms: u64,
+    /// With it, what is written has no private value in it
+    /// ([`crate::private_form`]).
+    deps: Option<Box<crate::deps::Deps>>,
 }
 
 impl SessionClient {
     pub fn new(iii: Arc<IIIClient>, timeout_ms: u64) -> Self {
-        Self { iii, timeout_ms }
+        Self {
+            iii,
+            timeout_ms,
+            deps: None,
+        }
+    }
+
+    /// The client of a running harness: [`crate::deps::Deps::session`].
+    pub(crate) fn of(deps: &crate::deps::Deps, timeout_ms: u64) -> Self {
+        Self {
+            deps: Some(Box::new(deps.clone())),
+            ..Self::new(deps.iii.clone(), timeout_ms)
+        }
     }
 
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, HarnessError> {
@@ -454,17 +502,23 @@ impl SessionClient {
         &self,
         wanted: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
+        Ok(self
+            .newest_roots()
+            .await?
+            .into_iter()
+            .filter(|summary| wanted.contains(&summary.session_id))
+            .map(|summary| (summary.session_id.clone(), summary))
+            .collect())
+    }
+
+    /// The newest [`ROOT_PAGE`] root sessions, the last updated first.
+    pub async fn newest_roots(&self) -> Result<Vec<SessionSummary>, HarnessError> {
         let payload = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
         let response = self.call("session::list", payload).await?;
         let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
             HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
         })?;
-        Ok(page
-            .sessions
-            .into_iter()
-            .filter(|summary| wanted.contains(&summary.session_id))
-            .map(|summary| (summary.session_id.clone(), summary))
-            .collect())
+        Ok(page.sessions)
     }
 
     /// Merge `patch` into the session's metadata on the server
@@ -565,6 +619,12 @@ impl SessionClient {
             .meta(session_id)
             .await?
             .map(|meta| (meta.forked_from, meta.metadata.unwrap_or_default())))
+    }
+
+    /// When this session was made, in milliseconds; `Ok(None)` when it does
+    /// not exist.
+    pub async fn created_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
+        Ok(self.meta(session_id).await?.map(|meta| meta.created_at))
     }
 
     /// When `session::fork` created this session — `Ok(None)` for a session
@@ -827,6 +887,53 @@ impl SessionClient {
         origin: Option<&Value>,
         sender: Option<&crate::calling_chat::Sender>,
     ) -> Result<String, HarnessError> {
+        // `harness::send` lets a message in without an origin: a person's own
+        // words, or a worker's that it cut (`send::handle_with_delivery_lock`).
+        let said = origin.is_none() && matches!(message, AgentMessage::User(_));
+        let (message, origin) = match &self.deps {
+            Some(deps) if !said => {
+                let clean = crate::private_form::clean_message(deps, session_id, message).await;
+                let origin = self.clean_origin(session_id, origin).await;
+                (clean.map_or(Cow::Borrowed(message), Cow::Owned), origin)
+            }
+            _ => (Cow::Borrowed(message), origin.cloned()),
+        };
+        self.append_as_it_is(session_id, &message, entry_id, parent_id, origin, sender)
+            .await
+    }
+
+    /// [`Self::append`] of what a person said or typed, with an origin that
+    /// says how. Nothing is cut out of it: they wrote it here.
+    pub async fn append_a_persons(
+        &self,
+        session_id: &str,
+        message: &AgentMessage,
+        entry_id: Option<&str>,
+        origin: Option<&Value>,
+    ) -> Result<String, HarnessError> {
+        self.append_as_it_is(session_id, message, entry_id, None, origin.cloned(), None)
+            .await
+    }
+
+    async fn clean_origin(&self, session_id: &str, origin: Option<&Value>) -> Option<Value> {
+        let origin = origin?.clone();
+        Some(match &self.deps {
+            Some(deps) => {
+                crate::private_form::clean_entry(deps, session_id, "origin", origin).await
+            }
+            None => origin,
+        })
+    }
+
+    async fn append_as_it_is(
+        &self,
+        session_id: &str,
+        message: &AgentMessage,
+        entry_id: Option<&str>,
+        parent_id: Option<&str>,
+        origin: Option<Value>,
+        sender: Option<&crate::calling_chat::Sender>,
+    ) -> Result<String, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
             "message": message,
@@ -838,7 +945,7 @@ impl SessionClient {
             payload["parent_id"] = json!(p);
         }
         if let Some(o) = origin {
-            payload["origin"] = o.clone();
+            payload["origin"] = o;
         }
         if let Some(sender) = sender {
             payload["sender"] = json!(sender);
@@ -860,7 +967,27 @@ impl SessionClient {
         entry_id: &str,
         origin: Option<&Value>,
     ) -> Result<(), HarnessError> {
-        let payload = custom_append_payload(session_id, custom_type, data, entry_id, origin);
+        let data = match &self.deps {
+            Some(deps) => {
+                crate::private_form::clean_entry(deps, session_id, custom_type, data).await
+            }
+            None => data,
+        };
+        let origin = self.clean_origin(session_id, origin).await;
+        let payload =
+            custom_append_payload(session_id, custom_type, data, entry_id, origin.as_ref());
+        self.call("session::append", payload).await.map(|_| ())
+    }
+
+    /// A `notice` row in this harness's own words, which nothing is cut out of
+    /// ([`crate::private_form`]).
+    pub(crate) async fn append_own_notice(
+        &self,
+        session_id: &str,
+        data: Value,
+        entry_id: &str,
+    ) -> Result<(), HarnessError> {
+        let payload = custom_append_payload(session_id, "notice", data, entry_id, None);
         self.call("session::append", payload).await.map(|_| ())
     }
 
@@ -879,6 +1006,9 @@ impl SessionClient {
     /// site is tagged `iii.tag.hidden`: its spans (and the session-manager
     /// handler span behind them) stack into the trace UI's internal section,
     /// hidden by default.
+    ///
+    /// Only for what the model writes, and this harness: unlike
+    /// [`Self::append`] it cuts no private value.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_message(
         &self,
@@ -991,6 +1121,26 @@ impl SessionClient {
         self.read_path(session_id, include_custom, false).await
     }
 
+    /// The first user messages of the active path: at most [`FIRST_MESSAGES`].
+    pub async fn first_user_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        let payload = json!({
+            "session_id": session_id,
+            "roles": ["user"],
+            "limit": FIRST_MESSAGES,
+            "include_image_data": false,
+        });
+        let response = self.call("session::messages", payload).await?;
+        Ok(response["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect())
+    }
+
     /// The whole active path for the hand-off, every page, with the custom
     /// entries of [`crate::handoff::KEPT_CUSTOM_TYPES`] and without image
     /// bytes where session-manager can leave them out.
@@ -1034,6 +1184,7 @@ impl SessionClient {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
+                .filter(|item| !is_person_only(item))
                 .filter_map(|item| serde_json::from_value(item.clone()).ok())
                 .collect();
             if crate::window::log_holds_successful_result(&page, function_id) {
@@ -1071,12 +1222,7 @@ impl SessionClient {
                 .cloned()
                 .unwrap_or_default();
             for item in arr {
-                match serde_json::from_value::<LoadedEntry>(item) {
-                    Ok(entry) => out.push(entry),
-                    Err(e) => {
-                        tracing::warn!(session_id, error = %e, "skipping unparseable session entry")
-                    }
-                }
+                out.extend(LoadedEntry::read(session_id, item));
             }
             match resp.get("next_cursor").and_then(Value::as_str) {
                 Some(next) if !next.is_empty() => {
@@ -1128,7 +1274,7 @@ impl SessionClient {
                         "session::messages returned no messages array for {session_id}"
                     ))
                 })?;
-            for item in messages {
+            for item in messages.iter().filter(|item| !is_person_only(item)) {
                 out.push(serde_json::from_value::<LoadedEntry>(item.clone()).map_err(
                     |error| {
                         HarnessError::Dependency(format!(
@@ -1197,12 +1343,7 @@ impl SessionClient {
                 .cloned()
                 .unwrap_or_default();
             for item in arr {
-                match serde_json::from_value::<LoadedEntry>(item) {
-                    Ok(entry) => out.push(entry),
-                    Err(e) => {
-                        tracing::warn!(session_id, error = %e, "skipping unparseable session entry")
-                    }
-                }
+                out.extend(LoadedEntry::read(session_id, item));
             }
             match resp.get("next_cursor").and_then(Value::as_str) {
                 Some(next) if !next.is_empty() => {

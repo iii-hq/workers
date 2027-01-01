@@ -169,7 +169,6 @@ fn summary(id: &str, parent: Option<&str>, index: usize, updated_at: i64) -> Ses
     SessionSummary {
         session_id: id.into(),
         title: format!("perf {id}"),
-        description: String::new(),
         status: Some("idle".into()),
         status_reason: None,
         forked_from: None,
@@ -178,6 +177,7 @@ fn summary(id: &str, parent: Option<&str>, index: usize, updated_at: i64) -> Ses
         created_at: 1,
         updated_at,
         kind: Some("user".into()),
+        harness: None,
     }
 }
 

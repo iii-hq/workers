@@ -37,6 +37,9 @@
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
+- **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
+  when you go on writing here what you began in the iii app. Before, they moved to the front, and
+  so did those of a queued message when you opened it to edit it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -81,6 +84,15 @@
   ADE's own settings work as before.
 - **A chat's name is right again after a break in the connection.** Names on screen are read
   again then, as a rename may have been missed.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
+  only. Names work as before, and a chat that has a description keeps it in the store, unread.
+  "Session descriptions" stays in Settings only on a harness that still writes them, to turn that
+  off.
+- **Chat names come from the harness.** The console no longer asks the chat's own model for a
+  heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
+  harness names the chat with a small model. With an older harness a new chat is named after its
+  first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -112,14 +124,17 @@
   as its parent, and one that was deleted says so. Titles follow a rename. The Context tab counts
   the same chats, nested ones too. On a phone one "Chats" chip shows them. Gone from the rows: a
   side chat's message count (a screen reader still hears it), "10m ago", and the icon and colour an
-  agent picked for itself, which its chip above the composer keeps. The header counts agents that
-  run, no longer those that wait. Hid Agents but not Sidechats? The section shows again, once.
+  agent picked for itself, which its chip above the composer keeps. Hid Agents but not Sidechats? The section shows again, once.
 - **Look at a related chat without opening it.** Hover or keyboard focus shows its title, model,
   effort and speed, its state, its branch or folder if it is another one, and the last thing it
   said, read only then. "Details" in the row's menu shows the same on a touch screen.
 - **How long a sub-agent took.** Its row and its card count while its turn runs and then show how
   long that turn took. Needs a harness that sends the turn's times; without them the row says the
   state.
+- **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
+  reads the whole chat and writes its name again. It keeps the name when that still fits, and says
+  so. While a name is being written, the first one of a new chat included, a light runs over it in
+  every open window. Needs a harness with `harness::regenerate-title`.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -262,6 +277,9 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
+  as soon as the message is out, and got the second click. For half a second after a click on Send it
+  now ignores the mouse; a key always stops.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
