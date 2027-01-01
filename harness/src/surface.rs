@@ -111,6 +111,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::functions::move_to_worktree::MoveRequest,
             crate::functions::move_to_worktree::MoveResponse,
         >(crate::functions::move_to_worktree::ID),
+        spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
+        spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
+            crate::tell::peers::PEERS_ID,
+        ),
         spec::<crate::chat_key::RegisterRequest, crate::chat_key::RegisterResponse>(
             crate::chat_key::REGISTER_ID,
         ),

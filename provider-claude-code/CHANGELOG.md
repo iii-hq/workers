@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Claude Code is told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`), whatever account or harness that one runs
+  in. In the modes that ask you about commands it does so without a permission
+  card: the harness has its own rule for who may write to whom, and asks you
+  itself. Only that one call, alone in its command, in the conversation's own name
+  and to this engine; your own `deny` and `ask` rules still win. Needs a harness
+  that has them.
+
 - **A Claude Code session from a terminal goes on in the Chat.** The new
   `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
   conversation with the session's earlier messages, drawn as the Chat's own, and

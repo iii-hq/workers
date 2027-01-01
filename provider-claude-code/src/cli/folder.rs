@@ -1466,6 +1466,7 @@ mod tests {
                 own_settings: true,
                 limited: false,
                 auto_compact: None,
+                engine_url: None,
             })
         });
         // Another model, while Claude Code works: typed into as it is.

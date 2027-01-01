@@ -508,6 +508,8 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
+            | crate::tell::TELL_ID
+            | crate::tell::peers::PEERS_ID
             | crate::functions::link_card::ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
@@ -586,6 +588,8 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
             | crate::functions::move_to_worktree::ID
+            | crate::tell::TELL_ID
+            | crate::tell::peers::PEERS_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
     ) || crate::side_chat::consult::is_source(function_id)

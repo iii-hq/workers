@@ -282,6 +282,30 @@ async fn a_chat_never_compacted_is_read_whole() {
     assert_eq!(fake.served.lock().unwrap().calls.len(), 1);
 }
 
+// Prevents: a model that reads a message of another chat before the person
+// lets it through, on the whole path or on a slice of it.
+#[tokio::test]
+async fn what_only_the_person_sees_reaches_no_model() {
+    let card = |id: &str| {
+        let mut entry = reply(id);
+        entry["origin"] = json!({ "person_only": true });
+        entry
+    };
+    let mut path = vec![runtime_context(), card("k0")];
+    path.extend(turns(1, 3));
+    path.push(card("k1"));
+    let whole = read(&Fake::new(path.clone()), "s", &step(None)).await;
+    let ids_read = whole.unwrap();
+    assert_eq!(ids(&ids_read), ["rc", "u1", "a1", "u2", "a2", "u3", "a3"]);
+
+    path.push(compaction("c1", json!("u3")));
+    path.extend([card("k2"), user("u4")]);
+    let slice = read(&Fake::new(path), "s", &step(Some("a3"))).await;
+    let slice = slice.unwrap();
+    assert!(slice.partial);
+    assert_eq!(ids(&slice), ["rc", "u3", "a3", "c1", "u4"]);
+}
+
 #[tokio::test]
 async fn a_kept_tail_before_the_record_opens_the_read_there() {
     let mut path = vec![user("u0"), runtime_context()];
