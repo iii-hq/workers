@@ -1,6 +1,8 @@
 //! What the harness's traces do not hold: the input and the output of the
-//! functions around a chat's key (`harness::chat-key::*`) and of the steps of a
-//! sign-in (`harness::accounts::sign_in::*`), which carry its link and its code.
+//! functions around a chat's key (`harness::chat-key::*`), of the steps of a
+//! sign-in (`harness::accounts::sign_in::*`), which carry its link and its code,
+//! and of those a worker's answer comes to before the private values are cut
+//! out of it.
 //!
 //! iii-sdk records both on every handler's span, with one switch for the
 //! whole process (`III_DISABLE_TRACE_PAYLOADS`). It takes its tracer from the
@@ -29,11 +31,26 @@ use crate::error::HarnessError;
 /// The handler spans (iii-sdk names them `execute <function>`) that keep
 /// neither payloads nor error texts: a request that does not parse is quoted
 /// in its error.
-const QUIET_SPANS: [&str; 3] = [
+const QUIET_SPANS: [&str; 7] = [
     "execute harness::chat-key::",
     // An event as its source told it, before it is known whose it is.
     "execute harness::outside::on-event",
     "execute harness::accounts::sign_in::",
+    // What a worker answered, reported or printed, before it is cut.
+    "execute harness::observer::deliver",
+    "execute harness::function::resolve",
+    "execute harness::turn::report",
+    "execute harness::background::",
+];
+
+/// The same, only while `secrets` keeps a private value: what comes here is
+/// most often a person's or the model's, and worth having in a trace.
+const QUIET_WHILE_KEPT: [&str; 4] = [
+    "execute harness::send",
+    "execute harness::ask::open",
+    // An agent of another harness reads workers' answers with nothing cut.
+    "execute harness::tell",
+    "execute harness::peers",
 ];
 
 /// The events iii-sdk puts a payload or an error text in.
@@ -76,6 +93,7 @@ pub(crate) fn register<Req, Resp, F, Fut>(
 
 fn is_quiet(span: &str) -> bool {
     QUIET_SPANS.iter().any(|prefix| span.starts_with(prefix))
+        || (QUIET_WHILE_KEPT.contains(&span) && crate::private_form::may_be_kept())
 }
 
 struct QuietProvider(global::GlobalTracerProvider);
@@ -154,5 +172,33 @@ impl Span for QuietSpan {
 
     fn end_with_timestamp(&mut self, timestamp: SystemTime) {
         self.span.end_with_timestamp(timestamp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QUIET_WHILE_KEPT, is_quiet};
+
+    #[test]
+    fn what_brings_a_workers_answer_is_not_traced() {
+        for id in [
+            crate::functions::observer_deliver::DELIVER_ID,
+            crate::functions::FUNCTION_RESOLVE_ID,
+            crate::functions::ext_turn::REPORT_ID,
+            crate::background::ON_JOB_CHANGED_ID,
+        ] {
+            assert!(is_quiet(&format!("execute {id}")), "{id}");
+        }
+        assert!(!is_quiet("execute harness::status"));
+    }
+
+    // Prevents: the words of a chat that writes to another, whole in a trace
+    // while what the other chat gets is cut.
+    #[test]
+    fn what_an_agent_tells_another_chat_is_not_traced_while_a_value_is_kept() {
+        for id in [crate::tell::TELL_ID, crate::tell::peers::PEERS_ID] {
+            let span = format!("execute {id}");
+            assert!(QUIET_WHILE_KEPT.contains(&span.as_str()), "{id}");
+        }
     }
 }

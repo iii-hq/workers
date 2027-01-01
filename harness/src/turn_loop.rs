@@ -812,7 +812,7 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = boxed(|| deps.hooks.run_pre_turn(&record, payload.step)).await {
+        if let Err(reason) = boxed(|| deps.hooks.run_pre_turn(deps, &record, payload.step)).await {
             return finalize_failed(
                 deps,
                 &session,
@@ -1324,6 +1324,7 @@ async fn generate_step(
         let for_hooks = crate::sender_note::without(&assembled.messages, &entries);
         let (gen_system_prompt, appended, append_sources, gen_annotations) = match boxed(|| {
             deps.hooks.run_pre_generate(
+                deps,
                 &record,
                 payload.step,
                 assembled.system_prompt.clone(),
@@ -2055,6 +2056,7 @@ async fn generate_step(
     // post_generate hooks: observe only (the message already streamed).
     boxed(|| {
         deps.hooks.run_post_generate(
+            deps,
             &record,
             payload.step,
             serde_json::to_value(&outcome.message).unwrap_or(Value::Null),
@@ -2339,8 +2341,10 @@ fn restore_checkpoints(
             done.child_turn_id = child["child_turn_id"].as_str().map(str::to_string);
             done.child_session_reused = child["reused"].as_bool() == Some(true);
         }
-        if result.function_id == crate::functions::ASK_ID
-            && result.details["status"] == "awaiting_answer"
+        if matches!(
+            result.function_id.as_str(),
+            crate::functions::ASK_ID | crate::private_form::ASK_ID
+        ) && result.details["status"] == "awaiting_answer"
         {
             if result.details["keep_working"] != true {
                 record.ask_step = Some(record.step);
@@ -2823,46 +2827,57 @@ async fn finish_step(
             // reconciliation above still apply. Decide it (who can answer,
             // one per step, shape, limits), record the awaiting-answer result
             // or the refusal, and mark it Done. Never parks; refusals leave the
-            // turn running so the model can react.
-            if own_ask {
+            // turn running so the model can react. secrets::form::ask is one
+            // too: only here is it known which conversation asks.
+            let form = call.function_id == crate::private_form::ASK_ID && namespace == implicit;
+            if own_ask || form {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
                 // Before the card is stored: a harness that dies after that
                 // must come back to this call, not to a reply that asks again
-                // beside a card nobody can see.
-                record
-                    .calls
-                    .insert(call.id.clone(), dispatched_checkpoint(call));
-                Box::pin(crate::state::put_turn(
-                    &deps.iii,
-                    &record,
-                    cfg.session_timeout_ms,
-                ))
-                .await?;
+                // beside a card nobody can see. A form is kept by `secrets`.
+                if own_ask {
+                    record
+                        .calls
+                        .insert(call.id.clone(), dispatched_checkpoint(call));
+                    Box::pin(crate::state::put_turn(
+                        &deps.iii,
+                        &record,
+                        cfg.session_timeout_ms,
+                    ))
+                    .await?;
+                }
                 // One ask per step, persisted on the record so a redelivered
                 // step still refuses a second ask and still ends on the first.
-                let mut data = match gate_ask(&mut record, strategy.is_json(), call_args) {
-                    Ok(req) => {
-                        // As the agent wrote it, not as it was reconciled.
-                        let classed = crate::ask::names_class(&call.arguments);
-                        let entry = boxed(|| {
-                            crate::ask_store::accept_from_turn(
-                                deps, &record, &call.id, &req, classed,
-                            )
-                        })
-                        .await?;
-                        let result = crate::ask::awaiting_result(
-                            &record.session_id,
-                            &record.turn_id,
-                            &call.id,
-                            &req,
-                        );
-                        if entry.waits_on.is_some() {
-                            crate::ask::asked_of_agent(result)
-                        } else {
-                            result
+                let mut data = if form {
+                    let commands =
+                        crate::private_form::runs_commands(&*deps.functions().await, &policy);
+                    let ends = strategy.is_json();
+                    boxed(|| ask_privately(deps, &mut record, ends, call_args, commands)).await?
+                } else {
+                    match gate_ask(&mut record, strategy.is_json(), call_args) {
+                        Ok(req) => {
+                            // As the agent wrote it, not as it was reconciled.
+                            let classed = crate::ask::names_class(&call.arguments);
+                            let entry = boxed(|| {
+                                crate::ask_store::accept_from_turn(
+                                    deps, &record, &call.id, &req, classed,
+                                )
+                            })
+                            .await?;
+                            let result = crate::ask::awaiting_result(
+                                &record.session_id,
+                                &record.turn_id,
+                                &call.id,
+                                &req,
+                            );
+                            if entry.waits_on.is_some() {
+                                crate::ask::asked_of_agent(result)
+                            } else {
+                                result
+                            }
                         }
+                        Err(msg) => crate::ask::refused(&msg),
                     }
-                    Err(msg) => crate::ask::refused(&msg),
                 };
                 let mut ask_annotations = serde_json::Map::new();
                 crate::reconcile::settle_result(
@@ -3363,6 +3378,7 @@ async fn finish_step(
             let post_outcome = deps
                 .hooks
                 .run_post_call(
+                    deps,
                     &record,
                     payload.step,
                     &call.id,
@@ -3720,8 +3736,27 @@ fn dispatched_checkpoint(call: &policy::PlannedCall) -> CallCheckpoint {
     }
 }
 
-/// Whether this step accepted a `harness::ask` that ends the turn on the
-/// question.
+/// [`gate_ask`] for a private form, which `secrets` still has to take: the
+/// marker that ends the turn is set only on one the person sees.
+async fn ask_privately(
+    deps: &Deps,
+    record: &mut TurnRecord,
+    has_output_contract: bool,
+    args: &Value,
+    commands: bool,
+) -> Result<call::ResultData, HarnessError> {
+    if let Err(message) = crate::private_form::gate(record, has_output_contract) {
+        return Ok(crate::ask::refused(message));
+    }
+    let shown = crate::private_form::open(deps, record, args, commands).await?;
+    if crate::private_form::is_shown(&shown) {
+        record.ask_step = Some(record.step);
+    }
+    Ok(shown)
+}
+
+/// Whether this step accepted a `harness::ask`, or a private form: what ends
+/// the turn on the question.
 fn ask_accepted_this_step(record: &TurnRecord) -> bool {
     record.ask_step == Some(record.step)
 }
@@ -4775,6 +4810,20 @@ async fn finalize_failed_unboxed(
     public_message: &str,
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
+    // What failed it may be a worker's own words: they go into the record, the
+    // event, the telemetry and the conversation.
+    let id = record.session_id.clone();
+    let agent = crate::private_form::Reader::agent(&id);
+    let clean = |text: &str| crate::private_form::clean_text(deps, agent, text.to_owned());
+    let public_message = &*clean(public_message).await;
+    let detail = match failure.detail {
+        Some(detail) => Some(clean(detail).await),
+        None => None,
+    };
+    let failure = FailureInfo {
+        detail: detail.as_deref(),
+        ..failure
+    };
     crate::limits::withdraw_cards(deps, record).await;
     let drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     let cfg = deps.cfg().await;

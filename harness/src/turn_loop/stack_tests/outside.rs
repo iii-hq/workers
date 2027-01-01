@@ -35,6 +35,17 @@ pub(super) async fn from_widgets(deps: &Deps, req: CallRequest) -> CallResponse 
     call(deps, req, worker("widgets")).await.unwrap()
 }
 
+/// The agent of `s` was told of `key` as often as it may be, and is told no more. Its
+/// widgets were told nothing yet.
+pub(super) async fn the_agent_read_enough(deps: &Deps, key: &str) {
+    use crate::private_form::{Reader, clean_text};
+    let mut last = String::new();
+    for n in 0..9 {
+        last = clean_text(deps, Reader::agent("s"), format!("{key}, {n}")).await;
+    }
+    assert!(!last.contains("[private]"), "it reads on: {last}");
+}
+
 async fn says(
     deps: &Deps,
     ask: &CallResponse,
@@ -276,6 +287,39 @@ async fn what_a_hook_takes_out_of_an_answer_never_reaches_the_widget() {
     })
     .await;
     assert_eq!(ran.value, Some(json!({ "photos": "[cut]" })), "{ran:?}");
+}
+
+/// A hook and the gate quote what they read, and what they say to a widget is written
+/// to no conversation, where it would be cut once more. It counts as read by the
+/// conversation's widgets, and not by its agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_private_value_reaches_a_widget_in_the_words_of_a_hook_or_of_the_gate() {
+    const KEY: &str = "qy_live_canary_7f3a91c2";
+    let why = format!("{KEY} is no album");
+    let denies = json!({ "decision": "deny", "reason": why, "targets": ["test::other"] });
+    let gate = json!({ "decision": "continue", "targets": [GATE] });
+    let writes = json!({ "decision": "continue", "mutations": { "details": { "why": why } } });
+    for (engine, code) in [
+        (json!({ PRE_CALL: denies }), Some("not_allowed")),
+        (
+            json!({ PRE_CALL: gate, EVALUATE: { "verdict": "deny", "reason": why } }),
+            Some("not_allowed"),
+        ),
+        (json!({ POST_CALL: writes }), None),
+    ] {
+        let mut engine = engine;
+        engine["private"] = json!(KEY);
+        engine["photos::list"] = json!({ "photos": [] });
+        let (answer, _) = on(engine, |deps| async move {
+            the_agent_read_enough(&deps, KEY).await;
+            from_widgets(&deps, of("photos::list")).await
+        })
+        .await;
+        assert_eq!(answer.code.as_deref(), code, "{answer:?}");
+        let said = json!(answer).to_string();
+        assert!(said.contains("[private] is no album"), "{said}");
+        assert!(!said.contains(KEY), "{said}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

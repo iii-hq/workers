@@ -35,7 +35,10 @@ use super::{No, check, hooked, observation, observing, record_of};
 use crate::bindings::SourceSpec;
 use crate::deps::Deps;
 use crate::functions::observe::OBSERVE_ID;
-use crate::functions::observer_deliver::{DeliverInput, Origin, delivered, heard_by};
+use crate::functions::observer_deliver::{
+    DeliverInput, Origin, Readable, delivered, heard_by, readable,
+};
+use crate::private_form::{Held, Reader, clean_value};
 use crate::types::turn::TurnRecord;
 
 pub const FEED_ID: &str = "harness::outside::feed";
@@ -224,21 +227,38 @@ fn coded(error: Error) -> ObserveRejection {
 
 /// An event as the code of a widget reads it, or `None` when it hears nothing of it.
 /// Each one passes here, once, and leaves no other way: what a widget may not read of
-/// it is cut here.
+/// it is cut here, a private value above all. A filter is an answer as well: a call that
+/// `args.filters` match only by what is cut is no event, and neither is one that is held
+/// back, or that nobody can check.
 async fn heard_here(deps: &Deps, args: &FeedArgs, heard: Heard) -> Option<Value> {
     let Heard { event, origin } = heard;
+    if crate::clients::session::is_person_only(&event) {
+        return None;
+    }
     if let Some(origin) = &origin
         && heard_by(deps, origin, &args.session_id).await.is_err()
     {
         return None;
     }
-    Some(event)
+    let widgets = Reader::widgets(&args.session_id);
+    match readable(deps, widgets, Some(&args.filters), origin.as_ref(), event).await {
+        Readable::Event(event) => Some(event),
+        Readable::Unmatched | Readable::Held(_) => None,
+    }
 }
 
 /// What a source said when it refused, or stopped, in the words a widget reads. Each one
-/// passes here, as an event by [`heard_here`]: a worker quotes what it likes.
-async fn told_here(_deps: &Deps, _args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
-    reason
+/// passes here, as an event by [`heard_here`]: a worker quotes what it likes, in the code
+/// too. The two are one thing read, and held back they are the harness's own.
+async fn told_here(deps: &Deps, args: &FeedArgs, reason: ObserveRejection) -> ObserveRejection {
+    let widgets = Reader::widgets(&args.session_id);
+    let said = clean_value(deps, widgets, json!([reason.code, reason.message])).await;
+    let said = said
+        .and_then(|said| serde_json::from_value::<[String; 2]>(said).map_err(|_| Held::Unchecked));
+    match said {
+        Ok([code, message]) => ObserveRejection::new(code, message),
+        Err(held) => ObserveRejection::new(held.code(), held.told()),
+    }
 }
 
 impl Feeds {
@@ -425,5 +445,33 @@ impl AddedHook for Feeds {
 impl RemovedHook for Feeds {
     async fn on_removed(&self, observer: Observer) {
         self.ends(observer.id()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::ext_turn::tests::Stack;
+
+    // Prevents: a widget that shows its agent a message before the person lets
+    // it through.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_widget_hears_nothing_of_a_message_that_waits_for_the_person() {
+        let stack = Stack::new().await;
+        let args = json!({ "session_id": "s1", "by": "widget:w@1",
+            "function_id": "session::on-message-added" });
+        let args: FeedArgs = serde_json::from_value(args).unwrap();
+        for (person_only, heard) in [(true, false), (false, true)] {
+            let event = json!({ "session_id": "s1", "origin": { "person_only": person_only } });
+            let event = heard_here(
+                &stack.deps,
+                &args,
+                Heard {
+                    event,
+                    origin: None,
+                },
+            );
+            assert_eq!(event.await.is_some(), heard);
+        }
     }
 }

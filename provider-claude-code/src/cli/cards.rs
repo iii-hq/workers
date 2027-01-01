@@ -182,7 +182,8 @@ impl Worker {
     }
 
     /// Every open card of the conversation `id` (`harness::ask::list`, all
-    /// its pages), as `{"entries": [...]}`. An error when a page fails, or
+    /// its pages), as `{"entries": [...]}`, but for another conversation's
+    /// message that waits there: Claude Code asked nothing with that one. An error when a page fails, or
     /// when there are more than [`OPEN_PAGES`] pages: what was read is not
     /// all there is.
     pub async fn open_asks(&self, id: &str) -> anyhow::Result<Value> {
@@ -194,7 +195,12 @@ impl Worker {
                 payload["cursor"] = json!(cursor);
             }
             let page = self.call("harness::ask::list", payload, 10_000).await?;
-            entries.extend(page["entries"].as_array().cloned().unwrap_or_default());
+            let cards = page["entries"].as_array().cloned().unwrap_or_default();
+            entries.extend(
+                cards
+                    .into_iter()
+                    .filter(|e| e["deliver_to"] != "harness::tell"),
+            );
             match page["cursor"].as_str().filter(|c| !c.is_empty()) {
                 Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.to_string()),
                 _ => return Ok(json!({ "entries": entries })),
@@ -962,7 +968,8 @@ impl Worker {
                 let _ = tokio::time::timeout(STOP_READ, read).await;
             }
             let answer = self.gate(&id, &event);
-            return self.limits_gate(&id, &event, answer).await;
+            let answer = self.limits_gate(&id, &event, answer).await;
+            return answer.or_else(|| self.tell_gate(&id, &event));
         }
         // In flight from its arrival: a resumed worker does not withdraw the
         // card a hook comes back for.
@@ -1964,7 +1971,12 @@ mod tests {
             None => {
                 json!({ "entries": [{ "question_id": "cc_p_a", "state": "open" }], "cursor": "c1/cc_p_a" })
             }
-            Some(_) => json!({ "entries": [{ "question_id": "cc_term_b", "state": "open" }] }),
+            // Another conversation's message that waits here is no card of
+            // Claude Code's: with one of its own, a reply still has one card.
+            Some(_) => json!({ "entries": [
+                { "question_id": "cc_term_b", "state": "open" },
+                { "question_id": "am_1", "state": "open", "deliver_to": "harness::tell" },
+            ] }),
         });
         let open = w.open_asks("c1").await.unwrap();
         let ids: Vec<&str> = open["entries"]

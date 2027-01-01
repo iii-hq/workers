@@ -5905,7 +5905,7 @@ mod after_a_stop {
         let direct = DeliveryChannel::Direct;
         let at = Some(at);
         let send =
-            handle_with_delivery_lock(&stack.deps, req, false, direct, false, at, None, None);
+            handle_with_delivery_lock(&stack.deps, req, false, direct, None, false, at, None, None);
         Box::pin(send).await.unwrap()
     }
 
