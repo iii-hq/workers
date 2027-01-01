@@ -76,6 +76,8 @@ it.each<[string, Partial<Conversation>, object]>([
   ['in a new one', { draft: true, messages: [] }, {}],
   ['while a turn runs', { status: 'working' }, {}],
   ['while a question waits', { statusReason: 'awaiting answer' }, {}],
+  ['after a turn that failed', { status: 'error' }, {}],
+  ['after one that was stopped', { statusReason: 'stopped' }, {}],
 ])('offers none %s', (_, over, props) => {
   expect(offered(over, props)).toBe(false)
 })

@@ -6115,6 +6115,9 @@ export function ChatView({
       !serverWorking &&
       // A message on its way isn't in the transcript yet.
       preparing === 0 &&
+      // After a turn that failed or was stopped there is none, as in the harness.
+      conversation.status !== 'error' &&
+      conversation.statusReason !== 'stopped' &&
       !isWaitingOnAnswer(conversation, false) &&
       queuedStrip.length === 0,
   )
