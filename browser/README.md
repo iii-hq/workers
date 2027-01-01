@@ -829,8 +829,8 @@ what is too old goes first, then the oldest until the rest fits. The newest
 recording is never deleted for its size, and one being recorded never at all.
 An unfinished film counts like a video.
 Clearing or removing a profile erases the moments saved with its recordings.
-The videos, including marks already drawn into them, stay until these limits
-take them or you delete them.
+The videos, including marks already drawn into them, and who began each
+recording stay until these limits take them or you delete them.
 
 With a `path` (absolute, in a folder that exists), the video goes there when
 the recording stops. A file that was there is replaced only then, and only by
