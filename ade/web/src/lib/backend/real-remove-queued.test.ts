@@ -104,7 +104,7 @@ it('says whether the message was still waiting', async () => {
 it('the harness took it out and only the answer was lost: it was taken out', async () => {
   fates['harness::unqueue'] = ['answer lost']
   const outcome = takeOut()
-  await pass(5_000)
+  await pass(6_000)
   expect(outcome()).toBe(true)
   expect(calls.filter((fn) => fn === 'harness::unqueue')).toHaveLength(1)
 })
@@ -124,6 +124,20 @@ it('it went to the agent meanwhile: it was not taken out', async () => {
   chat = [ID]
   queue = []
   await pass(10_000)
+  expect(outcome()).toBe(false)
+})
+
+// Prevents: a message that went to the agent, and is back in the composer as well.
+it('it was just on its way to the agent: it was not taken out', async () => {
+  fates['harness::unqueue'] = ['never arrives']
+  const outcome = takeOut()
+  await pass(0)
+  queue = []
+  // Out of the queue when the console looks, and in the chat half a second later.
+  await pass(5_500)
+  expect(outcome()).toBe('waiting')
+  chat = [ID]
+  await pass(1_000)
   expect(outcome()).toBe(false)
 })
 
@@ -147,7 +161,7 @@ it('asks nothing while the connection is down', async () => {
   expect(outcome()).toBe('waiting')
   connected = true
   for (const listener of [...listeners]) listener('connected')
-  await pass(0)
+  await pass(1_000)
   expect(outcome()).toBe(true)
 })
 

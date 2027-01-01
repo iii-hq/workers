@@ -721,6 +721,8 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
 /** How long one `harness::unqueue` may take, and how often it is tried. */
 const UNQUEUE_TIMEOUT_MS = 5_000
 const UNQUEUE_TRIES = 2
+/** A message on its way from the queue into the chat is in neither for a moment. */
+const ON_ITS_WAY_MS = 1_000
 
 /**
  * `harness::unqueue` — pull a still-parked message back out of the queue.
@@ -728,8 +730,8 @@ const UNQUEUE_TRIES = 2
  *
  * The harness can take it out and only the answer be lost. A call that fails
  * therefore says nothing: the harness is asked where the message is. In
- * neither the queue nor the transcript, this call took it out; still in the
- * queue, the call is made again. Rejects when nobody can tell.
+ * neither the queue nor the transcript, also a moment later, this call took it
+ * out; still in the queue, the call is made again. Rejects when nobody can tell.
  */
 async function realRemoveQueued(
   sessionId: string,
@@ -758,7 +760,13 @@ async function realRemoveQueued(
     }
     await realConnected()
     const there = await realHasMessage(sessionId, entryId)
-    if (there === false) return true
+    if (there === false) {
+      await new Promise((resolve) => setTimeout(resolve, ON_ITS_WAY_MS))
+      await realConnected()
+      const later = await realHasMessage(sessionId, entryId)
+      // Turned up since: it went to the agent.
+      if (later !== undefined) return !later
+    }
     if (there && parked === false) return false
   }
   throw failure
