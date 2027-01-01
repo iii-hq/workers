@@ -610,7 +610,7 @@ const TERMINAL_LINK_DRAG_THRESHOLD_PX = 4;
 /** A finger that rests this long marks what is under it, as in Android's own texts. */
 const TOUCH_HOLD_MS = 500;
 /** In a lower terminal something over it has no half of its own. */
-const LEAST_HEIGHT_FOR_HALVES = 160;
+const LEAST_HEIGHT_FOR_HALVES = 232;
 
 export interface TouchMark {
   text: string;
@@ -776,6 +776,7 @@ export class GhosttyTerminalSurface {
   }> = [];
   private selectionClickSequence: TerminalSelectionClickSequence | null = null;
   private selectionMoved = false;
+  private touchMarked = false;
   private composing = false;
   private focused = false;
   private resizeNotified = false;
@@ -1324,6 +1325,7 @@ export class GhosttyTerminalSurface {
   }
 
   clearSelection({ source = "user" }: { source?: "user" | "output" } = {}): void {
+    this.touchMarked = false;
     if (source === "user") this.linkActivationRequestId += 1;
     this.clearPrimedCopy();
     this.core.clearSelection();
@@ -1934,9 +1936,10 @@ export class GhosttyTerminalSurface {
     const { startX: clientX, startY: clientY } = touch;
     this.selectionClickSequence = null;
     this.clearSelection();
-    // The shortest reading: a longer one may be a sentence, and nobody checks it here.
+    // A reading with spaces may be a sentence, unless it stands in quotes.
     let link = this.findLinkAt(clientX, clientY);
-    while (link?.fallback) link = link.fallback;
+    while (link && link.text.includes(" ") && !this.isQuoted(link.range.start))
+      link = link.fallback ?? null;
     const range = link?.range;
     const start = range && this.core.viewportPointToScreen(range.start.x, range.start.y);
     const end = range && this.core.viewportPointToScreen(range.end.x, range.end.y);
@@ -1961,6 +1964,11 @@ export class GhosttyTerminalSurface {
     }
     touch.marking = true;
   };
+
+  private isQuoted(start: { x: number; y: number }): boolean {
+    const before = this.snapshot?.rowData[start.y]?.cells[start.x - 1];
+    return before !== undefined && /["'`]/.test(terminalCellText(before));
+  }
 
   /** While it marks, a finger that moves sideways pans no page. */
   private readonly onTouchMove = (event: Event): void => {
@@ -2021,6 +2029,7 @@ export class GhosttyTerminalSurface {
       if (touch?.pointerId !== event.pointerId) return;
       event.preventDefault();
       if (touch.marking) {
+        touch.lastY = event.clientY;
         this.dragSelectionTo(event);
         return;
       }
@@ -2280,15 +2289,20 @@ export class GhosttyTerminalSurface {
         this.options.onSelectionChange();
         const text = this.getSelection();
         const { top, height } = this.canvas.getBoundingClientRect();
-        const low = height < LEAST_HEIGHT_FOR_HALVES || event.clientY - top > height / 2;
+        // Not the event's: a cancelled one says nothing of the place.
+        const low = height < LEAST_HEIGHT_FOR_HALVES || touch.lastY - top > height / 2;
+        this.touchMarked = text.length > 0;
         if (text) this.options.onTouchMark?.({ text, low });
         return;
       }
       if (event.type === "pointercancel" || touch.moved) return;
+      if (this.touchMarked && this.hasSelection()) {
+        // Only the mark goes: no keyboard comes up, no program hears of it, no link opens.
+        this.clearSelection();
+        return;
+      }
       this.focus();
-      // Only the mark goes: no program hears of this tap, and no link opens.
-      if (this.hasSelection()) this.clearSelection();
-      else if (shouldReportTerminalMouse(this.core.isMouseTracking(), event)) {
+      if (shouldReportTerminalMouse(this.core.isMouseTracking(), event)) {
         this.sendMouse("press", ghosttyMouseButton(0), event);
         this.sendMouse("release", ghosttyMouseButton(0), event);
       } else {

@@ -282,7 +282,10 @@ export function SharedTerminal({
         try {
           backend.write(text)
           // Output can take the marked lines away, and the engine tells nobody.
-          if (markRef.current && !backend.getSelection()) showMark(null)
+          if (markRef.current && !backend.getSelection()) {
+            backend.clearSelection?.()
+            showMark(null)
+          }
         } catch (error) {
           giveUpRef.current?.(error)
         }
@@ -344,6 +347,7 @@ export function SharedTerminal({
       dispose() {
         disposedRef.current = true
         pendingRef.current.output = []
+        showMark(null)
         listenersRef.current.clear()
         teardownRef.current?.()
       },

@@ -1054,6 +1054,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     harness.touch("pointerup", 5);
     expect(surface.getSelection()).toBe("");
     expect(harness.onData).not.toHaveBeenCalled();
+    expect(focus).not.toHaveBeenCalled();
     harness.touch("pointerdown", 5);
     harness.touch("pointerup", 5);
     expect(harness.onData).toHaveBeenCalled();
@@ -1065,10 +1066,18 @@ describe("GhosttyTerminalSurface visibility", () => {
     const surface = await harness.create({ validateLink: async () => true });
     surface.write("/srv/app or a.json");
     harness.flushFrame();
-    harness.touch("pointerdown", 5);
-    vi.advanceTimersByTime(500);
-    harness.touch("pointerup", 5);
-    expect(surface.getSelection()).toBe("/srv/app");
+    const hold = (clientX: number) => {
+      harness.touch("pointerdown", 5, 2, clientX);
+      vi.advanceTimersByTime(500);
+      harness.touch("pointerup", 5, 2, clientX);
+      return surface.getSelection();
+    };
+    expect(hold(40)).toBe("/srv/app");
+    // Beside it, a word.
+    expect(hold(4 + 9.5 * 8)).toBe("or");
+    surface.write("\x1b[2J\x1b[H'my dir/a.txt'");
+    harness.flushFrame();
+    expect(hold(4 + 5.5 * 8)).toBe("my dir/a.txt");
   });
 
   it("scrolls or taps with a finger that does not rest, and marks nothing", async () => {
