@@ -231,6 +231,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         assistant_excerpt: None,
         kind: PendingKind::FilesystemAccess,
         access_request: Some(hint),
+        reach: None,
         approved: false,
     };
 
@@ -553,6 +554,7 @@ mod tests {
                 assistant_excerpt: None,
                 kind: PendingKind::Function,
                 access_request: None,
+                reach: None,
                 approved: false,
             };
             state_set(
@@ -601,6 +603,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            reach: None,
             approved: false,
         };
         state_set(

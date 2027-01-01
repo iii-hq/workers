@@ -34,6 +34,7 @@ use crate::pending;
 use crate::redact::redact;
 use crate::session;
 use crate::settings;
+use crate::touch;
 use crate::types::{
     HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
     PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
@@ -293,8 +294,18 @@ async fn hold(
         );
         return deny(&envelope.reason);
     }
-    let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
+    let subject = touch::Subject {
+        function_id: &call.function_id,
+        namespace: call
+            .namespace
+            .as_deref()
+            .or(call.implicit_namespace.as_deref()),
+        arguments: &call.arguments,
+    };
+    let ((session_title, session_description, session_metadata), reach) = tokio::join!(
+        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)),
+        touch::reach(iii, &subject, left),
+    );
 
     let pending_at = now_ms();
     let record = PendingApprovalRecord {
@@ -313,6 +324,7 @@ async fn hold(
         assistant_excerpt: None,
         kind: PendingKind::Function,
         access_request: None,
+        reach,
         approved: false,
     };
 
@@ -812,6 +824,7 @@ mod tests {
             assistant_excerpt: None,
             kind,
             access_request: None,
+            reach: None,
             approved,
         }
     }

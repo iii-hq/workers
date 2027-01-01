@@ -71,7 +71,7 @@ pub const APPROVE_ALWAYS_DESC: &str =
     "Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.";
 
 pub const LET_THROUGH_ID: &str = "approval::let-through";
-pub const LET_THROUGH_DESC: &str = "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.";
+pub const LET_THROUGH_DESC: &str = "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules, the allowed effects and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.";
 
 pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";

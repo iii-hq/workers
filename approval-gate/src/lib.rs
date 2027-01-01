@@ -42,4 +42,5 @@ pub mod shell_config;
 pub mod state;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+pub mod touch;
 pub mod types;

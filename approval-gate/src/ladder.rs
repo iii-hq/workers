@@ -27,7 +27,10 @@
 //!   6. mode auto AND always_allow hit → allow
 //!   7. configuration `rules`, first match: allow → allow, deny → deny; a
 //!      list not valid as a whole runs only its deny lines
-//!   8. no rule matched: the configured policy function decides
+//!   8. no rule matched and the deployment's `allowed_effects` cover all that
+//!      the call can touch, as the engine sees it → allow (the gate only, not
+//!      a probe, and only while `rules` is valid as a whole)
+//!   9. otherwise the configured policy function decides
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
 //!      failure or timeout → deny, `gate_unavailable`); without one → hold,
 //!      or allow when `rules` is valid as a whole, the person said that the
@@ -46,6 +49,7 @@ use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
 use crate::policy::{self, PolicyClient, PolicyVerdict, Subject};
+use crate::touch;
 use crate::types::{ApprovalSettings, MatchedConstraint};
 
 /// The call being decided.
@@ -174,6 +178,11 @@ pub async fn decide(
             rule_id,
             matched_constraint,
         }),
+        Decision::NeedsApproval
+            if rules_valid && within_effects(cfg, call, policy_client, asker).await =>
+        {
+            Outcome::Allow
+        }
         Decision::NeedsApproval => match &cfg.policy {
             None if rules_valid && call.limited && settings.limits_ask => Outcome::Allow,
             None => Outcome::Hold(HoldCause::NoRule),
@@ -183,7 +192,27 @@ pub async fn decide(
     }
 }
 
-/// Step 8: what the policy function says about a call no inline rule matched.
+/// Step 8: whether all that the call can touch is within the deployment's
+/// `allowed_effects`. A probe's arguments are not the call's, and they can
+/// name the functions it reaches, so a probe promises nothing.
+async fn within_effects(
+    cfg: &WorkerConfig,
+    call: &CallView<'_>,
+    client: &dyn PolicyClient,
+    asker: Asker,
+) -> bool {
+    if asker != Asker::Gate || cfg.allowed_effects.is_empty() {
+        return false;
+    }
+    let subject = touch::Subject {
+        function_id: call.function_id,
+        namespace: call.namespace.or(call.implicit_namespace),
+        arguments: call.arguments,
+    };
+    touch::within(client, &subject, &cfg.allowed_effects).await
+}
+
+/// Step 9: what the policy function says about a call no inline rule matched.
 async fn ask_policy(
     policy_cfg: &crate::config::PolicyConfig,
     call: &CallView<'_>,
@@ -1458,5 +1487,50 @@ pub(crate) mod tests {
             let outcome = in_limits(&cfg, &s, id, args, &p).await;
             assert_ne!(outcome, Outcome::Allow, "{id}");
         }
+    }
+
+    /// What a call touches decides only where nothing else did, and only for
+    /// the call itself.
+    #[tokio::test]
+    async fn a_call_within_the_allowed_effects_runs_unasked() {
+        let fits =
+            || FakePolicy::replying(json!({"decisions": [{"allowed": true, "touches": []}]}));
+        let args = json!({});
+        let call = |function_id| CallView {
+            session_id: "s_1",
+            function_id,
+            namespace: None,
+            implicit_namespace: None,
+            arguments: &args,
+            limited: false,
+        };
+        let mut cfg = config(vec![json!("!mail::drop")], None);
+        let hold = Outcome::Hold(HoldCause::NoRule);
+        let run = |cfg: WorkerConfig, id, asker| async move {
+            decide(&cfg, &manual(), &call(id), &fits(), asker).await
+        };
+        assert_eq!(run(cfg.clone(), "state::get", Asker::Gate).await, hold);
+
+        cfg.allowed_effects = vec![json!({"name": "reads", "grade": "confirmed", "effects": {}})];
+        assert_eq!(
+            run(cfg.clone(), "state::get", Asker::Gate).await,
+            Outcome::Allow
+        );
+        assert_eq!(run(cfg.clone(), "state::get", Asker::Probe).await, hold);
+        assert_eq!(run(cfg.clone(), "state::get", Asker::Approved).await, hold);
+        assert!(matches!(
+            run(cfg.clone(), "mail::drop", Asker::Gate).await,
+            Outcome::Deny(Denial::Rule { .. })
+        ));
+
+        let mut asks = cfg.clone();
+        asks.always_ask = vec!["state::*".into()];
+        assert!(matches!(
+            run(asks, "state::get", Asker::Gate).await,
+            Outcome::Hold(HoldCause::AlwaysAsk { .. })
+        ));
+        // A rules list that cannot be read allows nothing in any way.
+        cfg.rules.push(json!({"functoin": "x"}));
+        assert_eq!(run(cfg, "state::get", Asker::Gate).await, hold);
     }
 }

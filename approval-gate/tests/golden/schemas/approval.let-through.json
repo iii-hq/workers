@@ -1,5 +1,5 @@
 {
-  "description": "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.",
+  "description": "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules, the allowed effects and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.",
   "function_id": "approval::let-through",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

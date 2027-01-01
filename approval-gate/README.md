@@ -109,13 +109,15 @@ implementation):
 6. mode `auto` **and** `always_allow` hit → allow (dormant under `manual`)
 7. fall through to configuration **`rules`** (first match wins):
    `allow` → allow · `deny` → deny
-8. no rule matched: ask the configured **`policy`** function —
+8. no rule matched and **`allowed_effects`** cover everything that the call
+   can touch → allow ([Allow by effect](#allow-by-effect))
+9. otherwise ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
    or allow where the person left the asking to the session's own limits (below)
 
-Step 8 restores the spec's policy step
+Step 9 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
 Inline `rules` are the operator's explicit lines and always win; the policy
 decides the rest, so it can judge what a glob cannot (a call's arguments,
@@ -258,7 +260,7 @@ once that a conversation's own limits (the harness's `functions.ask`, which
 say what runs by itself and what waits for a yes) do the asking in it: a
 client calls it for such a conversation, so that a deployment in the default
 mode does not ask first, on a card that can't keep the answer. It is no
-grant: it answers only the hold of step 8, of a call that `never`,
+grant: it answers only the hold of step 9, of a call that `never`,
 `always_ask`, the mode and the `rules` all left undecided, with no `policy`
 configured and a `rules` list valid as a whole, and only while the harness
 says with the call that the session has limits (`limited: true` in the hook's
@@ -268,10 +270,43 @@ asks about nothing they don't. `limits: false`, or clearing the session's
 settings, takes it back. A sub-agent's session is its own: the gate asks
 there as before. Human-only, as the rest of `approval::*`.
 
-| Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
+#### Allow by effect
+
+Rules name functions. `allowed_effects` names what a call may touch, so it
+holds for functions that nobody thought of when it was written:
+
+```json
+{
+  "allowed_effects": [
+    { "name": "reads", "grade": "confirmed", "effects": { "read": "all" } },
+    { "name": "notes", "grade": "declared", "effects": { "write": ["state:Note"] } }
+  ]
+}
+```
+
+The shape is the one of `fx.allowed_effects` in a compose file. The gate asks
+the engine (`engine::fx::check`) what the call can read, change, delete,
+connect to or reach, itself and through every function it calls, in any
+language, also through the functions that its arguments name. The call runs
+unasked only when the engine says that all of it is within the sets, at their
+grade or better. So it does not when the effects are unknown, when the engine
+serves the function itself, when the answer takes more than 500 ms, or with
+an engine that does not know the question. `never`, `always_ask` and deny
+rules win over it, and an `approval::evaluate` probe does not count it: a
+probe's arguments are not the call's. Empty, the default, is off.
+
+Every held call shows the person the same answer: `reach` in its record. Its
+`touches` say in plain words what the call can touch (`changes Entry of
+state`). For a `compose::add`, `grants` say for each worker what it may touch
+from then on, read from the call's own arguments. An absent `touches` means
+that nobody knows, not that it is harmless.
+
+#### The whole table
+
+| Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`allowed_effects`, `policy`, else hold) |
 |---|---|---|---|---|---|---|---|---|
-| `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
-| `auto` | deny | hold | allow¹ | allow | allow | allow | deny | policy / hold |
+| `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | within effects → allow, else policy / hold |
+| `auto` | deny | hold | allow¹ | allow | allow | allow | deny | within effects → allow, else policy / hold |
 | `full` | deny | hold | allow¹ | allow | allow | allow | allow | allow |
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole

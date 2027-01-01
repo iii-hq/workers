@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::ApprovalError;
+use crate::touch::Reach;
 
 pub type JsonMap = serde_json::Map<String, Value>;
 
@@ -220,6 +221,10 @@ pub struct PendingApprovalRecord {
     /// Present only when `kind == "filesystem_access"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_request: Option<AccessRequest>,
+    /// What the call can touch, and what a worker that it starts may touch,
+    /// in plain words. Absent when nobody knows: that is not "nothing".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
     /// Set by `approval::resolve` on an allowed `function` record while the
     /// harness resumes the call, so a later `approval::gate` binding lets
     /// the same function id and namespace pass. Absent (false) otherwise,
@@ -709,6 +714,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            reach: None,
             approved: false,
         };
         let v = serde_json::to_value(&record).unwrap();
@@ -752,6 +758,7 @@ mod tests {
                 attempted_path: "/a/b/x".into(),
                 error_code: "S215".into(),
             }),
+            reach: None,
             approved: false,
         };
         let v = serde_json::to_value(&record).unwrap();

@@ -656,6 +656,7 @@ mod tests {
             assistant_excerpt: None,
             kind: PendingKind::Function,
             access_request: None,
+            reach: None,
             approved: false,
         };
         state_set(
@@ -688,6 +689,7 @@ mod tests {
                 attempted_path: "/private/tmp".into(),
                 error_code: "S215".into(),
             }),
+            reach: None,
             approved: false,
         }
     }
@@ -1348,6 +1350,7 @@ mod tests {
                 attempted_path: format!("{requested_root}/x"),
                 error_code: "S215".to_string(),
             }),
+            reach: None,
             approved: false,
         };
         state_set(

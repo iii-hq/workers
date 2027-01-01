@@ -121,6 +121,104 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
     .expect("floor list JSON Schema is valid")
 }
 
+/// The shape of an effect set, as the engine and Compose take it. The engine
+/// stays the authority; this catches a typo where it is written.
+fn check_effect_set(set: &Value) -> Result<(), String> {
+    let map = set.as_object().ok_or("must be an effect set")?;
+    for key in map.keys() {
+        if !["name", "grade", "effects", "unknown"].contains(&key.as_str()) {
+            return Err(format!("unknown field {key:?}"));
+        }
+    }
+    if map
+        .get("name")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err("needs a `name`".into());
+    }
+    let grade = map.get("grade").and_then(Value::as_str).unwrap_or_default();
+    if !EFFECT_GRADES.contains(&grade) {
+        return Err(format!(
+            "`grade` must be one of {}",
+            EFFECT_GRADES.join(", ")
+        ));
+    }
+    let effects = map
+        .get("effects")
+        .and_then(Value::as_object)
+        .ok_or("needs `effects`")?;
+    for (key, grant) in effects {
+        let good = match key.as_str() {
+            "read" | "write" | "delete" | "connects" => is_grant(grant),
+            "io" => grant == &Value::Bool(true),
+            _ => return Err(format!("unknown effect {key:?}")),
+        };
+        if !good {
+            return Err(format!("`{key}` must be \"all\" or a list of names"));
+        }
+    }
+    // A set here decides what runs unasked. What nobody knows is asked about.
+    if map.contains_key("unknown") {
+        return Err("takes no `unknown`: allow such a function by name, in `rules`".into());
+    }
+    Ok(())
+}
+
+fn is_grant(value: &Value) -> bool {
+    value == "all"
+        || value
+            .as_array()
+            .is_some_and(|names| names.iter().all(Value::is_string))
+}
+
+const EFFECT_GRADES: [&str; 5] = [
+    "self-declared",
+    "declared",
+    "confirmed",
+    "enforced",
+    "proven",
+];
+
+fn allowed_effects_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    let grant = json!({
+        "oneOf": [
+            { "type": "string", "enum": ["all"] },
+            { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        ]
+    });
+    serde_json::from_value(json!({
+        "type": "array",
+        "description": "Let calls run by what they can touch instead of by name. A call that no inline rule matched runs unasked when the engine finds that everything it can read, change, delete or reach, itself and through every function it calls, is within these effect sets, at their grade or better. Same shape as `fx.allowed_effects` in a compose file. A function whose effects nobody knows is never within them, nor is one that the engine serves itself. `never`, `always_ask` and deny rules still win. Empty: off.\n\nExample: [{ \"name\": \"reads\", \"grade\": \"confirmed\", \"effects\": { \"read\": \"all\" } }]",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "grade", "effects"],
+            "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "grade": {
+                    "type": "string",
+                    "enum": EFFECT_GRADES,
+                    "description": "The least proof a function's effects need. `self-declared` believes what a worker says about itself."
+                },
+                "effects": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "read": grant,
+                        "write": grant,
+                        "delete": grant,
+                        "connects": grant,
+                        "io": { "type": "boolean", "enum": [true] }
+                    }
+                }
+            }
+        },
+        "default": [],
+    }))
+    .expect("allowed_effects JSON Schema is valid")
+}
+
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
         "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
@@ -231,6 +329,11 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "policy_schema")]
     pub policy: Option<PolicyConfig>,
+    /// Effect sets: a call no inline rule matched runs unasked when all that
+    /// it can touch is within them. Empty: no call does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "allowed_effects_schema")]
+    pub allowed_effects: Vec<Value>,
     /// Function patterns an agent may never call: denied in every mode, and
     /// no grant lifts it. Wins over `always_ask`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -281,6 +384,9 @@ impl WorkerConfig {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
+        for (index, set) in self.allowed_effects.iter().enumerate() {
+            check_effect_set(set).map_err(|e| format!("allowed_effects[{index}]: {e}"))?;
+        }
         if let Some(policy) = &self.policy {
             if policy.function_id.trim().is_empty() {
                 return Err("policy.function_id must be a non-empty function id".into());
@@ -430,6 +536,7 @@ impl Default for WorkerConfig {
             rules: default_rules(),
             grant_reask_limit: default_grant_reask_limit(),
             policy: None,
+            allowed_effects: Vec::new(),
             never: Vec::new(),
             always_ask: Vec::new(),
         }
@@ -894,5 +1001,42 @@ mod tests {
         }
         let cfg = WorkerConfig::from_yaml("rules:\n  - \"${APPROVAL_GATE_TEST_RULE}\"\n").unwrap();
         assert_eq!(cfg.rules, vec![json!("state::get")]);
+    }
+
+    #[test]
+    fn allowed_effects_take_the_shape_of_compose_and_refuse_typos() {
+        let set = |body: Value| WorkerConfig::from_json(&json!({ "allowed_effects": [body] }));
+        let good = json!({
+            "name": "reads", "grade": "confirmed",
+            "effects": { "read": "all", "write": ["state:Entry"], "io": true }
+        });
+        assert_eq!(set(good.clone()).unwrap().allowed_effects, [good]);
+        for (bad, why) in [
+            (json!("read-only"), "must be an effect set"),
+            (json!({ "grade": "confirmed", "effects": {} }), "`name`"),
+            (
+                json!({ "name": "a", "grade": "sure", "effects": {} }),
+                "`grade`",
+            ),
+            (json!({ "name": "a", "grade": "proven" }), "`effects`"),
+            (
+                json!({ "name": "a", "grade": "proven", "effects": { "reads": "all" } }),
+                "\"reads\"",
+            ),
+            (
+                json!({ "name": "a", "grade": "proven", "effects": { "read": "any" } }),
+                "`read`",
+            ),
+            (
+                json!({ "name": "a", "grade": "proven", "effects": {}, "unknown": "all" }),
+                "`unknown`",
+            ),
+        ] {
+            let error = set(bad).unwrap_err();
+            assert!(
+                error.contains("allowed_effects[0]") && error.contains(why),
+                "{error}"
+            );
+        }
     }
 }

@@ -27,6 +27,31 @@
         ],
         "type": "object"
       },
+      "Grant": {
+        "description": "What a worker that the call starts may touch from then on.",
+        "properties": {
+          "limited": {
+            "description": "The call gives it limits, and the engine holds it to them.",
+            "type": "boolean"
+          },
+          "may": {
+            "description": "Each thing it may do, for people.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "limited",
+          "may",
+          "worker"
+        ],
+        "type": "object"
+      },
       "PendingKind": {
         "description": "What a pending record represents.",
         "oneOf": [
@@ -52,6 +77,54 @@
           "pending"
         ],
         "type": "string"
+      },
+      "Reach": {
+        "description": "What the person who decides on a held call should know about it.",
+        "properties": {
+          "grants": {
+            "description": "The workers that the call starts, with what each may touch.",
+            "items": {
+              "$ref": "#/definitions/Grant"
+            },
+            "type": "array"
+          },
+          "touches": {
+            "description": "What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing.",
+            "items": {
+              "$ref": "#/definitions/Touch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Touch": {
+        "description": "One thing that a call can touch.",
+        "properties": {
+          "kind": {
+            "description": "`delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The resource, connection or function. Absent when it has no name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "The same, for people: `changes Entry of state`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
       }
     },
     "description": "Event of `approval::on-pending-created` — the inbox record just written, with `status: \"pending\"`.",
@@ -120,6 +193,17 @@
         "description": "ms epoch",
         "format": "int64",
         "type": "integer"
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not \"nothing\"."
       },
       "session_description": {
         "type": [
@@ -189,6 +273,31 @@
         ],
         "type": "object"
       },
+      "Grant": {
+        "description": "What a worker that the call starts may touch from then on.",
+        "properties": {
+          "limited": {
+            "description": "The call gives it limits, and the engine holds it to them.",
+            "type": "boolean"
+          },
+          "may": {
+            "description": "Each thing it may do, for people.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "limited",
+          "may",
+          "worker"
+        ],
+        "type": "object"
+      },
       "PendingKind": {
         "description": "What a pending record represents.",
         "oneOf": [
@@ -214,6 +323,54 @@
           "pending"
         ],
         "type": "string"
+      },
+      "Reach": {
+        "description": "What the person who decides on a held call should know about it.",
+        "properties": {
+          "grants": {
+            "description": "The workers that the call starts, with what each may touch.",
+            "items": {
+              "$ref": "#/definitions/Grant"
+            },
+            "type": "array"
+          },
+          "touches": {
+            "description": "What the call itself can touch, also through the functions it calls. Absent when the engine could not say. Empty: it touches nothing.",
+            "items": {
+              "$ref": "#/definitions/Touch"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Touch": {
+        "description": "One thing that a call can touch.",
+        "properties": {
+          "kind": {
+            "description": "`delete`, `write`, `read`, `observe`, `connect`, `io`, or `unknown`: nobody knows what this function does.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The resource, connection or function. Absent when it has no name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "The same, for people: `changes Entry of state`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
       }
     },
     "description": "Event of `approval::on-pending-created` — the inbox record just written, with `status: \"pending\"`.",
@@ -282,6 +439,17 @@
         "description": "ms epoch",
         "format": "int64",
         "type": "integer"
+      },
+      "reach": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the call can touch, and what a worker that it starts may touch, in plain words. Absent when nobody knows: that is not \"nothing\"."
       },
       "session_description": {
         "type": [
