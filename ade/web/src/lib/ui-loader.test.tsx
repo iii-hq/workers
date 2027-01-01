@@ -932,6 +932,46 @@ describe('injectable UI script updates', () => {
     expect(offeredChatLists()).toEqual([])
   })
 
+  it('asks for a module at a new address after each time it failed', async () => {
+    const asked: string[] = []
+    // Only its address matters here, not what it draws.
+    const list: UiModule = { default: () => undefined }
+    const importModule = vi.fn(async (url: string): Promise<UiModule> => {
+      if (!url.includes('list.js'))
+        return {
+          default(host) {
+            host.looks.offer('chat-list', {
+              id: 'mine',
+              title: 'Mine',
+              load: () =>
+                host.importModule?.('mywork/list.js') as Promise<{
+                  default: () => null
+                }>,
+            })
+          },
+        }
+      asked.push(new URL(url).search)
+      if (asked.length < 3) throw new Error('404')
+      return list
+    })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'mywork/list.js', kind: 'module', hash: 'two' },
+        { path: 'mywork/page.js', kind: 'script', hash: 'one' },
+      ],
+    })
+    await vi.waitFor(() => expect(offeredChatLists()).toHaveLength(1))
+    const [offer] = offeredChatLists()
+    if (!('load' in offer)) throw new Error("the worker's list is missing")
+    await expect(offer.load()).rejects.toThrow('404')
+    await expect(offer.load()).rejects.toThrow('404')
+    await expect(offer.load()).resolves.toBe(list)
+    expect(asked).toEqual(['?v=two', '?v=two&retry=1', '?v=two&retry=2'])
+    harness.stop()
+  })
+
   it('takes no chat list from a script that is gone', async () => {
     let offerLate = () => {}
     const importModule = vi

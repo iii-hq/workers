@@ -715,6 +715,9 @@ export function startUiLoader(
       (saved !== undefined && assetBase === undefined))
   /** Blob URLs of assets read over the engine, by path. */
   const blobs = new Map<string, string>()
+  /** How often a module's address failed. The browser keeps a failed one
+   *  until the page loads again, so each later try asks at one of its own. */
+  const failedImports = new Map<string, number>()
 
   function releaseBlob(path: string) {
     const url = blobs.get(path)
@@ -776,8 +779,19 @@ export function startUiLoader(
 
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
-  function importAsset(path: string): Promise<unknown> {
-    return assetHref(path, modules.get(path)).then(importModule)
+  async function importAsset(path: string): Promise<unknown> {
+    const href = await assetHref(path, modules.get(path))
+    // What came over the engine has a new address each time anyway.
+    if (href.startsWith('blob:')) return importModule(href)
+    const tries = failedImports.get(href) ?? 0
+    const url = new URL(href)
+    if (tries > 0) url.searchParams.set('retry', String(tries))
+    try {
+      return await importModule(url.href)
+    } catch (error) {
+      failedImports.set(href, tries + 1)
+      throw error
+    }
   }
 
   async function applyScript(path: string, hash: string) {
