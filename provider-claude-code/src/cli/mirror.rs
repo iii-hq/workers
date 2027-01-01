@@ -100,7 +100,8 @@ impl Worker {
     /// the transcript could not be read: a read is then still due.
     pub async fn poll_session(self: &Arc<Self>, id: &str) -> bool {
         let claimed = self.with(id, |s| {
-            if s.busy || !s.started {
+            // One that may be another agent's by now is read once that is known.
+            if s.busy || !s.started || s.whose != crate::cli::whose::Whose::Ours {
                 return false;
             }
             s.busy = true;
@@ -561,6 +562,9 @@ impl Worker {
             }
         });
         if ours != Some(false) {
+            if self.with(id, crate::cli::earlier::arrived) == Some(true) {
+                self.save_state();
+            }
             return;
         }
         // Typed straight into the session: make it a Chat message and a turn.

@@ -138,7 +138,7 @@ impl Worker {
                 // The ones after it are newer.
                 break;
             }
-            if just_saved.contains(&copy.path) || !self.is_ours(&copy.path) {
+            if just_saved.contains(&copy.path) || !self.path_is_ours(&copy.path) {
                 continue;
             }
             if !needed.contains_key(&id) {
@@ -187,7 +187,7 @@ impl Worker {
 
     /// Whether every folder of `path` below `/tmp`, or below the state
     /// folder, is a real one of this user, none a symbolic link.
-    fn is_ours(&self, path: &Path) -> bool {
+    fn path_is_ours(&self, path: &Path) -> bool {
         let claude_tmp = self.config.claude_tmp();
         let roots = [claude_tmp.parent(), Some(&self.config.state_dir)];
         let root = roots.into_iter().flatten().find(|r| path.starts_with(r));
@@ -241,7 +241,7 @@ impl Worker {
             meta.is_file() && age.is_some_and(|age| age > PART_KEPT_FOR)
         });
         // This worker's start (`bg_base`), not the clock, tells one of its own.
-        old && began[1].parse().is_ok_and(|at: u64| at < self.bg_base) && self.is_ours(path)
+        old && began[1].parse().is_ok_and(|at: u64| at < self.bg_base) && self.path_is_ours(path)
     }
 }
 

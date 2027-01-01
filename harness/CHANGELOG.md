@@ -113,6 +113,10 @@
   pick says how much of the chat would go along, and so does
   `harness::handoff::render` without a `before_entry_id`. Needs a session-manager
   whose `session::set-harness` takes `set`.
+- **A chat can move to Claude Code and back.** Each Claude Code turn names
+  the move and requires a worker that follows the chat's permission mode.
+  A busy worker can name the commands that keep a chat in place. A pick
+  with an effort its model doesn't offer is refused with `unknown_effort`.
 - **A client can tell whether a handover can wait.** `harness::harnesses::list`
   answers `switch_when: ["next_message"]`. An older harness ignores `when` and
   moves the chat at once.
@@ -438,6 +442,15 @@
   already has such messages is read anew once, on its first turn after the update: its cached
   prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
   reasoning.
+
+- **A chat's permission mode decides whether Claude Code asks.** The mode picked in a
+  `claude-code` conversation (Manual, Auto or Full, kept by approval-gate) comes before its
+  project's "Permission prompts" and the "Skip permission prompts" switch: a Full that somebody
+  confirmed there skips the prompts, Manual and Auto ask. The switch still decides where nobody picked one. Only what
+  was picked in this conversation itself counts. An
+  approval-gate that fails or doesn't answer within 2 s means that the turn asks. A chat that was
+  handed over goes by its mode anyway, and its turns say what the project says. A turn's
+  `skip_permissions` gets the source `chat` and, for Manual and Auto, `mode`.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was

@@ -42,6 +42,8 @@ pub const SWITCH_ID: &str = "harness::switch";
 pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness, anyway?, confirmed?, when?, model?, thinking_level?, speed?, model_options? } -> { session_id, from, to, pending?, earlier? }. Only from a harness that advertises switch_from to one that advertises switch_to. iii's own loop does both. It uses the picked model, its last model in this chat or the default for new chats. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, the chat takes its new harness and settings, and a harness_switch entry in the transcript says from whom to whom, and once the new agent has read the earlier part, that it is done and how much it got. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness. A release_failed with worker_gone: true can be repeated with anyway: true, which moves the chat without its old worker. With when: \"next_message\" nothing moves yet: the pick is checked and stored as metadata.pending_handover, and the person's next harness::send hands the chat over and goes to the picked agent; naming the chat's own harness takes the pick back. Moving a chat of iii's own on Manual or Auto needs the person's confirmation: a switch is refused with switch_refused, reason: \"needs_yes\" and the sentence to show, unless confirmed is the id of its needs_yes { id, sentence }; a pick is stored with pending.needs_yes and refuses the message until the pick comes again with that id. Only the person's own apps may send confirmed. The mode is read again right before the chat moves.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
+/// The most of what a worker names that a refusal says.
+const WHAT_MAX: usize = 300;
 /// Asks the host of the files whether the chat's folder is there.
 const STAT_FN: &str = "shell::fs::stat";
 /// The per-chat model settings the ADE writes, and the account the old
@@ -209,7 +211,15 @@ fn old_worker(snapshot: &FunctionsSnapshot, from: &str, worker: Option<&str>) ->
 
 enum Released {
     Released,
-    Busy(String),
+    Busy(Busy),
+}
+
+/// Why an agent's worker keeps a chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Busy {
+    pub reason: String,
+    /// What still runs, by name; not every worker says it.
+    pub what: Option<String>,
 }
 
 /// Ask the old harness's worker to give up the chat; `Err` says why it did not.
@@ -220,7 +230,7 @@ async fn call_release(
 ) -> Result<Released, String> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
-        payload: json!({ "session_id": session_id }),
+        payload: json!({"session_id": session_id, "moves": true}),
         action: None,
         timeout_ms: Some(RELEASE_TIMEOUT_MS),
     });
@@ -231,10 +241,36 @@ async fn call_release(
         )),
         Ok(Err(error)) => Err(error.to_string()),
         Ok(Ok(answer)) if answer["status"] == "released" => Ok(Released::Released),
-        Ok(Ok(answer)) if answer["status"] == "busy" => Ok(Released::Busy(
-            answer["reason"].as_str().unwrap_or("turn").to_string(),
-        )),
+        Ok(Ok(answer)) if answer["status"] == "busy" => Ok(Released::Busy(Busy {
+            reason: answer["reason"].as_str().unwrap_or("turn").to_string(),
+            what: answer["what"]
+                .as_str()
+                .map(|what| crate::description::one_line(what, WHAT_MAX))
+                .filter(|what| !what.is_empty()),
+        })),
         Ok(Ok(answer)) => Err(format!("it answered {answer}")),
+    }
+}
+
+/// Why an agent's worker keeps a chat, and what the person can do before they
+/// `then` do what they wanted.
+fn busy_words(agent: &str, busy: &Busy, then: &str) -> String {
+    match busy.reason.as_str() {
+        "subagent" => format!(
+            "{agent} still has a sub-agent working in the background. Wait for it to finish or stop it, then {then}."
+        ),
+        "background" => {
+            let what = busy.what.as_ref();
+            let what = what.map(|what| format!(": {what}")).unwrap_or_default();
+            format!(
+                "{agent} still runs a command in the background{what}. Wait for it to finish or stop it, then {then}."
+            )
+        }
+        "card" => format!("{agent} waits for your answer. Answer or dismiss it, then {then}."),
+        "message" => format!(
+            "A message for {agent} still waits in this chat. Let it through or remove it, then {then}."
+        ),
+        _ => format!("{agent} is still finishing its last turn. Try again in a moment."),
     }
 }
 
@@ -805,19 +841,8 @@ pub(super) async fn hand_over(
     let releases = match ready.old_worker {
         OldWorker::Asked => match call_release(deps, &release, id).await {
             Ok(Released::Released) => true,
-            Ok(Released::Busy(reason)) if reason == "subagent" => {
-                return Err(refuse(
-                    "agent_busy",
-                    format!(
-                        "{from_name} still has a sub-agent working in the background. Wait for it to finish or stop it, then switch."
-                    ),
-                ));
-            }
-            Ok(Released::Busy(_)) => {
-                return Err(refuse(
-                    "agent_busy",
-                    format!("{from_name} is still finishing its last turn. Try again in a moment."),
-                ));
+            Ok(Released::Busy(busy)) => {
+                return Err(refuse("agent_busy", busy_words(from_name, &busy, "switch")));
             }
             Err(detail) if is_gone(&detail) => {
                 if !anyway {

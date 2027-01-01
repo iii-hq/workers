@@ -1530,7 +1530,8 @@ kept, inert) or `{ mode: "tokens", tokens }` (see [Autocompact](#autocompact)).
 Its `skip_permissions` is `{ mode: "inherit" }` (the default: the Chat
 settings' `claude_code.skip_permissions`), `{ mode: "on" }` (Claude Code runs
 with `--dangerously-skip-permissions` in its conversations) or `{ mode: "off" }`
-(it always asks); any other value is `bad_setting` with `field:
+(it asks), each where nobody picked a permission mode in the conversation
+itself; any other value is `bad_setting` with `field:
 "skip_permissions"`, an `update` without it (or with `skip_permissions: null`,
 as for `autocompact`) keeps the stored value, and a project stored before it
 reads as `inherit`. A stored value this harness cannot read (written by hand,
@@ -1616,7 +1617,8 @@ a configuration that holds `autocompact`.
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its
 permission prompts, `false` until someone turns it on; a project's
-`skip_permissions` overrides it (see
+`skip_permissions` overrides it, and a permission mode picked in the
+conversation overrides both (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)). The key is
 always in the answer and in `on-changed`: a client hides its controls on a
 harness whose answer has no `claude_code`. `{ "patch": { "claude_code": {
@@ -2329,7 +2331,11 @@ Code's do.
 **Skipping Claude Code's permission prompts.** Every turn of the harness
 `claude-code` (provider-claude-code) that reaches its worker resolves, when it
 starts, whether its Claude Code runs with `--dangerously-skip-permissions`
-(claude-code-skip-permissions): the conversation's project, when its
+(claude-code-skip-permissions). The permission mode somebody picked in the
+conversation itself comes first (approval-gate keeps it; the harness asks
+`approval::get-settings`, for at most 2 s): a confirmed Full skips the prompts,
+Manual and Auto ask, whatever the project or the switch says. Where nobody picked one, or
+no approval-gate runs, the conversation's project, when its
 `skip_permissions` is `{ mode: "on" }` or `{ mode: "off" }` (a mode this
 harness cannot read counts as `off`), decides; otherwise the Chat settings'
 `claude_code.skip_permissions` does. A sub-agent's or a side chat's project is
@@ -2337,18 +2343,34 @@ its root conversation's, found by walking up `parent_session_id` and
 `side_chat_of` (at most 16 links), not the copy it got when it started: a
 conversation moved to another project takes its sub-agents and side chats
 with it at their next turn. An ancestor that is gone leaves the deepest
-conversation that still exists to decide. `<namespace>::harness::turn` gets
-`skip_permissions { on, source }`, `source` being `project`, `global` or
-`unresolved`, always, `on: false` included, so the worker tells "ask" from a
-harness without this setting (no key). When the project cannot be told (the
+conversation that still exists to decide. Of modes, only
+what was picked in this conversation itself counts.
+
+What counts as picked is a mode somebody set (`mode_set_at`), not a record that
+only an "always allow" wrote. Full counts only once somebody confirmed in this
+conversation that it asks nothing (`full_confirmed_at`), since a console also
+writes the deployment's `default_mode` into a conversation it opens. Until then,
+and with an approval-gate that doesn't have the field, a conversation on Full
+follows its project and the switch.
+
+`<namespace>::harness::turn` gets
+`skip_permissions { on, source, mode? }`, `source` being `chat`, `project`,
+`global` or `unresolved`, always, `on: false` included, so the worker tells "ask"
+from a harness without this setting (no key). `mode`, `manual` or `auto`, is there
+only for `source: "chat"` with `on: false`. When approval-gate is there and fails
+or doesn't answer in time, or the project cannot be told (the
 conversation's metadata, an ancestor's, or the projects cannot be read, or the
 parents loop or run deeper than 16), the turn asks: `{ on: false, source:
 "unresolved" }`, and the harness logs a warning; it never fails a turn for
-this. Doubt never turns the prompts off. No other harness gets the key. The turn record
+this. Doubt never turns the prompts off: a Claude Code that starts for such a
+turn asks, one that runs goes on in the mode it has. A chat that was handed over
+(`follow_chat_mode`) goes by its permission mode at each question, so its turns
+say only what the project or the switch says, never `chat`: a project set to
+`off` asks there on Full too. No other harness gets the key. The turn record
 keeps it, and the verbose `harness::status` shows it next to `account`. The
-worker applies it: it starts Claude Code with the flag, never for a
-conversation an iii agent started as its sub-agent, and a running Claude Code
-takes a change at its next idle turn.
+worker applies it: it starts Claude Code with the flag, or in the named `mode`,
+never for a conversation an iii agent started as its sub-agent, and a running
+Claude Code takes a change at its next idle turn.
 
 **The ledger.** `claude-code` turns have no price, so each model response's
 tokens (`input`, `output`, `cache_read`, `cache_write`) are added to the
@@ -3165,8 +3187,10 @@ Under the lock, `switch_refused { reason, session_id, from, to }`, and what a re
 - `folder_gone` `{ folder }`: `shell::fs::stat` does not find the chat's folder,
   and neither does the harness, for a folder the worker protects reads the same.
   Without an answer the chat may move.
-- `agent_busy`: the old agent's worker answered busy, or iii is still finishing
-  the chat's last turn or compacting the chat, or a side chat of it is busy.
+- `agent_busy`: the old agent's worker answered busy (its `reason` is `turn`,
+  `subagent`, `background`, `card` or `message`, and anything else reads as
+  `turn`; its `what` names what still runs, and the message says it), or iii is still finishing the chat's last turn or compacting the chat,
+  or a side chat of it is busy.
 - `release_failed`: the release call failed or timed out. The old agent
   may already have ended its agent session for the chat; the chat is still
   in the old harness, and the switch can be tried again. With `worker_gone:
@@ -3200,7 +3224,7 @@ with the old agent (`harness/dependency`). On an engine without an approval
 gate, and without a record of one for the chat (state scope
 `approval_settings`), only the folders end.
 
-Then, in order: `<namespace>::harness::release` (15 s; skipped for a worker
+Then, in order: `<namespace>::harness::release` with `moves: true` (15 s; skipped for a worker
 that runs but registers none for the harness, as for an agent removed from its
 settings), forget the turn record, store the move, end the standing approvals.
 The chat takes its new harness and settings. The move clears the previous model,
@@ -3247,8 +3271,8 @@ as calls of its own.
 #### What a chat asks after a switch
 
 What a chat of iii's own asks before it acts is set by its permission mode in the
-approval gate (Manual, Auto, Full), which the person sees and can change. The new
-agent goes by its own settings. The following moves need confirmation.
+approval gate (Manual, Auto, Full), which the person sees and can change. A move
+from iii needs confirmation in the following cases.
 
 - on Manual and on Auto, whether somebody set the mode or it is the default;
 - while the approval gate is not running, as nobody can say the mode then. A gate
@@ -3257,6 +3281,12 @@ agent goes by its own settings. The following moves need confirmation.
   when neither can be read.
 
 On Full, and on an engine without an approval gate, nothing is asked.
+
+For a chat handed to Claude Code, each turn names the move in `handed_over_at`
+and carries `follow_chat_mode: true`. Claude Code checks the chat's mode at each
+question. If the worker does not confirm support in its description, the turn
+fails with `harness.chat_mode_not_followed`. If the worker does not answer, it
+fails with `harness.agent_no_answer`.
 
 A yes counts for the sentence that was shown. `needs_yes.id` is made from the
 chat, the two harnesses, its mode and that sentence, and `confirmed` carries it,
@@ -3341,7 +3371,8 @@ does not is older, ignores `when` and moves the chat at once.
   before the move, else the new one. One that comes with the new agent's turn
   stops that turn.
 - `unknown_model` `{ session_id, to }`: the harness lists models, and the picked
-  one is not among them (any more).
+  one is not among them (any more). `unknown_effort`: the picked model lists its
+  efforts, and the picked one is not among them.
 - `no_model` `{ session_id, to }`: iii is picked without a model, the message names
   none for it, it isn't known which one the chat last had in iii, and new chats have
   no default one.

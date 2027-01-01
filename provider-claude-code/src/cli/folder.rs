@@ -95,6 +95,9 @@ pub struct RestartLook {
     /// What it waits on is a permission prompt, as its row says
     /// ([`bg::AgentRow::waits_on_permission`]).
     pub on_permission: bool,
+    /// Only a command or a monitor runs in it ([`bg::AgentRow::runs_shell`]):
+    /// that holds no restart, but ends with the session.
+    pub shell: bool,
     /// The daemon answered (a row or none), in time.
     pub answered: bool,
 }
@@ -129,14 +132,23 @@ pub(crate) fn shell_word(text: &str) -> String {
 /// attach <id>` through the daemon of `env_dir`, the `CLAUDE_CONFIG_DIR`
 /// the session's `claude` runs with (none: the slot's).
 pub fn attach_command(env_dir: Option<&Path>, bg: &str) -> String {
+    command(env_dir, "attach", bg)
+}
+
+/// The command that stops it, as [`attach_command`].
+pub fn stop_command(env_dir: Option<&Path>, bg: &str) -> String {
+    command(env_dir, "stop", bg)
+}
+
+fn command(env_dir: Option<&Path>, what: &str, bg: &str) -> String {
     // The id comes from the daemon's listing: one word, whatever it holds.
     let bg = shell_word(bg);
     match env_dir {
         Some(dir) => format!(
-            "env CLAUDE_CONFIG_DIR={} claude attach {bg}",
+            "env CLAUDE_CONFIG_DIR={} claude {what} {bg}",
             shell_word(&dir.to_string_lossy())
         ),
-        None => format!("claude attach {bg}"),
+        None => format!("claude {what} {bg}"),
     }
 }
 
@@ -650,6 +662,7 @@ impl Worker {
                 busy: row.busy(),
                 only_waits: row.only_waits(),
                 on_permission: row.waits_on_permission(),
+                shell: row.runs_shell(),
                 cwd: row.cwd,
                 listed: true,
                 answered: true,
@@ -938,7 +951,7 @@ const ENDED_CHECKS: u32 = if cfg!(test) { 2 } else { 10 };
 const ENDED_PAUSE_MS: u64 = if cfg!(test) { 10 } else { 300 };
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Prevents: a daemon answer read after the budget (its output decoded
@@ -1186,7 +1199,7 @@ mod tests {
 
     /// The daemon of `folder` lists `ab12cd34`, of the conversation in
     /// `cwd`, as ended (`agents --all`), with its job record there.
-    fn ended_in(folder: &Path, cwd: &str) {
+    pub(crate) fn ended_in(folder: &Path, cwd: &str) {
         write(
             &folder.join("listed-all"),
             &format!(
@@ -1199,7 +1212,7 @@ mod tests {
         );
     }
 
-    fn calls(root: &Path) -> Vec<String> {
+    pub(crate) fn calls(root: &Path) -> Vec<String> {
         std::fs::read_to_string(root.join("calls"))
             .unwrap_or_default()
             .lines()
@@ -1362,6 +1375,7 @@ mod tests {
                 cwd: None,
                 listed: true,
                 on_permission: false,
+                shell: false,
                 answered: true,
             }
         );
@@ -1376,7 +1390,7 @@ mod tests {
 
     /// A conversation in the slot with background session `ab12cd34` and
     /// a transcript, for a move.
-    fn moving(root: &Path, listing: &str) -> Arc<Worker> {
+    pub(crate) fn moving(root: &Path, listing: &str) -> Arc<Worker> {
         let w = fake_worker(root, listing);
         let cwd = "/home/dev/app";
         let mut s = crate::cli::sess::Sess::new("c1", cwd);
@@ -1463,6 +1477,8 @@ mod tests {
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
+                follows: false,
+                mode: None,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
@@ -1471,6 +1487,7 @@ mod tests {
             effort: None,
             skip_permissions: None,
             auto_compact: None,
+            mode: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

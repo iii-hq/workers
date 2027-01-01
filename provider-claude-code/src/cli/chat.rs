@@ -29,6 +29,8 @@ pub struct CallError {
     text: String,
     /// The function's own answer, not a worker or an engine out of reach.
     pub answered: bool,
+    /// Nobody offers the function.
+    pub missing: bool,
 }
 
 impl CallError {
@@ -38,9 +40,24 @@ impl CallError {
         let away = ["function_not_found", "invocation_stopped", "timeout"];
         let answered = matches!(error, iii_sdk::Error::Remote { code, .. }
             if !away.iter().any(|a| code.eq_ignore_ascii_case(a)));
+        let missing = matches!(error, iii_sdk::Error::Remote { code, .. }
+            if code.eq_ignore_ascii_case(away[0]));
         Self {
             text: format!("{function_id}: {error}"),
             answered,
+            missing,
+        }
+    }
+}
+
+impl CallError {
+    /// Not sent: the conversation is another agent's, or nobody knows whose
+    /// (`whose.rs`).
+    pub(crate) fn withheld(function_id: &str) -> Self {
+        Self {
+            text: format!("{function_id}: the conversation is not known to be Claude Code's"),
+            answered: false,
+            missing: false,
         }
     }
 }
@@ -56,6 +73,17 @@ impl std::error::Error for CallError {}
 impl Worker {
     /// Its error is a [`CallError`].
     pub async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> anyhow::Result<Value> {
+        self.may_write(function_id, &payload, timeout_ms).await?;
+        self.call_anyway(function_id, payload, timeout_ms).await
+    }
+
+    /// [`Self::call`], whosever the conversation is (`whose.rs`).
+    pub(crate) async fn call_anyway(
         &self,
         function_id: &str,
         payload: Value,
@@ -116,6 +144,9 @@ impl Worker {
 
     /// Fire and forget.
     pub fn call_void(&self, function_id: &str, payload: Value) {
+        if !self.may_write_now(function_id, &payload) {
+            return;
+        }
         #[cfg(test)]
         if let Some(calls) = self
             .calls
@@ -152,6 +183,14 @@ impl Worker {
             match self.call(function_id, payload.clone(), 10_000).await {
                 Err(error) if attempt == 5 => {
                     tracing::warn!(%error, "chat write failed");
+                    return Err(error);
+                }
+                // Never will be: it is another agent's.
+                Err(error)
+                    if payload["session_id"]
+                        .as_str()
+                        .is_some_and(|id| self.is_anothers(id)) =>
+                {
                     return Err(error);
                 }
                 Err(_) => sleep_ms(300).await,

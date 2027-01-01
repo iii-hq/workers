@@ -25,7 +25,7 @@
 //!   coalesced per family; tmux's feed and the owners' events are observed
 //!   only while it is (P48).
 
-mod calls;
+pub(crate) mod calls;
 pub mod conversations;
 mod feed;
 mod handlers;

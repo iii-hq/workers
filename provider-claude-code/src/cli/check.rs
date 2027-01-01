@@ -1827,7 +1827,7 @@ impl Seen {
 }
 
 /// How much a mode lets run without asking.
-fn freedom(mode: &str) -> u8 {
+pub(crate) fn freedom(mode: &str) -> u8 {
     match mode {
         "dontAsk" => 0,
         "plan" => 1,
@@ -1980,23 +1980,42 @@ impl Standing {
 }
 
 impl Worker {
+    /// The permission mode Claude Code runs the conversation `owner` in; an
+    /// error, with the one its start gave, when its transcript can't be read.
+    pub(crate) fn runs_in(&self, owner: &str) -> Result<String, String> {
+        let skips = self.with(owner, |s| {
+            crate::cli::skip::runs_skipping(s.launch.as_ref(), s.delegated)
+        });
+        let shown = match skips {
+            Some(true) => "bypassPermissions".to_string(),
+            _ => self.mode_of(owner),
+        };
+        let delegated = self.with(owner, |s| s.delegated) == Some(true);
+        let shown = crate::cli::delegated::shown_mode(delegated, shown);
+        let Some(path) = self.jsonl_path(owner) else {
+            return Ok(shown);
+        };
+        // The mode may have been changed in the terminal since: the stricter
+        // of the two counts.
+        let mut seen = self.modes_seen.lock().unwrap_or_else(|p| p.into_inner());
+        match seen.entry(owner.to_string()).or_default().follow(&path) {
+            Ok(Some(last)) if freedom(&last) < freedom(&shown) => Ok(last),
+            Ok(_) => Ok(shown),
+            Err(_) => Err(shown),
+        }
+    }
+
     /// What the conversation `owner` runs under now.
     fn standing(&self, owner: &str) -> Standing {
-        let (cwd, folder, delegated, launch) = self
+        let (cwd, folder, trusted) = self
             .with(owner, |s| {
-                (
-                    s.cwd.clone(),
-                    s.config_dir.clone(),
-                    s.delegated,
-                    s.launch.clone(),
-                )
+                (s.cwd.clone(), s.config_dir.clone(), s.launch.is_some())
             })
             .unwrap_or_default();
         let config = self.config.on(folder.as_deref());
         let cwd = PathBuf::from(cwd);
         // Claude Code takes a project's own yeses once the person trusted
         // the folder, which it asks before it starts there.
-        let trusted = launch.is_some();
         let locals = local_folders(&cwd);
         let mut files = vec![
             (
@@ -2039,25 +2058,10 @@ impl Worker {
             standing.unknown = Some(format!("Claude Code runs with {flag} here."));
         }
 
-        let shown = if crate::cli::skip::runs_skipping(launch.as_ref(), delegated) {
-            "bypassPermissions".to_string()
-        } else {
-            self.mode_of(owner)
-        };
-        let shown = crate::cli::delegated::shown_mode(delegated, shown);
-        // The mode may have been changed in the terminal since: the stricter
-        // of the two counts.
-        let mut mode = shown;
-        if let Some(path) = self.jsonl_path(owner) {
-            let mut seen = self.modes_seen.lock().unwrap_or_else(|p| p.into_inner());
-            match seen.entry(owner.to_string()).or_default().follow(&path) {
-                Ok(Some(last)) if freedom(&last) < freedom(&mode) => mode = last,
-                Ok(_) => {}
-                Err(_) => {
-                    standing.unknown = Some("The mode it runs in cannot be read.".into());
-                }
-            }
-        }
+        let mut mode = self.runs_in(owner).unwrap_or_else(|shown| {
+            standing.unknown = Some("The mode it runs in cannot be read.".into());
+            shown
+        });
         let locked = sources
             .managed
             .iter()

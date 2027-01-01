@@ -182,6 +182,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks

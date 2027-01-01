@@ -30,7 +30,7 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it), and `claude_code.auto_compact` says where its \
+     { mode: \"on\" | \"off\" } overrides it, and a permission mode picked in the chat overrides both), and `claude_code.auto_compact` says where its \
      conversations compact when no autocompact size applies: \"default\" (400,000 tokens on a 1M model, \
      unless the person's Claude Code settings name a size) or \"model_limit\"; `claude_code` is always \
      there on a harness that has it.";

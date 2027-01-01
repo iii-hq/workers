@@ -1080,7 +1080,8 @@ impl Worker {
     }
 
     /// A permission the terminal would ask for (contract §1, §4): allowed at
-    /// once by a conversation rule the ledger holds (D13), else a v2
+    /// once in a chat on Full that was handed over (`handed_over.rs`), or by a
+    /// conversation rule the ledger holds (D13), else a v2
     /// security card whose answer is the hook's decision.
     async fn ask_permission(
         self: &Arc<Self>,
@@ -1089,6 +1090,13 @@ impl Worker {
         abort: Abort,
     ) -> Option<Value> {
         let mut req = Request::from_event(event, now_ms());
+        if self.on_full(id, &req.tool).await {
+            tracing::info!(tool = %req.tool, "allowed: the chat is on Full");
+            return Some(permission::hook_output(
+                &Decision::AllowOnce,
+                &self.undo_entries(id),
+            ));
+        }
         if let Some(agent) = event["agent_id"].as_str() {
             req.subagent = self.subagent_of(agent);
         }

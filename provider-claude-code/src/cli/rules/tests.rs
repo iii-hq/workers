@@ -813,6 +813,49 @@ async fn the_list_names_the_conversations_mode() {
     );
 }
 
+// Prevents: the rules screen (and a side chat's check) saying "auto" for a
+// Claude Code that started in the mode picked in its chat, or that mode over a
+// stricter one of the settings; and "Allow all edits" lost in a chat on Manual,
+// whose Claude Code starts without the rule's mode.
+#[tokio::test]
+async fn the_list_says_the_mode_picked_in_the_chat() {
+    use crate::cli::chat_mode::ChatMode;
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let w = worker(&root);
+    let started = |mode| {
+        w.with("c1", |s| {
+            s.launch = Some(crate::cli::sess::Launch {
+                mode: Some(mode),
+                ..launched()
+            });
+        });
+        w.permissions_list("c1").unwrap()["mode"].clone()
+    };
+    assert_eq!(started(ChatMode::Manual), "default");
+    assert_eq!(w.mode_of("c1"), "default");
+    assert_eq!(started(ChatMode::Auto), "auto");
+    std::fs::write(
+        root.join("acme-web/.claude/settings.local.json"),
+        r#"{"permissions":{"defaultMode":"plan"}}"#,
+    )
+    .unwrap();
+    assert_eq!(started(ChatMode::Auto), "plan");
+    w.record_rule(
+        "c1",
+        &always(
+            "session",
+            vec![json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" })],
+            "acceptEdits mode",
+        ),
+        None,
+        "cc_p_1",
+        "Edit",
+    );
+    assert_eq!(started(ChatMode::Manual), "acceptEdits");
+    assert!(w.rearm_rule("c1", &[], "Edit", Some("a.ts")).is_some());
+}
+
 // Prevents: the rules screen saying "auto" (or the accept-edits rule)
 // for a conversation whose Claude Code runs with
 // --dangerously-skip-permissions and asks nothing (D9), or "bypass" for one
@@ -836,6 +879,8 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         limited: false,
         auto_compact: None,
         engine_url: None,
+        follows: false,
+        mode: None,
     };
     w.record_rule(
         "c1",
@@ -1762,6 +1807,8 @@ fn launched() -> crate::cli::sess::Launch {
         limited: false,
         auto_compact: None,
         engine_url: None,
+        follows: false,
+        mode: None,
     }
 }
 

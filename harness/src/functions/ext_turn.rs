@@ -28,6 +28,7 @@ use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::handover::OwesMode;
 use crate::ids;
 use crate::locks::LockGuard;
 use crate::state::QueuedMessage;
@@ -457,6 +458,45 @@ fn accounts_unavailable(detail: String, family: &str) -> TurnEnd {
     };
     let message = crate::accounts::accounts_unavailable_message_in(family);
     TurnEnd::refused(message, failure, Some(detail))
+}
+
+/// The end of a turn that did not start, as nobody can say whether the chat was
+/// handed over. As with an account that can't be read, a harness that declares
+/// `retry` gets the message later; elsewhere the person sends it again.
+fn chat_unread(name: &str, detail: String) -> TurnEnd {
+    let failure = TurnFailure {
+        code: "harness.chat_unread".into(),
+        retryable: true,
+        details: None,
+    };
+    let message = format!("This chat could not be read, so {name} did not get the message.");
+    TurnEnd::refused(message, failure, Some(detail))
+}
+
+/// Claude Code must confirm that it follows the chat's mode before taking a turn.
+fn mode_not_followed(name: &str) -> TurnEnd {
+    let failure = TurnFailure {
+        code: "harness.chat_mode_not_followed".into(),
+        retryable: true,
+        details: None,
+    };
+    let message = format!(
+        "This chat was handed over and asks as its permission mode says. The installed {name} worker does not know that, so it did not get the message. Update provider-claude-code, then try again."
+    );
+    TurnEnd::refused(message, failure, None)
+}
+
+/// The end of such a turn when that worker did not answer: nothing says that it is
+/// an older one.
+fn mode_not_said(name: &str) -> TurnEnd {
+    let failure = TurnFailure {
+        code: "harness.agent_no_answer".into(),
+        retryable: true,
+        details: None,
+    };
+    let message =
+        format!("The {name} worker did not answer, so it did not get the message. Try again.");
+    TurnEnd::refused(message, failure, None)
 }
 
 /// The end of a turn that the worker did not take: its harness is away, or
@@ -1540,7 +1580,7 @@ fn append_later(
 /// and hand it to the worker: with the user message and its entry id, or
 /// none for a retry (`retry: true`). A harness that declares `accounts`
 /// gets the turn's Claude Code account; the `claude-code` harness gets
-/// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
+/// `skip_permissions {on, source, mode?}` (claude-code-skip-permissions §3). A turn
 /// the worker did not take, or that has no account it can run on, comes
 /// back with how it ends.
 async fn launch(
@@ -1553,6 +1593,24 @@ async fn launch(
     let turn_id = ids::new_turn_id();
     let given = conversations::giving(&deps.iii);
     let (account, mut refused) = turn_account(deps, target, session_id).await;
+    let owes_mode =
+        crate::stack::boxed(|| crate::handover::owes_mode(deps, session_id, &target.harness)).await;
+    let handed_over_at = match owes_mode {
+        Ok(OwesMode::Since(at)) => Some(at),
+        Ok(OwesMode::No) => None,
+        Ok(OwesMode::NotFollowed) => {
+            refused.get_or_insert_with(|| mode_not_followed(&target.name));
+            None
+        }
+        Ok(OwesMode::NoAnswer) => {
+            refused.get_or_insert_with(|| mode_not_said(&target.name));
+            None
+        }
+        Err(error) => {
+            refused.get_or_insert_with(|| chat_unread(&target.name, error.to_string()));
+            None
+        }
+    };
     let previous = get_record(deps, session_id).await?;
     let mut opts = opts;
     if let Some(previous) = &previous {
@@ -1563,16 +1621,16 @@ async fn launch(
         .or_else(|| previous.as_ref().and_then(|p| p.user_entry_id.clone()));
     // Resolved when the turn starts, as its account is (D3); a turn refused
     // before its worker runs needs none.
-    let skip_permissions = if target.harness == crate::skip_permissions::HARNESS
-        && refused.is_none()
-    {
-        Some(
-            crate::skip_permissions::resolve(deps, session_id, opts.parent_session_id.as_deref())
-                .await,
-        )
-    } else {
-        None
-    };
+    let skip_permissions =
+        if target.harness == crate::skip_permissions::HARNESS && refused.is_none() {
+            let parent = opts.parent_session_id.as_deref();
+            Some(match handed_over_at {
+                Some(_) => crate::skip_permissions::beside_the_mode(deps, session_id, parent).await,
+                None => crate::skip_permissions::resolve(deps, session_id, parent).await,
+            })
+        } else {
+            None
+        };
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.clone(),
@@ -1676,6 +1734,11 @@ async fn launch(
     }
     if let Some(payload) = payload.as_object_mut() {
         payload.extend(opts.wire());
+    }
+    if let Some(at) = handed_over_at {
+        payload["follow_chat_mode"] = json!(true);
+        // Which move it was: what the worker has of the chat from before is over.
+        payload["handed_over_at"] = json!(at);
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());

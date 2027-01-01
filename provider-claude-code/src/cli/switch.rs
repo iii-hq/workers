@@ -525,6 +525,7 @@ impl Worker {
             effort: launch.and_then(|l| l.effort.clone()),
             skip_permissions: None,
             auto_compact: None,
+            mode: None,
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
             Ok(_) => Ok(Start::Started),
@@ -839,10 +840,18 @@ impl Worker {
     /// Code for and did not start it again: started now on its account,
     /// idle; one whose Claude Code still runs moves with its next message.
     pub(crate) async fn finish_switches(self: &Arc<Self>) {
+        self.finish_switches_of(None).await
+    }
+
+    /// [`Self::finish_switches`], of `only` that conversation. Not of one that may
+    /// be another agent's by now (`whose.rs`).
+    pub(crate) async fn finish_switches_of(self: &Arc<Self>, only: Option<&str>) {
         let left: Vec<(String, SessAccount)> = {
             let w = self.world();
             w.sessions
                 .values()
+                .filter(|s| s.whose == crate::cli::whose::Whose::Ours)
+                .filter(|s| only.is_none_or(|only| only == s.session_id))
                 .filter_map(|s| s.switch_to.clone().map(|t| (s.session_id.clone(), t)))
                 .collect()
         };

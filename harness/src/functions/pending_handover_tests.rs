@@ -485,6 +485,39 @@ async fn a_picked_model_that_is_gone_keeps_the_chat() {
     nothing_moved(&stack, "go on");
 }
 
+// Prevents: a chat handed over to run with an effort its model doesn't have, on
+// whatever the new agent makes of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_effort_the_model_does_not_have_is_refused_at_the_pick() {
+    let mut ids = SWITCH_REGISTRY.to_vec();
+    ids.push("acp-two::harness::models");
+    let stack = switch_stack().await.with_registry(&ids).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.models = json!({"providers": [], "models": [{"id": "big", "provider": "acp-two",
+            "display_name": "Big", "reasoning_efforts": [{"effort": "low"}, {"effort": "high"}]}]});
+        data.describe.insert(
+            "acp-two".into(),
+            json!({"id": "acp-two", "name": "Two", "worker": "two", "state": "ready",
+                "capabilities": {"switch_from": true, "switch_to": true, "model": true}}),
+        );
+    }
+    let on = |level: &str| json!({"model": "acp-two::big", "thinking_level": level});
+    let refused = body(
+        switch(&stack.deps, pick_of("acp-two", on("xhigh")))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(refused["code"], "unknown_effort");
+    assert_eq!(
+        refused["message"],
+        "Two has no effort \"xhigh\" for Big. Pick another one, then try again."
+    );
+    assert_eq!(stored_pick(&stack), Value::Null);
+    assert!(stack.calls("acp-fake::harness::release").is_empty());
+    picked(&stack, "acp-two", on("high")).await;
+}
+
 // Prevents: a message of before the pick, sent again as its answer was lost,
 // that hands the chat over and reaches both agents.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

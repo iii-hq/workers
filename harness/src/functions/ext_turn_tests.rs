@@ -105,6 +105,9 @@ pub(crate) struct Data {
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `approval::get-settings` answers, by session id: unset, it is not registered; `"down"`, it
+    /// fails; `"hang"`, no answer at all.
+    pub(crate) gate: Value,
     /// What `provider::openai-codex::accounts::list` answers: unset, it is
     /// not registered; `"down"`, it fails.
     pub(crate) codex_owner: Value,
@@ -409,6 +412,16 @@ impl Data {
             "approval::get-settings" if !self.earlier_approvals.is_empty() => {
                 Ok(json!({"settings": self.earlier_approvals.pop_front(), "source": "stored"}))
             }
+            "approval::get-settings" if self.gate == "hang" => Err(NO_REPLY.into()),
+            // Its own read of the state worker finds nothing.
+            "approval::get-settings" if self.gate == "down" => {
+                Err("function_not_found: state::get".into())
+            }
+            "approval::get-settings" if !self.gate.is_null() => Ok(match &self.gate[session] {
+                Value::Null => json!({"source":"defaults","settings":{
+                    "mode": "manual", "mode_set_at": 0}}),
+                settings => json!({"source":"stored","settings":settings}),
+            }),
             // A gate a test gives only rules has a chat on Full.
             "approval::get-settings"
                 if self.approvals.is_null() && self.gate_rules.is_array() && !self.gate_stopped =>
@@ -660,6 +673,8 @@ impl Stack {
                         Err(error) => {
                             let code = if error == "not_found" {
                                 "not_found"
+                            } else if error.starts_with("function_not_found: ") {
+                                "function_not_found"
                             } else {
                                 "offline_denied"
                             };
@@ -4826,6 +4841,7 @@ async fn only_the_verbose_status_shows_skip_permissions() {
         Some(crate::skip_permissions::TurnSkipPermissions {
             on: true,
             source: crate::skip_permissions::SkipPermissionsSource::Global,
+            mode: None,
         })
     );
 }
@@ -4920,6 +4936,7 @@ async fn a_sub_agent_follows_its_parent_s_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: false,
             source: crate::skip_permissions::SkipPermissionsSource::Global,
+            mode: None,
         }
     );
 }
@@ -5012,6 +5029,7 @@ async fn a_side_chat_follows_its_conversation_s_current_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: true,
             source: crate::skip_permissions::SkipPermissionsSource::Project,
+            mode: None,
         }
     );
 }
@@ -5061,6 +5079,7 @@ async fn a_sub_agent_chain_follows_its_root_s_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: false,
             source: crate::skip_permissions::SkipPermissionsSource::Project,
+            mode: None,
         }
     );
     // A loop in the parents (r1 → a1 → r1) asks instead of hanging.
@@ -5187,6 +5206,186 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
         turn["skip_permissions"],
         json!({ "on": true, "source": "project" })
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handed_over_chat_needs_a_worker_that_follows_its_mode() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let check = async || {
+        crate::handover::owes_mode(&stack.deps, "s1", "claude-code")
+            .await
+            .unwrap()
+    };
+    assert_eq!(check().await, OwesMode::No);
+    stack.data.lock().unwrap().metadata = json!({"earlier_harnesses": [
+        {"harness": "iii", "until": 7, "to": "claude-code"}]});
+    assert_eq!(check().await, OwesMode::NotFollowed);
+    let mut description = stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .remove("claude-code")
+        .unwrap();
+    assert_eq!(check().await, OwesMode::NoAnswer);
+    description["follows_chat_mode"] = json!(true);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .insert("claude-code".into(), description);
+    assert_eq!(check().await, OwesMode::Since(7));
+    let asked = stack.calls("claude-code::harness::describe");
+    assert!(asked.iter().all(|call| call["follow_chat_mode"] == true));
+}
+
+/// [`claude_code_harness`] beside an approval-gate that answers `gate`.
+async fn with_gate(global: bool, gate: Value) -> (Stack, tempfile::TempDir) {
+    let (stack, dir) = claude_code_harness(global).await;
+    let stack = stack
+        .with_registry(&[
+            "claude-code::harness::describe",
+            "claude-code::harness::turn",
+            "approval::get-settings",
+        ])
+        .await;
+    stack.data.lock().unwrap().gate = gate;
+    (stack, dir)
+}
+
+// Prevents: the mode a person picked in the chat losing to its project or the
+// global switch: Manual or Auto with nothing asked, or Full with prompts. And
+// a chat where nobody picked one (an "always allow" wrote its record), or
+// confirmed Full, that no longer follows the switch: Full may be the
+// deployment's default that a console wrote into the chat it opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mode_picked_in_the_chat_decides_before_its_project_and_the_switch() {
+    for (picked, expected) in [
+        ("full", json!({ "on": true, "source": "chat" })),
+        (
+            "manual",
+            json!({ "on": false, "source": "chat", "mode": "manual" }),
+        ),
+        (
+            "auto",
+            json!({ "on": false, "source": "chat", "mode": "auto" }),
+        ),
+    ] {
+        for (global, project) in [(false, "off"), (true, "on")] {
+            let own = json!({ "mode": picked, "mode_set_at": 7, "full_confirmed_at": 7 });
+            let gate = json!({ "s1": own });
+            let (stack, _dir) = with_gate(global, gate).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["skip_permissions"], expected, "{picked}, {project}");
+            assert_eq!(
+                verbose_status(&stack).await["skip_permissions"],
+                expected,
+                "{picked}, {project}"
+            );
+        }
+    }
+    for gate in [
+        json!({}),
+        json!({ "s1": { "mode": "manual", "mode_set_at": 0 } }),
+        json!({ "s1": { "mode": "full", "mode_set_at": 7 } }),
+    ] {
+        for (global, project, expected) in [
+            (true, "off", json!({ "on": false, "source": "project" })),
+            (false, "on", json!({ "on": true, "source": "project" })),
+            (true, "inherit", json!({ "on": true, "source": "global" })),
+            (false, "inherit", json!({ "on": false, "source": "global" })),
+        ] {
+            let (stack, _dir) = with_gate(global, gate.clone()).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["skip_permissions"], expected, "{gate}, {project}");
+        }
+    }
+}
+
+// Prevents: prompts skipped by the switch in a chat somebody set to Manual,
+// because the gate that knows it failed (also over a function of another
+// worker that it did not find) or was late (D10); and a turn that waits for
+// it for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_fails_or_is_late_asks() {
+    for gate in ["down", "hang"] {
+        let (stack, _dir) = with_gate(true, json!(gate)).await;
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(
+            turn["skip_permissions"],
+            json!({ "on": false, "source": "unresolved" }),
+            "{gate}"
+        );
+        assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+    }
+}
+
+// Prevents: a project set to Ask that no longer asks in a chat on Full that was
+// handed over, as the picked mode took its place in the turn; and a gate that
+// fails for a moment taken for a project that asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_was_handed_over_is_told_what_its_project_says() {
+    let picked =
+        |mode: &str| json!({ "s1": { "mode": mode, "mode_set_at": 7, "full_confirmed_at": 7 } });
+    for gate in [
+        picked("full"),
+        picked("auto"),
+        picked("manual"),
+        json!("down"),
+    ] {
+        for (project, expected) in [
+            ("off", json!({ "on": false, "source": "project" })),
+            ("on", json!({ "on": true, "source": "project" })),
+            ("inherit", json!({ "on": false, "source": "global" })),
+        ] {
+            let (stack, _dir) = with_gate(false, gate.clone()).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            {
+                let mut data = stack.data.lock().unwrap();
+                let described = data.describe.get_mut("claude-code").unwrap();
+                described["follows_chat_mode"] = json!(true);
+                data.metadata = json!({ "project_id": id, "earlier_harnesses": [
+                    { "harness": "iii", "until": 5, "to": "claude-code" }] });
+            }
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["follow_chat_mode"], true, "{gate}, {project}");
+            assert_eq!(turn["handed_over_at"], 5);
+            assert_eq!(turn["skip_permissions"], expected, "{gate}, {project}");
+        }
+    }
+}
+
+// Prevents: a sub-agent or a side chat without prompts because somebody
+// picked Full in the chat it came from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_and_a_side_chat_do_not_take_over_full() {
+    for link in ["parent_session_id", "side_chat_of"] {
+        let full = json!({ "mode": "full", "mode_set_at": 7, "full_confirmed_at": 7 });
+        let gate = json!({ "p1": full });
+        let (stack, _dir) = with_gate(false, gate).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.sessions.insert(
+                "s1".into(),
+                json!({"session_id":"s1","harness":"claude-code","metadata":{link:"p1"}}),
+            );
+            data.sessions
+                .insert("p1".into(), json!({"session_id":"p1","metadata":{}}));
+        }
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(
+            turn["skip_permissions"],
+            json!({ "on": false, "source": "global" }),
+            "{link}"
+        );
+        let asked = stack.calls("approval::get-settings");
+        assert!(asked.iter().all(|call| call["session_id"] == "s1"));
+    }
 }
 
 /// Whether `harness::metrics` reports the tree of `root` complete. It never

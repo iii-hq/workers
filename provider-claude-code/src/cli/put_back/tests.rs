@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::*;
+use crate::cli::earlier::{self, Owed, RENDER_FN};
 use crate::cli::owner::tests::fake_worker_with;
 use crate::cli::sess::Steer;
+use crate::cli::worker::tests_support::{record_calls, reply};
 
 /// Claude Code's prompt (2.1.358), as a terminal of 200 columns drew it.
 fn shown(name: &str) -> vt100::Parser {
@@ -482,6 +484,129 @@ async fn a_stopped_message_is_not_read_with_the_next() {
     rig.w.save_now().await.unwrap();
     let saved = std::fs::read_to_string(rig.w.config.state_file()).unwrap();
     assert!(!saved.contains("sleep 30"), "{saved}");
+}
+
+const EARLIER: &str = "<earlier_conversation>\nThe build is red.\n</earlier_conversation>";
+
+/// A session that starts with something before it, and its first message,
+/// `first`, which the transcript shows.
+async fn first_of_a_session() -> Rig {
+    let mut rig = Rig::new();
+    record_calls(&rig.w);
+    reply(&rig.w, RENDER_FN, move |_| json!({ "text": EARLIER }));
+    rig.w.with("c1", |s| s.earlier = Some(Owed::default()));
+    rig.send("first").await;
+    rig.shows(&format!("{EARLIER}\n\nfirst"));
+    rig
+}
+
+impl Rig {
+    /// The transcript's next line is the person's message `text`.
+    fn shows(&self, text: &str) {
+        let line = line("user", text);
+        self.w.with("c1", |s| {
+            follow(s, &line);
+            earlier::arrived(s);
+        });
+    }
+
+    /// Claude goes on from it.
+    fn answers(&self) {
+        self.w.with("c1", |s| follow(s, &line("assistant", "ok")));
+    }
+
+    fn earlier(&self) -> Option<Owed> {
+        self.w.with("c1", |s| s.earlier.clone()).flatten()
+    }
+
+    /// Whether each message sent brought what came before. `first` and that
+    /// are five lines, and shown as a paste; `second` alone is not.
+    fn brought(&self) -> Vec<bool> {
+        let sent = self.sent();
+        sent.iter()
+            .map(|text| text.starts_with("[Pasted"))
+            .collect()
+    }
+}
+
+// Prevents: a new session that never hears what came before it, because its
+// first message was stopped and Claude Code took it out with them; or one that
+// hears it twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_came_before_goes_with_the_message_after_a_stopped_one() {
+    // Once it is taken back, and right after the Stop.
+    for waits in [true, false] {
+        let mut rig = first_of_a_session().await;
+        rig.stop().await;
+        if waits {
+            rig.stopped().await;
+            rig.until("left there", |rig| rig.read("box").is_empty())
+                .await;
+        }
+        rig.send("second").await;
+        assert_eq!(rig.brought(), [true, true], "waits: {waits}");
+        rig.shows(&format!("{EARLIER}\n\nsecond"));
+        assert!(rig.earlier().is_some());
+        rig.answers();
+        assert_eq!(rig.earlier(), None, "waits: {waits}");
+    }
+}
+
+// Prevents: the same after an Escape in the terminal, whatever the person does
+// with the message that stands there then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_came_before_goes_with_the_message_after_an_escape_in_the_terminal() {
+    for emptied in [false, true] {
+        let mut rig = first_of_a_session().await;
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x1b").unwrap();
+        rig.until("not back", |rig| rig.read("box").starts_with("[Pasted"))
+            .await;
+        if emptied {
+            pane.write(&[0x7f; 2]).unwrap();
+            rig.until("not empty", |rig| rig.read("box").is_empty())
+                .await;
+        }
+        rig.w.with("c1", |s| s.turn = None);
+        rig.send("second").await;
+        assert_eq!(rig.brought(), [true, true], "emptied: {emptied}");
+        rig.shows(&format!("{EARLIER}\n\nsecond"));
+        rig.answers();
+        assert_eq!(rig.earlier(), None, "emptied: {emptied}");
+    }
+}
+
+// Prevents: what came before lost with a stopped message that is gone from the
+// prompt, because one sent into the turn is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_into_the_turn_does_not_stand_for_what_came_before() {
+    let rig = first_of_a_session().await;
+    rig.w.with("c1", |s| {
+        s.steers.push(Steer {
+            entry_id: "e2".into(),
+            turn_id: "t1".into(),
+            text: Some("one".into()),
+            typed: Some("one".into()),
+            held: false,
+        })
+    });
+    rig.shows("one");
+    rig.answers();
+    assert_eq!(rig.earlier().map(|owed| owed.sent), Some(false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_person_sends_instead_brings_it_or_not() {
+    let after = |text: String| async move {
+        let rig = first_of_a_session().await;
+        rig.w.with("c1", stopped);
+        rig.shows(&text);
+        rig.answers();
+        rig.earlier()
+    };
+    let owed = after("Something else.".into()).await.unwrap();
+    assert_eq!((owed.before.as_deref(), owed.sent), (Some("e1"), false));
+    assert_eq!(after(format!("{EARLIER}\n\nfirst, but better")).await, None);
 }
 
 // Prevents: the next message typed before the stopped one is back, and glued

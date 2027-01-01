@@ -41,6 +41,11 @@
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
+- **Claude Code can take over a started chat or release it to another agent.**
+  A new session gets the earlier messages as text with its first ordinary
+  message. A chat handed to Claude Code follows its permission mode at each
+  question. The worker checks which chats it still owns after a reconnect.
+  The worker reports busy while work remains and ends standing rules on release.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -455,6 +460,15 @@
   works as before. One whose name begins with a digit or with a letter
   outside a–z (`/1on1`, `/über`) is sent as text in Claude Code 2.1.300, and
   runs in 2.1.348.
+
+- **Claude Code starts in the mode of its chat.** Where a person picked Manual or
+  Auto in the chat, the turn names it (`skip_permissions.mode`), and Claude Code
+  starts with `--permission-mode default` or `auto`; a running one restarts once,
+  at its next idle turn. A stricter `defaultMode` in a settings file stays, and a
+  `--permission-mode` in `harness.claude_args` wins, as do the modes of a
+  sub-agent, of a conversation with limits and of one that was handed over. When
+  the harness can't tell the mode, a Claude Code that has to start asks. Needs a harness that names the
+  mode; with an older one nothing changes.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,

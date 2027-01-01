@@ -331,6 +331,7 @@ impl Worker {
         let go = self.with(id, |s| {
             if s.parent.is_some()
                 || !s.started
+                || s.whose != crate::cli::whose::Whose::Ours
                 || now_ms().saturating_sub(s.last_child_scan) < 1_000
             {
                 return false;
@@ -557,7 +558,7 @@ impl Worker {
     /// when it wrote a line after `unless_after` (a timestamp: it was resumed
     /// since), or when it is not running. Boxed: reading the main transcript
     /// is what may get here, and this reads a transcript too.
-    fn end_stopped_child<'a>(
+    pub(crate) fn end_stopped_child<'a>(
         self: &'a Arc<Self>,
         cid: &'a str,
         unless_after: Option<u64>,

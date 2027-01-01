@@ -483,11 +483,28 @@ fn is_describe_function(function_id: &str) -> bool {
         .is_some_and(|namespace| !namespace.is_empty() && !namespace.contains("::"))
 }
 
+/// Whether the installed Claude Code worker follows a handed-over chat's mode.
+pub(crate) async fn claude_follows_mode(deps: &Deps) -> Option<bool> {
+    let id = crate::skip_permissions::HARNESS;
+    let function_id = format!("{id}{DESCRIBE_SUFFIX}");
+    let answer = describe(deps, &function_id).await?;
+    Some(
+        answer["follows_chat_mode"] == true
+            && entry_from(&function_id, answer).is_ok_and(|entry| entry.id == id),
+    )
+}
+
 /// One describe call; `None` (logged) when it fails or times out.
 async fn describe(deps: &Deps, function_id: &str) -> Option<Value> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
-        payload: json!({}),
+        // An agent that only takes a chat over with its permission mode has to
+        // know that this harness says so in each turn.
+        payload: if namespace_of(function_id) == crate::skip_permissions::HARNESS {
+            json!({ "follow_chat_mode": true })
+        } else {
+            json!({})
+        },
         action: None,
         timeout_ms: Some(DESCRIBE_TIMEOUT_MS),
     });

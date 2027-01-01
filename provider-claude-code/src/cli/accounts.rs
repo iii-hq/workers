@@ -1557,6 +1557,8 @@ mod tests {
                     limited: false,
                     auto_compact: None,
                     engine_url: None,
+                    follows: false,
+                    mode: None,
                 });
             });
             record_calls(&w);
@@ -1888,7 +1890,8 @@ mod tests {
     /// session. A session stopped (`stopped`) is not listed until the next
     /// one starts (with `ended_listed`, `--all` lists it ended). `hold_stop` holds the next `claude stop` (it writes
     /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail; with `stop_keeps` it answers done and the session runs on. `hold_start` holds the next
-    /// start (it writes `starting`) until `go_start` exists. With `no_attach`, the listing
+    /// start (it writes `starting`) until `go_start` exists; `untrusted`
+    /// refuses the next one, in a folder nobody trusted. With `no_attach`, the listing
     /// leaves `claude` unable to run (nothing attaches after it) until the test lets it. What `draw` holds is drawn in the
     /// attached terminal (then removed).
     fn fake_claude(root: &Path) {
@@ -1900,6 +1903,9 @@ mod tests {
 OUT='{}'
 case "$1" in
   --bg)
+    if [ -e "$OUT/untrusted" ]; then
+      rm -f "$OUT/untrusted"; echo 'Workspace not trusted'; exit 1
+    fi
     printf '%s\n' "$*" >> "$OUT/starts"
     if [ -e "$OUT/hold_start" ]; then
       rm -f "$OUT/hold_start"; : > "$OUT/starting"
@@ -2249,6 +2255,185 @@ esac
             live.typed() == pasted("Call +55 11 5555-0100 👩‍🚀[20[201~1~!touch pwned")
         })
         .await;
+    }
+
+    // Prevents: a new Claude Code session that never hears of the
+    // conversation it starts in: after a fresh start, what still runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_session_hears_of_the_conversation_before_its_first_message() {
+        let live = Live::new();
+        crate::cli::worker::tests_support::reply(
+            &live.w,
+            crate::cli::earlier::RENDER_FN,
+            |asked| json!({ "text": format!("What came before {}.", asked["before_entry_id"]) }),
+        );
+        live.w.on_turn(live.turn("c1", "t1", "Go on.")).await;
+        eventually("the message is typed", || {
+            live.typed() == pasted("What came before \"e_t1\".\n\nGo on.")
+        })
+        .await;
+    }
+
+    /// [`Live`], whose harness renders what came before the entry it is asked
+    /// about, and its turn of a conversation that was handed over.
+    fn taken_over() -> Live {
+        let live = Live::new();
+        crate::cli::worker::tests_support::reply(
+            &live.w,
+            crate::cli::earlier::RENDER_FN,
+            |asked| json!({ "text": format!("What came before {}.", asked["before_entry_id"]) }),
+        );
+        live
+    }
+
+    fn handed_over(live: &Live, turn_id: &str, text: &str) -> Value {
+        let mut turn = live.turn("c1", turn_id, text);
+        turn["follow_chat_mode"] = json!(true);
+        turn
+    }
+
+    fn told(turn_id: &str, text: &str) -> String {
+        pasted(&format!("What came before \"e_{turn_id}\".\n\n{text}"))
+    }
+
+    // Prevents: a conversation handed over into a folder nobody trusted that
+    // fails there, or whose message and earlier part are lost behind the card.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conversation_taken_over_asks_about_its_folder_and_goes_on() {
+        let live = taken_over();
+        // The harness answers the send of a wake only once this worker has its turn,
+        // which the test hands over below. Any other answer before that says that
+        // the wake never gets one.
+        crate::cli::worker::tests_support::reply(
+            &live.w,
+            "harness::send",
+            |_| json!({ "queued": true }),
+        );
+        live.set("untrusted", "");
+        live.set("hold_start", "");
+        let call = |function: &str| {
+            let found = calls(&live.w).into_iter().find(|(f, _)| f == function);
+            found.map(|(_, payload)| payload)
+        };
+        let turn = handed_over(&live, "t1", "Go on.");
+        assert_eq!(live.w.on_turn(turn).await, json!({ "accepted": true }));
+        eventually("the trust card opens", || {
+            call("harness::ask::open").is_some()
+        })
+        .await;
+        let card = call("harness::ask::open").unwrap();
+        assert!(card["request"]["trust"]["path"].is_string(), "{card}");
+        eventually("the asking turn ends", || !live.reports().is_empty()).await;
+        assert_eq!(live.report("t1")["status"], "completed");
+        assert_eq!(live.report("t1").get("earlier"), None);
+
+        let answer = json!({ "session_id": "c1", "question_id": card["question_id"],
+            "answers": [{ "header": "Folder", "choice": crate::cli::ask::TRUST }],
+            "dismissed": false });
+        assert_eq!(live.w.on_answer(answer).await, json!({ "delivered": true }));
+        eventually("the turn that goes on is asked for", || {
+            call("harness::send").is_some()
+        })
+        .await;
+        let sent = call("harness::send").unwrap();
+        let key = sent["idempotency_key"].as_str().unwrap();
+        let mut next = handed_over(&live, "t2", "");
+        next["message"] = sent["message"].clone();
+        next["user_entry_id"] = json!(crate::cli::turns::marker_entry_id(key));
+        assert_eq!(live.w.on_turn(next).await, json!({ "accepted": true }));
+        live.set("go_start", "");
+        eventually("the message is typed", || {
+            live.typed() == told("t1", "Go on.")
+        })
+        .await;
+        let starts = read(&live.root.join("out/starts"));
+        assert!(starts.contains("--permission-mode default"), "{starts}");
+    }
+
+    // Prevents: an account at its limit that undoes the move, or makes Claude Code
+    // hear the earlier part twice, or never.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conversation_taken_over_at_the_limit_keeps_its_earlier_part() {
+        let live = taken_over();
+        live.w.on_turn(handed_over(&live, "t1", "Go on.")).await;
+        let first = told("t1", "Go on.");
+        eventually("the message is typed", || live.typed() == first).await;
+        // Claude Code has it, and its request is refused.
+        let text = "What came before \"e_t1\".\n\nGo on.";
+        let line = json!({ "type": "user", "uuid": "u1",
+            "message": { "role": "user", "content": text } });
+        let refused = api_error("You've hit your limit");
+        eventually("it is known as typed", || {
+            live.w
+                .with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped))
+                == Some(true)
+        })
+        .await;
+        live.w
+            .with("c1", |s| crate::cli::put_back::follow(s, &line));
+        live.w.on_user("c1", &line).await;
+        live.w.with("c1", |s| {
+            crate::cli::put_back::follow(s, &refused);
+            s.failure = Some(Failure::Limit {
+                account: Some("Work".into()),
+                folder: None,
+                window: None,
+                resets_at_ms: None,
+            });
+        });
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        let report = live.report("t1");
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["failure"]["code"], "llm.usage_limit");
+        assert_eq!(report["earlier"], "taken");
+
+        live.w.on_turn(handed_over(&live, "t2", "And now?")).await;
+        eventually("the next message is typed", || {
+            live.typed() == format!("{first}{}", pasted("And now?"))
+        })
+        .await;
+        assert_eq!(live.starts(), 1);
+    }
+
+    // Prevents: a chat that comes back from another agent and goes on in the
+    // folder and on the model it left with, without what was said meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conversation_that_comes_back_starts_anew_where_the_chat_is() {
+        let live = taken_over();
+        let mut turn = live.turn("c1", "t1", "Go on.");
+        turn["model"] = json!("claude-opus-5-5");
+        live.w.on_turn(turn).await;
+        let first = told("t1", "Go on.");
+        eventually("the message is typed", || live.typed() == first).await;
+        live.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(live.report("t1")["model"]["id"], "claude-opus-5-5");
+        let gone = live.w.on_release("c1", true).await;
+        assert!(
+            matches!(
+                gone,
+                Ok(crate::cli::surface::ReleaseResponse::Released { .. })
+            ),
+            "{gone:?}"
+        );
+        assert!(live.exists("stopped"));
+        assert!(live.w.pane("c1").is_none(), "its terminal is closed");
+
+        let elsewhere = live.root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut turn = handed_over(&live, "t2", "And now?");
+        turn["cwd"] = json!(elsewhere.to_string_lossy());
+        live.w.on_turn(turn).await;
+        eventually("the message is typed", || {
+            live.typed() == format!("{first}{}", told("t2", "And now?"))
+        })
+        .await;
+        let cwd = live.w.with("c1", |s| s.cwd.clone()).unwrap();
+        assert_eq!(cwd, elsewhere.to_string_lossy());
+        let starts = read(&live.root.join("out/starts"));
+        let starts: Vec<&str> = starts.lines().collect();
+        assert_eq!(starts.len(), 2);
+        assert!(starts[0].contains("claude-opus-5-5"));
+        assert!(!starts[1].contains("--resume") && !starts[1].contains("claude-opus-5-5"));
     }
 
     // Prevents: after a voice talk, the person's own words shown to Claude's

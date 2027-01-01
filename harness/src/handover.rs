@@ -198,6 +198,19 @@ pub(crate) fn came_to(metadata: &Map<String, Value>, harness: &str) -> bool {
         .is_some_and(|last| last["to"] == harness)
 }
 
+/// What a turn has to say of the chat's permission mode ([`owes_mode`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwesMode {
+    /// Nothing: the chat was not handed over, or the agent does not go by it.
+    No,
+    /// That it decides, since the move at this time (epoch milliseconds).
+    Since(i64),
+    /// It decides, and the worker of Claude Code does not say that it goes by it.
+    NotFollowed,
+    /// It decides, and that worker did not answer whether it goes by it.
+    NoAnswer,
+}
+
 /// The old agent as the chat's last turn ran it.
 pub(crate) fn old_agent(
     deps: &Deps,
@@ -594,6 +607,41 @@ async fn tell(
         one_line(reason.unwrap_or("Its turn failed."))
     });
     show(deps, session_id, row).await;
+}
+
+/// A turn in Claude Code names the move that brought the chat there.
+/// Check the worker again in case it changed between turns.
+pub(crate) async fn owes_mode(
+    deps: &Deps,
+    session_id: &str,
+    harness: &str,
+) -> Result<OwesMode, HarnessError> {
+    if harness != crate::skip_permissions::HARNESS {
+        return Ok(OwesMode::No);
+    }
+    let session = deps.session().await;
+    let chat = match session.stored(session_id).await {
+        Ok(chat) => chat,
+        Err(_) => {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            session.stored(session_id).await?
+        }
+    };
+    let Some(chat) = chat.filter(|chat| came_to(&chat.metadata, harness)) else {
+        return Ok(OwesMode::No);
+    };
+    let at = chat.metadata[PAST_KEY]
+        .as_array()
+        .and_then(|past| past.last())
+        .and_then(|last| last["until"].as_i64())
+        .unwrap_or_default();
+    Ok(
+        match crate::functions::harnesses::claude_follows_mode(deps).await {
+            None => OwesMode::NoAnswer,
+            Some(true) => OwesMode::Since(at),
+            Some(false) => OwesMode::NotFollowed,
+        },
+    )
 }
 
 /// Whether the chat's last move, as far as it is still told, was to `harness`.

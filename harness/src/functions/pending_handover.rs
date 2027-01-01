@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 
 use super::ext_turn;
 use super::handover_rights::{NeedsYes, Rights};
-use super::harnesses::{III, Route, models, resolve_route, session_harness};
+use super::harnesses::{III, ModelRow, Route, models, resolve_route, session_harness};
 use super::send::{SendRequest, SendResponse};
 use super::stop::StopRequest;
 use super::switch::{self, SwitchRequest, SwitchResponse, Target, Yes, target_error};
@@ -312,8 +312,9 @@ pub(super) async fn pick(deps: &Deps, req: SwitchRequest) -> Result<SwitchRespon
     })
 }
 
-/// Refuse a picked model the harness no longer lists. A harness that lists
-/// none, or does not answer, takes it on trust, as any send does.
+/// Refuse a picked model the harness no longer lists, and an effort that model
+/// does not offer. A harness that lists none, or does not answer, takes both on
+/// trust, as any send does.
 async fn check_model(
     deps: &Deps,
     id: &str,
@@ -329,19 +330,41 @@ async fn check_model(
     let Ok(list) = models(deps, request).await else {
         return Ok(());
     };
+    let name = &target.entry.name;
     let mut rows = list.models.iter();
-    let listed =
-        rows.any(|row| row.id == model && provider.is_none_or(|provider| provider == row.provider));
-    if listed || list.models.is_empty() {
+    let row = rows
+        .find(|row| row.id == model && provider.is_none_or(|provider| provider == row.provider));
+    if let Some(row) = row {
+        return match &pick.thinking_level {
+            Some(level) if !offers(row, level) => Err(target_error(
+                "unknown_effort",
+                format!(
+                    "{name} has no effort \"{level}\" for {}. Pick another one, then try again.",
+                    row.display_name.as_ref().unwrap_or(&row.id)
+                ),
+                id,
+                &pick.harness,
+            )),
+            _ => Ok(()),
+        };
+    }
+    if list.models.is_empty() {
         return Ok(());
     }
-    let name = &target.entry.name;
     Err(target_error(
         "unknown_model",
         format!("{name} has no model \"{model}\" any more. Pick another one, then try again."),
         id,
         &pick.harness,
     ))
+}
+
+/// Whether a model can be run with the effort `level`, as far as its row says.
+fn offers(row: &ModelRow, level: &str) -> bool {
+    let efforts = row.reasoning_efforts.as_deref().unwrap_or_default();
+    efforts.is_empty()
+        || efforts.iter().any(|effort| effort["effort"] == level)
+        || level == "off" && row.supports_thinking_off == Some(true)
 }
 
 /// What became of a person's message in [`send`].

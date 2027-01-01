@@ -652,7 +652,7 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     );
     assert_eq!(
         stack.calls("acp-fake::harness::release"),
-        vec![json!({"session_id":"s1"})]
+        vec![json!({"session_id":"s1","moves":true})]
     );
     assert!(
         ext_turn::get_record(&stack.deps, "s1")
@@ -724,6 +724,16 @@ async fn a_busy_agent_refuses_and_nothing_changes() {
             refused("agent_busy", message)
         );
     }
+    // A worker that knows what runs says it, on one line.
+    let runs = json!({"status":"busy","reason":"background","what":"npm run dev,\nWatch CI"});
+    stack.data.lock().unwrap().release = runs;
+    assert_eq!(
+        refusal(&stack, "acp-two").await,
+        refused(
+            "agent_busy",
+            "Fake still runs a command in the background: npm run dev, Watch CI. Wait for it to finish or stop it, then switch."
+        )
+    );
     assert!(
         ext_turn::get_record(&stack.deps, "s1")
             .await
@@ -1214,7 +1224,7 @@ async fn an_unlisted_agent_that_still_registers_release_is_released() {
     handle(&stack.deps, req("acp-two")).await.unwrap();
     assert_eq!(
         stack.calls("acp-gone::harness::release"),
-        vec![json!({"session_id":"s1"})]
+        vec![json!({"session_id":"s1","moves":true})]
     );
 }
 
