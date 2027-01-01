@@ -170,7 +170,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -255,7 +256,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -316,7 +318,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -577,7 +580,8 @@
         "gaps": [
           "nobody says what `engine::observers::list` does",
           "nobody says what `harness::observers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -1005,7 +1009,8 @@
           "nobody says what `directory::agents::list` does",
           "nobody says what `engine::functions::info` does",
           "nobody says what `router::models::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -1803,7 +1808,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -2381,7 +2387,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -3132,7 +3139,8 @@
         "gaps": [
           "nobody says what `engine::observers::list` does",
           "nobody says what `harness::observers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -4027,7 +4035,8 @@
         "gaps": [
           "nobody says what `engine::observers::list` does",
           "nobody says what `harness::observers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -4988,7 +4997,8 @@
         "gaps": [
           "nobody says what `engine::observers::list` does",
           "nobody says what `harness::observers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -5350,7 +5360,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
@@ -5964,7 +5975,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -6791,7 +6803,8 @@
         "gaps": [
           "nobody says what `engine::observers::list` does",
           "nobody says what `harness::observers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -7704,7 +7717,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -8373,7 +8387,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -9503,7 +9518,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -10768,7 +10784,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -11325,7 +11342,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -11638,7 +11656,8 @@
           "nobody says what `harness::status` does",
           "nobody says what `state::claim-namespace` does",
           "only the run says which namespace the call of `*` goes to"
-        ]
+        ],
+        "varies": true
       }
     },
     "stop": {
@@ -11673,7 +11692,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": true
       }
     }
   },

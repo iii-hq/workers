@@ -56,7 +56,8 @@
         "gaps": [
           "`Machines` is every machine",
           "`PlainMachines` is every machine"
-        ]
+        ],
+        "varies": false
       },
       "grade": "declared",
       "laws": [],
@@ -849,7 +850,8 @@
           "nobody says what `state::get` does",
           "`Machines` is every machine",
           "`PlainMachines` is every machine"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -1121,7 +1123,8 @@
           "nobody says what `state::set` does",
           "`Machines` is every machine",
           "`PlainMachines` is every machine"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -1400,7 +1403,8 @@
           "nobody says what `state::get` does",
           "`Machines` is every machine",
           "`PlainMachines` is every machine"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -2461,7 +2465,8 @@
           "nobody says what `state::get` does",
           "`Machines` is every machine",
           "`PlainMachines` is every machine"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -3081,7 +3086,8 @@
           "nobody says what `state::set` does",
           "`Machines` is every machine",
           "`PlainMachines` is every machine"
-        ]
+        ],
+        "varies": true
       }
     }
   },

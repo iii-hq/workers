@@ -99,7 +99,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -442,7 +443,8 @@
         "language": "iii",
         "gaps": [
           "nobody says what `engine::workers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -838,6 +840,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": true,
         "laws": {
           "idempotent": "stated"
         }
@@ -1198,6 +1201,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": true,
         "laws": {
           "idempotent": "stated",
           "commutative": "stated"
@@ -1620,6 +1624,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": true,
         "laws": {
           "idempotent": "stated",
           "commutative": "stated"
@@ -1945,6 +1950,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": false,
         "laws": {
           "idempotent": "compiled",
           "commutative": "stated"
@@ -2244,6 +2250,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": false,
         "laws": {
           "idempotent": "compiled",
           "commutative": "stated"
@@ -2544,6 +2551,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": false,
         "laws": {
           "idempotent": "compiled",
           "commutative": "stated"
@@ -2612,6 +2620,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": false,
         "laws": {
           "idempotent": "compiled",
           "commutative": "stated"
@@ -3023,7 +3032,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -3043,7 +3053,8 @@
         "language": "iii",
         "gaps": [
           "nobody says what `configuration::get` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -3116,6 +3127,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": false,
         "laws": {
           "idempotent": "compiled",
           "commutative": "stated"
@@ -3188,6 +3200,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": false,
         "laws": {
           "idempotent": "compiled",
           "commutative": "stated"
@@ -3263,6 +3276,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
+        "varies": true,
         "laws": {
           "idempotent": "stated"
         }
@@ -3622,7 +3636,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": false
       },
       "grade": "confirmed",
       "laws": [],
@@ -3826,7 +3841,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
@@ -4215,7 +4231,8 @@
         "language": "iii",
         "gaps": [
           "nobody says what `engine::observers::list` does"
-        ]
+        ],
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
@@ -4735,7 +4752,8 @@
         "language": "iii",
         "gaps": [
           "nobody says what `engine::workers::list` does"
-        ]
+        ],
+        "varies": true
       }
     },
     "stop": {
@@ -4878,7 +4896,8 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": []
+        "gaps": [],
+        "varies": true
       }
     }
   },
