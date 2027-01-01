@@ -3,7 +3,8 @@ engine, `IIIC` the compiler, `RUST` the Rust worker, `STATE` and `ROUTER` the tw
 has to be there. Anthropic is a program in here that takes a second for an answer.
 
 Whoever asks gets a whole answer or hears that there is none, and none is paid for that nobody gets."""
-import json, os, signal, socketserver, subprocess, sys, tempfile, threading, time
+import json, os, signal, subprocess, sys, tempfile, threading, time
+from fake_anthropic import Anthropic, begin
 here = os.path.dirname(os.path.abspath(__file__)); top = os.path.dirname(here); repo = os.path.normpath(top + "/../..")
 iii = os.environ.get("III", "iii"); iiic = os.environ.get("IIIC", "iiic")
 rust, state, router = (os.environ.get(n, f"{repo}/{d}/target/release/{d}") for n, d in (("RUST", "provider-anthropic"), ("STATE", "state"), ("ROUTER", "llm-router")))
@@ -12,27 +13,6 @@ def check(what, good, said=""):
     global count, bad
     count += 1; print(("ok     " if good else "FAILED ") + what + ("" if good else f": {str(said)[-700:]}"), flush=True)
     if not good: bad += 1
-class Anthropic(socketserver.StreamRequestHandler):
-    begun = whole = 0; lock = threading.Lock()
-    def say(self, e): b = f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode(); self.wfile.write(b"%x\r\n" % len(b) + b + b"\r\n")
-    def handle(self):
-        while line := self.rfile.readline():
-            length = 0
-            while (h := self.rfile.readline().strip()): length = int(h.split(b":")[1]) if h.lower().startswith(b"content-length:") else length
-            self.rfile.read(length)
-            if line.startswith(b"GET"):
-                b = b'{"data":[{"id":"claude-opus-5"}]}'; self.wfile.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(b) + b); continue
-            with self.lock: Anthropic.begun += 1
-            try:
-                self.wfile.write(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
-                self.say({"type": "message_start", "message": {"usage": {"input_tokens": 3}}}); self.say({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
-                for i in range(20): self.say({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": f"w{i} "}}); time.sleep(.05)
-                self.say({"type": "content_block_stop", "index": 0}); self.say({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 20}}); self.say({"type": "message_stop"})
-                with self.lock: Anthropic.whole += 1
-                self.wfile.write(b"0\r\n\r\n")
-            except OSError: return
-class Server(socketserver.ThreadingTCPServer): daemon_threads = True; allow_reuse_address = True
-server = Server(("127.0.0.1", 0), Anthropic); threading.Thread(target=server.serve_forever, daemon=True).start()
 LOAD = '''resource Going = memory<Bool>()
 type Said = { calls: Int, failed: Int, odd: Int, slowest: Int, why: Map<String, Int> }
 /// Asks one question after the other until `halt`.
@@ -57,7 +37,7 @@ export fn halt() { Going.set("halt", true) }
 /// Starts again.
 export fn ready() { Going.set("halt", false) }
 '''
-port = 49664; url = f"ws://127.0.0.1:{port}"; env = {k: v for k, v in os.environ.items() if k not in ("III_URL", "HTTP_PROXY", "http_proxy")} | {"III_TELEMETRY_ENABLED": "false"}
+anthropic = begin(); port = 49664; url = f"ws://127.0.0.1:{port}"; env = {k: v for k, v in os.environ.items() if k not in ("III_URL", "HTTP_PROXY", "http_proxy")} | {"III_TELEMETRY_ENABLED": "false"}
 root = tempfile.mkdtemp(prefix=".live-", dir=os.path.expanduser("~")); log = root + "/log"
 def call(f, within=150, **payload):
     r = subprocess.run([iii, "trigger", "--engine", url, f, "--json", json.dumps(payload)], capture_output=True, text=True, env=env, timeout=within)
@@ -67,7 +47,7 @@ os.makedirs(root + "/load/src"); open(root + "/load/src/main.iii", "w").write(LO
 built = subprocess.run([iiic, "build", root + "/load"], capture_output=True, text=True, env=env); assert built.returncode == 0, built.stdout + built.stderr
 OURS = {"rust": f"{{worker: 'path://{top}/..', scripts: {{run: '{rust}'}}}}", "iii": f"{{worker: 'path://{top}', scripts: {{run: '{top}/build/provider-anthropic'}}}}", None: None}
 def write(which):
-    open(root + "/worker-compose.yaml", "w").write(f"engine:\n  url: {url}\ncontainers:\n  load: {{worker: path://./load}}\n  state: {{worker: 'path://{repo}/state', scripts: {{run: '{state}'}}}}\n  llm-router: {{worker: 'path://{repo}/llm-router', scripts: {{run: '{router}'}}, config_override: {{providers: {{anthropic: {{api_key: sk-test, api_url: 'http://127.0.0.1:{server.server_address[1]}/v1/messages'}}}}}}}}\n" + (f"  provider-anthropic: {OURS[which]}\n" if which else ""))
+    open(root + "/worker-compose.yaml", "w").write(f"engine:\n  url: {url}\ncontainers:\n  load: {{worker: path://./load}}\n  state: {{worker: 'path://{repo}/state', scripts: {{run: '{state}'}}}}\n  llm-router: {{worker: 'path://{repo}/llm-router', scripts: {{run: '{router}'}}, config_override: {{providers: {{anthropic: {{api_key: sk-test, api_url: 'http://127.0.0.1:{anthropic}/v1/messages'}}}}}}}}\n" + (f"  provider-anthropic: {OURS[which]}\n" if which else ""))
 def change(to):
     write(to if to != "again" else "iii"); t = time.time(); r = call("compose::restart", worker="provider-anthropic") if to == "again" else call("compose::up", file=root + "/worker-compose.yaml")
     return time.time() - t, json.dumps(r)
