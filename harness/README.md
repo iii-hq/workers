@@ -1481,8 +1481,7 @@ its events, also as `<machine>::session::*`, `harness::compact`, `/compact` (or
 `/claude-compact`) sent with `harness::send` or by a schedule, and
 `harness::side-chat::*` but a side chat's reads of its source.
 `session::archive` and `session::unarchive` can be undone and are left to the
-chat's policy, and an agent describes its own chat with
-`harness::set-description`. State writes in the scopes where
+chat's policy. State writes in the scopes where
 workflow keeps its runs (`workflow_run`, `workflow_def`, `workflow_node_result`,
 `workflow_session_index`, `workflow_idem`) and a worker's private state
 (`<worker>::state::get`, `list` and `compare-and-set`, whichever the worker) are

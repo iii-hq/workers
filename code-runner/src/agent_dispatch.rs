@@ -136,6 +136,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::observer::deliver",
     "harness::agent-named",
     "harness::regenerate-title",
+    "harness::context-widgets",
 ];
 
 /// They use, hand out or replace a stored credential for whoever calls.
@@ -300,6 +301,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::state::compare-and-set",
             // It returns the account's token.
             "::accounts::credential",
+            // The one of another machine, as `mcp-server::handler`.
+            "::mcp-server::handler",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))

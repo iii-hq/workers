@@ -177,6 +177,8 @@ const FORBIDDEN: &[&str] = &[
     "harness::child-report",
     "harness::agent-named",
     "harness::regenerate-title",
+    "harness::context-widgets",
+    "laptop::mcp-server::handler",
     "harness::chat-key::register",
     "harness::chat-key::revoke",
     "harness::chat-key::check",
