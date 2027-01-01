@@ -2023,6 +2023,24 @@ async fn an_older_session_in_a_mode_of_its_own_stays_there() {
     }
 }
 
+/// Prevents: a chat on Manual in a mode that asks nobody, because what its
+/// session kept is a permission profile the agent doesn't offer any more.
+#[tokio::test]
+async fn a_kept_mode_the_agent_no_longer_offers_keeps_nothing() {
+    let gone = "permission-profile:gone";
+    for (kept, row) in [
+        (gone, json!({})),
+        ("agent-full-access", json!({"start_mode": gone})),
+    ] {
+        let script = resumed_in("agent-full-access", "agent-full-access");
+        let s = following(script, json!({}), "full").await;
+        left_in(&s, kept, row.clone()).await;
+        on(&s, "manual");
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        assert_eq!(given(&s), ["workspace-write"], "{kept}, {row}");
+    }
+}
+
 /// Prevents: a message that goes out in a mode that asks nobody, because the
 /// agent's answer no longer lists the mode the chat's asked for.
 #[tokio::test]

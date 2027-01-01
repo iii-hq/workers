@@ -1227,8 +1227,10 @@ impl Turn {
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
         // Of a session from before this was kept, what a new one starts in.
         let start = self.row.start_mode.clone().map(OptionValue::Text);
+        // One the agent doesn't offer any more can't be kept nor gone back to.
         let start = start
-            .or_else(|| options::kept_strict(&record, mode.as_ref()?))
+            .filter(|start| codex.as_ref().is_none_or(|option| option.offers(start)))
+            .or_else(|| options::kept_strict(&record, codex.as_ref()?))
             .or_else(|| shared.mode()?.current.map(OptionValue::Text));
         self.mode_rule = codex.map(|option| ModeRule {
             option,

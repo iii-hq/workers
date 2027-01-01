@@ -168,7 +168,7 @@ fn view(
             let start = row.and_then(|row| row.start_mode.clone());
             let start = start
                 .map(OptionValue::Text)
-                .or_else(|| kept_strict(record, &option.id))
+                .or_else(|| kept_strict(record, &option))
                 .or_else(|| option.current.clone());
             let chat = setting_mode(chat, setting, set_before).filter(|_| theirs);
             let by_chat = chat.and_then(|chat| chat.agents(&option, start.as_ref()));
@@ -233,15 +233,17 @@ fn what_modes_mean(name: &str, manual: bool, auto: bool) -> Vec<(String, Value)>
         .collect()
 }
 
-/// What the chat's option `id` has, where the chat's permission mode never gives
+/// What the chat has for `option`, where the chat's permission mode never gives
 /// it: `read-only` or a permission profile of the person's. Of a session from
-/// before its start mode was kept, that is the one it stays in.
-pub(crate) fn kept_strict(record: &ChatRecord, id: &str) -> Option<OptionValue> {
+/// before its start mode was kept, that is the one it stays in. One the agent
+/// doesn't offer any more keeps nothing: the chat's mode sets it.
+pub(crate) fn kept_strict(record: &ChatRecord, option: &AgentOption) -> Option<OptionValue> {
     let given = ["workspace-write", "agent", "agent-full-access"];
     let own = |now: &&OptionValue| {
         matches!(now, OptionValue::Text(now) if !given.contains(&now.as_str()))
     };
-    record.values.get(id).filter(own).cloned()
+    let now = record.values.get(&option.id).filter(own)?;
+    option.offers(now).then(|| now.clone())
 }
 
 /// A chat's permission mode, as approval-gate has it.
