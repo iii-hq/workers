@@ -14,6 +14,7 @@ import {
   FakeBrowser,
   type FakeTab,
   ids,
+  menu,
   openTab,
   start,
   subsOf,
@@ -176,8 +177,8 @@ eachApp('adversarial: data from the worker', () => {
   it('a history pick of a javascript: URL is not navigated', async () => {
     const fake = new FakeBrowser(TABS)
     fake.visits = [{ url: 'javascript:alert(1)', title: 'x', timestamp: 1 }]
-    const { host } = await opened('t1', { fake, ui: choose('History') })
-    await host.press('tab-menu')
+    const { host } = await opened('t1', { fake, ui: choose('Where this tab was') })
+    await menu(host, 'Where this tab was')
     await host.itemPress('history-list', '1|javascript:alert(1)')
     expect(navigates(host)).toEqual([])
   })
@@ -269,7 +270,7 @@ eachApp('adversarial: data from the worker', () => {
   // finding 12: the live filter runs the user's JS regex in the VM; a catastrophic pattern runs for seconds, unbounded.
   it('a catastrophic filter pattern does not stall the app on a live entry', async () => {
     const { host } = await opened('t1', { ui: choose('Console') })
-    await host.press('tab-menu')
+    await menu(host, 'Console')
     await host.settle()
     await host.type('console-filter', '(a+)+$')
     await host.tick(300)
@@ -311,7 +312,7 @@ eachApp('adversarial: data from the worker', () => {
       dropped: 0,
     })
     const { host } = await opened('t1', { fake, ui: choose('Console') })
-    await host.press('tab-menu')
+    await menu(host, 'Console')
     await host.settle()
     expect(host.failed).toBeNull()
     const keys = keysOf(host, 'console-list')
@@ -329,7 +330,7 @@ eachApp('adversarial: data from the worker', () => {
 
   // finding 19: a long press with non-numeric coordinates reaches browser::act.
   it('a long press with non-numeric coordinates sends no click', async () => {
-    const { host } = await opened('t1', { ui: choose('Copy page URL') })
+    const { host } = await opened('t1', { ui: choose('Copy the address') })
     await host.emit('screen', 'longPress', ['abc', null])
     expect(callsOf(host, 'browser::act').filter((p) => typeof p.x !== 'number' || typeof p.y !== 'number')).toEqual([])
   })
@@ -351,7 +352,7 @@ eachApp('adversarial: data from the worker', () => {
   // finding 21: a non-string mime_type throws in networkRow; the live row is dropped and a TypeError reported.
   it('a network entry with a non-string mime_type is still listed', async () => {
     const { host } = await opened('t1', { ui: choose('Network') })
-    await host.press('tab-menu')
+    await menu(host, 'Network')
     await host.settle()
     await host.emitObserved('browser::on-network-event', {
       session_id: 't1',
@@ -381,7 +382,7 @@ eachApp('adversarial: data from the worker', () => {
   // held: a console event for another tab is ignored; duplicates show once, late ones are dropped.
   it('console events of another tab are ignored; duplicates show once, late ones are dropped', async () => {
     const { host } = await opened('t1', { ui: choose('Console') })
-    await host.press('tab-menu')
+    await menu(host, 'Console')
     await host.settle()
     await host.emitObserved('browser::on-console-event', { session_id: 't2', entry: consoleEntry(1) })
     await host.emitObserved('browser::on-console-event', { session_id: 't1', entry: consoleEntry(1) })
@@ -413,7 +414,7 @@ eachApp('adversarial: memory', () => {
   it('a page logging 40,000 lines while the first console read is out stays within the heap budget', async () => {
     const { host, fake } = await opened('t1', { ui: choose('Console') })
     fake.hold('browser::console::read')
-    await host.press('tab-menu')
+    await menu(host, 'Console')
     const text = 'x'.repeat(2000)
     await flood(
       host,
@@ -432,7 +433,7 @@ eachApp('adversarial: memory', () => {
   // held: the console keeps at most 500 rows, the newest, under a flood.
   it('a flood of 3,000 console lines keeps 500 rows, the newest', async () => {
     const { host } = await opened('t1', { ui: choose('Console') })
-    await host.press('tab-menu')
+    await menu(host, 'Console')
     await host.settle()
     await flood(host, 'browser::on-console-event', (i) => ({ session_id: 't1', entry: consoleEntry(i + 1) }), 3000)
     const keys = keysOf(host, 'console-list')
@@ -445,7 +446,7 @@ eachApp('adversarial: races and leaks', ({ grid }) => {
   // held: a find answer that lands after the bar closed leaves no bar behind.
   it('a find search answered after the find bar closed leaves no bar', async () => {
     const { host, fake } = await opened('t1', { ui: choose('Find in page') })
-    await host.press('tab-menu')
+    await menu(host, 'Find in page')
     fake.hold('browser::find-in-page')
     await host.type('find-field', 'domain')
     await host.tick(300)
@@ -460,7 +461,7 @@ eachApp('adversarial: races and leaks', ({ grid }) => {
   // held: switching tabs during a find leaves the find bar on the first tab only.
   it('switching tabs during a find leaves the find bar on the first tab only', async () => {
     const { host, fake } = await opened('t1', { ui: choose('Find in page') })
-    await host.press('tab-menu')
+    await menu(host, 'Find in page')
     fake.hold('browser::find-in-page')
     await host.type('find-field', 'domain')
     await host.tick(300)
@@ -518,7 +519,7 @@ eachApp('adversarial: races and leaks', ({ grid }) => {
   // held: leaving the console card drops its event observer.
   it('leaving the console card drops its event observer', async () => {
     const { host } = await opened('t1', { ui: choose('Console') })
-    await host.press('tab-menu')
+    await menu(host, 'Console')
     expect(subsOf(host, 'browser::on-console-event')).toHaveLength(1)
     await host.back()
     expect(subsOf(host, 'browser::on-console-event')).toEqual([])
@@ -530,7 +531,7 @@ eachApp('adversarial: races and leaks', ({ grid }) => {
     const { host } = await start({
       fake,
       ui: {
-        ...choose(...(grid ? ['Reload', 'Type into the page'] : []), 'Console', 'Network', 'History'),
+        ...choose('Console', 'Network', 'Where this tab was'),
         confirm: () => true,
       },
     })
@@ -538,14 +539,23 @@ eachApp('adversarial: races and leaks', ({ grid }) => {
     await go(host, 'javascript://x')
     await go(host, 'chrome://settings')
     await host.press('back')
-    await host.press(grid ? 'tab-menu' : 'reload')
-    await host.press(grid ? 'tab-menu' : 'keyboard')
-    await host.press('tab-menu')
-    await host.back()
-    await host.press('tab-menu')
-    await host.back()
-    await host.press('tab-menu')
-    await host.back()
+    if (grid) {
+      await menu(host, 'Reload')
+      await menu(host, 'Type into the page')
+    } else {
+      await host.press('reload')
+      await host.press('keyboard')
+    }
+    for (const page of ['Console', 'Network', 'Where this tab was']) {
+      await menu(host, page)
+      await host.back()
+    }
+    fake.wrong.t1 = [{ id: 1, kind: 'threw', first: 1, last: 1, times: 1 }]
+    if (grid) {
+      await menu(host, 'What went wrong')
+      await host.press('wrong:1')
+    }
+    await host.emit('screen', 'longPress', [1, 2])
     await newTab(host)
     await crossTab(host, 'n1')
     const calls = host.requests.filter((r) => r.method === 'call').map((r) => String(r.args.fn))

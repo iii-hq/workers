@@ -43,11 +43,29 @@ export const TRANSCRIPT_OLDER_PAGE_LIMIT = 25
 const LIST_PAGE_LIMIT = 200
 
 /**
- * Where the next page of conversations starts (`null`: every one is listed),
- * and how many are, so a refresh reads as far as Load more went.
+ * The list is read in two parts, a page of each at a time: what people start,
+ * and what automations and test runs do. Those come by the hundred, and in one
+ * list they took the places of a person's chats, also while the Type filter
+ * hides them.
  */
-let listCursor: string | null = null
-let listLoaded = LIST_PAGE_LIMIT
+const LIST_PARTS: readonly (readonly SessionKind[])[] = [
+  ['user'],
+  ['automation', 'e2e'],
+]
+
+/**
+ * Where the next page of each part starts (`null`: every one is listed), and
+ * how many are, so a refresh reads as far as Load more went.
+ */
+interface ListPosition {
+  cursor: string | null
+  loaded: number
+}
+const LIST_TOP: ListPosition = { cursor: null, loaded: LIST_PAGE_LIMIT }
+let listPositions: readonly ListPosition[] = LIST_PARTS.map(() => LIST_TOP)
+/** The newest read of the list's top: only that one says where Load more goes
+ * on, an older one may answer after it. */
+let listReads = 0
 
 /** While older conversations are left, counts made from the list are lower
  * bounds ("12+"). */
@@ -60,10 +78,12 @@ function setListHasMore(next: boolean): void {
   for (const listener of listHasMoreListeners) listener()
 }
 
-function setListPosition(cursor: string | null, loaded: number): void {
-  listCursor = cursor
-  listLoaded = Math.max(loaded, LIST_PAGE_LIMIT)
-  setListHasMore(cursor !== null)
+function setListPositions(positions: readonly ListPosition[]): void {
+  listPositions = positions.map(({ cursor, loaded }) => ({
+    cursor,
+    loaded: Math.max(loaded, LIST_PAGE_LIMIT),
+  }))
+  setListHasMore(listPositions.some(({ cursor }) => cursor !== null))
 }
 
 export function sessionListHasMore(): boolean {
@@ -83,7 +103,12 @@ export function setSessionListHasMoreForTests(next: boolean): void {
 }
 
 async function readSessionPage(
-  filter: { roots?: true; side_chats?: false; cursor?: string } = {},
+  filter: {
+    kinds?: readonly SessionKind[]
+    roots?: true
+    side_chats?: false
+    cursor?: string
+  } = {},
 ): Promise<{ sessions: SessionMeta[]; next: string | null }> {
   const client = await getIiiClient()
   const resp = await client.call<{
@@ -111,12 +136,14 @@ function isConversation(meta: SessionMeta): boolean {
 }
 
 /**
- * Conversations from `cursor` on, read until `enough` of them came or none are
- * left. `roots` leaves out only the sub-agents marked `spawned_by`. The ones a
- * workflow runs name a parent without that mark, and one run can fill whole
- * pages, so they are dropped here and the next page makes up for them.
+ * Conversations of `kinds` from `cursor` on, read until `enough` of them came
+ * or none are left. `roots` leaves out only the sub-agents marked `spawned_by`.
+ * The ones a workflow runs name a parent without that mark, and one run can
+ * fill whole pages, so they are dropped here and the next page makes up for
+ * them.
  */
 async function readConversations(
+  kinds: readonly SessionKind[],
   cursor: string | null,
   enough: () => number,
 ): Promise<{ sessions: SessionMeta[]; next: string | null }> {
@@ -124,6 +151,7 @@ async function readConversations(
   let next = cursor
   do {
     const page = await readSessionPage({
+      kinds,
       roots: true,
       side_chats: false,
       ...(next ? { cursor: next } : {}),
@@ -136,10 +164,10 @@ async function readConversations(
 
 /**
  * The sidebar's list, newest first: the latest sessions of every sort, which
- * bring the recent sub-agents and side chats, then as many conversations as
- * were loaded so far (one page, until Load more). Two reads because sub-agents
- * share the store with chats: a run of 200 of them would fill a page on its
- * own.
+ * bring the recent sub-agents and side chats, then as many conversations of
+ * each part as were loaded so far (one page, until Load more). Read apart
+ * because sub-agents share the store with chats: a run of 200 of them would
+ * fill a page on its own.
  *
  * Archived conversations (a root's `metadata.archived_at`,
  * with their sub-agents and side chats) stay out of it: `archived: 'exclude'`,
@@ -156,27 +184,90 @@ export async function listSessions(
     keepPosition?: boolean
   } = {},
 ): Promise<SessionMeta[]> {
-  const place = options.keepPosition ? () => {} : setListPosition
+  const read = options.keepPosition ? null : ++listReads
+  const place = (positions: readonly ListPosition[]) => {
+    if (read === listReads) setListPositions(positions)
+  }
   const recent = await readSessionPage()
   // The whole store fits on one page: there is nothing else to read.
   if (!recent.next) {
-    place(null, 0)
+    place(LIST_PARTS.map(() => LIST_TOP))
     return recent.sessions
   }
-  // `listLoaded` is read each time: Load more may finish during this.
-  const conversations = await readConversations(null, () => listLoaded)
-  place(conversations.next, conversations.sessions.length)
-  const byId = new Map(recent.sessions.map((meta) => [meta.session_id, meta]))
-  for (const meta of conversations.sessions) byId.set(meta.session_id, meta)
-  return [...byId.values()]
+  // Runs that fill the latest page leave no room there for the sub-agents and
+  // side chats of a person's chats.
+  const [people] = LIST_PARTS
+  const crowded = recent.sessions.some(
+    ({ kind }) => kind !== undefined && !people.includes(kind),
+  )
+  const [beside, ...parts] = await Promise.all([
+    crowded ? readSessionPage({ kinds: people }) : null,
+    ...LIST_PARTS.map((kinds, part) =>
+      readConversations(kinds, null, () => listPositions[part].loaded),
+    ),
+  ])
+  // Load more may have finished during this, also for a part that was read by
+  // then: that one is read on as far.
+  const isBehind = ({ next, sessions }: (typeof parts)[number], part: number) =>
+    next !== null && sessions.length < listPositions[part].loaded
+  for (
+    let part = parts.findIndex(isBehind);
+    part !== -1;
+    part = parts.findIndex(isBehind)
+  ) {
+    const { sessions, next } = parts[part]
+    const more = await readConversations(
+      LIST_PARTS[part],
+      next,
+      () => listPositions[part].loaded - sessions.length,
+    )
+    parts[part] = {
+      sessions: [...sessions, ...more.sessions],
+      next: more.next,
+    }
+  }
+  place(
+    parts.map(({ next, sessions }) => ({
+      cursor: next,
+      loaded: sessions.length,
+    })),
+  )
+  return eachOnce([recent, ...(beside ? [beside] : []), ...parts])
 }
 
 /** The next page of older conversations, for the sidebar's Load more. */
 export async function loadMoreSessions(): Promise<SessionMeta[]> {
-  if (!listCursor) return []
-  const page = await readConversations(listCursor, () => LIST_PAGE_LIMIT)
-  setListPosition(page.next, listLoaded + page.sessions.length)
-  return page.sessions
+  const from = listPositions
+  if (from.every(({ cursor }) => cursor === null)) return []
+  const pages = await Promise.all(
+    LIST_PARTS.map((kinds, part) => {
+      const { cursor } = from[part]
+      return cursor === null
+        ? { sessions: [], next: null }
+        : readConversations(kinds, cursor, () => LIST_PAGE_LIMIT)
+    }),
+  )
+  // The list was read from its top meanwhile: Load more goes on from there. This
+  // page may hold what is gone by now, and going on after it would skip what is
+  // new.
+  if (from !== listPositions) return []
+  setListPositions(
+    pages.map(({ next, sessions }, part) => ({
+      cursor: next,
+      loaded: from[part].loaded + sessions.length,
+    })),
+  )
+  return eachOnce(pages)
+}
+
+/** A session-manager from before kinds answers every part with all of them. */
+function eachOnce(
+  pages: readonly { sessions: readonly SessionMeta[] }[],
+): SessionMeta[] {
+  const byId = new Map<string, SessionMeta>()
+  for (const { sessions } of pages)
+    for (const meta of sessions) byId.set(meta.session_id, meta)
+  return [...byId.values()]
 }
 
 /**

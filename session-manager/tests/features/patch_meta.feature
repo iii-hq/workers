@@ -6,7 +6,8 @@ Feature: session::patch-meta — merge metadata keys on the server
   there is none, and every key the patch does not name stays as stored. The
   merge runs under the session's write lock and calls
   session::on-meta-updated once with the merged map. A key named in two of
-  the three is refused. session::set-meta keeps its replace-all behaviour.
+  the three is refused. session::set-meta keeps its replace-all behaviour,
+  but for the keys that stay as stored (src/stored_keys.rs).
 
   Background:
     Given a session created with:

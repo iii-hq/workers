@@ -21,6 +21,11 @@ interface ExecResponse {
     write index". The worker's own git does the same (`GIT_OPTIONAL_LOCKS=0`). */
 export const READ_ONLY = '--no-optional-locks'
 
+/** The page reads why git refused, so git says it in English, whatever
+    language the machine speaks. Not `LC_ALL`: that would break other letters
+    in file names. */
+export const IN_ENGLISH = { LANGUAGE: 'C' }
+
 async function git(
   host: Host,
   cwd: string,
@@ -31,6 +36,7 @@ async function git(
     args: [READ_ONLY, ...args],
     cwd,
     timeout_ms: 15_000,
+    env: IN_ENGLISH,
   })
 }
 
@@ -391,6 +397,12 @@ async function porcelainStatus(host: Host, root: string): Promise<PorcelainState
   }
 }
 
+/** Whether these porcelain columns name an unmerged file: one a merge, a
+    stash or a rebase left in conflict. */
+export function isConflicted({ x, y }: { x: string; y: string }): boolean {
+  return x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D')
+}
+
 function statusFromCode(x: string, y: string): GitFileStatus | null {
   if (x === '?' || y === '?') return 'untracked'
   if (x === '!' || y === '!') return 'ignored'
@@ -590,7 +602,10 @@ async function uncommittedComparison(
     const changes: GitComparisonEntry[] = tracked.map((entry) => {
       const raw = byPath.get(entry.path)
       const beforePath = entry.from ?? entry.path
-      const status = raw === undefined ? entry.status : (statusFromCode(raw.x, raw.y) ?? entry.status)
+      // The columns of a file in conflict tell what the two sides did, not
+      // how the working copy differs from HEAD.
+      const status =
+        raw === undefined || isConflicted(raw) ? entry.status : (statusFromCode(raw.x, raw.y) ?? entry.status)
       const change: GitComparisonEntry = {
         path: entry.path,
         status,
@@ -627,6 +642,29 @@ async function uncommittedComparison(
         })
       }
       return { kind: 'ready', scope: 'uncommitted', changes }
+    }
+
+    // A file in conflict whose working copy reads like HEAD is not in that
+    // diff, but it still has to be settled before a merge can be committed.
+    // One that is on neither side (both renamed or deleted it) has nothing
+    // to settle: the commit takes it off git's list by itself.
+    const listed = new Set(changes.map((change) => change.path))
+    const unlisted = porcelain.filter((entry) => isConflicted(entry) && !listed.has(entry.path))
+    if (unlisted.length > 0) {
+      const missing = await checkedGit(host, root, ['ls-files', '-z', '--deleted', '--', '.'], 'git ls-files deleted')
+      const gone = new Set(missing.stdout.split('\0'))
+      for (const entry of unlisted) {
+        if (gone.has(entry.path)) continue
+        changes.push({
+          path: entry.path,
+          status: 'modified',
+          staged: false,
+          x: entry.x,
+          y: entry.y,
+          before: { kind: 'head', path: entry.path },
+          after: { kind: 'worktree', path: entry.path },
+        })
+      }
     }
 
     // Ordinary untracked files are outside `git diff HEAD`. Recreated paths

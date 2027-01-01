@@ -41,6 +41,7 @@ import { readable } from '../format'
 import {
   closeTab,
   draft,
+  goTo,
   incognito,
   listError,
   loaded,
@@ -58,6 +59,7 @@ import {
   waiting,
 } from '../state'
 import { nameOf, When } from './dock'
+import { Recorded } from './recorder'
 
 const online = () => iii.env.online
 
@@ -249,6 +251,7 @@ function Who(props: { id: string }) {
   }
   return (
     <Row gap={6}>
+      <Recorded id={props.id} />
       <Show when={asleep()}>
         <Icon name="moon" size={13} tone="muted" />
       </Show>
@@ -291,6 +294,7 @@ export function Waits(props: { id: string; picture: boolean }) {
             <Text role="strong" maxLines={2} text={titleOf(props.id)} />
             <Text testTag={`why:${props.id}`} role="small" tone="attention" maxLines={2} text={why()} />
             <Show when={at()}>{(ms: () => number) => <When testTag={`since:${props.id}`} at={ms()} ago />}</Show>
+            <Recorded id={props.id} />
           </Column>
           <Show when={!here()}>
             <Button testTag={`open:${props.id}`} width={-1} kind="primary" onPress={open}>
@@ -373,6 +377,19 @@ export function NewTabButton() {
       enabled={online() && !starting()}
       onPress={() => openNew()}
       onLongPress={() => void newTabMenu(plus)}
+    />
+  )
+}
+
+/** The way to what was recorded of any tab. */
+export function RecordingsButton() {
+  return (
+    <IconButton
+      testTag="recordings"
+      icon="film"
+      label="Recordings"
+      enabled={online()}
+      onPress={() => void goTo('recordings')}
     />
   )
 }

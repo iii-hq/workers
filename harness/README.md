@@ -355,8 +355,12 @@ windows.
 counting events carry them only inside `by_model`, because their totals span
 every model. Beyond those and the counters above, a message carries only a
 fixed failure class: no message text, no prompt, no file path and no function
-id. Sub-agent turns report nothing of their own; their model calls are
-counted through their root session when its turn ends.
+id. A model named by a path or a model file, as llama-server names one started
+with `-m /path/to/model.gguf` and no `--alias`, is reported as `local`; an id
+such as `openai/gpt-5.5` stays as it is, and so does a relative folder with no
+file ending (`models/plans`), which looks the same. Sub-agent turns report
+nothing of their own; their model calls are counted through their root session
+when its turn ends.
 
 - A spawn with only a display parent (`parent_session_id`) is not a root turn.
   Its model calls are counted at the display parent's next root turn. If the
@@ -410,6 +414,15 @@ capability-walled out of the orchestration surface (`harness::spawn`,
 `harness::send`, `harness::unobserve`) unless spawned with
 `options: { orchestrator: true }`; spawn `options.system_prompt` remains the
 identity escape hatch.
+
+iii's own prompt ends with a few words on widgets ("Showing something") where the
+conversation can write them: `widgets::write` is on the engine and the policy offers it.
+The first prompt of the conversation decides, and later ones repeat it, so a worker that
+comes or goes changes no prompt that a provider has cached. iii's own words are the embedded
+prompt and a profile that the directory marks as built in, or as the `iii/base` kit's and not
+modified, and that extends nothing. A prompt or a profile that a person wrote or edited stays
+as it is, and a sub-agent has no such words. They are a fixed table of the harness
+(`src/prompt/lines.rs`): a worker can't add a sentence there.
 
 A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
@@ -546,7 +559,8 @@ resolves it ONCE via `directory::agents::get` and freezes the result onto the
 turn: the profile's RESOLVED system prompt — the directory composes `extends`
 chains root-first, so `tech-lead` extending the bundled `iii` base arrives as
 the full iii doctrine followed by the tech-lead body — IS the session
-identity. Nothing built-in sits underneath it and no prefix is added; the
+identity. Nothing built-in sits underneath it and no prefix is added (only iii's own
+profiles may end with the words on widgets, see [System prompt](#system-prompt)); the
 usual per-step runtime context (session id, working directory, response language, composer args, policy aid,
 skills index, hook injections) follows it. A profile whose `extends` chain does not resolve is refused as an
 invalid request with the directory's D415 text. The profile's `skills` are
@@ -657,10 +671,11 @@ functions_policy:
   session that can call it can shed its own identity, or start a session with
   no profile at all.
 - It limits which functions the session dispatches, not what they do. An
-  allow-list that includes a carrier, such as `shell::*`, `fp::pipe`,
-  `fp::batch`, `harness::send`, `harness::spawn` or `workflow::start`, is not
-  read-only: those run their own steps under their own authority. There is no
-  read-only shell; leave `shell::*` out for a read-only profile.
+  allow-list that includes a carrier, such as `shell::*`, `harness::send`,
+  `harness::spawn` or `workflow::start`, is not read-only: those run their own
+  steps under their own authority. There is no read-only shell; leave
+  `shell::*` out for a read-only profile. The steps of `fp::pipe` and
+  `fp::batch` are held to the list too, so name them in it.
 - A directory that predates the key does not serve it, and a harness that
   predates it ignores it, so the profile then runs unrestricted. Require both
   releases before relying on it.
@@ -1622,7 +1637,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions, auto_compact } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1645,6 +1660,13 @@ or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
 
+`claude_code.auto_compact` is `"default"` or `"model_limit"` (`null` goes back to
+the default): where a Claude Code conversation compacts by itself when no
+[Autocompact](#autocompact) size applies to it. A size of the conversation, its
+project or the global setting goes first, and "off" at the conversation or its
+project means the model's limit. Every `claude-code` turn carries the outcome as
+`auto_compact { tokens, default? }`; Claude Code does the compacting.
+
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
 Settings. The harness does not apply it to sends (clients send the model).
@@ -1657,6 +1679,28 @@ is over 200 characters, and a `thinking_level` that is empty or over 32
 characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
+
+**Workers' widgets beside a conversation.** `harness::context-widgets
+{ session_id }` answers what the workers of this engine know of a conversation,
+for the Context pane of the iii app: `{ widgets: [{ ns, widget, params, line,
+quiet, pip? }] }`, by namespace and then as each worker declares them. A worker
+declares a widget with the place `context` in its `<ns>::native-ui` metadata
+(`packages/native-ui`, "Beside a conversation"), with the function to ask and,
+if it has one, the event that says that the answer changed. The harness asks
+each one with `{ session_id }`, at most once in 2 s for a conversation; `null`
+is not listed, and neither is an answer that breaks the limits (an object of at
+most 32 KiB in `params`, a `line` of 1 to 120 characters; a `pip.text` over the
+same 120 is dropped). Three widgets of a worker count, the first it declares,
+and 32 in all: past that every worker has one before any has a second. Nobody
+waits for a slow worker: the answer comes after 600 ms at the latest, with what
+the late one said last, and the event follows when it does answer. The same goes
+for the list of workers, which is read again when one comes or goes: what was
+known serves meanwhile. After 2 s a worker is left out, as one that fails is.
+`harness::on-context-widgets-changed { session_id }` (internal; observe it) says
+to ask again: a worker's own event, one that came or went, or a late answer. The
+workers' events are only followed while somebody observes this one. Agents can't
+call it: it answers for any conversation. Which of them show, and in which order, is the person's
+choice, kept by the `home` worker.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
@@ -1762,9 +1806,48 @@ payload names: the steps of `fp::pipe` and `fp::batch`, the `target` of
 what a command of `shell::exec` or `shell::exec_bg` does with the `iii` command line. The card
 names them ("Call fp::pipe, which uses slack::chat::post"), its "always" never stands for
 one, and a step that can't be read asks. What a program, a saved schedule, a workflow or a
-queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runner::*`,
-`tmux::*`, `workflow::start`, `cron::schedules::run`, `queue::publish` and the like belong in
-`ask_each`.
+queue's topic calls is not in the payload, nor are the workers that a kit or an edit of the
+stack adds or takes away: `code-runner::*`, `sandbox-code-runner::*`, `tmux::*`,
+`workflow::start`, `cron::schedules::run`, `queue::publish`, `directory::download-kit`,
+`directory::kits::apply`, `directory::kits::remove`, `ade::compose::edit` and the like belong
+in `ask_each`.
+
+**What a call puts in a queue** is held to what the agent may call itself, in every
+conversation of iii's own agent, with `ask` lists or without. `engine::queue::enqueue` is
+refused when the function it names is one that the policy refuses or that approval-gate
+denies, also as a step of a pipe, the target of a schedule, or what an observer or a
+validator of the conversation calls; and so is a queued pipe, batch, schedule or `iii call`
+of a shell command that would call one. A function named without a namespace is judged in
+`default`, where the queue calls it. With `run_jobs_in: worker` the queue calls it in the
+namespace of the worker that takes the job instead, also when the message names another: what
+must not run there goes in `deny` without a namespace in front. Under an allow list, name in
+it what may be queued, not only the queue. `harness::*`, `workflow::start` and
+`workflow-result::submit` are never queued for that agent, nor called by its observers: they
+go by the conversation that calls them, so the agent calls them itself. Nothing is queued
+either when the function that it would call can't be read: a schedule that starts an agent,
+or a message whose `function_id`, or the steps, the calls or the `target` in its `data`,
+another step's result gives. Other `data` may come from a step. What an agent of another
+harness types in its shell goes by `harness::limits::check`, in a conversation with limits.
+
+**The steps of `fp::pipe` and `fp::batch`** are held to it as well, with `ask` lists or
+without: the call is refused when the policy refuses a function that one of its steps names,
+also when an observer or a validator of the conversation makes it. Under an allow list, name
+in it the steps too, `fp::get` and the other transforms included, not only `fp::pipe`.
+`harness::*`, `workflow::start` and `workflow-result::submit` are never steps: the agent calls
+them itself. A `coder::scaffold-worker` in a step, or in any other call inside this one, counts
+as a call of `compose::add` too, because it starts the worker it writes, unless its own payload
+says `start: false`. In another namespace it never starts one, as when the agent calls it itself.
+
+**A shell command that is plainly one `iii call`** is refused when `deny` names the function
+that it calls, with `ask` lists or without. One that writes files in the conversation's
+folder is refused there whatever the policy says: the agent calls it itself. Without `ask`
+lists, what an allow list only doesn't name is not refused there, and no command is refused
+for not being read in full. A plain `iii call` counts as a call of this engine, also from
+the folder of a project that has an engine of its own, so name that one with `--engine`: a
+call with `--engine`, or `III_URL=` in front, is refused only when the address is this
+engine's own. An address that names this computer some other way, by its name or its IP in
+the network, counts as another engine's. The rule reads a direct `iii call` and nothing that
+a script does: a conversation that must not reach a function should not have a shell.
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
@@ -1776,8 +1859,9 @@ nor a new conversation has it. `deny` is read again when the answer comes. What 
 ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
-what would ask is refused; an observer set up earlier calls only what runs by itself in the
-policy the conversation has when it fires. If its turn can't be read then, an observer set up
+what would ask is refused, an observer when the agent makes it. One set up earlier calls only
+what runs by itself both in the policy it was set up with and in the one the conversation has
+when it fires, a step of its pipe too. If its turn can't be read then, an observer set up
 under such a policy calls nothing, and any other goes on as it always has. The harness's own tools about the turn
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
@@ -1848,7 +1932,8 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs. One that does not declare it gets no
+command to `harness::limits::check` before it runs (a call of `widgets::*` in one has to say this
+conversation's `session_id`: its function gets no more than the agent's word). One that does not declare it gets no
 message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
 That is by what its worker declares when the message would reach it, so an older worker put
 back is seen too; a message that waited then fails its turn with that code, and goes first
@@ -1876,8 +1961,9 @@ quotes, is that function and is judged as one, the calls its payload names inclu
 a shell they carry none of these limits, and `harness::link-card` is denied, since only an
 agent's own call has its own chat written into it. A call written any other way (a pipe, `&&`, a
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
-how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
-`III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,
+how to write it. Another subcommand or another engine (`iii compose …`, `--engine` or
+`III_URL=…` with an address that isn't this engine's own) asks, and so does a command whose name
+is known only when it runs (`$TOOL x`,
 `timeout $T x`, `find $DIR`, `bash "$SCRIPT"`, `… | sh`), since that may be iii.
 
 What a text says of iii counts by who gets it. Programs that only read or write text
@@ -1895,6 +1981,68 @@ rules judge it. It reads the text it is given: what a script file, an alias, a p
 SDK or a variable piped into a shell does is not in it, nor what an earlier command wrote. It
 keeps an agent to its word, and what keeps a hostile command from running is the agent's own
 permission question.
+
+### A call made for a conversation outside its turns
+
+A widget that the agent wrote reads while the person looks at it, and does something when
+they touch a button of it. No turn makes those calls, so the worker that runs the widget
+(`widgets`) hands each one to the harness, which holds it to what the conversation itself
+may do: the lists of its last turn's policy, its limits and what the person always allows
+in it, `approval::evaluate`, and the other `pre_call` and `post_call` hooks.
+
+| Function (internal; never an agent's) | Request | Response |
+|---|---|---|
+| `harness::outside::call` | `{ session_id, by, function_id, arguments, may_ask?, yes? }` | `{ outcome, value?, code?, message?, ask_id?, expires_ms?, duration_ms? }` |
+| `harness::outside::judge` | `{ session_id, function_id, arguments?, observe?, filters? }` | `{ decision: "allow" \| "ask" \| "deny", code?, reason? }`, and nothing runs. With `observe` it says what the agent's own `harness::observe` of `function_id` would be told, `arguments` and `filters` being the source's |
+| `harness::outside::asked` | `{ ask_id }` | `{ waiting, session_id?, by?, expires_ms?, card? }`: `card` is the permission object of a card, as in the conversation |
+| `harness::outside::answer` | `{ ask_id, allow }` | `{ kept }`, or `not_the_person` |
+
+`by` names what makes the call, one version of it (`widget:wg_1@3`). `outcome` is:
+
+- `done`, with the function's answer in `value`;
+- `failed`, with the function's `code` and `message`, `too_big` for an answer over the size
+  the harness passes on, or `held` when a `post_call` hook keeps the answer to itself;
+- `refused`, with `not_allowed` (a list, the gate or a hook says no, or the function is one
+  of the harness's own), `would_ask` (the person has to allow it, and `may_ask` says that
+  nobody is there), `gate_away` (approval-gate is installed and doesn't answer),
+  `yes_gone`, `no_conversation`, `no_turn`, `side_chat` or `another_harness` (its rules are
+  that harness's);
+- `asks`: the person has to allow this very call. Nothing is held and no card waits in the
+  conversation: `ask_id` ends by itself after five minutes.
+
+**The yes is the person's, never the worker's.** Their app reads the question from the
+harness (`asked`), shows it, and gives the answer to the harness (`answer`). The worker
+that asked for the call, a connection the engine doesn't name and an observer are refused
+there. The same call then goes again with `yes: <ask_id>`: it is good once, for the same
+conversation, `by`, function and arguments. The call is judged again as it runs, so a
+`deny` written meanwhile wins, and what a hook makes of the arguments after the yes runs
+only if it would without one.
+
+Such a call doesn't take the session's lock. A running tool doesn't keep it waiting, and it
+never keeps a turn waiting; a deletion of the conversation waits for it to end.
+
+What such a worker observes for the conversation, the harness observes in its place. It
+observes `harness::outside::feed` (private) with `{ session_id, by, function_id, args?,
+filters? }`, and gets `{ event }` for each event of `function_id`:
+
+- It is judged as the agent's own `harness::observe` is in a turn: what an observer may
+  read, the lists, the limits, the gate with the source and its args, and the hooks.
+  Nobody is asked: `would_ask` refuses it.
+- Every call the harness makes, for any conversation, is one of the source's too. What
+  another conversation was answered isn't passed on, by the rule that holds for what
+  agents observe: only the calls of this conversation and of its sub-agents are, and those
+  that aren't the harness's.
+- What the rules said holds for the next event until the harness hears of a change, and for
+  3 seconds at most: then they are asked again, right before the event goes out. It hears of
+  what it writes itself (the rules of the conversation, its turns), and of approval-gate's
+  mode, its "always" and its settings, once each is in force. A change it isn't told of (a
+  record written into `state` by another program, a policy hook that decides otherwise now)
+  counts within the 3 seconds. When they say no, or the conversation is gone, the observer
+  ends in `error` with the code. While the gate doesn't answer nothing is passed on, and
+  the observer stays.
+- An event over 64 KiB is dropped, and so are one more than 64 that wait, and a delivery of
+  iii that this harness can't read: whose call it was isn't known. A source that
+  waits for its observers' answer gets a yes at once, whatever comes of the event.
 
 ## Side chats
 
@@ -2879,8 +3027,8 @@ These internal functions serve the owning worker:
   answers, notices (not acp-client's `no_resume` and `context_deferred`),
   errors and harness switches; it drops thinking, images and progress. Long
   items keep their head and tail; the items up to the person's first
-  message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
-  are kept. It fails only when the transcript cannot be read.
+  message, their last message and the newest that fit `handoff_budget_bytes`
+  (`harness-chat`) are kept. It fails only when the transcript cannot be read.
 
 An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
