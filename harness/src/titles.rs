@@ -18,10 +18,10 @@
 //! (`expected_title`).
 //!
 //! A chat in a git worktree of its own works on a branch nobody has named yet
-//! (`chat-1a2b3c4d`). Once the chat has a title, from whoever, the `ide` worker is
-//! asked to call the branch after it (`shell::worktree::name`), once for each
-//! folder the chat works in, whichever harness runs it. That worker knows which
-//! branch may be renamed; most chats have none.
+//! (`chat-1a2b3c4d`). Once the turn has ended and the chat has a title, whichever
+//! comes last, the `ide` worker is asked to name the branch after the title
+//! (`shell::worktree::name`). While the agent works it may still use the old
+//! name. That worker knows which branch may be renamed; most chats have none.
 
 pub mod conversation;
 pub mod regenerate;
@@ -281,18 +281,25 @@ fn is_mention(text: &str) -> bool {
 /// After an accepted send: name the conversation in the background when it
 /// still wants a title. One job per conversation at a time.
 pub fn after_send(deps: &Deps, session_id: &str) {
+    if let Some(job) = title_job(deps, session_id) {
+        tokio::spawn(job);
+    }
+}
+
+fn title_job(deps: &Deps, session_id: &str) -> Option<impl Future<Output = ()> + Send + 'static> {
     if deps.titling.contains(session_id) {
-        return;
+        return None;
     }
     let running = deps.titling.enter(session_id);
     let (deps, session_id) = (deps.clone(), session_id.to_string());
-    tokio::spawn(async move {
+    Some(async move {
         if let Outcome::Failed(error) = run(&deps, &session_id).await {
             tracing::warn!(session_id, %error, "no title for the conversation yet");
         }
+        // Let the turn's end schedule its own check before we look for it.
         drop(running);
         name_branch(&deps, &session_id).await;
-    });
+    })
 }
 
 /// A turn can move to another worktree, or have JSON output and skip automatic titles.
@@ -318,6 +325,20 @@ fn schedule_branch(deps: &Deps, session_id: &str) {
     tokio::spawn(async move { name_branch(&deps, &session_id).await });
 }
 
+/// Only a known end lets us rename. A turn waiting for approval is still running.
+async fn turn_ended(deps: &Deps, session_id: &str, harness: Option<&str>) -> bool {
+    use crate::functions::{ext_turn, harnesses::III};
+
+    if let Some(other) = harness.filter(|h| !h.is_empty() && *h != III) {
+        matches!(ext_turn::get_record(deps, session_id).await,
+            Ok(Some(turn)) if turn.harness == other && turn.status.is_terminal())
+    } else {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        matches!(crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await,
+            Ok(Some(turn)) if turn.status.is_terminal())
+    }
+}
+
 /// Best effort: a branch that keeps its first name works just as well.
 async fn name_branch(deps: &Deps, session_id: &str) {
     if deps.function_known_absent(NAME_BRANCH_FN).await {
@@ -339,7 +360,9 @@ async fn name_branch(deps: &Deps, session_id: &str) {
     let Some(folder) = folder.filter(|_| own && !title.is_empty() && !for_now) else {
         return;
     };
-    if known(BRANCH_NAMED).and_then(Value::as_str) == Some(folder) {
+    if known(BRANCH_NAMED).and_then(Value::as_str) == Some(folder)
+        || !turn_ended(deps, session_id, summary.harness.as_deref()).await
+    {
         return;
     }
     let request = json!({ "path": folder, "title": title });

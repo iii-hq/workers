@@ -149,9 +149,9 @@
   out. The answer (`worktree {branch, folder, note?}`) and the notification of
   the child's end name both. No worktree, no child: the spawn is refused
   (`no_worktree`). Needs an `ide` worker with `shell::worktree::create`.
-- **A chat's branch is called after its title.** Once the chat has one, the
-  harness asks the `ide` worker (`shell::worktree::name`) to rename the branch it
-  made for the chat, `chat-1a2b3c4d`. One that was pushed or named stays.
+- **A chat's branch is called after its title.** Once the turn has ended and
+  the chat has a title, the harness asks the `ide` worker (`shell::worktree::name`)
+  to rename the branch it made for the chat, `chat-1a2b3c4d`. One that was pushed or named stays.
 - **Old worktrees can go by themselves.** The Chat setting `worktrees` takes
   `tidy_after_days` (1 to 365, or `null`, the default: never). Once a day the
   harness has the `ide` worker remove the worktrees it made that nobody used for
