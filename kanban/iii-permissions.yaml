@@ -8,9 +8,23 @@ rules:
   - '!kanban::native-ui'
   - '!kanban::on-config-change'
   - '!kanban::dispatch::on-turn-completed'
+  - '!kanban::working::on-status-changed'
+  - '!kanban::working::on-turn-completed'
   - '!kanban::question::on-ask'
   - '!kanban::question::on-ask-settled'
   - '!kanban::question::answer'
+  - '!kanban::on-team-change'
+  # Who shares a board, what goes to the team and what is restored is the
+  # person's to say, and an invite opens the board to whoever reads it. The
+  # rest of `team` is between two kanbans.
+  - '!kanban::team::*'
+  - '!kanban::member::invite'
+  - '!kanban::member::remove'
+  - '!kanban::board::rekey'
+  - '!kanban::backup::create'
+  - '!kanban::backup::restore'
+  # What the person has seen is theirs.
+  - '!kanban::inbox::read'
   # Deleting and restoring a ticket is the human's call, made from the
   # ticket screen (see skills/tickets/kanban-tickets.md). Agents move tickets.
   - '!kanban::ticket::delete'
@@ -33,27 +47,51 @@ rules:
   - '!kanban::project::update'
   - '!kanban::project::archive'
   - '!kanban::project::restore'
+  # How many agents work at once is what the person pays for.
+  - '!kanban::project::agents'
   - '!kanban::release::create'
   - '!kanban::release::update'
   - '!kanban::release::ship'
   - '!kanban::release::reopen'
   - '!kanban::release::delete'
   - '!kanban::label::convert'
-  # The chat mention provider is console plumbing; agents read a mentioned
-  # ticket through kanban::ticket::get (the provider's declared details).
+  # A milestone is over when a person says so: agents make them, put tickets in
+  # them and say one is ready, but never complete, reopen or delete one.
+  - '!kanban::milestone::complete'
+  - '!kanban::milestone::reopen'
+  - '!kanban::milestone::delete'
+  # The chat mention providers are console plumbing; agents read what is
+  # mentioned through each provider's declared details: kanban::ticket::get,
+  # kanban::overview::get and kanban::milestone::get.
   - '!kanban::mention::search'
   - '!kanban::mention::get'
+  - '!kanban::mention::project::search'
+  - '!kanban::mention::project::get'
+  - '!kanban::mention::milestone::search'
+  - '!kanban::mention::milestone::get'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # Reads and the ticket working loop are safe to allow by default.
   - kanban::config::info
   - kanban::board::get
+  - kanban::overview::get
   - kanban::ticket::list
   - kanban::ticket::get
   - kanban::ticket::lookup
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update
+  - kanban::ticket::claim
   - kanban::ticket::move
+  - kanban::ticket::criterion
+  - kanban::ticket::plan
   - kanban::project::list
+  - kanban::milestone::list
+  - kanban::milestone::get
+  - kanban::milestone::create
+  - kanban::milestone::update
   - kanban::release::list
   - kanban::comment::create
   - kanban::comment::list
@@ -61,4 +99,8 @@ rules:
   - kanban::question::record
   - kanban::activity::list
   - kanban::sessions::links
+  - kanban::sessions::project
   - kanban::agent::list
+  - kanban::member::list
+  - kanban::inbox::list
+  - kanban::backup::list

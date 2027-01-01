@@ -8,10 +8,12 @@ use std::sync::Arc;
 use storage::config::{WorkerConfig, redact_url};
 use storage::configuration;
 use storage::events::dispatcher::EngineDispatcher;
+use storage::events::latest_changed;
 use storage::handlers::{
-    AppState, buckets, copy_object, delete_object, delete_objects, get_object, head_object,
-    list_buckets, list_objects, move_object, multipart, parse_request, presign_post, presign_url,
-    put_object, schema_of, test_bucket, upload,
+    AppState, buckets, copy_object, delete_object, delete_objects, find_objects, get_object,
+    head_object, latest_objects, list_buckets, list_objects, move_object, multipart, parse_request,
+    presign_post, presign_url, put_object, read_for_message, schema_of, test_bucket, thumbnail,
+    upload,
 };
 use tokio::sync::RwLock;
 
@@ -52,8 +54,20 @@ struct Cli {
 /// aborted at their providers.
 const RELAY_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(10);
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// How long the worker, once done, waits for the threads that decode a picture
+/// or walk a directory. They write nothing that matters.
+const THREADS_SHUTDOWN: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let done = runtime.block_on(run());
+    runtime.shutdown_timeout(THREADS_SHUTDOWN);
+    done
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -123,8 +137,6 @@ async fn main() -> Result<()> {
         .map_err(anyhow::Error::msg)
         .context("loading storage configuration")?;
 
-    let dispatcher = Arc::new(EngineDispatcher::new(iii.as_ref().clone()));
-
     // `secret://` / `env://` values resolve through the secrets worker; the
     // cache is filled when the configuration is applied below.
     let secrets = Arc::new(storage::secrets::SecretCache::new(
@@ -136,7 +148,14 @@ async fn main() -> Result<()> {
             memory_bytes: cli.relay_memory_mib * 1024 * 1024,
             ..Default::default()
         })
-        .with_caller(iii.clone());
+        .with_caller(iii.clone())
+        .with_announcer(Arc::new(latest_changed::EngineAnnouncer::new(
+            iii.as_ref().clone(),
+        )));
+    let dispatcher = Arc::new(EngineDispatcher::new(
+        iii.as_ref().clone(),
+        state.latest.clone(),
+    ));
     let wired_buckets = Arc::new(RwLock::new(HashSet::new()));
     let store: Arc<dyn configuration::ConfigStore> =
         Arc::new(configuration::EngineStore::new(iii.as_ref().clone()));
@@ -304,7 +323,74 @@ async fn main() -> Result<()> {
                 async move { list_objects::handle(&st, req).await.map_err(Error::from) }
             })
             .description(
-                "List objects and common prefixes in a bucket with provider-native pagination. Each object has `uri` (iii://storage/<bucket>/<key>), its reference in the iii apps: show the person the `uri`; presign only for a browser outside iii.",
+                "List objects and common prefixes in a bucket with provider-native pagination, by key; for the newest files use storage::latestObjects. Each object has `uri` (iii://storage/<bucket>/<key>), its reference in the iii apps: show the person the `uri`; presign only for a browser outside iii.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::latestObjects",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: latest_objects::LatestObjectsReq = parse_request(req)?;
+                    latest_objects::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<latest_objects::LatestObjectsReq>())
+            .description(
+                "The newest files of every bucket (or of `buckets`), newest first: what arrived last, or what you made last. listObjects goes by key and cannot answer that. It answers within two seconds with what is known: the first question about a bucket reads it (up to 50,000 files unless configured), and until that ends its `state` is `reading` and newer files may still turn up, so ask again; `refresh: true` reads again now. Files put or deleted through this worker show at once; ones somebody else sent straight to a cloud bucket, at the next reading. An object with `rest` stands for `rest.files` more, older ones of the folder `rest.prefix`; list them with listObjects. `buckets` counts each bucket's files and first-level folders, or says in `error` why it could not be read. Page with `before` = `next_cursor`. Show the person each object's `uri`.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::findObjects",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: find_objects::FindObjectsReq = parse_request(req)?;
+                    find_objects::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<find_objects::FindObjectsReq>())
+            .description(
+                "Find files and folders of one bucket by name. Every word of `text` is somewhere in the path, one of them in the name itself; capitals and accents do not count, and what is inside a file is not looked at. No provider searches, so the bucket's list is gone through: a call works for about a second and answers what it found, and `next_cursor` is null only at the end of the bucket. An empty answer with a `next_cursor` found nothing yet, not nothing: go on with `cursor` = `next_cursor`. `deeper` says that folders more than 64 deep have the words too; those are not named. Ask once for each bucket. Show the person each object's `uri`.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::readForMessage",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: read_for_message::ReadReq = parse_request(req)?;
+                    read_for_message::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<read_for_message::ReadReq>())
+            .description("A part of a file, or of a picture's light copy, for what the iii app draws in the Chat.")
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::thumbnail",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: thumbnail::ThumbnailReq = parse_request(req)?;
+                    thumbnail::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<thumbnail::ThumbnailReq>())
+            .description(
+                "A light copy of a picture, inline as base64: a PNG, JPEG, GIF (its first frame) or WebP of at most 40 MB and 64 megapixels, made at most `edge` (320, 640 or 1280) on its longest side, upright and without the original's metadata. Answers a JPEG, or a PNG when the picture has transparency, never larger than the original. Use it to look at a picture; getObject has the file itself. THUMBNAIL_UNSUPPORTED says why there is none, and asking again for the same `etag` changes nothing; after THUMBNAIL_BUSY, ask again.",
             ),
         );
     }
@@ -536,6 +622,9 @@ async fn main() -> Result<()> {
     // storage::on-object-created / storage::on-object-deleted: private,
     // observed per bucket, called by the notifications sources.
     storage::events::source::register(&iii, wired_buckets.clone(), state.reconfigure_gate.clone());
+    // storage::on-latest-changed: private, called when what latestObjects
+    // answers for a bucket changed.
+    latest_changed::register(&iii);
 
     configuration::observe_config_changes(&iii, state.clone(), runtime.clone());
     configuration::observe_secret_changes(&iii, state.clone(), runtime.clone());
@@ -543,12 +632,14 @@ async fn main() -> Result<()> {
     let _upload_sweeper = state.uploads.clone().spawn_sweeper();
 
     storage::ui::register(&iii);
+    let _native_ui = storage::native_ui::register(&iii);
 
     tracing::info!(
-        "storage registered its functions, storage::on-object-created and storage::on-object-deleted, waiting for invocations"
+        "storage registered its functions, storage::on-object-created, storage::on-object-deleted and storage::on-latest-changed, waiting for invocations"
     );
     wait_for_shutdown_signal().await?;
     tracing::info!("storage shutting down");
+    state.latest.close();
     state.uploads.shutdown(RELAY_SHUTDOWN).await;
     runtime.shutdown().await;
     iii.shutdown_async().await;

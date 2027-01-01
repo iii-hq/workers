@@ -255,19 +255,30 @@ impl Worker {
     /// app that shows the card's relay state hides it (permission-requests
     /// §6.3); an older app reads it.
     pub async fn notice_about(&self, id: &str, message: &str, question: Option<&str>) {
-        // A notice may quote a tool's input or the terminal: no hidden text,
-        // and none of Claude Code's sign-in words (`accounts.rs`).
-        let message = crate::cli::labels::sanitize(
-            &crate::cli::accounts::without_sign_in_words(message),
-            true,
-        );
-        let mut data = json!({ "reason": "info", "message": message });
+        let entry = format!("cc_n_{}_{}", now_ms(), random_hex(3));
+        self.write_notice(id, entry, message, question).await
+    }
+
+    /// A notice under an id of its own: written once, however often what it is
+    /// about is read.
+    pub async fn notice_as(&self, id: &str, entry_id: String, message: &str) {
+        self.write_notice(id, entry_id, message, None).await
+    }
+
+    async fn write_notice(
+        &self,
+        id: &str,
+        entry_id: String,
+        message: &str,
+        question: Option<&str>,
+    ) {
+        let mut data = notice_data(message);
         if let Some(question) = question {
             data["question_id"] = json!(question);
         }
         let mut payload = json!({
             "session_id": id,
-            "entry_id": format!("cc_n_{}_{}", now_ms(), random_hex(3)),
+            "entry_id": entry_id,
             "custom": { "custom_type": "notice", "data": data },
         });
         let origin = self.origin_of(id);
@@ -288,12 +299,18 @@ impl Worker {
         if !block && !body.contains('\n') && body.chars().count() <= 200 {
             return self.notice(id, &body).await;
         }
+        self.block(id, format!("cc_o_{}_{}", now_ms(), random_hex(3)), &body)
+            .await;
+    }
+
+    /// What a command printed, as a block of code.
+    pub async fn block(&self, id: &str, entry_id: String, body: &str) {
         self.append(
             id,
-            format!("cc_o_{}_{}", now_ms(), random_hex(3)),
+            entry_id,
             json!({
                 "role": "assistant",
-                "content": [{ "type": "text", "text": format!("```\n{body}\n```") }],
+                "content": [{ "type": "text", "text": code_block(body) }],
                 "stop_reason": "end",
                 "agent": NS, "provider": PROVIDER, "model": "claude-code", "timestamp": now_ms(),
             }),
@@ -302,13 +319,32 @@ impl Worker {
     }
 }
 
-/// Text without terminal colours and styles.
+/// The `data` of a notice that says `message`. It may quote a tool's input
+/// or the terminal: no hidden text, and none of Claude Code's sign-in words
+/// (`accounts.rs`).
+pub(crate) fn notice_data(message: &str) -> Value {
+    let message =
+        crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
+    json!({ "reason": "info", "message": message })
+}
+
+/// Text without terminal colours and styles, and nothing around it.
 pub fn plain_text(text: &str) -> String {
+    without_styles(text).trim().to_string()
+}
+
+/// Text without terminal colours and styles.
+pub fn without_styles(text: &str) -> String {
     static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]").unwrap());
-    ANSI.replace_all(text, "")
-        .replace('\r', "")
-        .trim()
-        .to_string()
+    ANSI.replace_all(text, "").replace('\r', "")
+}
+
+/// `body` as a block of code, whatever it has: the fence is longer than any
+/// run of backticks in it.
+pub(crate) fn code_block(body: &str) -> String {
+    let runs = body.split(|c| c != '`').map(str::len);
+    let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
+    format!("{fence}\n{body}\n{fence}")
 }
 
 /// A command's output as the Chat shows it: the plain text Claude Code wrote
@@ -402,7 +438,7 @@ pub fn map_assistant_blocks(
 }
 
 pub fn map_result_content(raw: &Value) -> Value {
-    let mut text = match raw {
+    let text = match raw {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
             .iter()
@@ -417,6 +453,11 @@ pub fn map_result_content(raw: &Value) -> Value {
         Value::Null => String::new(),
         other => other.to_string(),
     };
+    json!([{ "type": "text", "text": bounded(text) }])
+}
+
+/// `text`, no longer than the Chat takes of a result ([`MAX_RESULT_CHARS`]).
+pub fn bounded(mut text: String) -> String {
     if text.len() > MAX_RESULT_CHARS {
         let mut cut = MAX_RESULT_CHARS;
         while !text.is_char_boundary(cut) {
@@ -425,7 +466,7 @@ pub fn map_result_content(raw: &Value) -> Value {
         text.truncate(cut);
         text.push_str("\n… [truncated]");
     }
-    json!([{ "type": "text", "text": text }])
+    text
 }
 
 pub fn user_text(content: &Value) -> String {
@@ -504,6 +545,15 @@ mod tests {
                 .unwrap()
                 .ends_with("[truncated]")
         );
+    }
+
+    // Prevents: what a command printed cut short, and the rest of it drawn as
+    // text, at a fence of its own.
+    #[test]
+    fn a_block_holds_the_fences_it_has() {
+        assert_eq!(code_block("a `b`"), "```\na `b`\n```");
+        assert_eq!(code_block("```sh\nls\n```"), "````\n```sh\nls\n```\n````");
+        assert_eq!(code_block("`````"), "``````\n`````\n``````");
     }
 
     #[test]

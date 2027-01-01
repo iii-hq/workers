@@ -1,13 +1,13 @@
-//! The six synchronous hook points (harness.md § Hooks), each a private
-//! function `harness::hook::on-<point>`. Siblings observe a hook function
-//! with [`HookArgs`]; at each point the harness calls the function with the
-//! hook input and awaits it. The function's handler returns the hook input,
-//! so its `request_format` and `response_format` are the point's input
-//! ([`HookPoint::input_format`]). Its deliver hook runs the chain: the
-//! observers whose `sessions` and `functions` globs match the input and whose
-//! filters match the call, in priority order, each called through its
-//! observer and each seeing the input as mutated by the previous. It returns
-//! the merged outcome (veto / hold / mutate,
+//! The synchronous hook points (harness.md § Hooks), each a private function
+//! `harness::hook::on-<point>`; [`HookPoint`] defines them. Siblings observe a
+//! hook function with [`HookArgs`]; at each point the harness calls the
+//! function with the hook input and awaits it. The function's handler returns
+//! the hook input, so its `request_format` and `response_format` are the
+//! point's input ([`HookPoint::input_format`]). Its deliver hook runs the
+//! chain: the observers whose `sessions` and `functions` globs match the input
+//! and whose filters match the call, in priority order, each called through
+//! its observer and each seeing the input as mutated by the previous. It
+//! returns the merged outcome (veto / hold / mutate,
 //! [`runner::HookChainOutcome`]) to the harness.
 
 use std::collections::HashMap;
@@ -19,116 +19,17 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const ON_PRE_TURN_FN: &str = "harness::hook::on-pre-turn";
-pub const ON_PRE_GENERATE_FN: &str = "harness::hook::on-pre-generate";
-pub const ON_POST_GENERATE_FN: &str = "harness::hook::on-post-generate";
-pub const ON_PRE_CALL_FN: &str = "harness::hook::on-pre-call";
-pub const ON_POST_CALL_FN: &str = "harness::hook::on-post-call";
-pub const ON_POST_TURN_FN: &str = "harness::hook::on-post-turn";
-
-/// The six hook points, in spec order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookPoint {
-    PreTurn,
-    PreGenerate,
-    PostGenerate,
-    PreCall,
-    PostCall,
-    PostTurn,
-}
-
-impl HookPoint {
-    /// The point's hook function.
-    pub fn function_id(self) -> &'static str {
-        match self {
-            HookPoint::PreTurn => ON_PRE_TURN_FN,
-            HookPoint::PreGenerate => ON_PRE_GENERATE_FN,
-            HookPoint::PostGenerate => ON_POST_GENERATE_FN,
-            HookPoint::PreCall => ON_PRE_CALL_FN,
-            HookPoint::PostCall => ON_POST_CALL_FN,
-            HookPoint::PostTurn => ON_POST_TURN_FN,
-        }
-    }
-
-    pub fn all() -> [HookPoint; 6] {
-        [
-            HookPoint::PreTurn,
-            HookPoint::PreGenerate,
-            HookPoint::PostGenerate,
-            HookPoint::PreCall,
-            HookPoint::PostCall,
-            HookPoint::PostTurn,
-        ]
-    }
-
-    /// The `HookInput.point` field value (snake_case, per the spec contract).
-    pub fn input_name(self) -> &'static str {
-        match self {
-            HookPoint::PreTurn => "pre_turn",
-            HookPoint::PreGenerate => "pre_generate",
-            HookPoint::PostGenerate => "post_generate",
-            HookPoint::PreCall => "pre_call",
-            HookPoint::PostCall => "post_call",
-            HookPoint::PostTurn => "post_turn",
-        }
-    }
-
-    /// Default `on_error` policy: fail-closed for `pre_*`, fail-open for
-    /// `post_*` (harness.md § Chain, hold, and failure semantics).
-    /// `post_turn` is fail-closed despite the name: it GATES completion the
-    /// way `pre_*` hooks gate spend — an erroring validator must nudge the
-    /// bounded retry budget, never silently pass a result.
-    pub fn default_fail_closed(self) -> bool {
-        matches!(
-            self,
-            HookPoint::PreTurn | HookPoint::PreGenerate | HookPoint::PreCall | HookPoint::PostTurn
-        )
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            HookPoint::PreTurn => {
-                "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }."
-            }
-            HookPoint::PreGenerate => {
-                "Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope."
-            }
-            HookPoint::PostGenerate => {
-                "Synchronous hook: after the final assistant message update. Observe only: each matching observer's target is called with the hook input plus `generated` { message }; the harness gets back { decision: continue }."
-            }
-            HookPoint::PreCall => {
-                "Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }."
-            }
-            HookPoint::PostCall => {
-                "Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory."
-            }
-            HookPoint::PostTurn => {
-                "Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result` (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }."
-            }
-        }
-    }
-
-    /// The schema of the point's hook input: what the harness calls the hook
-    /// function with, what the function returns, and so what observers of
-    /// the function observe.
-    pub fn input_format(self) -> Value {
-        use crate::surface::schema_value;
-        match self {
-            HookPoint::PreTurn => schema_value::<PreTurnInput>(),
-            HookPoint::PreGenerate => schema_value::<PreGenerateInput>(),
-            HookPoint::PostGenerate => schema_value::<PostGenerateInput>(),
-            HookPoint::PreCall => schema_value::<PreCallInput>(),
-            HookPoint::PostCall => schema_value::<PostCallInput>(),
-            HookPoint::PostTurn => schema_value::<PostTurnInput>(),
-        }
-    }
-}
+pub(crate) mod gate;
+mod point;
+pub use point::{
+    HookAnswer, HookPoint, ON_POST_CALL_FN, ON_POST_GENERATE_FN, ON_POST_TURN_FN, ON_PRE_CALL_FN,
+    ON_PRE_GENERATE_FN, ON_PRE_TURN_FN,
+};
 
 /// The fields every hook input carries.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HookTurn {
-    /// The hook point: `pre_turn`, `pre_generate`, `post_generate`,
-    /// `pre_call`, `post_call` or `post_turn`.
+    /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
     pub point: String,
     pub session_id: String,
     pub turn_id: String,
@@ -467,7 +368,7 @@ pub fn has_function_binding(
     })
 }
 
-/// The six hook functions plus the engine handle the harness calls them
+/// The hook functions plus the engine handle the harness calls them
 /// with. Cloned into [`crate::deps::Deps`].
 #[derive(Clone)]
 pub struct HookRegistry {
@@ -481,18 +382,31 @@ pub struct HookRegistry {
     owned: Arc<Mutex<HashMap<String, (String, ObserverHandle)>>>,
     /// Memory hook ownership the registry confirmed for a running turn.
     memory_owner: runner::MemoryOwnership,
+    /// What is known of the project's approval gate while it is away.
+    pub(crate) gate: Arc<gate::Gate>,
+    /// The turns' stop signals ([`crate::deps::Deps::cancels`]): a stopped
+    /// turn's call does not wait for the gate.
+    pub(crate) cancels: crate::locks::TurnCancels,
 }
 
 impl HookRegistry {
     /// Set each hook function's hooks, then register it, and return the
     /// registry.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
+        let registry = Self::new(iii.clone());
         for point in HookPoint::all() {
             let id = point.function_id();
-            iii.on_observer_added_for(id, move |obs: Observer| async move {
-                HookBinding::from_observer(point, &obs)
-                    .map(|_| ())
-                    .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))
+            let gate = registry.gate.clone();
+            iii.on_observer_added_for(id, move |obs: Observer| {
+                let gate = gate.clone();
+                async move {
+                    let binding = HookBinding::from_observer(point, &obs)
+                        .map_err(|message| ObserveRejection::new("CONFIG_ERROR", message))?;
+                    if point == HookPoint::PreCall && binding.target == APPROVAL_GATE_ID {
+                        gate.added().await;
+                    }
+                    Ok(())
+                }
             });
             iii.on_observation_deliver_for(id, {
                 let iii = iii.clone();
@@ -511,8 +425,8 @@ impl HookRegistry {
                     .private(),
             );
         }
-        tracing::info!("registered the six harness::hook::on-* functions");
-        Self::new(iii.clone())
+        tracing::info!("registered the harness::hook::on-* functions");
+        registry
     }
 
     /// A registry over `iii` that registers nothing.
@@ -521,6 +435,8 @@ impl HookRegistry {
             iii,
             owned: Arc::new(Mutex::new(HashMap::new())),
             memory_owner: runner::MemoryOwnership::default(),
+            gate: Arc::new(gate::Gate::new()),
+            cancels: crate::locks::TurnCancels::new(),
         }
     }
 
@@ -590,6 +506,12 @@ impl HookRegistry {
         id
     }
 
+    /// The session that made post-turn validator `id` and has it still.
+    pub(crate) fn owner_of(&self, id: &str) -> Option<String> {
+        let owned = self.owned.lock().unwrap_or_else(|p| p.into_inner());
+        owned.get(id).map(|(session, _)| session.clone())
+    }
+
     /// Swap in `observe()`'s handle for validator `id` while an agent still
     /// owns it; nothing is observed once it was removed.
     pub fn replace_owned(&self, id: &str, observe: impl FnOnce() -> ObserverHandle) {
@@ -640,11 +562,23 @@ impl HookRegistry {
         count
     }
 
-    pub fn filesystem_boundary(
+    /// The boundary a call of `target_function_id` runs under. The project's
+    /// approval gate counts as watching while it is away, and while it is back
+    /// with its watch still to come: a call that waits for the gate is stamped
+    /// before the wait.
+    pub async fn filesystem_boundary(
         &self,
         target_function_id: &str,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id)
+        use crate::filesystem_scope::{FilesystemBoundary, is_stamped_function};
+        let watched = filesystem_boundary(&self.bindings(HookPoint::PostCall), target_function_id);
+        if watched == FilesystemBoundary::ConfiguredRoots
+            && is_stamped_function(target_function_id)
+            && crate::stack::boxed(|| self.has_gate()).await
+        {
+            return FilesystemBoundary::Workspace;
+        }
+        watched
     }
 }
 
@@ -901,16 +835,5 @@ mod tests {
             "a typo in the args is refused, never silently ignored"
         );
         assert!(HookBinding::parse(HookPoint::PreTurn, "a", "h", &Value::Null).is_ok());
-    }
-
-    #[test]
-    fn every_hook_function_follows_the_on_naming() {
-        for point in HookPoint::all() {
-            assert!(
-                point.function_id().starts_with("harness::hook::on-"),
-                "{}",
-                point.function_id()
-            );
-        }
     }
 }

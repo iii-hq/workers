@@ -52,8 +52,19 @@ fn read_seed(path: &str) -> Option<WorkerConfig> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // iii-sdk records each call's input and answer on its span, which would keep
+    // what is typed in a simulator and the pictures of its screen in the engine's
+    // traces. Off, whatever the environment says.
+    // SAFETY: first in main, before the runtime or any other thread.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -96,6 +107,10 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading ios-simulator configuration")?;
+    // The variable set in `main` leaves the error texts in the traces: those of
+    // these functions go too. The engine answered, so the SDK's tracer provider
+    // is in place.
+    iii_quiet_traces::install(&functions::UNOBSERVED);
     // Without Xcode there is nothing to drive; fail at boot, not per call.
     let developer_dir = simctl::default_developer_dir()
         .await

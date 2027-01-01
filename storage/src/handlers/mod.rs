@@ -4,8 +4,11 @@ use crate::backend::Backend;
 use crate::backend::worker::FunctionCaller;
 use crate::config::WorkerConfig;
 use crate::error::StorageError;
+use crate::latest::Latest;
+use crate::latest::changes::Announce;
 use crate::material::BucketError;
 use crate::secrets::SecretCache;
+use crate::thumbnail::Thumbnails;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -14,15 +17,19 @@ pub mod buckets;
 pub mod copy_object;
 pub mod delete_object;
 pub mod delete_objects;
+pub mod find_objects;
 pub mod get_object;
 pub mod head_object;
+pub mod latest_objects;
 pub mod list_buckets;
 pub mod list_objects;
 pub mod move_object;
 pub mod presign_post;
 pub mod presign_url;
 pub mod put_object;
+pub mod read_for_message;
 pub mod test_bucket;
+pub mod thumbnail;
 pub mod upload;
 
 /// Hard safety cap for the intentionally small inline convenience calls.
@@ -77,6 +84,10 @@ pub struct AppState {
     /// The engine connection `provider: worker` buckets call through;
     /// `None` leaves them unavailable (tests that need none).
     pub caller: Option<Arc<dyn FunctionCaller>>,
+    /// The newest files of every bucket (`storage::latestObjects`).
+    pub latest: Arc<Latest>,
+    /// The pictures `storage::thumbnail` makes.
+    pub thumbnails: Arc<Thumbnails>,
 }
 
 /// The applied configuration, as `storage::listBuckets` reports it.
@@ -108,7 +119,21 @@ impl AppState {
             secrets,
             uploads: Arc::new(upload::Sessions::default()),
             caller: None,
+            latest: Arc::default(),
+            thumbnails: Arc::default(),
         }
+    }
+
+    /// Tell `out` when a bucket's newest files change.
+    pub fn with_announcer(mut self, out: Arc<dyn Announce>) -> Self {
+        self.latest = Arc::new(Latest::new(out));
+        self
+    }
+
+    /// With these thumbnails.
+    pub fn with_thumbnails(mut self, thumbnails: Thumbnails) -> Self {
+        self.thumbnails = Arc::new(thumbnails);
+        self
     }
 
     /// With these limits on relay upload sessions.

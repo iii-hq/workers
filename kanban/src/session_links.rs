@@ -3,12 +3,16 @@
 //! The harness runs every turn step inside W3C baggage carrying `iii.session.id` and `iii.message.id` (the turn
 //! id) — `harness/src/functions/turn.rs` — and the engine forwards a caller's baggage to the function it calls.
 //! So a kanban function called by an agent can read, from its own invocation, exactly which session called it:
-//! no naming convention, no harness hook. A call with no such baggage (a person in the console, cron, a
-//! workflow) has no session, and records none.
+//! no naming convention, no harness hook. An agent that runs outside iii calls with the `iii` command, as Claude
+//! Code and Codex do: nothing of its turn comes with the call, so it says its conversation in the payload
+//! ([`SAYS`]). A call with neither (a person in the console, cron, a workflow) has no session, and records none.
 //!
 //! [`board::record`](crate::board::record) stamps the caller on each activity entry it writes. A ticket's links
 //! are then derived from its activity: one row per session that changed it, with when and how often.
 
+use std::future::Future;
+
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -19,17 +23,117 @@ pub const SESSION_KEY: &str = "iii.session.id";
 /// The baggage key the harness stamps with the turn id.
 pub const TURN_KEY: &str = "iii.message.id";
 
+/// What the harness writes in the metadata of a call it makes for an agent, and agents cannot.
+const STAMP: &str = "__harness_session";
+/// What an agent outside iii says, in the payload.
+pub const SAYS: &str = "session_id";
+/// In a function's metadata: the field of its payload that is the caller's own conversation, and nobody else's. What
+/// runs an agent outside iii fills it for the agent (crates/caller-session/README.md).
+pub const FIELD: &str = "caller_session_field";
+/// Characters in a conversation's id.
+const MAX_SESSION_CHARS: usize = 200;
+
+tokio::task_local! {
+    static SAID: Option<Caller>;
+}
+
 /// The agent session (and turn) a call came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub session_id: String,
     pub turn_id: Option<String>,
+    /// The harness told it. What the call says in its payload is the caller's word, which any agent can write, also
+    /// when what runs the agent filled it in (`III_CALL_DEFAULTS`).
+    pub known: bool,
 }
 
-/// The session of the invocation this task is handling, if an agent's turn made the call.
+/// The agent session behind the call this task is handling: the one of the turn that made it, else the one the
+/// call says is its own.
 pub fn caller() -> Option<Caller> {
-    let baggage = iii_sdk::current_invocation()?.baggage?;
-    parse_baggage(&baggage)
+    known().or_else(|| SAID.try_with(Clone::clone).ok().flatten())
+}
+
+/// The session as the harness tells it, which an agent cannot change.
+fn known() -> Option<Caller> {
+    let call = iii_sdk::current_invocation()?;
+    told(call.baggage.as_deref(), call.metadata)
+}
+
+fn told(baggage: Option<&str>, metadata: Option<serde_json::Value>) -> Option<Caller> {
+    baggage.and_then(parse_baggage).or_else(|| {
+        let session_id = metadata?[STAMP].as_str()?.to_string();
+        Some(Caller {
+            session_id,
+            turn_id: None,
+            known: true,
+        })
+    })
+}
+
+/// Serve a call that says `session_id`: [`caller`] is that session in all of `work`. What the harness tells wins
+/// over what is said.
+pub async fn serve<T>(
+    session_id: Option<&str>,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    serve_for(session_id, false, work).await
+}
+
+/// [`serve`] for a call of another machine, which may know the session where only its id arrives here.
+pub async fn serve_for<T>(
+    session_id: Option<&str>,
+    is_known: bool,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let said = match known() {
+        Some(_) => None,
+        // One that says nothing keeps what the call around it said.
+        None => parse_said(session_id, is_known)
+            .map_err(|message| Error::Remote {
+                code: "invalid_request".to_string(),
+                message,
+                stacktrace: None,
+            })?
+            .or_else(caller),
+    };
+    SAID.scope(said, work).await
+}
+
+fn parse_said(session_id: Option<&str>, is_known: bool) -> Result<Option<Caller>, String> {
+    let Some(said) = session_id.map(str::trim).filter(|said| !said.is_empty()) else {
+        return Ok(None);
+    };
+    // `$III_SESSION_ID` in single quotes is a name, not the id.
+    if said.chars().count() > MAX_SESSION_CHARS
+        || said.contains(char::is_whitespace)
+        || said.contains('$')
+    {
+        return Err(format!(
+            "{SAYS} is no conversation's id: write out what `printenv III_SESSION_ID` prints, or leave it out"
+        ));
+    }
+    Ok(Some(Caller {
+        session_id: said.to_string(),
+        turn_id: None,
+        known: is_known,
+    }))
+}
+
+/// What a function an agent may call takes: its own input, and the conversation of an agent outside iii.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(rename = "{I}")]
+pub struct Said<I> {
+    #[serde(flatten)]
+    pub asked: I,
+    /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out. By it a person sees which conversation works on what.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Whether an agent's turn is behind this call, through another worker too: the baggage goes along from call to
+/// call, and the harness marks the calls it makes itself. A command that an agent runs in a shell has neither.
+pub fn by_agent() -> bool {
+    known().is_some()
 }
 
 /// `iii.session.id` / `iii.message.id` from a W3C baggage header
@@ -55,6 +159,7 @@ pub fn parse_baggage(header: &str) -> Option<Caller> {
     session.map(|session_id| Caller {
         session_id,
         turn_id: turn,
+        known: true,
     })
 }
 
@@ -199,6 +304,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_agents_turn_is_known_by_its_baggage_or_the_harness_mark() {
+        let session = |baggage: Option<&str>, metadata: Option<serde_json::Value>| {
+            told(baggage, metadata).map(|caller| caller.session_id)
+        };
+        let mark = serde_json::json!({ "__harness_session": "s-1" });
+        assert_eq!(
+            session(Some("a=b,iii.session.id=s-1"), None).as_deref(),
+            Some("s-1")
+        );
+        assert_eq!(session(None, Some(mark)).as_deref(), Some("s-1"));
+        assert_eq!(session(None, None), None);
+        let other = serde_json::json!({ "other": 1 });
+        assert_eq!(
+            session(Some("iii.session.id=,x=iii.session.id"), Some(other)),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn what_the_call_says_is_not_what_the_harness_knows() {
+        let caller = async || Ok::<_, Error>(caller());
+        let said = serve(Some("s-1"), caller()).await.unwrap().unwrap();
+        assert_eq!((said.session_id.as_str(), said.known), ("s-1", false));
+        // Another machine's harness told that machine.
+        let there = serve_for(Some("s-1"), true, caller()).await.unwrap();
+        assert!(there.unwrap().known);
+        let mark = serde_json::json!({ "__harness_session": "s-1" });
+        assert!(told(None, Some(mark)).unwrap().known);
+    }
+
+    #[test]
     fn reads_the_session_and_turn_from_w3c_baggage() {
         let caller = parse_baggage(
             "iii.session.id=kan12-backend,iii.message.id=t_1;prop=x,iii.tag.kind=harness.turn",
@@ -207,7 +343,8 @@ mod tests {
             caller,
             Some(Caller {
                 session_id: "kan12-backend".into(),
-                turn_id: Some("t_1".into())
+                turn_id: Some("t_1".into()),
+                known: true,
             })
         );
     }
@@ -220,6 +357,63 @@ mod tests {
             caller.map(|c| c.session_id),
             Some("console-7f3a-deepwork".into())
         );
+    }
+
+    fn invocation(
+        baggage: Option<&str>,
+        metadata: Option<serde_json::Value>,
+    ) -> iii_sdk::InvocationCtx {
+        iii_sdk::InvocationCtx {
+            function_id: "kanban::ticket::plan".into(),
+            invocation_id: "inv-1".into(),
+            caller: None,
+            activation: None,
+            observe_depth: 0,
+            metadata,
+            traceparent: None,
+            baggage: baggage.map(String::from),
+        }
+    }
+
+    /// Who the work of a call that says `said` is of.
+    async fn heard(said: Option<&str>) -> Result<Option<String>, Error> {
+        serve(said, async { Ok(caller().map(|caller| caller.session_id)) }).await
+    }
+
+    #[tokio::test]
+    async fn an_agent_outside_iii_says_its_conversation_and_the_harness_knows_better() {
+        let is = |session: &str| Some(session.to_string());
+        assert_eq!(heard(Some(" s-3 ")).await.unwrap(), is("s-3"));
+        for nothing in [None, Some(""), Some("  ")] {
+            assert_eq!(heard(nothing).await.unwrap(), None);
+        }
+        assert_eq!(caller(), None, "nothing is left of a call that ended");
+        let long = "x".repeat(MAX_SESSION_CHARS + 1);
+        for wrong in ["two words", "$III_SESSION_ID", long.as_str()] {
+            let error = heard(Some(wrong)).await.unwrap_err();
+            let Error::Remote { code, message, .. } = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(code, "invalid_request");
+            assert!(message.contains("printenv III_SESSION_ID"), "{message}");
+        }
+
+        // A turn of iii's own: what the call says of itself is not even read.
+        let stamp = serde_json::json!({ "__harness_session": "s-2" });
+        let turn = "iii.session.id=s-1,iii.message.id=t-1";
+        for (baggage, metadata, session) in [
+            (Some(turn), None, "s-1"),
+            (Some(turn), Some(stamp.clone()), "s-1"),
+            (Some("iii.tag.kind=x"), Some(stamp), "s-2"),
+        ] {
+            for said in [None, Some("s-3"), Some("two words")] {
+                let call = invocation(baggage, metadata.clone());
+                assert_eq!(
+                    iii_sdk::scope(call, heard(said)).await.unwrap(),
+                    is(session)
+                );
+            }
+        }
     }
 
     #[test]

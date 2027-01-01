@@ -124,6 +124,7 @@ impl Worker {
                 entry_id: entry_id.clone(),
                 turn_id: turn_id.clone(),
                 text: None,
+                typed: None,
                 held: false,
             });
             let (id, entry_id) = (id.clone(), entry_id.clone());
@@ -153,11 +154,25 @@ impl Worker {
         message: &Value,
         free: fn(&str) -> bool,
     ) {
-        let text = pane::typed_text(&self.prompt_for(id, message).await);
+        // One with files is not on its way before they are saved: until then
+        // a Stop drops it, as one that waits for a question (`behind.rs`).
+        let files = crate::cli::attachments::attaches(message);
+        let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
+        let given_up = || {
+            let on_its_way = |s: &mut Sess| s.steers.iter().any(|p| p.entry_id == entry_id);
+            self.with(id, on_its_way) != Some(true) || files && self.stopped_since(id, before)
+        };
+        let said = crate::cli::turns::unless(given_up, self.prompt_for(id, message)).await;
+        let Some(said) = said else {
+            self.drop_stopped(id, entry_id).await;
+            return;
+        };
+        let text = pane::typed_text(&said);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
                     p.text = Some(normalize(&text));
+                    p.typed = Some(text.clone());
                     true
                 }
                 None => false,
@@ -183,10 +198,13 @@ impl Worker {
         };
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
-            Some(p) => p
-                .paste_and_enter(&text, given_up)
-                .await
-                .map_err(|e| e.to_string()),
+            Some(p) => {
+                self.clear_prompt(id, &p, given_up).await;
+                let entered = p.paste_and_enter(&text, given_up).await;
+                self.with(id, |s| p.note_paste(&text, &mut s.pasted));
+                self.save_state();
+                entered.map_err(|e| e.to_string())
+            }
             None => Err("no terminal is attached to Claude Code".to_string()),
         };
         let error = match typed {
@@ -208,6 +226,21 @@ impl Worker {
         self.notice(id, LOST).await;
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
+        }
+    }
+
+    /// Drops the message `entry_id`, whose files were still coming when its
+    /// turn was stopped, and says so. One given up before is said already.
+    async fn drop_stopped(self: &Arc<Self>, id: &str, entry_id: &str) {
+        let dropped = self.with(id, |s| {
+            let before = s.steers.len();
+            s.steers.retain(|p| p.entry_id != entry_id);
+            s.steers.len() < before
+        });
+        if dropped == Some(true) {
+            tracing::info!(session = %id, entry = %entry_id, "stopped before the files of a message sent into the turn were saved");
+            self.save_state();
+            self.notice(id, crate::cli::behind::STOPPED).await;
         }
     }
 
@@ -305,57 +338,50 @@ impl Worker {
         }
     }
 
-    /// At the start, before the transcript is skipped to its end: the
-    /// messages on their way that Claude Code took or ran while the worker
-    /// was away are not any more.
-    pub fn steers_taken_while_away(&self, id: &str, end: u64) {
-        let Some(offset) = self.with(id, |s| (!s.steers.is_empty()).then_some(s.offset)) else {
-            return;
-        };
-        let Some(offset) = offset else {
+    /// At the start, before the transcript is skipped to its end, what it says
+    /// from while the worker was away: the messages on their way that Claude
+    /// Code took or ran are not any more, and the one typed last may not be put
+    /// back (`put_back.rs`). Line by line, as when read live.
+    pub fn messages_while_away(&self, id: &str, end: u64) {
+        let waits = self.with(id, |s| {
+            (s.typed.is_some() || !s.steers.is_empty()).then_some(s.offset)
+        });
+        let Some(offset) = waits.flatten().filter(|offset| end > *offset) else {
             return;
         };
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        if end <= offset {
-            return;
-        }
         let Ok(bytes) = crate::cli::mirror::read_at(&file, offset, end - offset) else {
             return;
         };
-        let taken = self
-            .with(id, |s| {
-                taken_in(&mut s.steers, &String::from_utf8_lossy(&bytes))
-            })
-            .unwrap_or_default();
-        for steer in taken {
+        let taken = self.with(id, |s| {
+            let mut taken = Vec::new();
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Ok(entry) = serde_json::from_str(line) {
+                    crate::cli::put_back::follow(s, &entry);
+                    taken.extend(take_shown(&mut s.steers, &entry));
+                }
+            }
+            taken
+        });
+        for steer in taken.unwrap_or_default() {
             tracing::info!(session = %id, turn = %steer.turn_id, entry = %steer.entry_id, "Claude Code took a message sent into the turn while the worker was away");
         }
     }
 }
 
-/// The messages on their way that the transcript lines `text` show Claude
-/// Code took (an attachment) or ran (a prompt), taken out of `steers`.
-fn taken_in(steers: &mut Vec<Steer>, text: &str) -> Vec<Steer> {
-    let mut taken = Vec::new();
-    for line in text.lines() {
-        if steers.is_empty() {
-            break;
+/// The messages on their way that `entry`, a line of the transcript, shows
+/// Claude Code took (an attachment) or ran (a prompt), taken out of `steers`.
+fn take_shown(steers: &mut Vec<Steer>, entry: &Value) -> Vec<Steer> {
+    let prompt = match entry["type"].as_str() {
+        Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
+            user_text(&entry["attachment"]["prompt"])
         }
-        let Ok(entry) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let prompt = match entry["type"].as_str() {
-            Some("attachment") if entry["attachment"]["type"] == "queued_command" => {
-                user_text(&entry["attachment"]["prompt"])
-            }
-            Some("user") if entry["isMeta"] != true => user_text(&entry["message"]["content"]),
-            _ => continue,
-        };
-        taken.extend(take_matching(steers, &prompt).0);
-    }
-    taken
+        Some("user") if entry["isMeta"] != true => user_text(&entry["message"]["content"]),
+        _ => return Vec::new(),
+    };
+    take_matching(steers, &prompt).0
 }
 
 /// Claude Code's turn was interrupted (a Stop), or ended while the worker
@@ -372,6 +398,11 @@ pub(crate) fn turn_ended(s: &mut Sess) {
 pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     if s.parent.is_some() {
         return Some("the conversation is a sub-agent's");
+    }
+    // It has the permission mode of whoever started it, and none of the
+    // Chat's cards (`adopt.rs`).
+    if s.outside {
+        return Some("the turn runs in a Claude Code that the Chat did not start");
     }
     if s.launching.try_lock().is_err() {
         return Some("Claude Code is starting");
@@ -473,6 +504,24 @@ fn unwrapped(text: &str) -> Cow<'_, str> {
         Regex::new(r#"(?m)^</?pasted_content id="[0-9a-f]{4}">(?:\n|$)"#).unwrap()
     });
     TAG.replace_all(text, "")
+}
+
+/// Whether `said`, a prompt in the transcript, is `typed` and nothing else.
+pub(crate) fn says(said: &str, typed: &str) -> bool {
+    let typed = normalize(typed);
+    [said, &*unwrapped(said)]
+        .iter()
+        .any(|said| normalize(said) == typed)
+}
+
+/// The messages on their way that `text`, a prompt in the transcript, is, each
+/// as it was typed; None when it has more.
+pub(crate) fn sent_into_the_turn(steers: &[Steer], text: &str) -> Option<Vec<String>> {
+    let (taken, rest) = take_matching(&mut steers.to_vec(), text);
+    if taken.is_empty() || !rest.is_empty() {
+        return None;
+    }
+    taken.into_iter().map(|steer| steer.typed).collect()
 }
 
 /// Takes the messages on their way that `text` is, or has: one, or several
@@ -650,6 +699,7 @@ mod tests {
             entry_id: entry.into(),
             turn_id: "t1".into(),
             text: text.map(str::to_string),
+            typed: None,
             held: false,
         }
     }
@@ -1132,6 +1182,7 @@ esac
             model: Some("claude-haiku-5-5".into()),
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         // Its terminal shows no prompt: the launch fails after the start.
         assert!(w.ensure_claude("s1", &want).await.is_err());

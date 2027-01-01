@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-home"
-version = "0.1.0"
+version = "0.2.5"
 edition = "2024"
 description = "Home worker for iii - keeps the views and widgets of the iii app's Home on the engine, the same on every device and open to agents"
 license = "Apache-2.0"
@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
+iii-read-functions = { path = "../crates/read-functions" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

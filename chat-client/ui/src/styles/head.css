@@ -1,0 +1,169 @@
+/* the one line over each part of the page */
+
+[data-iii-ui="chat-client"] .tc-page .tc-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 64px;
+  padding: 0 14px 0 24px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-bg);
+  color: var(--color-ink);
+  white-space: nowrap;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-head--list {
+  flex: 1;
+  padding: 0 9px 0 16px;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-beside .tc-head {
+  padding: 0 8px 0 20px;
+}
+/* The ADE's own header puts what is in it in a box of its own. */
+[data-iii-ui="chat-client"] .tc-head > :has(> .tc-head__in) {
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+/* The team's menu opens the settings, too: one gear for each part of the page would be three. */
+[data-iii-ui="chat-client"] .tc-head:not(.tc-head--alone) > button[aria-label="Settings"] {
+  display: none;
+}
+[data-iii-ui="chat-client"] .tc-head__in {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-head--list .tc-head__in {
+  gap: 10px;
+}
+/* What it is, and in it the button that opens its menu: that one is as large as all of it. */
+[data-iii-ui="chat-client"] .tc-head__what {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-head__words {
+  flex: 1;
+  min-width: 0;
+}
+[data-iii-ui="chat-client"] .tc-head__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0;
+  line-height: 20px;
+}
+[data-iii-ui="chat-client"] .tc-head--list .tc-head__title {
+  line-height: 19px;
+}
+[data-iii-ui="chat-client"] .tc-head__title > svg {
+  flex: none;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-head__title > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="chat-client"] .tc-head__sub {
+  display: block;
+  overflow: hidden;
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="chat-client"] .tc-head__sub > svg {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: top;
+}
+[data-iii-ui="chat-client"] .tc-head__open {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+[data-iii-ui="chat-client"] .tc-head__open::after {
+  position: absolute;
+  inset: -6px 0 -6px -8px;
+  border-radius: var(--radius-tc-bar);
+  content: "";
+}
+[data-iii-ui="chat-client"] .tc-head__open:hover::after,
+[data-iii-ui="chat-client"] .tc-head__open[aria-expanded="true"]::after {
+  background: color-mix(in oklab, var(--color-ink) 5%, transparent);
+}
+[data-iii-ui="chat-client"] .tc-head__open:active::after {
+  background: color-mix(in oklab, var(--color-ink) 9%, transparent);
+}
+[data-iii-ui="chat-client"] .tc-head__open:focus-visible {
+  outline: none;
+}
+[data-iii-ui="chat-client"] .tc-head__open:focus-visible::after {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 0;
+}
+/* The links of a topic lie over that button. */
+[data-iii-ui="chat-client"] .tc-head__sub :is(a, button) {
+  position: relative;
+  z-index: 1;
+}
+[data-iii-ui="chat-client"] .tc-head__acts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: inherit;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-head__button {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="chat-client"] .tc-page .tc-head__button svg {
+  width: 18px;
+  height: 18px;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-head__in > .tc-head__button svg {
+  width: 22px;
+  height: 22px;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-head__button:is(:hover, [aria-expanded="true"], [aria-pressed="true"]) {
+  background: var(--color-surface-selected);
+  color: var(--color-ink);
+}
+[data-iii-ui="chat-client"] .tc-page .tc-head__button:active {
+  background: var(--color-surface-active);
+}
+[data-iii-ui="chat-client"] .tc-page .tc-body[data-narrow] .tc-head {
+  height: 56px;
+  padding: 0 4px 0 16px;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-body[data-narrow] .tc-head--list {
+  padding-right: 8px;
+}
+[data-iii-ui="chat-client"] .tc-page .tc-body[data-narrow] .tc-head--back {
+  padding-left: 2px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-head:not(.tc-head--list) .tc-head__in {
+  gap: 8px;
+}
+[data-iii-ui="chat-client"] .tc-body[data-narrow] .tc-head__button {
+  width: 44px;
+  height: 44px;
+}

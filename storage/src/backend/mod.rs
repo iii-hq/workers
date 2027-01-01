@@ -8,6 +8,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use thiserror::Error;
 
 pub mod factory;
@@ -70,6 +71,70 @@ pub trait Backend: Send + Sync {
     async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError>;
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError>;
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError>;
+
+    /// Show `visit` every object of the bucket once, in any order and a batch
+    /// at a time, until it answers `Break`: with the key of the object it
+    /// stopped after, or none when it took the whole batch. Then, where to go on
+    /// from, which may turn out to be the end. `from`: where an earlier scan
+    /// stopped. By default the pages of [`Backend::list`], each with
+    /// [`SCAN_PAGE_TIMEOUT`] to come.
+    async fn scan(
+        &self,
+        from: Option<String>,
+        visit: &mut (dyn FnMut(Vec<ObjectSummary>) -> ControlFlow<Option<String>> + Send),
+    ) -> Result<Option<String>, BackendError> {
+        let ScanPlace {
+            mut page,
+            mut after,
+        } = match from {
+            Some(from) => ScanPlace::read(&from)?,
+            None => ScanPlace::default(),
+        };
+        loop {
+            let listed = self.list(ListReq {
+                prefix: String::new(),
+                delimiter: None,
+                cursor: page.clone(),
+                limit: SCAN_BATCH as u32,
+            });
+            let mut listed = tokio::time::timeout(SCAN_PAGE_TIMEOUT, listed)
+                .await
+                .map_err(|_| BackendError::Provider {
+                    inner_code: Some("Timeout".into()),
+                    message: format!(
+                        "listing the bucket got no answer in {} s",
+                        SCAN_PAGE_TIMEOUT.as_secs()
+                    ),
+                })??;
+            // What an earlier scan saw of the page comes first. A page goes by key,
+            // so that is known also when the last one was deleted since.
+            if let Some(after) = after.take() {
+                match listed.objects.iter().position(|o| o.key == after) {
+                    Some(at) => drop(listed.objects.drain(..=at)),
+                    None => listed.objects.retain(|object| object.key > after),
+                }
+            }
+            let next = listed.next_cursor;
+            match visit(listed.objects) {
+                ControlFlow::Break(Some(key)) => {
+                    let after = Some(key);
+                    return Ok(Some(ScanPlace { page, after }.write()));
+                }
+                ControlFlow::Break(None) => {
+                    return Ok(next.map(|page| {
+                        ScanPlace {
+                            page: Some(page),
+                            after: None,
+                        }
+                        .write()
+                    }));
+                }
+                ControlFlow::Continue(()) if next.is_none() => return Ok(None),
+                ControlFlow::Continue(()) => page = next,
+            }
+        }
+    }
+
     async fn presign(&self, req: PresignReq) -> Result<PresignResp, BackendError>;
     async fn presign_post(&self, _req: PresignPostReq) -> Result<PresignPostResp, BackendError> {
         Err(BackendError::PresignUnsupported(
@@ -145,6 +210,18 @@ pub trait Backend: Send + Sync {
 
     /// Provider tag used in error envelopes.
     fn provider(&self) -> &'static str;
+
+    /// The bucket itself, whatever the configuration calls it: the provider,
+    /// where it answers, and the bucket there. The same after a restart, or
+    /// with another key of the account. It goes to disk (hashed), so nothing
+    /// of a credential is in it.
+    fn source(&self) -> String;
+
+    /// The directory a local bucket keeps its objects in; two bucket names
+    /// may share one.
+    fn directory(&self) -> Option<&std::path::Path> {
+        None
+    }
 
     /// Whether a presigned GET from this backend is fetchable by a client
     /// (`storage::listBuckets` `direct_downloads`).
@@ -446,6 +523,34 @@ pub enum SourceKept {
     Failed(BackendError),
 }
 
+/// About how many objects `Backend::scan` shows at a time.
+pub const SCAN_BATCH: usize = 1_000;
+
+/// Where a scan of listed pages goes on: a page, by the provider's own cursor,
+/// and the last key of it that was seen.
+#[derive(Debug, Default, PartialEq)]
+struct ScanPlace {
+    page: Option<String>,
+    after: Option<String>,
+}
+
+impl ScanPlace {
+    fn write(&self) -> String {
+        serde_json::json!([self.page, self.after]).to_string()
+    }
+
+    fn read(cursor: &str) -> Result<Self, BackendError> {
+        let (page, after) = serde_json::from_str(cursor).map_err(|_| BackendError::Provider {
+            inner_code: Some("InvalidCursor".into()),
+            message: "the cursor is not one that a scan of this bucket answered".into(),
+        })?;
+        Ok(Self { page, after })
+    }
+}
+
+/// How long one page of the listing may take in `Backend::scan`.
+pub const SCAN_PAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// How many deletes `Backend::delete_many` runs at once by default.
 pub const DELETE_CONCURRENCY: usize = 8;
 
@@ -527,6 +632,21 @@ fn fill_piece(buffer: &mut Vec<u8>, bytes: &[u8], piece: usize, left: u64) {
     buffer.extend_from_slice(bytes);
 }
 
+/// A [`Backend::source`]. A URL may hold a password, so of the endpoint only
+/// where it leads is told.
+fn source_name(provider: &str, endpoint: Option<&str>, rest: &[&str]) -> String {
+    let endpoint = endpoint
+        .and_then(|endpoint| url::Url::parse(endpoint).ok())
+        .map(|url| format!("{}{}", url.origin().ascii_serialization(), url.path()))
+        .unwrap_or_default();
+    let mut name = format!("{provider}\n{endpoint}");
+    for part in rest {
+        name.push('\n');
+        name.push_str(part);
+    }
+    name
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HeadReq {
     pub key: String,
@@ -544,6 +664,10 @@ pub struct HeadResp {
     pub etag: String,
     pub last_modified: DateTime<Utc>,
     pub size: u64,
+    /// Its bytes may take a right this HEAD did not ask for: the one on the
+    /// key of a key service they are encrypted with. So it is when nobody
+    /// says how they are.
+    pub may_need_key: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1049,6 +1173,320 @@ pub mod mock {
         fn provider(&self) -> &'static str {
             "mock"
         }
+
+        fn source(&self) -> String {
+            "mock".into()
+        }
+    }
+
+    /// A bucket in memory that really holds what is written, listed by key in
+    /// pages as the providers do.
+    #[derive(Default)]
+    pub struct MemoryBackend {
+        objects: Mutex<std::collections::BTreeMap<String, (ObjectSummary, Vec<u8>)>>,
+        /// Stops every listing, once it has its page and before it answers.
+        pub hold_list: Mutex<Option<Hold>>,
+        /// What a listing answers instead.
+        pub fail_list: Mutex<Option<BackendError>>,
+        /// How long each listing takes.
+        pub list_takes: Mutex<std::time::Duration>,
+        /// Stops every write, once the object is there and before it answers.
+        pub hold_put: Mutex<Option<Hold>>,
+        /// Stops every read before it looks at the object.
+        pub hold_get: Mutex<Option<Hold>>,
+        /// How long each read takes.
+        pub get_takes: Mutex<std::time::Duration>,
+        /// What asking for one object's size answers instead.
+        pub fail_head: Mutex<Option<BackendError>>,
+        /// What a read answers instead.
+        pub fail_get: Mutex<Option<BackendError>>,
+        /// Whether its objects are encrypted with a key of a key service.
+        pub may_need_key: std::sync::atomic::AtomicBool,
+        /// Which bucket it is ([`Backend::source`]).
+        pub source: Mutex<String>,
+        /// How many reads there were.
+        pub gets: std::sync::atomic::AtomicUsize,
+        /// How many times the first page was asked for.
+        pub readings: std::sync::atomic::AtomicUsize,
+        /// How many pages were asked for.
+        pub pages: std::sync::atomic::AtomicUsize,
+        writes: std::sync::atomic::AtomicU64,
+    }
+
+    impl MemoryBackend {
+        /// Hold these, as `(key, seconds after an instant)`.
+        pub fn with(files: impl IntoIterator<Item = (String, i64)>) -> std::sync::Arc<Self> {
+            let backend = Self::default();
+            for (key, second) in files {
+                backend.add(&key, second);
+            }
+            std::sync::Arc::new(backend)
+        }
+
+        pub fn at(second: i64) -> DateTime<Utc> {
+            DateTime::from_timestamp(1_700_000_000 + second, 0).unwrap()
+        }
+
+        /// An object somebody else wrote.
+        pub fn add(&self, key: &str, second: i64) {
+            self.store(key, b"x".to_vec(), Self::at(second));
+        }
+
+        /// An object with these bytes, written now.
+        pub fn add_bytes(&self, key: &str, body: Vec<u8>) {
+            self.store(key, body, Utc::now());
+        }
+
+        /// An object with these bytes, written then.
+        pub fn add_bytes_at(&self, key: &str, body: Vec<u8>, second: i64) {
+            self.store(key, body, Self::at(second));
+        }
+
+        /// The listing tells its content type.
+        pub fn set_type(&self, key: &str, content_type: &str) {
+            let mut objects = self.objects.lock().unwrap();
+            objects.get_mut(key).unwrap().0.content_type = Some(content_type.into());
+        }
+
+        /// Somebody else deletes it.
+        pub fn take(&self, key: &str) {
+            self.objects.lock().unwrap().remove(key);
+        }
+
+        pub fn readings(&self) -> usize {
+            self.readings.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        pub fn gets(&self) -> usize {
+            self.gets.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn store(&self, key: &str, body: Vec<u8>, at: DateTime<Utc>) -> PutResp {
+            let write = self
+                .writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let summary = ObjectSummary {
+                key: key.to_string(),
+                etag: format!("\"{write:032x}\""),
+                size: body.len() as u64,
+                last_modified: at,
+                content_type: None,
+            };
+            let done = PutResp {
+                etag: summary.etag.clone(),
+                size: summary.size,
+                version_id: None,
+            };
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), (summary, body));
+            done
+        }
+
+        fn body(&self, key: &str) -> Result<(ObjectSummary, Vec<u8>), BackendError> {
+            let objects = self.objects.lock().unwrap();
+            objects.get(key).cloned().ok_or(BackendError::NotFound)
+        }
+    }
+
+    struct MemoryUpload {
+        backend: std::sync::Arc<MemoryBackend>,
+        key: String,
+        bytes: Vec<u8>,
+    }
+
+    #[async_trait]
+    impl RelayUpload for MemoryUpload {
+        fn buffer_bytes(&self) -> u64 {
+            0
+        }
+
+        async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        async fn finish(&mut self) -> Result<PutResp, BackendError> {
+            let bytes = std::mem::take(&mut self.bytes);
+            Ok(self.backend.store(&self.key, bytes, Utc::now()))
+        }
+
+        async fn abort(&mut self) -> Result<(), BackendError> {
+            Ok(())
+        }
+    }
+
+    /// The client of a [`MemoryBackend`], which the test keeps.
+    pub struct Memory(pub std::sync::Arc<MemoryBackend>);
+
+    #[async_trait]
+    impl Backend for Memory {
+        async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
+            let done = self.0.store(&req.key, req.body, Utc::now());
+            let hold = self.0.hold_put.lock().unwrap().clone();
+            Hold::pass(hold).await;
+            Ok(done)
+        }
+
+        async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+            self.0
+                .gets
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_ne!(req.key, "panic.jpg", "a client that breaks");
+            let takes = *self.0.get_takes.lock().unwrap();
+            tokio::time::sleep(takes).await;
+            let hold = self.0.hold_get.lock().unwrap().clone();
+            Hold::pass(hold).await;
+            if let Some(error) = self.0.fail_get.lock().unwrap().clone() {
+                return Err(error);
+            }
+            let (summary, body) = self.0.body(&req.key)?;
+            let (start, end) = match req.range {
+                Some(range) => range.span(summary.size)?,
+                None => (0, summary.size),
+            };
+            ByteRange::check_cap(start, end, req.max_inline_bytes)?;
+            Ok(GetResp {
+                body: body[start as usize..end as usize].to_vec(),
+                content_type: "application/octet-stream".into(),
+                etag: summary.etag,
+                last_modified: summary.last_modified,
+                size: summary.size,
+                offset: start,
+                headers: None,
+            })
+        }
+
+        async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+            if let Some(error) = self.0.fail_head.lock().unwrap().clone() {
+                return Err(error);
+            }
+            let (summary, _) = self.0.body(&req.key)?;
+            Ok(HeadResp {
+                metadata: None,
+                checksum_sha256: None,
+                checksum_type: None,
+                content_type: "application/octet-stream".into(),
+                cache_control: None,
+                etag: summary.etag,
+                last_modified: summary.last_modified,
+                size: summary.size,
+                may_need_key: self
+                    .0
+                    .may_need_key
+                    .load(std::sync::atomic::Ordering::SeqCst),
+            })
+        }
+
+        async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError> {
+            let gone = self.0.objects.lock().unwrap().remove(&req.key);
+            Ok(DeleteResp {
+                deleted: gone.is_some(),
+            })
+        }
+
+        async fn list(&self, req: ListReq) -> Result<ListResp, BackendError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.0.pages.fetch_add(1, SeqCst);
+            if req.cursor.is_none() {
+                self.0.readings.fetch_add(1, SeqCst);
+            }
+            let page: Vec<ObjectSummary> = {
+                let objects = self.0.objects.lock().unwrap();
+                let after = req.cursor.clone().unwrap_or_default();
+                let page = objects.range::<String, _>((
+                    std::ops::Bound::Excluded(after),
+                    std::ops::Bound::Unbounded,
+                ));
+                page.map(|(_, (summary, _))| summary.clone())
+                    .take(req.limit as usize + 1)
+                    .collect()
+            };
+            let takes = *self.0.list_takes.lock().unwrap();
+            tokio::time::sleep(takes).await;
+            let hold = self.0.hold_list.lock().unwrap().clone();
+            Hold::pass(hold).await;
+            if let Some(error) = self.0.fail_list.lock().unwrap().clone() {
+                return Err(error);
+            }
+            let more = page.len() > req.limit as usize;
+            let objects: Vec<_> = page.into_iter().take(req.limit as usize).collect();
+            Ok(ListResp {
+                next_cursor: more.then(|| objects.last().unwrap().key.clone()),
+                objects,
+                common_prefixes: Vec::new(),
+            })
+        }
+
+        async fn presign(&self, _req: PresignReq) -> Result<PresignResp, BackendError> {
+            Err(BackendError::PresignUnsupported("in memory".into()))
+        }
+
+        async fn copy_from(
+            &self,
+            source: &dyn Backend,
+            req: &CopyReq,
+        ) -> Result<Option<CopyResp>, BackendError> {
+            let Some(source) = source.as_any().downcast_ref::<Memory>() else {
+                return Ok(None);
+            };
+            let (_, body) = source.0.body(&req.source_key)?;
+            let done = self.0.store(&req.key, body, Utc::now());
+            Ok(Some(CopyResp {
+                etag: done.etag,
+                size: done.size,
+                version_id: None,
+            }))
+        }
+
+        async fn move_object(&self, req: &MoveReq) -> Result<Option<MoveResp>, BackendError> {
+            let (_, body) = self.0.body(&req.source_key)?;
+            let done = self.0.store(&req.key, body, Utc::now());
+            self.0.take(&req.source_key);
+            Ok(Some(MoveResp {
+                etag: done.etag,
+                size: done.size,
+                version_id: None,
+                source: SourceRemoval::deleted(SourceCheck::Conditional),
+            }))
+        }
+
+        async fn begin_relay_upload(
+            &self,
+            req: RelayUploadReq,
+        ) -> Result<Box<dyn RelayUpload>, BackendError> {
+            Ok(Box::new(MemoryUpload {
+                backend: self.0.clone(),
+                key: req.key,
+                bytes: Vec::new(),
+            }))
+        }
+
+        /// Its parts held nine bytes, whatever the call says.
+        async fn multipart_complete(
+            &self,
+            req: &crate::handlers::multipart::CompleteReq,
+        ) -> Result<crate::handlers::multipart::CompleteResp, BackendError> {
+            let done = self.0.store(&req.key, vec![0; 9], Utc::now());
+            Ok(crate::handlers::multipart::CompleteResp {
+                etag: done.etag,
+                checksum_sha256: None,
+                checksum_type: None,
+            })
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn provider(&self) -> &'static str {
+            "memory"
+        }
+
+        fn source(&self) -> String {
+            self.0.source.lock().unwrap().clone()
+        }
     }
 
     // BackendError doesn't derive Clone (thiserror doesn't), so we add a manual
@@ -1087,6 +1525,42 @@ pub mod mock {
 mod backend_tests {
     use super::mock::*;
     use super::*;
+
+    /// A scan that stops inside a page goes on after the object it stopped at, whatever was written and deleted
+    /// since.
+    #[tokio::test]
+    async fn a_scan_goes_on_inside_a_page() {
+        let files = (0..2_300).map(|n| (format!("{n:05}.txt"), 1));
+        let bucket = MemoryBackend::with(files);
+        let backend = Memory(bucket.clone());
+        let (mut from, mut seen) = (None, Vec::new());
+        // 1,000 a page, 300 a call.
+        for calls in 1..20 {
+            let mut visit = |objects: Vec<ObjectSummary>| {
+                let whole = objects.len() <= 300;
+                let took = objects.into_iter().take(300).map(|object| object.key);
+                seen.extend(took);
+                ControlFlow::Break(seen.last().filter(|_| !whole).cloned())
+            };
+            from = backend.scan(from, &mut visit).await.unwrap();
+            match calls {
+                1 => (0..150).for_each(|n| bucket.take(&format!("{n:05}.txt"))),
+                2 => bucket.add("00001-new.txt", 1),
+                _ => {}
+            }
+            if from.is_none() {
+                break;
+            }
+        }
+        assert_eq!(from, None);
+        let all: Vec<String> = (0..2_300).map(|n| format!("{n:05}.txt")).collect();
+        assert_eq!(seen, all);
+        for not_ours in ["", "{}", "1", "00001.txt"] {
+            let mut visit = |_: Vec<ObjectSummary>| ControlFlow::Continue(());
+            let refused = backend.scan(Some(not_ours.into()), &mut visit).await;
+            assert!(refused.is_err(), "{not_ours}");
+        }
+    }
 
     #[tokio::test]
     async fn mock_records_put_call() {
@@ -1144,6 +1618,7 @@ mod backend_tests {
             etag: "\"abc123\"".to_string(),
             last_modified: Utc::now(),
             size: 42,
+            may_need_key: false,
         };
         m.responses.lock().unwrap().head = Some(Ok(canned.clone()));
         let resp = m

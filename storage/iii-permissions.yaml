@@ -2,10 +2,13 @@
 version: 1
 
 rules:
-  # Console asset delivery and the reload sinks are engine plumbing, never
+  # Console asset delivery, the message of the Chat with the files it draws,
+  # and the reload sinks are engine plumbing, never
   # agent-callable. The reload handlers re-fetch the authoritative value and
   # ignore their payload; the denies close the surface anyway.
   - '!storage::ui-content'
+  - '!storage::native-ui'
+  - '!storage::readForMessage'
   - '!storage::on-config-change'
   - '!storage::on-secret-change'
   # Bucket management is the human's call, made from a bucket editor (the
@@ -21,9 +24,12 @@ rules:
   # Reads are safe to allow by default.
   - storage::listBuckets
   - storage::listObjects
+  - storage::latestObjects
+  - storage::findObjects
   - storage::multipartCapabilities
   - storage::headObject
   - storage::getObject
+  - storage::thumbnail
   # Writes are deliberately left unmatched: an agent's write needs approval
   # (no match → needs_approval), the same rule for every function that puts,
   # replaces, moves or removes objects, or hands out a URL that does:

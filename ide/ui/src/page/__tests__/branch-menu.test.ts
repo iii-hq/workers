@@ -186,6 +186,8 @@ function reply(overrides: Partial<{ exit_code: number; stdout: string; stderr: s
 function hostAnswering(answer: (args: string[]) => ReturnType<typeof reply>) {
   const calls: string[][] = []
   const call = vi.fn(async (_fn: string, payload: { args: string[] }) => {
+    // The look for files with a filter after each write finds none.
+    if (payload.args.includes(':(top,exclude,attr:!filter)')) return reply()
     calls.push(payload.args)
     return answer(payload.args)
   })
@@ -209,7 +211,7 @@ describe('branch verbs', () => {
       /tracking origin\/feat\/x/,
     )
     expect(made.calls).toEqual([['switch', '--quiet', '--track', 'origin/feat/x']])
-    const behind = hostAnswering((args) => (args[0] === 'rev-list' ? reply({ stdout: '0\t3\n' }) : reply()))
+    const behind = hostAnswering((args) => (args.includes('rev-list') ? reply({ stdout: '0\t3\n' }) : reply()))
     await expect(checkoutRemoteBranch(behind.host, '/r', 'origin/feat/x', ['main', 'feat/x'])).resolves.toMatch(
       /reset to origin\/feat\/x/,
     )
@@ -217,7 +219,7 @@ describe('branch verbs', () => {
   })
 
   it('stops on a local branch with commits of its own, until told to drop or rebase them', async () => {
-    const ahead = hostAnswering((args) => (args[0] === 'rev-list' ? reply({ stdout: '2\t3\n' }) : reply()))
+    const ahead = hostAnswering((args) => (args.includes('rev-list') ? reply({ stdout: '2\t3\n' }) : reply()))
     await expect(checkoutRemoteBranch(ahead.host, '/r', 'origin/feat/x', ['feat/x'])).rejects.toBeInstanceOf(
       RemoteDiverged,
     )
@@ -274,10 +276,20 @@ describe('branch verbs', () => {
   })
 
   it('describes a push before it runs', () => {
-    const target = { remote: 'origin', ref: 'refs/heads/feat/x', name: 'origin/feat/x', setUpstream: false, ahead: 3 }
+    const target = {
+      remote: 'origin',
+      ref: 'refs/heads/feat/x',
+      name: 'origin/feat/x',
+      setUpstream: false,
+      ahead: 3,
+      tracks: null,
+    }
     expect(pushDescription({ branch: 'feat/x', target })).toBe('3 commits to push.')
     expect(pushDescription({ branch: 'feat/x', target: { ...target, setUpstream: true, ahead: null } })).toMatch(
       /becomes it/,
+    )
+    expect(pushDescription({ branch: 'feat/x', target: { ...target, tracks: 'origin/main' } })).toBe(
+      'feat/x tracks origin/main, which stays as it is.',
     )
     expect(pushDescription(null)).toBeUndefined()
   })

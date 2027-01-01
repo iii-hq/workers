@@ -438,7 +438,10 @@ async fn the_engine_killed_during_a_run_does_not_run_it_again() {
     let calls = serve(&acme, SYNC, Duration::from_secs(3), Value::Null);
     ready(&live, &acme).await;
     let id = create(&acme, schedule(&once_in(3))).await;
-    let hourly = create(&acme, schedule("0 0 * * * *")).await;
+    // Not due while this runs, half a year from today: it has the same target,
+    // so one that fires would count as a second call.
+    let far = (Utc::now() + TimeDelta::days(182)).format("0 0 9 %-d %-m *");
+    let yearly = create(&acme, schedule(&far.to_string())).await;
     live.until("the target was called", || async { count(&calls) == 1 })
         .await;
     live.kill_engine();
@@ -452,13 +455,13 @@ async fn the_engine_killed_during_a_run_does_not_run_it_again() {
     assert_eq!(count(&calls), 1);
     // And the others go on.
     live.until("another one runs", || async {
-        call(&acme, "cron::schedules::run", json!({ "id": hourly }))
+        call(&acme, "cron::schedules::run", json!({ "id": yearly }))
             .await
             .is_ok()
     })
     .await;
     live.until("it ran", || async {
-        total(&acme, &hourly, "ok").await == 1
+        total(&acme, &yearly, "ok").await == 1
     })
     .await;
     no_run_twice(&calls);

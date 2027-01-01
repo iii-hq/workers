@@ -63,6 +63,22 @@
 - The worker's sentences for people say "default account" where they said "global account", as
   the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
   `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
+- `tmux::accounts::login_start` answers `not_installed` on a computer without Claude Code; it
+  was `failed`, like a sign-in that went wrong. What the worker and its page say there gives
+  the native installer's command, no longer npm's, and says the ADE can install it.
+
+### Fixed
+
+- **A sign-in's code and an account's token go to who asked.** `tmux::accounts::login_start`,
+  `login_code` and `credential` can no longer be observed (`NOT_OBSERVABLE`), as the terminal's
+  functions already couldn't. No call of this worker leaves its input or its answer in the
+  traces any more, whatever `III_DISABLE_TRACE_PAYLOADS` says: a span keeps the function, the time
+  and how it failed, without the error text for these three and for a terminal's `write` and
+  `upload`. An error no longer repeats a code or what was typed.
+- **A Claude account's reset time holds still.** Claude names the same reset a
+  moment earlier or later in each answer. So the shown time jumped between, say,
+  17:00 and 16:59, and a limit card somebody put away came back. A reset named
+  within two seconds of a whole minute is now that minute.
 
 ## 0.5.0
 

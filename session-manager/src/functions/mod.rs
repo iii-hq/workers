@@ -1,4 +1,4 @@
-//! The 32 `session::*` functions: 28 session operations (among them
+//! The 37 `session::*` functions: 33 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
 //! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
@@ -42,6 +42,11 @@ pub mod sizes;
 pub mod store_protocol;
 pub mod unarchive;
 pub mod update_message;
+pub mod upload_abort;
+pub mod upload_chunk;
+pub mod upload_finish;
+pub mod upload_start;
+pub mod upload_status;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -175,7 +180,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-meta",
-        "Update a session's title/description/metadata; calls session::on-meta-updated.",
+        "Update a session's title/description/metadata; calls session::on-meta-updated. Metadata replaces the whole stored map, all but `archived_at` and `context_kept`, which stay as stored: to change some keys, use session::patch-meta.",
         true,
         |d, r| async move { set_meta::handle(&d, r).await },
     );
@@ -211,7 +216,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::set-harness",
-        "Move a session to another harness: store `harness` (a worker name) and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
+        "Move a session to another harness: store `harness` (a worker name), record the one it replaces in `earlier_harnesses` when it ran, and remove the metadata keys named in `unset`, under the session's write lock; calls session::on-meta-updated with the new harness. Internal: harness::switch is its caller.",
         true,
         |d, r| async move { set_harness::handle(&d, r).await },
     );
@@ -315,15 +320,55 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         "session::put-attachment",
-        "Store an attachment's original bytes (base64) for a session and return the `file` content block that references it; event-silent.",
+        "Store an attachment's original bytes (base64) for a session and return the `file` content block that references it, under a name no other file of the session has; event-silent. A larger file goes in parts: session::upload-start.",
         true,
         |d, r| async move { put_attachment::handle(&d, r).await },
     );
     register(
         iii,
         state,
+        "session::upload-start",
+        "Open an upload in parts for an attachment too large for one message; answers its id, the name the file will have and the most bytes a chunk takes. Send a client_key of your own, so that a start sent again answers the same upload. Event-silent.",
+        true,
+        |d, r| async move { upload_start::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::upload-chunk",
+        "Send the next bytes (base64) of an upload, from the offset last answered as received; a chunk already held is answered again without effect.",
+        true,
+        |d, r| async move { upload_chunk::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::upload-status",
+        "How many bytes of an upload are held, to go on from there after a dropped connection.",
+        true,
+        |d, r| async move { upload_status::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::upload-finish",
+        "Turn an upload with all of its bytes into an attachment and return what session::put-attachment does; safe to send again.",
+        true,
+        |d, r| async move { upload_finish::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        "session::upload-abort",
+        "Give up an upload and remove its bytes.",
+        true,
+        |d, r| async move { upload_abort::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
         "session::get-attachment",
-        "Read one stored attachment's metadata and bytes (null when unknown).",
+        "Read one stored attachment's metadata and bytes, whole or a piece (offset, length) of a large file (null when unknown).",
         false,
         |d, r| async move { get_attachment::handle(&d, r).await },
     );
@@ -363,7 +408,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         search::FUNCTION_ID,
-        "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
+        "Find another chat (session, conversation) by its title, by what was said in it, by a pull request it created or mentions (`#12`, `owner/repo#12` or the link; `pull_request.source` says which), or by the branch it was on at its last turn (the name, or a start or part of it). Fuzzy: word starts and typos match, over user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
     );

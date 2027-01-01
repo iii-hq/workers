@@ -10,9 +10,11 @@ import type {
   InitOptions,
   ISdk,
   ObserveSource,
+  RegisterFunctionOptions,
   RemoteFunctionHandler,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SavedEngine } from './engines'
 import {
   __resetIiiClientForTests,
   __setIiiClientDepsForTests,
@@ -22,15 +24,21 @@ import {
 
 function fakeSdk() {
   const functions = new Map<string, RemoteFunctionHandler>()
+  const registered: Array<RegisterFunctionOptions | undefined> = []
   const calls: CallRequest[] = []
   const observed: Array<{ source: ObserveSource; target: unknown }> = []
   const disposed: string[] = []
   const sdk = {
-    registerFunction(id: string, handler: RemoteFunctionHandler) {
+    registerFunction(
+      id: string,
+      handler: RemoteFunctionHandler,
+      options?: RegisterFunctionOptions,
+    ) {
       // Mirror iii-browser-sdk's duplicate guard (dist/index.mjs:291).
       if (functions.has(id))
         throw new Error(`function id already registered: ${id}`)
       functions.set(id, handler)
+      registered.push(options)
       return {
         unregister: () => {
           functions.delete(id)
@@ -54,7 +62,7 @@ function fakeSdk() {
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk
-  return { sdk, functions, calls, observed, disposed }
+  return { sdk, functions, registered, calls, observed, disposed }
 }
 
 const BROWSER_ID = 'console-test'
@@ -122,6 +130,30 @@ describe('wrapSdk on() fan-out', () => {
     await functions.get(SDK_ID)?.({ session_id: 's4' })
     expect(seen).toEqual([{ session_id: 's4' }])
   })
+
+  it('registers a function nobody observes on a saved engine, whatever the caller asks', () => {
+    const { sdk, registered } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID, {
+      wsUrl: 'ws://other.test/ws',
+      saved: { id: 'e1', name: 'Other', trusted: false },
+    })
+
+    client.on(FN, () => {})
+    client.on('iii::console::other', () => {}, {
+      description: 'd',
+      observable: true,
+    })
+
+    const plain = { metadata: { internal: true }, observable: false }
+    expect(registered).toEqual([plain, { ...plain, description: 'd' }])
+  })
+
+  it("leaves that to the ADE's proxy on this worker's engine", () => {
+    const { sdk, registered } = fakeSdk()
+    wrapSdk(sdk, BROWSER_ID).on(FN, () => {})
+
+    expect(registered).toEqual([{ metadata: { internal: true } }])
+  })
 })
 
 describe('namespaced browser connection', () => {
@@ -155,6 +187,33 @@ describe('namespaced browser connection', () => {
         },
       },
     ])
+  })
+
+  it('says whether the person trusts the saved engine it is on', async () => {
+    vi.stubGlobal('window', { location: { href: 'http://console.test/' } })
+    vi.stubGlobal('document', { baseURI: 'http://console.test/' })
+    const direct = {
+      id: 'engine-b',
+      name: 'Engine B',
+      url: 'ws://127.0.0.1:1',
+      addedAt: 1,
+    }
+    const cloud = { ...direct, cloud: { team: 't', computer: 'c' } }
+    const connect = async (saved: SavedEngine) => {
+      __setIiiClientDepsForTests({
+        savedEngine: () => saved,
+        registerWorker: () => fakeSdk().sdk,
+      })
+      return (await getIiiClient()).connection.saved
+    }
+    for (const saved of [direct, cloud]) {
+      expect(await connect(saved)).toEqual({
+        id: 'engine-b',
+        name: 'Engine B',
+        trusted: false,
+      })
+      expect((await connect({ ...saved, trusted: true }))?.trusted).toBe(true)
+    }
   })
 
   it('uses the namespace returned by the runtime endpoint', async () => {

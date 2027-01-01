@@ -3,12 +3,14 @@
 import type {
   BlockState,
   BoardState,
+  ChartMark as ChartMarkKind,
   Hue,
   KnownIcon,
   LabelPlace,
   MarkState,
   PinState,
   SortDir,
+  SpineMark,
   StepState,
   SummaryKind,
   TextRole,
@@ -57,6 +59,36 @@ export interface StepItem {
  */
 export type ChartTones = readonly (Tone | null | readonly (Tone | null)[])[]
 
+/**
+ * How sure the way ahead of a line Chart is (catalogue 8): `low` and `high`, one per point of `ahead`, open from the
+ * last point of the series.
+ */
+export interface ChartCone {
+  /** The series' index. */
+  series: number
+  low: readonly number[]
+  high: readonly number[]
+}
+
+/** A day on the line of a Chart (catalogue 8): when it is due, or when it lands. */
+export interface ChartMark {
+  /** A point of `series`, and past its end of `ahead`; it may lie between two (17.5). */
+  x: number
+  /** Whose line it stands on; default 0. */
+  series?: number
+  kind: ChartMarkKind
+  /** The disc of `lands`; default the ink. */
+  tone?: Tone
+  /** Over it. */
+  label?: string
+}
+
+/** A word under a Chart (catalogue 8), at the point `x`, counted as a mark's: the axis names months, the readout days. */
+export interface ChartTick {
+  x: number
+  label: string
+}
+
 /** When a live Chart's last point began (epoch ms) and how long each lasts (ms): the host moves the bars on by itself. */
 export interface ChartLive {
   at: number
@@ -64,7 +96,13 @@ export interface ChartLive {
 }
 
 /** A part of a Sentence: words, or a gap the person fills. */
-export type SentencePart = string | SentenceSlot
+export type SentencePart = string | SentenceSlot | SentenceWords
+
+/** Words of a Sentence in a tone (catalogue 8); default the ink. */
+export interface SentenceWords {
+  text: string
+  tone?: Tone
+}
 
 export interface SentenceSlot {
   id: string
@@ -72,6 +110,12 @@ export interface SentenceSlot {
   text: string
   /** What it is for, to a screen reader (`days`). */
   label?: string
+  /** Catalogue 8: a minus and a plus around the text: `onChange(id, -1)` and `onChange(id, 1)`. */
+  step?: boolean
+  /** It can't go lower: the minus is off. */
+  min?: boolean
+  /** It can't go higher: the plus is off. */
+  max?: boolean
 }
 
 /** A run on a Timeline, done or to come: the host draws it solid or hollow by its clock. */
@@ -93,8 +137,9 @@ export interface TimelineTrack {
   detail?: string
   /** Catalogue 6: the detail's colour, for the lane that asks for attention. */
   detailTone?: Tone
-  /** Its dot and marks; missing = the text's color. */
+  /** Its dot and marks; missing = the text's color (its spans: muted). */
   hue?: Hue
+  /** What it did and will do; a track of work alone (`TimelineSpanTrack`) goes without. */
   marks: readonly TimelineMark[]
   /** A schedule too frequent to draw each start: a stripe, under the marks. */
   band?: { every: number; from?: number; to?: number }
@@ -105,6 +150,96 @@ export interface TimelineTrack {
    * too, as a screen reader doesn't.
    */
   muted?: boolean
+  /** Catalogue 8: stretches of work, with what is done of them, when they are due and when they land. */
+  spans?: readonly TimelineSpan[]
+  /** Catalogue 8: 1 to 999, a number in place of the dot. */
+  n?: number
+  /** Catalogue 8: a few words at the end of the label's line (`55%`). */
+  end?: string
+  /** Catalogue 8: a bar under the label, how far it all is. */
+  parts?: readonly Part[]
+  /** What `parts` are out of; missing = their sum. */
+  total?: number
+  /** Catalogue 8: muted words before the detail (`7 of 12`). */
+  lead?: string
+  /** Catalogue 8: before the detail, in its tone. */
+  detailIcon?: IconName
+  /** Catalogue 8: how many wait for the person: a hand and the number. */
+  asks?: number
+}
+
+/** A lane of a Timeline with `spans` (catalogue 8), which may have no marks. */
+export interface TimelineSpanTrack extends Omit<TimelineTrack, 'marks' | 'spans'> {
+  marks?: readonly TimelineMark[]
+  spans: readonly TimelineSpan[]
+}
+
+/**
+ * How many of something are in a state (catalogue 8). The states always stand in the same order: done, in review, in
+ * progress, to do; what the parts leave of their total is to do.
+ */
+export interface Part {
+  state: BlockState
+  value: number
+}
+
+/** Who is on something (catalogue 8), drawn as an Avatar. */
+export interface Face {
+  /** Also what a screen reader says. */
+  name: string
+  icon?: IconName
+  hue?: Hue
+  /** A data URI, as Avatar's. */
+  image?: string
+}
+
+/** A stretch of work on a Timeline's track (catalogue 8): a capsule filled by its `parts`, or a block for each of `items`. */
+export interface TimelineSpan {
+  /** Unique in its track, among the marks too: what `onSelect` gives. */
+  id: string
+  /** Epoch ms, as every time here. */
+  from?: number
+  /** Missing = `due`, else `lands`. */
+  to?: number
+  parts?: readonly Part[]
+  /** What `parts` are out of; missing = their sum. */
+  total?: number
+  /** In place of `parts`: one block each. */
+  items?: readonly SpanItem[]
+  /** On the capsule. */
+  label?: string
+  detail?: string
+  /** The day it should be done: a diamond. */
+  due?: number
+  /** The day it will be done at this pace: drawn when that is after `due`. */
+  lands?: number
+  /** A few words after it (`Dec 22, 2 days late`), where there is room. */
+  note?: string
+  noteTone?: Tone
+  /** On the capsule, after the line of now. */
+  who?: readonly Face[]
+  /** Work with no end yet: a dotted line from now on. */
+  open?: boolean
+  /** The line it stands on, 0 the first; missing = the first with room. */
+  line?: number
+  /** What a screen reader says; missing = its words, its counts and its dates. */
+  a11y?: string
+}
+
+/** One thing of a span (catalogue 8). The same `id` with `ask` in two tracks: a dotted line joins them. */
+export interface SpanItem {
+  /** Default to do. */
+  state?: BlockState
+  /** What `onSelect` gives as its third argument. */
+  id?: string
+  /** It waits for the person. */
+  ask?: boolean
+  /** Somebody is on it now. */
+  live?: boolean
+  /** Who that is, in its middle. */
+  who?: Face
+  /** The readout, and what a screen reader says. */
+  label?: string
 }
 
 /** A stretch marked down every lane of a Timeline (two starts together). */
@@ -140,6 +275,8 @@ export interface HeatCell {
   label?: string
   /** Drawn faint (hours gone by). */
   dim?: boolean
+  /** Catalogue 8: that day hasn't come: a dashed outline. */
+  ahead?: boolean
 }
 
 /**
@@ -247,7 +384,40 @@ export interface HostFile {
   key?: string
 }
 
-/** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6). `regionAround` makes one. */
+/** The words over a FileFace that stands for more than itself (catalogue 12): `+48`, `nightly`. */
+export interface FaceOver {
+  title: string
+  detail?: string
+}
+
+/** Which way a FileView has another file to go to (catalogue 12): what its arrow keys and a swipe ask for. */
+export interface MoreFiles {
+  before?: boolean
+  after?: boolean
+}
+
+/** How a Mosaic places its pieces (catalogue 12; catalog.json › mosaic.rule). */
+export interface MosaicRule {
+  /** How many share the width, 1 to 24. */
+  columns: number
+  /** The places of the first pieces, in columns and rows; at most 24, with no hole and no overlap. */
+  first: readonly (readonly [x: number, y: number, w: number, h: number])[]
+  /** After them, rows `high` tall with pieces this wide, over and over. */
+  rows: readonly (readonly number[])[]
+  high: number
+  /** How tall one row is: a part of the Mosaic's own height and at least `min` dp, or so many times a column. */
+  row: { of: number; min?: number } | { ratio: number }
+  /** Between pieces, in dp. Default 4. */
+  gap?: number
+}
+
+/** What a Mosaic's button says when items wait (catalogue 12): `1 new file`, `{n} new files`. */
+export interface ArrivedWords {
+  one: string
+  many: string
+}
+
+/** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6; a `mark`'s too). `regionAround` makes one. */
 export type PictureRegion = readonly [x: number, y: number, w: number, h: number]
 
 /** A pointer on a picture, in fractions 0..1 of the whole (catalogue 6). */
@@ -418,6 +588,96 @@ export interface Block {
   w?: number
   /** In place of the ink. */
   hue?: Hue
+  /** Catalogue 8: what `onSelect` gives; a block without one is no target. */
+  id?: string
+  /** Catalogue 8: it waits for the person. */
+  ask?: boolean
+  /** Catalogue 8: somebody is on it now. */
+  live?: boolean
+  /** Catalogue 8: the readout, and what a screen reader says. */
+  label?: string
+  /** Catalogue 10, in a stack: two eyes in it, for the head of a figure. */
+  face?: boolean
+}
+
+/** A piece of a Ring's whole, outside (catalogue 8): a milestone of a project, a step of a plan. */
+export interface RingArc {
+  id: string
+  /** What a screen reader and the readout say (`Signed payloads, 2 days late`). */
+  label: string
+  parts?: readonly Part[]
+  /** What `parts` are out of; missing = their sum. */
+  total?: number
+  /** How much of the outside it takes, beside the others'; missing = its total. */
+  value?: number
+  /** All of it in this tone: a step that waits for the person. */
+  tone?: Tone
+  /** 1 to 999, for `numbers`. */
+  n?: number
+}
+
+/** The words of a Road (catalogue 8): `now` over its mark, the others under theirs. */
+export interface RoadWords {
+  now?: string
+  due?: string
+  lands?: string
+}
+
+/** What stands in a row of Tiles (catalogue 8): one or more tiles, one under the other. */
+export interface TilesCell {
+  /** Ids of `ids`. */
+  tiles: readonly string[]
+  /** Its share of the width; default 1. */
+  w?: number
+  /** In dp, in place of a share. */
+  width?: number
+  /** The tile that takes what the cell has left; default its last. */
+  grow?: string
+}
+
+/** A row of Tiles (catalogue 8): cells side by side, or as many tiles of one width in a line as fit. */
+export type TilesRow = (
+  | { cells: readonly TilesCell[]; each?: undefined; min?: undefined }
+  | {
+      /** Ids of `ids`. */
+      each: readonly string[]
+      /** How wide each is at least, in dp; default 160. */
+      min?: number
+      cells?: undefined
+    }
+) & {
+  /** It takes part in the height the node has left. */
+  grow?: boolean
+  /** How tall it is at least, in dp. */
+  height?: number
+}
+
+/** Which tile stands where, from a width on (catalogue 8). */
+export interface TilesLayout {
+  /** The width in dp from which it holds; default 0. */
+  from?: number
+  rows: readonly TilesRow[]
+}
+
+/** What stands beside a child of a Spine (catalogue 8). */
+export interface SpineItem {
+  /** `Dec 20`. */
+  label?: string
+  /** `5 days`. */
+  detail?: string
+  /** Default due. */
+  mark?: SpineMark
+  /** The label's; default the ink. */
+  tone?: Tone
+}
+
+/** What stands before the title of a lane (catalogue 8): a block in a state, or an icon. */
+export interface LaneMark {
+  state?: BlockState
+  hue?: Hue
+  icon?: IconName
+  /** The icon's; default muted. */
+  tone?: Tone
 }
 
 /** The size an HtmlView's page is laid out at, in dp, whatever its box (catalogue 7). */

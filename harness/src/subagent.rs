@@ -22,6 +22,7 @@ use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -99,26 +100,30 @@ pub async fn spawn_from_turn(
     // A child another harness runs (chat-harnesses H32): same link, guards
     // and report, through that harness's turn path.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        return crate::delegation::spawn(
-            deps,
-            &cfg,
-            &req,
-            harness,
-            &parent_link,
-            parent,
-            reuses_existing,
-        )
+        return boxed(|| {
+            crate::delegation::spawn(
+                deps,
+                &cfg,
+                &req,
+                harness,
+                &parent_link,
+                parent,
+                reuses_existing,
+            )
+        })
         .await
         .map_err(|e| is_error(e.code(), e.to_string()));
     }
-    seed_child(
-        deps,
-        &cfg,
-        &req,
-        Some(&parent_link),
-        Some(parent),
-        reuses_existing,
-    )
+    boxed(|| {
+        seed_child(
+            deps,
+            &cfg,
+            &req,
+            Some(&parent_link),
+            Some(parent),
+            reuses_existing,
+        )
+    })
     .await
     .map_err(|e| is_error(e.code(), e.to_string()))
 }
@@ -678,7 +683,7 @@ async fn seed_child(
     let identity = if agent.is_some() {
         String::new()
     } else {
-        prompt::effective_default(&deps.iii).await.identity
+        prompt::effective_default(deps).await.identity
     };
     let identity = identity.as_str();
 
@@ -701,7 +706,7 @@ async fn seed_child(
     // session that a later call can reuse around the fan-out budget.
     let task = normalize_message(req.task.clone())?;
     let task_text = match &task {
-        AgentMessage::User(user) => ContentBlock::join_text(&user.content),
+        AgentMessage::User(user) => crate::types::attachment_names::words(&user.content),
         _ => String::new(),
     };
     let display = display.or_else(|| named_by_task(&task_text));
@@ -2882,6 +2887,7 @@ mod tests {
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: name.to_lowercase(),
                 name: Some(name.to_string()),

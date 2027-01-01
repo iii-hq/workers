@@ -15,6 +15,7 @@ use crate::error::HarnessError;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::types::content::ContentBlock;
+use crate::types::turn::TurnRecord;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CallInput {
@@ -65,6 +66,37 @@ pub struct CallPendingResponse {
 pub enum FunctionCallResponse {
     Result(CallResultResponse),
     Pending(CallPendingResponse),
+}
+
+/// The folder a call made outside a turn runs in: what the turn's own calls have.
+pub(crate) struct OutsideScope {
+    root: Option<String>,
+    grants: Vec<String>,
+    boundary: crate::filesystem_scope::FilesystemBoundary,
+}
+
+pub(crate) async fn outside_scope(
+    deps: &Deps,
+    record: &TurnRecord,
+    function_id: &str,
+) -> Result<OutsideScope, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let session_id = &record.session_id;
+    Ok(OutsideScope {
+        root: record.options.filesystem_root().map(str::to_string),
+        grants: crate::filesystem_grants::roots(&deps.iii, session_id, timeout).await?,
+        boundary: deps
+            .filesystem_boundary(function_id, Some(&record.options))
+            .await,
+    })
+}
+
+impl OutsideScope {
+    /// The arguments with this scope, in place of any they came with.
+    pub(crate) fn stamp(&self, function_id: &str, arguments: Value) -> Value {
+        let root = self.root.as_deref();
+        crate::filesystem_scope::inject(function_id, arguments, root, &self.grants, self.boundary)
+    }
 }
 
 pub async fn handle(
@@ -192,9 +224,9 @@ pub async fn handle(
         &arguments,
         &req.session_id,
         true, // direct pipeline now shares the session lifecycle lock
-        record
-            .as_ref()
-            .map(|rec| crate::functions::observe::CallerModel::from_options(&rec.options)),
+        record.as_ref().map(|rec| {
+            crate::functions::observe::CallerModel::from_options(&rec.options).calling(&req.call.id)
+        }),
     )
     .await;
     let data = if let Some(rec) = &record {
