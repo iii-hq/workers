@@ -67,6 +67,9 @@ No provider key or network access is required.
 | INT-057 | `todo-ends-turn` | direct | a `harness::todo` list with no open item, beside reply text, is answered by the turn loop and ends the turn on the reply with one model call; `harness::status` holds the closed list |
 | INT-058 | `todo-after-compaction` | direct | after a `compaction` record with a `null` boundary summarised the todo call away, the next step gets the stored open list once as a user-role notice after the new message (one `model_notice` with `kind: "todo"`); the following turn still holds that notice and is not told again |
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
+| INT-066 | `agent-send-names-its-chat` | direct | with the real session-manager between them: the agent of a second chat calls `harness::send` to the run's chat, and `session::messages` returns that message with `sender {kind: "session", session_id, title}` of the calling chat, while the run's own send, from outside any chat, has no `sender`; before that message alone, the model reads one line that names the calling chat |
+| INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
+| INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -75,6 +78,8 @@ No provider key or network access is required.
 | UI-006 | `console-set-description` | playground | a Console turn whose reply comes with `harness::set-description`: the description reaches the header and the sidebar, the transcript shows no call, and the turn ends on the reply with one model call (`work_remains: false`) |
 | UI-007 | `console-side-chat` | playground | after the conversation's turn, the Console opens a side chat at its reply (`harness::side-chat::open`) and sends in it with no model or effort; the run waits for that second generation (`await_generations`). Its request carries the conversation's system prompt, system sections and tools, its history starts with the conversation's, nothing reaches the conversation, and the run makes exactly two model calls |
 | UI-008 | `console-account-usage-limit` | playground | Playwright stands in for tmux (`tmux::accounts::list` and the rest, registered with iii-browser-sdk; the fixture has no stand-in of its own) with `personal` global, and a setup call creates the project `acme-web` over the send's folder, following the global. The turn runs on `personal` and the router answers its five-hour usage limit; the Console's limit card ("Continue in Work") writes `claude_account: default` and calls `harness::retry`, and the turn runs again on `default` with no second user message. `verify` is INT-048's |
+| UI-013 | `console-held-call` | playground | Playwright starts the real approval-gate beside the stack, in mode `manual`. The turn's one call is held and shown once in the Console with approve and deny; another client allows it with `approval::resolve`, it runs once, the turn completes, and after a reload the Console shows it once, finished, without asking again |
+| UI-014 | `console-held-call-same-id` | playground | UI-013's turn, then a second one whose held call has the same function-call id. The Console asks on the second row while the first stays finished; approved there, the call runs once with its own arguments, and two rows remain |
 | UI-SEC-001 | `adversarial-content-rendering` | playground | hostile-looking user, model, function-argument, and function-result content remains inert across persistence, rendering, and reload |
 
 Each fixture is defined end to end in its own `src/scenarios/*.rs` file with a
@@ -166,6 +171,11 @@ scripted provider answers `Eight would outlast the delivery receipt's
 expiry.` The run holds until that second generation was served, then takes
 the shutdown and grades it.
 
+UI-013 (`console-held-call`) and UI-014 (`console-held-call-same-id`) need the
+approval gate, which the runner does not start: run `approval-gate --url
+<engine_url>` with the manifest's engine URL before the send. Without it the
+calls run unasked and the run fails.
+
 ## Validate fixtures
 
 ```bash
@@ -176,8 +186,8 @@ cargo clippy --manifest-path harness/Cargo.toml \
 ```
 
 `validate --scenario all` checks every fixture. `run --scenario all` executes
-all direct scenarios; UI-001 through UI-008 and UI-SEC-001 must use
-`playground`. INT-003 produces
+all direct scenarios; UI-001 through UI-008, UI-013, UI-014 and UI-SEC-001 must
+use `playground`. INT-003 produces
 two terminal turns from one send: generation 1
 steers a message into the running session (it parks durably) and then fails,
 so the harness's failed finalize drains the parked row and reseeds a turn to

@@ -146,6 +146,7 @@ require_mention: true        # channels fire only on @bot mention (DMs always)
 backfill_thread: true        # pull prior thread replies into the session on first mention
 default_model: null          # optional; else the first model from router::models::list
 functions_allow: ["slack::*"]
+internal_only: false         # true: no guests, no shared channels (see below)
 ```
 
 Point the Slack app's **Event Subscriptions** request URL at
@@ -172,6 +173,51 @@ own `III_CONFIG_NAME`, whose configuration has only a bot token: no
 `user_token`, no `workspaces`, and no `SLACK_USER_TOKEN` in its environment
 (the env fallback would fill the blank `user_token`).
 
+**Who can start one:** everybody who can write to the bot, guests and people of
+other organizations in shared channels included. Set `internal_only: true` to
+answer only full members of the workspace, outside shared channels. Do it before
+you allow more than `slack::*`. A member can still bring outside text into a
+turn, for example by asking about a page or a pull request.
+
+**Files:** a picture sent with a message goes to the model as a picture, and a
+small text file or a PDF as text (a PDF needs the `pdf` worker; of a scanned one
+the model sees the first page). A picture over 1 MB or in a format models do
+not take, such as a phone's HEIC, goes as Slack's preview of it. Of any other
+file, and of those said earlier in the thread, the model gets the name and the
+id, and opens it with `slack::files::read`.
+
+**Examples to start from:** Slack shows up to four prompts at the top of the
+bot's DM; a click sends one as the person's message. They are in the app's own
+manifest, not in this worker:
+
+```json
+"features": { "agent_view": {
+  "agent_description": "Calls your iii functions",
+  "suggested_prompts": [{ "title": "What can you do?", "message": "What can you do here?" }]
+} }
+```
+
+**Who uses it:** when a turn ends, its tokens and cost (sub-agents included) are
+added to the person whose message started it. `slack::usage
+{ days? }` returns them per person, the most expensive first. Whoever may have
+the bot call it sees everybody's.
+
+**Approving a call:** with the `approval-gate` worker connected, a call it holds
+is a card in the thread: the function, its arguments word for word, and
+**Approve**, **Reject** and **Always in this thread** (that function, in that
+session). The card keeps the call and says who decided. A sub-agent's call is
+asked for in the thread of the session it works for. Whoever may start a turn may
+decide, so use `internal_only` with it. Everybody in the conversation reads the
+arguments: approval-gate masks the fields it knows to be secret, not a password
+written inside a command. What is held is approval-gate's configuration, not this
+worker's.
+
+**Stopping a turn:** a message that is only `stop`, `cancel`, `para`, `pare` or
+`cancela` stops the turn that runs in its thread, in a channel without a mention
+too. Written to the bot outside a thread, it stops what the person has running in
+that conversation. While a turn runs, the thread shows
+the step it is at and, past a minute, for how long.
+
 ## Functions
 
 Messaging — `slack::chat::post-message` · `update` · `delete` · `post-ephemeral`
@@ -184,7 +230,7 @@ Conversations — `slack::conversations::list` · `info` · `history` · `replie
 Reactions — `slack::reactions::add` · `remove` · `get`
 
 Files — `slack::files::upload` (reserve URL → upload bytes → finalize) · `info` ·
-`list` · `download`
+`list` · `download` · `read`
 
 Users — `slack::users::list` · `conversations` · `info` · `lookup-by-email` ·
 `profile-get`
@@ -194,6 +240,10 @@ Users — `slack::users::list` · `conversations` · `info` · `lookup-by-email`
 public channels unless `types` says otherwise, so to get the channels, DMs and
 group DMs of the person who authorized the user token, call it with
 `use_user_token: true` and `types: "public_channel,private_channel,im,mpim"`.
+
+`slack::files::read { file, workspace?, offset? }` returns `{ content }`, blocks a
+model can use: the text of a text file or a PDF, 60 KB at a time (`offset` goes
+on), or a picture of at most 95 KB, else Slack's largest preview that fits.
 
 `slack::files::download { file, workspace?, use_user_token?, max_bytes? }` returns
 `{ name, mimetype, size, content_base64 }`. It reads the file's
@@ -239,6 +289,8 @@ Escape hatch — `slack::call { method, params, as_user?, workspace? }` calls an
 method by name, so every method is reachable even before it has a typed wrapper;
 its `as_user` sends the user token.
 
+Usage — `slack::usage { days? }` (see "Who uses it" above)
+
 Bridge — `slack::notify { session_id, text|blocks }` reaches the Slack thread
 bound to a session out-of-band (e.g. a scheduled reminder). `slack::events` and
 `slack::interactions` are the HMAC-verified HTTP ingress endpoints; the
@@ -258,6 +310,7 @@ until that worker registers the function.
 | `http::on-request` | args `{ method: "POST", path: "/slack/interactions" }` | `slack::interactions` | the HTTP request; streams the response |
 | `session::on-message-added` | filters `{ "input.message.role": { "$in": ["assistant"] } }` | `slack::on-message-added` | `MessageAddedEvent` (envelope `output`, `capture: [output]`) |
 | `session::on-message-updated` | filters as above | `slack::on-message-updated` | `MessageUpdatedEvent` (envelope `output`, `capture: [output]`) |
+| `harness::on-turn-started` | none | `slack::on-turn-started` | `TurnStartedEvent` (envelope `output`, `capture: [output]`) |
 | `harness::on-turn-completed` | none | `slack::on-turn-completed` | `TurnCompletedEvent` (envelope `output`, `capture: [output]`) |
 | `approval::on-pending-created` | none | `slack::on-pending-created` | `PendingApprovalRecord` (envelope `output`, `capture: [output]`) |
 | `approval::on-pending-resolved` | none | `slack::on-pending-resolved` | `PendingResolvedEvent` (envelope `output`, `capture: [output]`) |

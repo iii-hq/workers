@@ -2,6 +2,8 @@ import {
   type ActionForms,
   actionTitle,
   callState,
+  failedEntries,
+  namedFiles,
 } from '@iii-dev/console-ui/row-words'
 import { describe, expect, it } from 'vitest'
 import { unreadOutput } from '@/components/function-call/row-summary'
@@ -57,5 +59,56 @@ describe('actionTitle', () => {
 
   it('stands without a thing', () => {
     expect(actionTitle('running', READ)).toBe('Reading')
+  })
+})
+
+describe('failedEntries', () => {
+  const ok = { success: true }
+  const no = { success: false, error: 'no such file' }
+
+  it.each([
+    ['nothing failed', [ok, ok], undefined],
+    ['nothing in it', [], undefined],
+    ['no batch', { success: false }, undefined],
+    ['some failed', [ok, no, no], { all: false, line: '2 of 3 failed' }],
+    ['all failed', [no, no], { all: true, line: '2 of 2 failed' }],
+    ['the only one, and why', [no], { all: true, line: 'no such file' }],
+    [
+      'the only one, with an error object',
+      [{ success: false, error: { message: 'too large' } }],
+      { all: true, line: 'too large' },
+    ],
+    [
+      'the only one, without a reason',
+      [{ success: false, error: ' ' }],
+      { all: true },
+    ],
+    [
+      'what is no entry',
+      [null, 'x', no],
+      { all: false, line: '1 of 3 failed' },
+    ],
+  ])('%s', (_, results, said) => {
+    expect(failedEntries(results)).toEqual(said)
+  })
+})
+
+describe('namedFiles', () => {
+  const one = (file: string, text: string) => ({
+    thing: text,
+    link: { text, to: { file } },
+  })
+
+  it.each([
+    ['none', [], undefined],
+    ['none that is a path', ['', ' ', undefined, 7], undefined],
+    ['one', ['/repo/src/a.ts'], one('/repo/src/a.ts', 'a.ts')],
+    ['one of Windows', ['C:\\repo\\a.ts'], one('C:\\repo\\a.ts', 'a.ts')],
+    ['a folder', ['/repo/src/'], one('/repo/src/', 'src')],
+    ['the root', ['/'], one('/', '/')],
+    ['one beside an empty one', ['', 'a.ts'], one('a.ts', 'a.ts')],
+    ['several', ['a.ts', 'b.ts', 'c.ts'], { thing: '3 files' }],
+  ])('%s', (_, paths, named) => {
+    expect(namedFiles(paths)).toEqual(named)
   })
 })

@@ -22,13 +22,12 @@ import {
   Progress,
   Row,
   Scroll,
-  Sheet,
   Show,
   Text,
   TextField,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { answer, approve, giveToAgent, open, runAgain, type Went } from '../actions'
+import { answer, approve, giveToAgent, open, runAgain } from '../actions'
 import { Body } from '../body'
 import type { Card, Check, Entry, Files, Item, Pending, Person, Ref } from '../model/api'
 import { keyOf, urlOf } from '../model/api'
@@ -36,12 +35,12 @@ import { rowsOf } from '../model/diff'
 import { ROW } from '../model/much'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
-import { Gone, InFront, Moved, stillIn, useFront, useShown } from '../seen'
+import { Gone, InFront, isRead, Moved, stillIn, useFront, useShown } from '../seen'
 import { filesSlot, hostOf, onSwitch, type Reading, rerunOf, usePages, useSlot, useWords } from '../store'
-import { Act, isWide, LateLine, nothingWaits, Read, Section, Some, Who } from '../ui'
-import { AskFor, Failed, MergeIt, mergeTitle, Stands } from './pull'
+import { Act, isWide, keptSaid, LateLine, nothingWaits, Read, Section, Some, Who } from '../ui'
+import { Asking, type Asks, Failed, Stands } from './pull'
 import { againState } from './repos'
-import { Hunk, questionOf } from './shared'
+import { Asked, questionOf } from './shared'
 
 interface Did {
   key: string
@@ -91,11 +90,14 @@ export function NextPage(props: { params: JsonObject }) {
   if (typeof props.params.key === 'string') setFirst(props.params.key)
   // The one in front stays until the person moves on, whatever is read meanwhile.
   const [steps, setSteps] = createSignal(0)
-  const front = createMemo<{ step: number; card: Card | null }>(
+  const front = createMemo<{ step: number; card: Card | null; kept?: boolean }>(
     (was) => {
-      const step = steps()
+      const [step, p] = [steps(), pending.value()]
       const next = all()[0] ?? null
-      return was.card && was.step === step && pending.value() ? was : { step, card: next }
+      // One that only this device had goes when what was read has it no more.
+      const stays = was.card && was.step === step && p && !(was.kept && !stillIn(p, was.card))
+      if (!stays) return { step, card: next, kept: p?.kept }
+      return was.kept && isRead(p, was.card as Card) ? { ...was, kept: false } : was
     },
     { step: 0, card: null },
   )
@@ -122,9 +124,8 @@ export function NextPage(props: { params: JsonObject }) {
       title="One at a time"
       subtitle={
         pending.value()
-          ? waiting()
-            ? `${waiting()} ${waiting() === 1 ? 'waits' : 'wait'} for you`
-            : nothingWaits(pending).title
+          ? keptSaid(pending) ||
+            (waiting() ? `${waiting()} ${waiting() === 1 ? 'waits' : 'wait'} for you` : nothingWaits(pending).title)
           : undefined
       }
     >
@@ -252,14 +253,14 @@ function One(props: {
   did: (c: Card, what: string, icon?: string) => void
 }) {
   const reason = () => props.card.waits?.reason
-  // A check or a merge needs all of it; an answer or a yes does not.
-  const deep = () => reason() === 'checks' || reason() === 'ready' || !!rerunOf(props.card)
+  // A check, a merge or a draft needs all of it; an answer or a yes does not.
+  const deep = () => ['checks', 'ready', 'draft'].includes(reason() ?? '') || !!rerunOf(props.card)
   const now = () => stillIn(props.list.value(), props.card)
   const { card, seen, item, gone } = useFront(props, now, props.list, deep, () => busy())
   createEffect(() => props.over(!!gone()))
   const [typed, setTyped, send, going] = useWords(props.card.repo, questionOf(props.card))
   const [busy, setBusy] = createSignal(false)
-  const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
+  const [sheet, setSheet] = createSignal<Asks>('')
   const again = () => {
     const a = rerunOf(props.card)
     return a ? againState(a, item) : null
@@ -286,6 +287,13 @@ function One(props: {
       )
       .pop()
   const reruns = () => !!broken()?.run && !!item.value()?.can.write && again() !== 'running'
+  const readies = () => reason() === 'draft' && !gone() && !!item.value()?.can.ready && !!item.value()?.card.pr?.draft
+  const merges = () => {
+    const i = item.value()
+    return (
+      deep() && !gone() && !reruns() && !!i?.can.merge && !i.card.pr?.draft && !i.pull?.autoMethod && !i.pull?.inQueue
+    )
+  }
   const replies = () => reason() === 'reply'
   const reviews = () => reason() === 'review' && !gone()
   const go = async (what: string, act: () => Promise<boolean>) => {
@@ -347,14 +355,6 @@ function One(props: {
             </Failed>
           )}
         </Show>
-        <Show when={replies() && card().waits?.hunk}>
-          <Hunk
-            hunk={card().waits?.hunk ?? ''}
-            path={card().waits?.path ?? ''}
-            line={card().waits?.line ?? null}
-            side={card().waits?.side}
-          />
-        </Show>
         <Show
           when={replies() && card().waits?.text}
           fallback={
@@ -363,13 +363,7 @@ function One(props: {
             </Show>
           }
         >
-          <Row gap={10}>
-            <Show when={card().waits?.who}>{(who: Accessor<Person>) => <Who who={who()} />}</Show>
-            <Column weight={1} gap={4}>
-              <Body text={card().waits?.text ?? ''} at={card()} on={card().url} dense />
-              <Timestamp at={card().waits?.at ?? null} style="relative" role="small" tone="muted" />
-            </Column>
-          </Row>
+          <Asked card={card()} />
         </Show>
         <Show when={reviews()}>
           <Small at={card()} card={card()} />
@@ -435,7 +429,7 @@ function One(props: {
             <Show when={!replies() && !reviews()}>
               <Button
                 testTag="now-open"
-                kind={(item.value()?.can.merge || reruns()) && deep() ? 'outline' : 'primary'}
+                kind={(item.value()?.can.merge || reruns() || readies()) && deep() ? 'outline' : 'primary'}
                 weight={deep() && !gone() ? 0 : 1}
                 onPress={() => open(card())}
               >
@@ -459,7 +453,7 @@ function One(props: {
                 kind="primary"
                 weight={1}
                 loading={busy() || going()}
-                enabled={!!typed().trim()}
+                enabled={!!typed().trim() && !props.list.value()?.kept}
                 onPress={() => void go('You answered', () => send((text) => answer(card(), text)))}
               >
                 Send
@@ -478,16 +472,19 @@ function One(props: {
                 Approve
               </Act>
             </Show>
-            <Show
-              when={
-                deep() &&
-                !gone() &&
-                !reruns() &&
-                item.value()?.can.merge &&
-                !item.value()?.pull?.autoMethod &&
-                !item.value()?.pull?.inQueue
-              }
-            >
+            <Show when={readies()}>
+              <Act
+                testTag="now-ready"
+                about={seen.about()}
+                kind="primary"
+                weight={1}
+                enabled={seen.ready()}
+                onPress={() => setSheet('ready')}
+              >
+                Ready for review
+              </Act>
+            </Show>
+            <Show when={merges()}>
               <Act
                 testTag="now-merge"
                 about={seen.about()}
@@ -501,52 +498,18 @@ function One(props: {
             </Show>
           </Row>
 
-          <Sheet
-            testTag="ask-sheet"
-            open={sheet() === 'ask'}
-            title="What should change?"
-            onDismiss={() => setSheet('')}
-          >
-            <Show when={sheet() === 'ask'}>
-              <AskFor
-                item={item.value() ?? { card: card() }}
-                seen={seen}
-                onDone={() => setSheet('')}
-                onSent={() => props.did(card(), 'You asked for changes')}
-              />
-            </Show>
-          </Sheet>
-          <Sheet
-            testTag="merge-sheet"
-            open={sheet() === 'merge'}
-            title={item.value() ? mergeTitle(item.value() as Item) : undefined}
-            onDismiss={() => setSheet('')}
-          >
-            <Show when={sheet() === 'merge' && item.value()}>
-              <MergeIt
-                item={item.value() as Item}
-                seen={seen}
-                onDone={() => setSheet('')}
-                onSent={(went) =>
-                  props.did(card(), wentText(went, item.value()?.pull?.base ?? 'the branch'), 'git-merge')
-                }
-              />
-            </Show>
-          </Sheet>
+          <Asking
+            what={sheet()}
+            item={item.value() ?? { card: card() }}
+            seen={seen}
+            onDone={() => setSheet('')}
+            onSent={(what, icon) => props.did(card(), what, icon)}
+          />
         </Column>
       </Column>
     </InFront.Provider>
   )
 }
-
-const wentText = (went: Went, base: string): string =>
-  went === 'in'
-    ? `Merged into ${base}`
-    : went === 'queue'
-      ? `In the queue of ${base}`
-      : went === 'later'
-        ? 'Goes in when it passes'
-        : 'Asked GitHub to merge it'
 
 /** A change so small that all of it fits here; of a larger one, how much there is to read. */
 function Small(props: { at: Ref; card: Card }) {

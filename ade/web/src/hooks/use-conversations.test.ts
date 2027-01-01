@@ -5,14 +5,19 @@ import {
   toSelection,
 } from '@/components/chat/system-prompt-selection'
 import { shouldRingCompletionBell } from '@/lib/completion-bell'
-import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import { chatMentionViews } from '@/lib/mentions/live-views'
+import {
+  applyEntryUpsert,
+  transcriptToMessages,
+} from '@/lib/sessions/entry-mapper'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import type {
   MetaUpdatedEvent,
   SessionMeta,
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
-import type { Conversation } from '@/types/chat'
+import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import {
   appendMessageToConversation,
   applyArchiveEvent,
@@ -22,6 +27,7 @@ import {
   applyConversationMetadataPatch,
   applyConversationStatusEvent,
   archiveReadBegins,
+  blankDraft,
   bumpSessionWatchEpoch,
   CONSOLE_METADATA_KEYS,
   cancelHydrationRunsForSessions,
@@ -48,7 +54,6 @@ import {
   metasInTree,
   missingGenerationForDirectoryRefresh,
   nextRevalidationBatch,
-  parentSessionIdOf,
   pendingCompletionBellAfterStatus,
   preSendMetaUpdate,
   readArchivedAncestry,
@@ -61,8 +66,8 @@ import {
   shouldQueueCompletionBell,
   shouldReplayQueuedCompletion,
   startingModel,
-  unsentDraft,
   visibleConversations,
+  withoutUnsentMessage,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -709,6 +714,43 @@ describe('unordered directory events', () => {
     })
   })
 
+  it('drops a title that was cleared, also where the chat is mentioned', () => {
+    const listed = mergeConversationMeta(
+      undefined,
+      sessionMeta({ title: 'Fix login bug', updated_at: 2_000 }),
+    )
+    const cleared = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, ''),
+    )
+    // As after a reload.
+    expect(cleared.title).toBe('console-1')
+    expect(chatMentionViews([cleared]).get('console-1')?.label).toBe(
+      'Untitled session',
+    )
+    // A title that happens to be the id is a title, once it is stored.
+    const same = applyConversationMetadataEvent(
+      listed,
+      metadataEvent(3_000, 'console-1'),
+    )
+    expect(chatMentionViews([same]).get('console-1')?.label).toBe('console-1')
+    // What the person writes next may name it again, and stays until stored.
+    const named = applyConversationMetadataEvent(
+      { ...cleared, title: 'Add a test' },
+      metadataEvent(4_000, ''),
+    )
+    expect(named.title).toBe('Add a test')
+  })
+
+  it('keeps the title of a new chat until the server has one', () => {
+    const fresh = conversation({ title: 'Fix login bug', titleManual: true })
+    const event = applyConversationMetadataEvent(
+      fresh,
+      metadataEvent(3_000, ''),
+    )
+    expect(event).toMatchObject({ title: 'Fix login bug', titleManual: true })
+  })
+
   it('orders status and metadata independently because their payloads are partial', () => {
     const renamed = applyConversationMetadataEvent(
       conversation({
@@ -1308,6 +1350,183 @@ describe('mergeHydratedTranscript', () => {
     expect(merged.map((m) => m.id)).toEqual(['e1:0', 'e2:0', 'e3:0'])
   })
 
+  // Regression: the row an approval made and the row of the page are the same
+  // call. Both stood in the chat, the one with the buttons without its words.
+  describe('a call that waits for approval before its entry is here', () => {
+    const held: Message = {
+      id: 'local',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: { command: 'date' },
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc_1',
+      sessionId: 'console-1',
+      namespace: 'default',
+      createdAt: 1,
+    }
+    const call = (elided: boolean): TranscriptItem => ({
+      entry_id: 'e1',
+      ...(elided ? { elided: true } : {}),
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'function_call',
+            id: 'fc_1',
+            function_id: 'agent_call',
+            arguments: {
+              function: 'shell::exec',
+              description: 'Look at the clock',
+              ...(elided ? {} : { payload: { command: 'date' } }),
+            },
+          },
+        ],
+        stop_reason: 'function_call',
+        model: 'm',
+        provider: 'p',
+        timestamp: 2,
+      },
+    })
+    const result = (elided: boolean): TranscriptItem => ({
+      entry_id: 'e2',
+      ...(elided ? { elided: true } : {}),
+      message: {
+        role: 'function_result',
+        function_call_id: 'fc_1',
+        function_id: 'shell::exec',
+        content: elided ? [] : [{ type: 'text', text: 'noon' }],
+        details: null,
+        is_error: false,
+        timestamp: 3,
+      },
+    })
+    const working = { sessionId: 'console-1', working: true }
+    const page = (items: TranscriptItem[]) =>
+      transcriptToMessages(items, 'console-1', { working: true })
+
+    it.each([false, true])(
+      'is one row, with both halves (elided: %s)',
+      (elided) => {
+        const merged = mergeHydratedTranscript(
+          page([call(elided)]),
+          [held],
+          [],
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({
+          id: 'e1:0',
+          description: 'Look at the clock',
+          input: { command: 'date' },
+          pendingApproval: true,
+          running: false,
+          namespace: 'default',
+        })
+        // The next read changes nothing: the request is still open.
+        expect(
+          mergeHydratedTranscript(page([call(elided)]), merged, [], working),
+        ).toEqual(merged)
+      },
+    )
+
+    it.each([false, true])(
+      'does not wait any more once the page has its result (elided: %s)',
+      (elided) => {
+        const items = [call(elided), result(elided)]
+        const merged = mergeHydratedTranscript(page(items), [held], [], working)
+        expect(merged).toEqual(page(items))
+      },
+    )
+
+    it('stays open when its entry came in before the read, and again with it', () => {
+      const live = applyEntryUpsert([held], call(false), working)
+      const again = [{ item: call(false), updated: false }]
+      for (const upserts of [[], again]) {
+        const merged = mergeHydratedTranscript(
+          page([call(false)]),
+          live,
+          upserts,
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({
+          pendingApproval: true,
+          running: false,
+        })
+      }
+    })
+
+    it('stays a call of another machine when its entry comes', () => {
+      const away: Message = { ...held, calledNamespace: 'laptop' }
+      const live = applyEntryUpsert([away], call(false), working)
+      for (const window of [[away], live]) {
+        const merged = mergeHydratedTranscript(
+          page([call(false)]),
+          window,
+          [],
+          working,
+        )
+        expect(merged).toHaveLength(1)
+        expect(merged[0]).toMatchObject({ calledNamespace: 'laptop' })
+        // Also once it is over.
+        const over = mergeHydratedTranscript(
+          page([call(false), result(false)]),
+          window,
+          [],
+          working,
+        )
+        expect(over).toHaveLength(1)
+        expect(over[0]).toMatchObject({ calledNamespace: 'laptop' })
+        expect(over[0]).not.toMatchObject({ pendingApproval: true })
+      }
+    })
+
+    it('leaves an older call alone that had the same id', () => {
+      const older = page([call(false), result(false)])
+      const newer = page([{ ...call(false), entry_id: 'e9' }]).map((m) => ({
+        ...m,
+        output: 'midnight',
+      })) as Message[]
+      const merged = mergeHydratedTranscript(older, newer, [], working)
+      expect(merged.find((m) => m.id === 'e1:0')).toEqual(older[0])
+    })
+
+    it('gives a call that was cut off no result of a later one with its id', () => {
+      const later = [
+        { ...call(true), entry_id: 'e9' },
+        { ...result(true), entry_id: 'r9' },
+      ]
+      const merged = mergeHydratedTranscript(
+        page([call(true), ...later]),
+        page([call(false)]),
+        [],
+        working,
+      )
+      const row = (id: string) =>
+        merged.find((m) => m.id === id) as FunctionCallMessage
+      expect(row('e1:0').resultEntryId).toBeUndefined()
+      expect(row('e1:0').unloaded).toBeFalsy()
+      expect(row('e9:0').resultEntryId).toBe('r9')
+    })
+
+    it('keeps a result that only this window has', () => {
+      const own: Message = { ...held, pendingApproval: false, output: 'noon' }
+      const merged = mergeHydratedTranscript(
+        page([call(false)]),
+        [own],
+        [],
+        working,
+      )
+      expect(merged).toHaveLength(1)
+      expect(merged[0]).toMatchObject({
+        id: 'e1:0',
+        output: 'noon',
+        running: false,
+      })
+    })
+  })
+
   it('keeps live-only messages the read did not return', () => {
     const merged = mergeHydratedTranscript(
       toMessages([assistantItem('e1', 'a')]),
@@ -1362,14 +1581,14 @@ describe('mergeHydratedTranscript', () => {
   // placeholder `e_a:1`. Matching by segment id re-appended the live card
   // after the final answer (and left the placeholder in place).
   it('replaces an elided page entry with the whole live rows in place', () => {
-    const callItem = (elided: boolean): TranscriptItem => ({
+    const callItem = (elided: boolean, text = 'phase 1'): TranscriptItem => ({
       entry_id: 'e_a',
       ...(elided ? { elided: true } : {}),
       message: {
         role: 'assistant',
         content: [
           ...(elided ? [] : [{ type: 'thinking' as const, text: 'hmm' }]),
-          { type: 'text', text: 'phase 1' },
+          { type: 'text', text },
           {
             type: 'function_call',
             id: 'c1',
@@ -1413,17 +1632,36 @@ describe('mergeHydratedTranscript', () => {
       false,
     )
 
+    // The same when an update brought the call whole during the read: its text
+    // is the newer one, and the result is still this window's.
+    const updated = mergeHydratedTranscript(
+      fetched,
+      live,
+      [{ item: callItem(false, 'phase 1, corrected'), updated: true }],
+      opts,
+    )
+    expect(updated.map((m) => m.id)).toEqual(merged.map((m) => m.id))
+    expect(updated[1]).toMatchObject({ content: 'phase 1, corrected' })
+    expect(updated[2]).toMatchObject({
+      input: { cmd: 'ls' },
+      output: call.role === 'function-call' ? call.output : null,
+      running: false,
+      unloaded: false,
+    })
+
     // The call ended while nobody looked: the page knows, the window does not.
     const running = toMessages([callItem(false)]).map((m) =>
       m.role === 'function-call' ? { ...m, running: true } : m,
     )
-    const ended = mergeHydratedTranscript(fetched, running, [], opts)[2]
-    expect(ended).toMatchObject({
+    const ended = mergeHydratedTranscript(fetched, running, [], opts)
+    expect(ended[2]).toMatchObject({
       input: { cmd: 'ls' },
       running: false,
       unloaded: true,
       resultEntryId: 'e_r1',
     })
+    // The next reconnect keeps the reply whole: its thought and that input.
+    expect(mergeHydratedTranscript(fetched, ended, [], opts)).toEqual(ended)
   })
 
   it('lets the page stand for an entry it holds whole', () => {
@@ -1645,7 +1883,136 @@ describe('completeFailedHydration', () => {
   })
 })
 
+describe('withoutUnsentMessage', () => {
+  const ask = (id: string) => ({
+    id,
+    role: 'user' as const,
+    content: id,
+    createdAt: 1,
+  })
+  const idle = {
+    id: 's-1',
+    title: 'Chat',
+    model: null,
+    messages: [],
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+  } as Conversation
+  const drop = { keepRow: false }
+
+  it('takes the row out and stops waiting for its turn', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next.messages).toEqual([])
+    expect(next.status).toBe('idle')
+  })
+
+  it('gives back what the chat said before, with its reason', () => {
+    const asking = {
+      ...idle,
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    } as Conversation
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(asking, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next).toMatchObject({
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    })
+  })
+
+  it('keeps a row that may have arrived, and stops waiting all the same', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      { keepRow: true },
+    )
+    expect(next.messages.map((m) => m.id)).toEqual(['a'])
+    expect(next.status).toBe('idle')
+  })
+
+  it('leaves a turn the server has reported since', () => {
+    const working = applyConversationStatusEvent(
+      appendMessageToConversation(idle, ask('a')),
+      {
+        session_id: 's-1',
+        status: 'working',
+        previous_status: 'idle',
+        timestamp: 5,
+      } as Parameters<typeof applyConversationStatusEvent>[1],
+    )
+    expect(withoutUnsentMessage(working, 'a', drop).status).toBe('working')
+  })
+
+  it('leaves the turn a later message waits for', () => {
+    const both = appendMessageToConversation(
+      appendMessageToConversation(idle, ask('a')),
+      ask('b'),
+    )
+    const next = withoutUnsentMessage(both, 'a', drop)
+    expect(next.status).toBe('working')
+    expect(withoutUnsentMessage(next, 'b', drop).status).toBe('idle')
+  })
+})
+
 describe('appendMessageToConversation', () => {
+  // Regression: the view asks for a row from what it last drew. The call's
+  // entry had come in since, and the call stood there twice.
+  it('puts a request for approval on the row the call has by now', () => {
+    const row: Message = {
+      id: 'e1:0',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      description: 'Look at the clock',
+      input: { command: 'date' },
+      running: true,
+      functionCallId: 'fc_1',
+      createdAt: 1,
+    }
+    const request: Message = {
+      id: 'local',
+      role: 'function-call',
+      functionId: 'shell::exec',
+      input: { command: 'date' },
+      running: false,
+      pendingApproval: true,
+      functionCallId: 'fc_1',
+      sessionId: 'console-1',
+      namespace: 'default',
+      createdAt: 2,
+    }
+    const chat = (messages: Message[]) =>
+      conversation({ id: 'console-1', messages })
+    expect(appendMessageToConversation(chat([row]), request).messages).toEqual([
+      {
+        ...row,
+        running: false,
+        pendingApproval: true,
+        unresolvedTarget: false,
+        sessionId: 'console-1',
+        namespace: 'default',
+      },
+    ])
+    // One that is over doesn't wait again, and another call gets its own row.
+    const over: Message = { ...row, running: false, output: 'noon' }
+    expect(appendMessageToConversation(chat([over]), request).messages).toEqual(
+      [over],
+    )
+    expect(
+      appendMessageToConversation(chat([row]), {
+        ...request,
+        functionCallId: 'fc_2',
+      }).messages,
+    ).toHaveLength(2)
+  })
+
   it('marks a session working as soon as the user send is appended', () => {
     const next = appendMessageToConversation(
       conversation({ status: 'idle', messages: [] }),
@@ -2535,7 +2902,7 @@ describe('resolveActiveConversationId', () => {
   })
 })
 
-describe('unsentDraft', () => {
+describe('blankDraft', () => {
   const sent = conversation({
     id: 'sent',
     draft: true,
@@ -2552,16 +2919,43 @@ describe('unsentDraft', () => {
     draftText: 'half a thought',
   })
 
-  it('reuses a hidden draft, typed text and all, over making another', () => {
-    expect(unsentDraft([real, typed, older], 'real')?.id).toBe('typed')
+  const isWritten = (c: Conversation) => Boolean(c.draftText)
+
+  it('reuses an empty draft and leaves a written one alone', () => {
+    expect(blankDraft([real, typed, older], 'typed', isWritten)?.id).toBe(
+      'older',
+    )
+    expect(blankDraft([real, typed], 'typed', isWritten)).toBeUndefined()
+  })
+
+  it("never takes a page's own column for the new chat", () => {
+    const placed = conversation({
+      id: 'placed',
+      draft: true,
+      messages: [],
+      placedDraft: true,
+    })
+    expect(blankDraft([placed], 'placed', () => false)).toBeUndefined()
   })
 
   it('prefers the draft in front of you', () => {
-    expect(unsentDraft([typed, older], 'older')?.id).toBe('older')
+    const other = conversation({ id: 'other', draft: true, messages: [] })
+    expect(blankDraft([other, older], 'older', isWritten)?.id).toBe('older')
+  })
+
+  it('hands back one that only says its message was not sent', () => {
+    const told = conversation({
+      id: 'told',
+      draft: true,
+      messages: [
+        { id: 'n1', role: 'system', content: 'not sent', createdAt: 1 },
+      ] as Conversation['messages'],
+    })
+    expect(blankDraft([real, told, older], 'real', isWritten)?.id).toBe('told')
   })
 
   it('never hands back a real session or a draft mid-send', () => {
-    expect(unsentDraft([sent, real], 'real')).toBeUndefined()
+    expect(blankDraft([sent, real], 'real', isWritten)).toBeUndefined()
   })
 })
 

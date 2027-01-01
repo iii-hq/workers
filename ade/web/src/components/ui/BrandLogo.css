@@ -1,0 +1,7 @@
+/* A one-colour logo painted as a mask: the SVG is loaded as an image, so no
+   script or style in it can run. */
+.brand-logo-mask {
+  display: inline-block;
+  -webkit-mask: var(--logo-mask) center / contain no-repeat;
+  mask: var(--logo-mask) center / contain no-repeat;
+}

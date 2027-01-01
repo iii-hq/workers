@@ -2,7 +2,7 @@
 //! See <https://elevenlabs.io/docs/help-center/technical/do-pauses-and-ssml-phoneme-tags-work-with-the-api>
 
 /// Whether the model reads bracketed audio tags (Eleven v3 and later).
-pub(super) fn reads_audio_tags(model: &str) -> bool {
+pub(crate) fn reads_audio_tags(model: &str) -> bool {
     model
         .strip_prefix("eleven_v")
         .map(|rest| {

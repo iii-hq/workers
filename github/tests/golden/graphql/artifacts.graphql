@@ -1,4 +1,5 @@
 query($owner: String!, $name: String!, $number: Int!) {
+  viewer { __typename login name url }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     url commits(last: 100) { nodes { commit { oid messageHeadline } } }
   } }

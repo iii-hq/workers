@@ -7,8 +7,9 @@
 //! carried over, console still nested under the original parent. The fixture
 //! drives both halves of the contract through the public path:
 //!
-//!   1. plant `{{run_id}}-taken` owned by `{{run_id}}-other-run` with a plain
-//!      `session::ensure` call — the prior owner never has to be an agent;
+//!   1. a setup call of the runner plants `{{run_id}}-taken`, owned by
+//!      `{{run_id}}-other-run` (an agent writes no session), and the agent finds
+//!      it with `session::get`;
 //!   2. spawn into it → `is_error: true` naming the owner (the gen-3 matcher;
 //!      silent reuse would answer `is_error: false` and never match), and no
 //!      turn ever starts in the taken session — a hijack turn would reach the
@@ -31,7 +32,7 @@ use super::dsl::{
 };
 use crate::fixtures::ScenarioFixture;
 
-const ENSURE: &str = "session::ensure";
+const GET: &str = "session::get";
 const SPAWN: &str = "harness::spawn";
 const SUBAGENT_PROMPT: &str = "You are an iii agent";
 
@@ -40,7 +41,7 @@ const TASK_TWO: &str = "Second assignment: record the value retasked, then reply
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-018";
-    const MESSAGE: &str = "Plant a taken session, then exercise spawn reuse.";
+    const MESSAGE: &str = "Look at a taken session, then exercise spawn reuse.";
 
     let model = Model::scripted("fixture-model");
     let record = ControlledFunction::new(
@@ -69,7 +70,17 @@ pub(super) fn scenario() -> ScenarioFixture {
             // Expansion renders the policy prompt line in sorted id order.
             .allow_id(SPAWN)
             .allow_function(&record)
-            .allow_id(ENSURE),
+            .allow_id(GET),
+    )
+    // The foreign-owned session: this is exactly how a colliding id comes to
+    // exist in the wild (an earlier run created it).
+    .setup_call(
+        "session::ensure",
+        json!({
+            "session_id": "{{run_id}}-taken",
+            "metadata": { "parent_session_id": "{{run_id}}-other-run" }
+        }),
+        json!({ "created": true }),
     )
     // Parent and child turns are independently scheduled. Match each request
     // by its strict contract instead of relying on queue arrival order.
@@ -84,9 +95,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .release_gate_after_parked(1, "first-hold")
     .release_gate_after_parked(2, "retask-hold")
     .function(record.clone())
-    // Parent step 0: plant the foreign-owned session. `session::ensure` is an
-    // ordinary registry function — this is exactly how a colliding id comes to
-    // exist in the wild (an earlier run created it), minus the second agent.
+    // Parent step 0: the session is there.
     .generation(
         Generation::new(1)
             .expect(
@@ -97,12 +106,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_subset([]),
             )
             .respond(Response::function_call_raw(
-                "call-plant",
-                ENSURE,
-                json!({
-                    "session_id": "{{run_id}}-taken",
-                    "metadata": { "parent_session_id": "{{run_id}}-other-run" }
-                }),
+                "call-look",
+                GET,
+                json!({ "session_id": "{{run_id}}-taken" }),
                 8,
                 4,
             )),
@@ -117,9 +123,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-plant", "function_id": ENSURE }
+                            { "type": "function_call", "id": "call-look", "function_id": GET }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-plant",
+                        json!({ "role": "function_result", "function_call_id": "call-look",
                                 "is_error": false }),
                     ])
                     .tools_subset([]),
@@ -373,7 +379,7 @@ mod tests {
         assert!(
             expanded
                 .system_prompt
-                .contains("harness::spawn, harness::todo, ir123456789abc::record, session::ensure")
+                .contains("harness::spawn, harness::todo, ir123456789abc::record, session::get")
         );
     }
 
@@ -385,6 +391,7 @@ mod tests {
         assert_eq!(fixture.await_target_calls, Some(1));
         assert_eq!(fixture.expected_traces(), 1);
         assert_eq!(fixture.script.generations.len(), 10);
+        assert_eq!(fixture.setup_calls.len(), 1);
         assert_eq!(
             fixture.script.dispatch,
             crate::types::script::RouterDispatchV1::MatchAny

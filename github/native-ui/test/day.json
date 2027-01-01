@@ -5,6 +5,7 @@
       "auto_merge": false,
       "close": true,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -93,6 +94,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": true,
       "triage": true,
@@ -133,6 +135,7 @@
         "head_sha": "0199dec000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
+        "unread": [],
         "waits_for": [
           {
             "bot": false,
@@ -207,6 +210,7 @@
       "fork": false,
       "head": "acme-agent/212",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -262,6 +266,7 @@
       "auto_merge": false,
       "close": false,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -310,6 +315,7 @@
         "head_sha": "0396575000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
+        "unread": [],
         "waits_for": []
       },
       "repo": "acme/shop",
@@ -387,6 +393,7 @@
       "fork": false,
       "head": "leo/475",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": "2026-12-17T17:26:00Z",
@@ -432,6 +439,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": true,
       "triage": true,
@@ -477,6 +485,7 @@
         "head_sha": "039a353000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
+        "unread": [],
         "waits_for": [
           {
             "bot": false,
@@ -569,6 +578,7 @@
       "fork": false,
       "head": "mira/477",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -624,6 +634,7 @@
       "auto_merge": false,
       "close": true,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -758,6 +769,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": true,
       "triage": true,
@@ -836,6 +848,7 @@
           }
         ],
         "ready": false,
+        "unread": [],
         "waits_for": []
       },
       "repo": "acme/shop",
@@ -924,6 +937,7 @@
       "fork": false,
       "head": "warehouse-backoff",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -1101,6 +1115,7 @@
       "auto_merge": false,
       "close": true,
       "merge": false,
+      "ready": false,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -1203,6 +1218,7 @@
       "auto_merge": true,
       "close": true,
       "merge": true,
+      "ready": true,
       "reopen": false,
       "review": false,
       "triage": true,
@@ -1258,6 +1274,7 @@
           }
         ],
         "ready": false,
+        "unread": [],
         "waits_for": []
       },
       "repo": "acme/mailer",
@@ -1335,6 +1352,7 @@
       "fork": false,
       "head": "ana/96",
       "in_queue": false,
+      "last_run": null,
       "merge_commit": null,
       "merge_state": "BLOCKED",
       "merged_at": null,
@@ -1527,6 +1545,7 @@
                 }
               ],
               "ready": false,
+              "unread": [],
               "waits_for": []
             },
             "repo": "acme/shop",
@@ -1648,6 +1667,7 @@
               "head_sha": "039a353000000000000000000000000000000000",
               "opinions": [],
               "ready": false,
+              "unread": [],
               "waits_for": [
                 {
                   "bot": false,
@@ -1736,6 +1756,7 @@
                 }
               ],
               "ready": false,
+              "unread": [],
               "waits_for": []
             },
             "repo": "acme/mailer",
@@ -1851,6 +1872,7 @@
               "head_sha": "0199dec000000000000000000000000000000000",
               "opinions": [],
               "ready": false,
+              "unread": [],
               "waits_for": [
                 {
                   "bot": false,
@@ -1954,6 +1976,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [
@@ -2021,7 +2044,12 @@
         },
         "version": 3
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\",\"version\":2}": {
     "body": "Now it says what is going on, and the form stays as it was. The button still waits for the stock.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![A sentence instead of a code. The button is off](https://github.com/user-attachments/assets/83d1f2da-7194-4586-8cbb-d92918415909) |\n\n![It came back on the fourth try](https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303)\n\n![It never came. The order is kept](https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404)\n",
@@ -2031,6 +2059,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [
@@ -2112,7 +2141,12 @@
         },
         "version": 3
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\"}": {
     "body": "Recorded on staging with the warehouse off for 7 seconds. The same cart in every picture: two mugs and a lamp.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![The address stays, and the button stays on](https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202) |\n\n![It came back on the fourth try](https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303)\n\n![It never came. The order is kept](https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404)\n\n## On a computer\n\n| Before | After |\n|---|---|\n| ![The same blank page](https://github.com/user-attachments/assets/4f9dbe96-3d50-4142-8e77-95e5d4071505) | ![The same message on a computer](https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606) |\n\n## The recording\n\nhttps://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a\n",
@@ -2122,6 +2156,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [
@@ -2224,7 +2259,12 @@
         },
         "version": 3
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":2,\"number\":482,\"repo\":\"acme/shop\"}": {
     "body": null,
@@ -2234,6 +2274,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "html",
     "late": null,
     "media": [],
@@ -2258,7 +2299,12 @@
         },
         "version": 1
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifact {\"artifact\":3,\"number\":482,\"repo\":\"acme/shop\"}": {
     "body": "| Suite | Passed | New | Took |\n|---|---|---|---|\n| Unit | 212 | 4 | 0:58 |\n| Integration | 38 | 1 | 2:21 |\n| By hand, staging | 6 of 6 | 6 | 14:00 |\n\nThe new integration test turns the warehouse off for **7 seconds** and checks that the fourth try saves the stock.\n\nNot tested: a warehouse that answers slowly but answers. It behaves as before.\n",
@@ -2268,6 +2314,7 @@
       "name": null
     },
     "cut": false,
+    "host": "github.com",
     "kind": "report",
     "late": null,
     "media": [],
@@ -2306,7 +2353,12 @@
         },
         "version": 2
       }
-    ]
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
   },
   "github::pr::artifacts {\"number\":482,\"repo\":\"acme/shop\"}": {
     "artifacts": [
@@ -2403,8 +2455,14 @@
     ],
     "available": true,
     "head_sha": "9f2c1ab000000000000000000000000000000000",
+    "host": "github.com",
     "late": null,
     "read_at": "2026-12-18T17:26:00Z",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    },
     "why": null
   },
   "github::pr::files {\"number\":212,\"patches\":true,\"repo\":\"acme/billing\"}": {
@@ -2689,7 +2747,8 @@
         "login": "mira",
         "name": "Mira"
       }
-    ]
+    ],
+    "suggested": []
   },
   "github::repo::options {}": {
     "options": [
@@ -2852,6 +2911,7 @@
           "head_sha": "0396575000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -2897,6 +2957,7 @@
           "head_sha": "038e9b9000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -3132,6 +3193,7 @@
           "head_sha": "0199dec000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -3208,6 +3270,7 @@
           "head_sha": "019411f000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/billing",
@@ -3253,6 +3316,7 @@
           "head_sha": "018e452000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -3414,6 +3478,7 @@
           "head_sha": "0070226000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -3643,6 +3708,7 @@
             }
           ],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/mailer",
@@ -3718,6 +3784,7 @@
             }
           ],
           "ready": true,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/mailer",
@@ -3962,6 +4029,7 @@
             }
           ],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4023,6 +4091,7 @@
           "head_sha": "039a353000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -4104,6 +4173,7 @@
             }
           ],
           "ready": true,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4641,6 +4711,7 @@
             }
           ],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4709,6 +4780,7 @@
           "head_sha": "03a1f0f000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -4765,6 +4837,7 @@
           "head_sha": "039a353000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": [
             {
               "bot": false,
@@ -4836,6 +4909,7 @@
           "head_sha": "0394686000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4896,6 +4970,7 @@
             }
           ],
           "ready": true,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",
@@ -4949,6 +5024,7 @@
           "head_sha": "038caca000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
+          "unread": [],
           "waits_for": []
         },
         "repo": "acme/shop",

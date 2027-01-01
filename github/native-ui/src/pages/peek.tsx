@@ -1,17 +1,6 @@
 /** Something small, read and answered without leaving the list (G11 A). */
 
-import {
-  type Accessor,
-  Button,
-  Column,
-  createSignal,
-  Divider,
-  Row,
-  Sheet,
-  Show,
-  Text,
-  TextField,
-} from '@iii-dev/native-ui'
+import { Button, Column, createSignal, Divider, Row, Sheet, Show, Text, TextField } from '@iii-dev/native-ui'
 import { answer, approve, open } from '../actions'
 import { Body } from '../body'
 import type { Card, Person, Told } from '../model/api'
@@ -19,7 +8,7 @@ import { nameOf, sayCard } from '../model/say'
 import { Gone, Moved, useFront } from '../seen'
 import { type Reading, useWords } from '../store'
 import { Act, useHere, Who } from '../ui'
-import { Hunk, questionOf } from './shared'
+import { Asked, questionOf } from './shared'
 
 /** Whether a few words or a yes are what it waits for. */
 export const quick = (c: Card): boolean => c.waits?.reason === 'reply' || c.waits?.reason === 'review'
@@ -83,18 +72,8 @@ function Inside(props: Peeked & { card: Card }) {
       </Row>
       <Divider />
       <Body text={card().excerpt} at={props.card} on={props.card.url} dense />
-      <Show when={replies() && waits()?.hunk}>
-        <Hunk hunk={waits()?.hunk ?? ''} path={waits()?.path ?? ''} line={waits()?.line ?? null} side={waits()?.side} />
-      </Show>
-      <Show when={replies() && waits()?.text}>
-        <Row gap={10}>
-          <Show when={waits()?.who}>{(who: Accessor<Person>) => <Who who={who()} />}</Show>
-          <Column weight={1}>
-            <Body text={waits()?.text ?? ''} at={props.card} on={props.card.url} dense />
-          </Column>
-        </Row>
-      </Show>
       <Show when={replies()}>
+        <Asked card={props.card} />
         <TextField
           testTag="peek-answer"
           placeholder={waits()?.who ? `Answer ${nameOf(waits()?.who as Person)}` : 'Your answer'}
@@ -124,7 +103,7 @@ function Inside(props: Peeked & { card: Card }) {
           kind="primary"
           loading={busy() || going()}
           visible={replies() || !gone()}
-          enabled={replies() ? !!typed().trim() : seen.ready()}
+          enabled={replies() ? !!typed().trim() && !props.list.value()?.kept : seen.ready()}
           onPress={() => void go()}
         >
           {replies() ? 'Send' : 'Approve'}

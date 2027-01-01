@@ -8,7 +8,11 @@
  * the empty server snapshot under `renderToStaticMarkup`).
  */
 
-import { actionTitle, callState } from '@iii-dev/console-ui/row-words'
+import {
+  actionTitle,
+  callState,
+  intentTitle,
+} from '@iii-dev/console-ui/row-words'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RegisteredRenderer } from '@/lib/ui-slots'
@@ -175,7 +179,7 @@ describe('rowSummary', () => {
     register({ rowSummary: () => ({ title: 'Failed to make' }) })
     const html = collapsedHtml({ output: FAILED, description: 'Build it' })
     expect(titleOf(html)).toBe('Failed to make')
-    expect(html).toContain('Exit code 1')
+    expect(html).toContain('exit 1')
   })
 
   it("the worker's words win over the agent's, which move to the line", () => {
@@ -263,6 +267,22 @@ describe('rowSummary', () => {
     )
   })
 
+  it('an open row names its function before its details are there', () => {
+    const html = renderToStaticMarkup(
+      <FunctionCallCard
+        message={message({
+          unloaded: true,
+          input: undefined,
+          output: undefined,
+          resultEntryId: 'e',
+        })}
+        defaultOpen
+      />,
+    )
+    const footer = html.slice(html.indexOf('data-function-call-footer'))
+    expect(footer).toContain('execute')
+  })
+
   it('a call that waits for approval names its function', () => {
     register({ rowSummary: () => ({ title: 'Clean up' }) })
     const html = collapsedHtml({ pendingApproval: true, output: undefined })
@@ -278,7 +298,76 @@ describe('rowSummary', () => {
       description: 'Build it',
     })
     expect(titleOf(html)).toBe('Run make')
-    expect(html).toContain('Waiting for your approval · Build it')
+    expect(html).toContain('Waiting for your approval · Agent says: Build it')
+  })
+
+  describe('a call that runs a command', () => {
+    const command = 'sort --key pears'
+    const input = { title: command, kind: 'execute', input: { command } }
+    beforeEach(() =>
+      register({
+        rowSummary: (m) => ({
+          title: intentTitle(m, ['run', 'running', 'ran'], 'a command'),
+        }),
+      }),
+    )
+
+    it('has it in the opened row, not on the closed one', () => {
+      for (const extra of [
+        {},
+        { running: true, output: undefined },
+        { output: undefined },
+        { description: 'Sort them' },
+      ])
+        expect(collapsedHtml({ input, ...extra })).not.toContain('pears')
+    })
+
+    it('has it there too when it went wrong, or without the words of its page', () => {
+      const said = `on command equals "${command}"`
+      const details = {
+        status: 'denied',
+        denied_by: 'permissions',
+        reason: said,
+      }
+      const outputs = [
+        { error: { message: `Exit code 1\n${command}` } },
+        { error: command },
+        { error: { message: said, details } },
+        { error: { message: said, details: { error: 'hook_denied' } } },
+      ]
+      for (const worded of [true, false]) {
+        if (!worded) injected.length = 0
+        for (const output of outputs)
+          expect(collapsedHtml({ input, output })).not.toContain('pears')
+        // Without the words of a page the row keeps the arguments' line.
+        expect(collapsedHtml({ input }).includes('pears')).toBe(!worded)
+        expect(
+          collapsedHtml({
+            input: undefined,
+            output: undefined,
+            unloaded: true,
+            failed: true,
+          }),
+        ).not.toContain('pears')
+      }
+    })
+
+    it('says a long description once, cut at its end', () => {
+      const html = collapsedHtml({ input, description: 'word '.repeat(60) })
+      expect(titleOf(html)).toMatch(/^word .*…$/)
+      expect(html).not.toContain('data-visible="true"')
+    })
+
+    it('shows all of it while it waits for approval', () => {
+      const html = collapsedHtml({
+        input,
+        output: undefined,
+        pendingApproval: true,
+        description: 'Sort them',
+      })
+      expect(titleOf(html)).toBe('Run a command')
+      expect(html).toContain(command)
+    })
   })
 
   it("a throwing summary keeps the host's row", () => {
@@ -342,5 +431,110 @@ describe('rowSummary', () => {
     register({ isMatch: () => false, rowSummary })
     collapsedHtml()
     expect(rowSummary).not.toHaveBeenCalled()
+  })
+})
+
+describe('a credential in a collapsed row', () => {
+  it.each<
+    [
+      where: string,
+      extra: Partial<FunctionCallMessage>,
+      summary: { title: string; subtitle?: string } | null,
+      shown: string,
+    ]
+  >([
+    [
+      "the arguments' line, also where its cut falls inside the value",
+      { input: { command: `make release API_KEY='${'hunter2'.repeat(9)}'` } },
+      null,
+      'command: &quot;make release API_KEY=•••&quot;',
+    ],
+    [
+      "the arguments' line, where the argument's own name says what it is",
+      { input: { password: 'hunter2', passcode: 1234, auth: 'none', n: 5 } },
+      null,
+      'password: &quot;•••&quot;, passcode: •••, auth: &quot;none&quot;, n: 5',
+    ],
+    [
+      "a renderer's title",
+      {},
+      { title: 'API_KEY=hunter2 make' },
+      'title="API_KEY=••• make">API_KEY=••• make</span>',
+    ],
+    [
+      "a renderer's title that puts two lines in one",
+      {},
+      { title: 'grep -q ready log\ndeploy --token hunter2' },
+      '>grep -q ready log deploy --token •••</span>',
+    ],
+    [
+      "a renderer's line under a description",
+      { description: 'Build it' },
+      { title: 'make', subtitle: 'curl -u me:hunter2 x.dev' },
+      'title="curl -u me:••• x.dev">curl -u me:••• x.dev</span>',
+    ],
+    [
+      "the call's own description",
+      { description: 'Running API_KEY=hunter2 make' },
+      null,
+      'Running API_KEY=••• make',
+    ],
+    [
+      'the reason of a failure',
+      {
+        functionId: 'demo::call',
+        output: { error: { message: 'no answer from /?token=hunter2' } },
+      },
+      null,
+      'title="no answer from /?token=•••">no answer from /?token=•••</span>',
+    ],
+    [
+      'the reason of a denial',
+      {
+        functionId: 'demo::call',
+        output: {
+          error: {
+            kind: 'denied',
+            details: {
+              status: 'denied',
+              denied_by: 'policy',
+              reason: 'no API_KEY=hunter2 make here',
+            },
+          },
+        },
+      },
+      null,
+      '>Denied by policy · no API_KEY=••• make here</span>',
+    ],
+  ])('is left out of %s', (_where, extra, summary, shown) => {
+    if (summary) register({ rowSummary: () => summary })
+    const html = collapsedHtml(extra)
+    expect(html).toContain(shown)
+    expect(html).not.toContain('hunter2')
+  })
+
+  it('is whole while the call waits for approval', () => {
+    register({ rowSummary: () => ({ title: 'API_KEY=hunter2 make' }) })
+    const waiting = { pendingApproval: true, output: undefined }
+    expect(titleOf(collapsedHtml(waiting))).toBe('API_KEY=hunter2 make')
+    const description = 'Running API_KEY=hunter2 make'
+    const html = collapsedHtml({ ...waiting, description })
+    expect(titleOf(html)).toBe('API_KEY=hunter2 make')
+    expect(html).toContain(`Agent says: ${description}`)
+  })
+
+  it('is whole in the opened call', () => {
+    const html = renderToStaticMarkup(
+      <FunctionCallCard
+        message={message({
+          input: { command: 'API_KEY=hunter2 make' },
+          description: 'Running TOKEN=hunter3 make',
+        })}
+        defaultOpen
+      />,
+    )
+    expect(html).toContain('chat-tool-row__body')
+    expect(html).toContain('API_KEY=hunter2 make')
+    expect(html).toContain('Running TOKEN=hunter3 make')
   })
 })

@@ -129,7 +129,34 @@ describe('itemStatusLine', () => {
   })
 })
 
+describe('the title of an opened item', () => {
+  it.each([
+    ['dialog', false],
+    ['sheet on a phone', true],
+  ])('is its whole description, in a %s', async (_where, matches) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    await render({
+      item: item({ description: 'Run with API_KEY=hunter2' }),
+      readShell: shellFile('ok\n').readShell,
+    })
+    expect(document.body.textContent).toContain('Run with API_KEY=hunter2')
+  })
+})
+
 describe("a shell's output", () => {
+  it('stands under the whole command', async () => {
+    await render({
+      item: item({ command: 'API_KEY=hunter2 make', description: undefined }),
+      readShell: shellFile('ok\n').readShell,
+    })
+    expect(document.body.textContent).toContain('API_KEY=hunter2 make')
+  })
+
   it('reads the last of it, then reads on from next as bytes grow', async () => {
     const file = shellFile('ready\n')
     const props = await render({ readShell: file.readShell })

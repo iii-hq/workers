@@ -12,6 +12,14 @@
     "message": "Secret values go through the page, not through the agent."
   },
   {
+    "code": "AGENTS_NOT_ALLOWED",
+    "message": "The person does not let agents deploy to this environment. Tell them the check is ready: they deploy it on the page, or turn on \"Agents can deploy here\" in the environment's Settings."
+  },
+  {
+    "code": "NOT_SAVED",
+    "message": "This wasn't saved: the worker can't write on this machine (its disk may be full). Make room and try again."
+  },
+  {
     "code": "NOT_AUTOMATIC",
     "message": "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page."
   },
@@ -704,6 +712,10 @@
     "message": "iii cloud is unreachable: connection refused"
   },
   {
+    "code": "UNKNOWN_KEY",
+    "message": "iii cloud does not list the key this token is signed with. If it changed its key, the machine that sent it has a new token in a few minutes."
+  },
+  {
     "code": "VAULT_UNAVAILABLE",
     "message": "the vault did not answer"
   },
@@ -958,5 +970,9 @@
   {
     "code": "PERSONS_DATA",
     "message": "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it."
+  },
+  {
+    "code": "NOT_ALLOWED",
+    "message": "Only the identity worker calls this: ask identity::token or identity::verify."
   }
 ]

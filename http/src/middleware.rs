@@ -101,12 +101,39 @@ fn respond_to_response(response: &Value) -> Value {
     json!({ "status_code": status, "headers": headers, "body": body })
 }
 
+/// What a middleware's answer means. Only `continue` lets the request on: a
+/// middleware that checks who may pass and answers something else, because of a
+/// typo or a branch that returns nothing, must not let everybody pass.
+fn outcome(fn_id: &str, answer: &Value) -> Result<MiddlewareOutcome, Value> {
+    match answer.get("action").and_then(Value::as_str) {
+        Some("continue") => Ok(MiddlewareOutcome::Continue),
+        Some("respond") => Err(respond_to_response(&answer["response"])),
+        other => {
+            let error_id = generate_error_id();
+            tracing::error!(
+                middleware_fn = %fn_id,
+                action = ?other,
+                error_id = %error_id,
+                "Middleware answered neither \"continue\" nor \"respond\"; the request ends here"
+            );
+            Err(response_value(
+                500,
+                error_body(
+                    "MIDDLEWARE_INVALID_ANSWER",
+                    "Middleware gave no valid answer",
+                    Some(&error_id),
+                ),
+            ))
+        }
+    }
+}
+
 /// Invokes a middleware function and maps its result to either
 /// [`MiddlewareOutcome::Continue`] or a short-circuit response (the `Err`
 /// arm, as a function returns one): `action: "continue"` continues,
 /// `action: "respond"` builds the response from
-/// `response.{status_code,body,headers}`, any other/missing action logs and
-/// continues, a call error maps to a 500 envelope, and a timed-out call maps
+/// `response.{status_code,body,headers}`, any other or missing action maps to a
+/// 500 `MIDDLEWARE_INVALID_ANSWER` envelope, a call error maps to a 500 envelope, and a timed-out call maps
 /// to a 504 `MIDDLEWARE_TIMEOUT` envelope.
 pub async fn execute_middleware(
     iii: &IIIClient,
@@ -124,21 +151,7 @@ pub async fn execute_middleware(
         .await;
 
     match result {
-        Ok(value) => match value.get("action").and_then(|a| a.as_str()) {
-            Some("continue") => Ok(MiddlewareOutcome::Continue),
-            Some("respond") => {
-                let response = value.get("response").cloned().unwrap_or(Value::Null);
-                Err(respond_to_response(&response))
-            }
-            other => {
-                tracing::warn!(
-                    middleware_fn = %fn_id,
-                    action = ?other,
-                    "Middleware returned invalid action, treating as continue"
-                );
-                Ok(MiddlewareOutcome::Continue)
-            }
-        },
+        Ok(value) => outcome(fn_id, &value),
         Err(Error::Timeout) => {
             tracing::error!(middleware_fn = %fn_id, "Middleware timed out");
             Err(response_value(
@@ -234,6 +247,32 @@ mod tests {
             resp.headers().get("x-custom").and_then(|v| v.to_str().ok()),
             Some("value")
         );
+    }
+
+    // =========================================================================
+    // outcome
+    // =========================================================================
+
+    #[test]
+    fn only_continue_lets_a_request_on() {
+        assert!(outcome("mw", &json!({ "action": "continue" })).is_ok());
+        let answered = json!({ "action": "respond", "response": { "status_code": 401 } });
+        let response = outcome("mw", &answered).err().expect("the request ends");
+        assert_eq!(response["status_code"], 401);
+        for answer in [
+            json!(null),
+            json!({}),
+            json!("continue"),
+            json!({ "action": null }),
+            json!({ "action": "Continue" }),
+            json!({ "action": "respnd", "response": { "status_code": 401 } }),
+        ] {
+            let response = outcome("mw", &answer).err().expect("the request ends");
+            assert_eq!(response["status_code"], 500, "{answer}");
+            let error = &response["body"]["error"];
+            assert_eq!(error["code"], "MIDDLEWARE_INVALID_ANSWER");
+            assert!(error["error_id"].is_string());
+        }
     }
 
     // =========================================================================

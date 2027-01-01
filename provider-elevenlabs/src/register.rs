@@ -190,6 +190,14 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             .metadata(json!({ "internal": true })),
         );
     }
+    iii.register_function(
+        surface::ACCENTS_ID,
+        RegisterFunction::new(move |req: crate::accents::AccentsRequest| {
+            Ok::<_, Error>(crate::accents::accents(req))
+        })
+        .description(surface::ACCENTS_DESC)
+        .metadata(json!({ "internal": true })),
+    );
     {
         let (iii_check, http_check, cache_check) = (iii.clone(), http.clone(), cache.clone());
         iii.register_function(

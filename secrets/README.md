@@ -14,8 +14,7 @@ value lives in one of two stores:
 
 Either way the value is handed only to the workers you allow, such as
 [`llm-router`](https://github.com/iii-hq/workers/tree/main/llm-router).
-Listing, inspecting and detecting secrets returns masked hints and
-fingerprints, never a value.
+Listing, inspecting and detecting secrets returns masked hints, never a value.
 
 ## Install
 
@@ -59,7 +58,6 @@ Console adds it for you. See [Who may change a secret](#who-may-change-a-secret)
 ```json
 {"name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
  "consumers": ["llm-router"], "hint": "sk-ant…9f2c",
- "fingerprint": "3f9a0c1d2e4b5a67",
  "created_at": "2026-10-02T18:04:11.532Z", "updated_at": "2026-10-02T18:04:11.532Z"}
 ```
 
@@ -96,7 +94,7 @@ and the provider's configuration gets `api_key: env://ANTHROPIC_API_KEY`.
 The Console's onboarding wizard and every key field are built on the same
 calls: pasting a key calls `secrets::set`, picking a detected one calls
 `secrets::import`, and keeping a variable as it is calls `secrets::access`
-with `store: "env"`. Fingerprints and timestamps above are illustrative.
+with `store: "env"`. Timestamps above are illustrative.
 
 ## References
 
@@ -192,7 +190,7 @@ atomically and left owner-only (`0600`).
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
 | `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
-| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
+| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
 | `secrets::on-changed` | Private: the worker calls it with every change event (below); other workers observe it | denied |
@@ -284,13 +282,12 @@ it. Its handler returns the event it is called with:
 
 ```json
 { "name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
-  "action": "created", "fingerprint": "9f2c…", "updated_at": "2026-10-29T12:00:00Z" }
+  "action": "created", "updated_at": "2026-10-29T12:00:00Z" }
 ```
 
 `action` is `created`, `rotated`, `deleted` or `access_changed`. `ref` names
-the store (`secret://NAME` or `env://NAME`); env store events carry no
-`fingerprint`. The event never carries a value: a target that needs the new
-value calls `secrets::resolve`.
+the store (`secret://NAME` or `env://NAME`). The event never carries a value: a
+target that needs the new value calls `secrets::resolve`.
 
 Select secrets with filters: `input.name` for a name in both stores,
 `input.ref` for one store. Without filters, an observer receives every change.
@@ -507,6 +504,8 @@ same namespace can call `secrets::backend-references` with `{}`. It returns
 `{"references": [...]}` with just the current references to that worker's
 items. This internal function refuses observers. If `vault.json` is missing
 when the call reads it, or the index cannot be verified, the call fails.
+The error says what to fix without naming a path or a secret; when the file
+cannot be loaded or a record is incomplete, the `secrets` log has that detail.
 Treat any error as an unknown result.
 
 At startup, `secrets` can create an empty vault if `vault.json` is missing.

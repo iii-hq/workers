@@ -3,6 +3,7 @@
 //! to `session-manager` and `llm-router` so transcripts and stream frames
 //! round-trip across the bus untouched.
 
+pub mod attachment_names;
 pub mod content;
 pub mod event;
 pub mod message;

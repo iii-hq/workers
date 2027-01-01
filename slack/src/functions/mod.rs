@@ -20,6 +20,7 @@ pub mod interactions;
 pub mod notify;
 pub mod pins;
 pub mod reactions;
+pub mod read;
 pub mod search;
 pub mod users;
 pub mod views;
@@ -208,6 +209,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     call::register(iii, deps);
     // Bridge functions (harmless when the harness stack is absent; their
     // observers stay pending until the sibling workers register).
+    crate::usage::register(iii, deps);
     notify::register(iii, deps);
     events::register(iii, deps);
     interactions::register(iii, deps);

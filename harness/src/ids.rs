@@ -12,6 +12,21 @@ pub fn new_session_id() -> String {
     format!("s_{}", short_uuid())
 }
 
+/// What the observer id of a post-turn validator made through
+/// `harness::observe` starts with, so that one whose session is not known any
+/// more is not taken for a worker's own.
+const AGENTS_VALIDATOR: &str = "agents-validator-";
+
+/// A fresh observer id for a post-turn validator made through `harness::observe`.
+pub fn agents_validator_id() -> String {
+    format!("{AGENTS_VALIDATOR}{}", short_uuid())
+}
+
+/// Whether `observer_id` is an [`agents_validator_id`].
+pub fn is_agents_validator(observer_id: &str) -> bool {
+    observer_id.starts_with(AGENTS_VALIDATOR)
+}
+
 /// A fresh turn id (`t_<uuid>`), minted by the CAS seed.
 pub fn new_turn_id() -> String {
     format!("t_{}", short_uuid())

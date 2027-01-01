@@ -24,6 +24,11 @@ function rowTarget(value: unknown): FunctionCallRowTarget | null {
   }
   const page = text(raw.page)
   if (page) {
+    // A file named by way of the IDE's page is a file like any other: it
+    // opens the way the chat opens files, or not at all.
+    const { type, path, line } = (raw.context ?? {}) as Record<string, unknown>
+    if (page.trim() === 'ide' && type === 'file')
+      return rowTarget({ file: path, line })
     return raw.context === undefined
       ? { page }
       : {

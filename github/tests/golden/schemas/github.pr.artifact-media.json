@@ -22,6 +22,13 @@
           "null"
         ]
       },
+      "login": {
+        "description": "With `url`: who has to be signed in at github.com, by login. With anybody else the call is refused with `account_changed`: for who keeps the answer under that name.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "number": {
         "description": "Pull request or issue it is shown in.",
         "format": "uint64",
@@ -51,6 +58,15 @@
       "version": {
         "description": "Which of its versions; the last one when omitted.",
         "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "width": {
+        "description": "Of a picture: one made smaller, for somewhere it is drawn this many pixels wide. It is 384, 768, 1152 or 1600 wide, the first that is enough, as a JPEG or, when something is seen through it, a PNG; of one that moves, its first frame. The whole one when that is no wider, or can't be made smaller.",
+        "format": "uint32",
         "minimum": 0.0,
         "type": [
           "integer",
@@ -92,7 +108,7 @@
         "type": "integer"
       },
       "width": {
-        "description": "Of a picture, asked for from its first byte: how wide and how tall it is, in pixels. Asked for with `length: 1`, it is little else.",
+        "description": "Of a picture, asked for from its first byte: how wide and how tall the whole one is, in pixels, also when a smaller one was asked for. Asked for with `length: 1`, it is little else.",
         "format": "uint32",
         "minimum": 0.0,
         "type": [

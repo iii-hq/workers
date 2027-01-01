@@ -6,10 +6,12 @@ mod agent_functions_policy;
 mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
+mod agent_send_names_its_chat;
 mod agent_shared_prompt_prefix;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
 mod ask_open_answer;
+mod attachment_names;
 mod autocompact_turn_end;
 mod binding_prefix_append_only;
 mod call_argument_contract;
@@ -19,8 +21,10 @@ mod child_discovery_granted;
 mod child_failure_notifies_barrier_parent;
 mod child_report_notifies_parent;
 mod compaction_anchor;
+mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
+mod console_held_calls;
 mod console_set_description;
 mod console_side_chat;
 mod console_streamed_text;
@@ -84,6 +88,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_identity::scenario(),
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
+        agent_send_names_its_chat::scenario(),
         agent_shared_prompt_prefix::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
@@ -137,9 +142,12 @@ pub fn all() -> Vec<ScenarioFixture> {
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
+        attachment_names::scenario(),
+        compaction_keeps_question::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
+    fixtures.extend(console_held_calls::scenarios());
     fixtures.extend(provider_family_errors::scenarios());
     fixtures
 }
@@ -151,7 +159,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 64);
+        assert_eq!(fixtures.len(), 69);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

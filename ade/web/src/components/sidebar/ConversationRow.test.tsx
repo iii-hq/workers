@@ -506,12 +506,12 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
   }
 
   it('shows no mark on an engine without the harness catalogue', () => {
-    expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
+    expect(renderRow('Plain chat')).not.toContain('data-logo')
   })
 
   it('shows no harness mark on an iii chat: iii is the default', () => {
     withHarnesses()
-    expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
+    expect(renderRow('Plain chat')).not.toContain('data-logo')
   })
 
   it('names a profile in the state glyph’s tooltip, with no icon of its own', () => {
@@ -519,7 +519,7 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
     const html = renderRow('Reviewing', {
       agentProfile: { id: 'reviewer', name: 'Reviewer', icon: 'search' },
     })
-    expect(html).not.toContain('data-harness-mark')
+    expect(html).not.toContain('data-logo')
     expect(html).not.toContain('iii-ui-tree-item__icon')
     expect(html).toContain('title="Idle · Reviewer"')
   })
@@ -531,7 +531,7 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
         harness: 'claude-code',
         status,
       })
-      expect(html).not.toContain('data-harness-mark')
+      expect(html).not.toContain('data-logo')
       expect(html).toContain('class="dot-matrix"')
       expect(html).toContain('claude-code runs this chat')
     }

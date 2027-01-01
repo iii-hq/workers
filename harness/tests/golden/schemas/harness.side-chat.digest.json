@@ -1,0 +1,105 @@
+{
+  "function_id": "harness::side-chat::digest",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Position": {
+        "description": "How far a text of the source goes: the number and the entry of the last message in it.",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          },
+          "n": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "n"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "after": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Position"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "session_id": {
+        "description": "The side chat.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "DigestRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Position": {
+        "description": "How far a text of the source goes: the number and the entry of the last message in it.",
+        "properties": {
+          "entry_id": {
+            "type": "string"
+          },
+          "n": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id",
+          "n"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "harness_name": {
+        "description": "The conversation's harness, by name.",
+        "type": "string"
+      },
+      "position": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Position"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "How far `text` goes; give it back as `after`."
+      },
+      "text": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "waits_for_person": {
+        "description": "The conversation waits for the person's answer on the screen.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "harness_name",
+      "waits_for_person"
+    ],
+    "title": "DigestResponse",
+    "type": "object"
+  }
+}

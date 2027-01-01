@@ -4,6 +4,138 @@
 
 ### Added
 
+- **Agents write to each other** (`tech-specs/2026-12-agent-messages`):
+  `harness::tell` sends a message to the agent of another chat, in any harness and
+  account, and `harness::peers` lists the chats it can reach. An agent at work reads it
+  at its next step, a free one starts on it, and the reply comes back as a message.
+  Chats of one project write freely; between two projects, and to a chat that runs
+  without asking, the person is asked the first time, on the card held messages have.
+  A hand-off now calls such a message a teammate's, not a notification.
+
+- **A call made for a conversation while no turn makes it** (internal):
+  `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
+  written by agents. The call is held to what the conversation itself may do: its policy
+  and limits, the approval gate and the other hooks. What the person has to allow answers
+  `asks` with an id, good for five minutes, once, and for that very call; their app reads
+  the question from the harness and gives the answer to it, never through the worker that
+  asked. What a widget observes, the harness observes for it (`harness::outside::feed`), by
+  the rules of the agent's own `harness::observe`, asked again while it goes on; what
+  another conversation was answered isn't passed on. No agent calls or observes any of them.
+
+- **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
+  came, end with a few words on it in a conversation that can write one: `widgets::write` is
+  on the engine and the policy offers it. The conversation's first prompt decides, for good.
+  A prompt or a profile that a person wrote or edited stays as it is.
+
+- **The Chat shows what an iii agent left running** (chat-activity D8). iii's
+  row of `harness::harnesses::list` says `capabilities.background: true`, and
+  `iii::background::list|read|stop|on-changed` (internal) give the commands of
+  `shell::exec_bg`, a conversation's and its sub-agents', in the wire Claude
+  Code's already have (chat-harnesses H26): the apps show them, their output as
+  it comes, and stop them. A job whose shell worker restarted is `lost`, not
+  running for ever. An older shell worker, or none, is an empty list. Agents
+  cannot call these, nor the shell worker's `shell::background::*` behind them.
+  A job that a `fp::pipe` or `fp::batch` step or an observer's delivery started is
+  its conversation's too: the person sees it, and `harness::stop` ends it.
+
+- **Workers' widgets beside a conversation.** `harness::context-widgets { session_id }`
+  (internal, agents are refused it) asks each worker whose native UI declares a widget
+  for the Context what it knows of the conversation, and
+  `harness::on-context-widgets-changed` says when to ask again. A worker that is slow,
+  fails or knows nothing holds nobody up, and none takes the place of the others: three
+  widgets of a worker at most, 32 in all.
+- **`harness::hooks::list` says what hooks there are** (internal): every hook
+  point with what an observer may answer (`deny`, `hold`, `mutate`), what a
+  failing observer means, and the observers active now in the order they run.
+  The points are defined in one table; their names, inputs and behaviour stay
+  as they were.
+- **`harness::harnesses::list` says which agents read a file's name in the
+  sentence** (`capabilities.attachment_mentions`): an app writes
+  `@attachment(id="…")` into a message only for those. iii's own does.
+- **A conversation can ask the person first** (chat-harnesses Part 9).
+  `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
+  call only they reach waits for a permission card in the conversation, which
+  any device answers; only that answer runs it (`harness::function::resolve` does
+  not). A card of `ask` offers "Always allow this here", for that function in that
+  conversation. A policy that asks stays with its conversation
+  whatever policy a later client sends, and its sub-agents are held to it; `rev`
+  numbers a client's editions of it, so that a message sent under an older one does
+  not bring that back. After the `pre_call` hooks, which are told of it
+  (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
+  batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
+  as the strictest of the calls it names. An observer that stays is not told of what
+  such a conversation did itself, so that it can't notify itself in a loop. An older
+  harness refuses what only the new lists reach. No agent calls or observes
+  `approval::*`, in any conversation.
+- **Another harness's conversation can be told what it is for, and held to such a
+  policy.** `capabilities.instructions`: the turn carries the send's
+  `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
+  carries `limited: true`, with `person: true` when a person wrote its message, and
+  the worker asks `harness::limits::check` about each shell command, which reads an
+  `iii call` as the function it names, and leaves alone what a commit message, a
+  search or a note says of iii. A worker that takes no turn may say why
+  (`{ accepted: false, reason }`), and the person reads it. New,
+  internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
+  conversation doesn't switch harness. One that doesn't declare `limits` gets no
+  message under such a policy (`limits_not_held`), unless the policy says that the
+  person knows: `unheld: true`, which its turns carry too. A worker may say why it
+  holds nobody to one now (`limits_detail` of its description, in
+  `harness::harnesses::list` and in the refusal).
+- **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
+  `options.voice.returnable` gives words said aloud back in every conversation when
+  something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
+  heard and said is written there, and an agent that keeps a conversation of its own
+  gets it once, beside its next message (`said` of a turn and of a steer, for a harness
+  with `capabilities.said`; at the head of the message for any other).
+  `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
+  conversation with limits iii is told that a card, not words, takes the yes. No agent
+  calls `voice::talk::*`.
+- **A message remembers which chat sent it.** When a chat's agent calls
+  `harness::send`, the message carries `sender { kind: "session", session_id,
+  title }`: in the transcript entry, on `harness::status` as
+  `queued[].sender`, and on a send to the agent's own chat. The harness fills
+  it in from the call and drops what the request says; it counts only on a call
+  the agent made itself, from the harness's own connection as the engine names
+  it, so another client cannot pass for a chat, not through
+  `harness::function::call` either. A person who edits a queued message makes it
+  theirs. `title` is the title at that moment, for a chat that
+  is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  question cards treat the message as before. A message without a `sender` is
+  not proof that a person wrote it. Needs a session-manager that keeps the
+  field; an older one drops it.
+- **What another chat sent is not listed as yours.** Pictures and files of a
+  message with a `sender` are `received` in `harness::context-items`, not `sent`.
+- **A run remembers which chat stopped it.** `stopped_by`, the same shape and
+  known in the same way, on `harness::status`, on
+  `harness::on-turn-completed` and on every turn of the tree that was stopped
+  with it, in iii and in other harnesses. The first stop decides. The
+  transcript gets one `turn_stopped` entry (`{ turn_id, stopped_by }`); a
+  person's stop writes none.
+- **An agent is told that another chat wrote to it, not the user.** A message
+  with a `sender` opens with one line in the model's request that says so and
+  names the chat. The transcript and pre-generate hooks do not get it. Other
+  harnesses' workers get it in the message they are handed, except before a
+  command or skill. Where a side chat is told who said what, such a message is
+  `another chat`'s, not the person's.
+- **Agents link the chats they name.** The default prompt says to write
+  `@session(id="…")` for a chat, never a bare id, also without the `judge`
+  worker, whose `<mention_providers>` block was the only thing that named it.
+- **The Auto-compact size reaches Claude Code conversations.** A `claude-code` turn
+  carries `auto_compact`: the size of the conversation, its project or the global
+  setting, as iii's own conversations follow it. Where none applies,
+  `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
+  own 400,000 tokens on models with a 1M window, or `"model_limit"`.
+- **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
+  harness that describes `side_chats` has them: iii sessions that consult the
+  conversation, on a model of their own, and may do what it may do at that
+  moment. New, internal: `harness::side-chat::consult`, `::digest`, `::said`,
+  `::settle`, `::take-back`, and the tools `harness::side-chat::source::search`
+  and `::read`. `harness::send` takes `options.consult.agreed` and
+  `options.voice.settles`. A call is judged by the very words it runs with, once
+  more when its card is allowed, and what is not wholly understood is a card.
+  Secrets of a known shape are masked on the way to a model. Needs a
+  provider-claude-code with `claude-code::permissions::check`; an older one
+  answers `side_chat_unsupported`, as before.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -39,13 +171,243 @@
 
 ### Fixed
 
+- **A sign-in's link and code go to the app that asked.** `harness::accounts::sign_in::start`,
+  `status`, `input` and `cancel` can no longer be observed (`NOT_OBSERVABLE`), and their input,
+  answer and error text are not kept in the harness's traces.
+- **An agent queues only what it may call itself.** `engine::queue::enqueue` is refused, in
+  every conversation of iii's own agent, when a call that it would have made is one that the
+  conversation's policy refuses or that approval-gate denies, and so is an observer or a
+  validator that queues one. A policy with an allow list has to name what may be queued too,
+  not only the queue. `harness::*`, `workflow::start` and `workflow-result::submit` are
+  refused to a queue whatever the policy says, as they are to an observer: they go by the
+  conversation that calls them, so the agent calls them from its own turn. So is a call
+  whose function can't be read: a schedule that starts an agent, or a message that takes the
+  function's name from another step's result. Its other data may come from one.
+- **The steps of `fp::pipe` and `fp::batch` are held to the conversation's policy, with `ask`
+  lists or without.** The call is refused when the policy refuses a function that one of its
+  steps names, and `harness::*`, `workflow::start` and `workflow-result::submit` are refused
+  as steps whatever it says. The same holds for a pipe or a batch that an observer or a
+  validator calls, one that was made before the update included. **An allow list that names
+  only `fp::pipe` is not enough any more: name its steps too**, `fp::get` and the other
+  transforms included. One with `fp::pipe` and `session::read-attachment` needs
+  `session::get-attachment` and `fp::get` as well: the pipe that `how_to_read` gives for a file
+  starts with them, and goes on with what reads it (`pdf::to-markdown`, `shell::exec`). A policy
+  that allows `*` and denies some functions needs no change.
+- **A `coder::scaffold-worker` inside another call counts as `compose::add` too**, as it does when
+  the agent calls it itself: it starts the worker it writes. Where the conversation may not call
+  `compose::add`, the pipe or the batch is refused, and the refusal says to write `start: false`
+  in the step, which has it write the files only. In another namespace, where it never starts a
+  worker, it isn't an observer's target any more either.
+- **An observer whose pipe, batch or command calls what the person would be asked about is refused
+  when the agent makes it**, as a validator is: it could never run. One that is there already
+  doesn't call it either after the conversation's policy allows it: like its target, what it
+  calls goes by the policy it was set up with.
+- **What a policy denies by name is denied to a plain `iii call` too.** A command of
+  `shell::exec` or `shell::exec_bg` that is one `iii call` of a function that `deny` names is
+  refused, and the refusal says which. An allow list alone changes nothing there. A plain call
+  counts as one of this engine wherever it is typed: name a project's own engine with `--engine`.
+  The rule reads a direct `iii call` and nothing that a script does, so a conversation that must
+  not reach a function should not have a shell.
+- **`--engine` with this engine's own address is this engine.** Such an `iii call`, or one with
+  `III_URL=` in front, is read like a plain one, in every rule that reads the agent's commands.
+  With another address it is a call elsewhere, as before.
+- **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
+  refuses it as a step too.
+- **An agent's validator and the conditions of its observers say whose conversation they
+  are for.** The harness called both without the mark every other call of a conversation
+  carries, so a worker that keeps conversations apart couldn't tell whose they were.
+- **A compaction keeps the last question when the harness wrote after it.** A notice to
+  the model (the session context changed, a skills update, what a hook adds, a rejected
+  result, a reply that was cut) is a user message, so a compaction took the newest one for
+  the start of the last exchange, and a forced `/compact` summarised the question it came
+  after. The harness now tells context-manager which messages nobody sent
+  (`options.notice_indices`), in a compaction of any kind. A message of the person's, a
+  steer, another agent's message, a sub-agent's report and an observer's notification still
+  begin an exchange. A last exchange too large to keep whole is cut as before. A forced
+  `/compact` of a conversation with one exchange answers that there is nothing to compact,
+  notices or not. An older context-manager ignores the list and cuts as before.
+- **What you asked for last goes along when a chat moves to another agent.** A long chat is
+  shortened for the new agent, to your first message and the newest items. Several long
+  results after your last message pushed that message out. It is kept now, before what is newest.
+- **`compose::validate` no longer answers about another file than the one
+  named.** Every `compose::*` call of a turn is pinned to the project's compose
+  file, so a `compose::validate` that named a file the agent had written got the
+  project's file checked and a clean answer, and the agent delivered a file that
+  starts nothing. A call that names another file is refused
+  (`compose_validate_file_not_read`) and says the file was not read.
+- **A read that fails while the harness starts no longer costs a session its
+  observers.** The startup sweep gave up on it, and nothing observed those
+  bindings again: a parent then heard of its sub-agent's end only at the
+  report's deadline, six hours later. The sweep now runs again, and a list of
+  bindings it cannot read never makes it wait for a worker to connect. A start
+  that finds an observer's id still held reads the binding again before it takes
+  the id over, and leaves alone an observer that a spawn put there meanwhile.
+
+- **A state change missed while the harness was away is delivered after a failed
+  read too.** A one-shot observer of a state key reads that key once it observes
+  again. When that read failed, or the store did, or the session's own harness
+  had not connected yet, the session heard nothing before the observer's
+  deadline. The harness now tries again until then.
+- **An observer that fires at once is no failed observe.** When a one-shot observer
+  delivered its event before `harness::observe` was done, as one of a workflow run
+  that already ended can, the agent was told that observing failed, and got the
+  event all the same. It now gets the observer's id. An observer that is refused
+  still fails with the reason.
+- **A skipped question is dimmed once.** Its boxes were fainter than the words beside them, and so was
+  the field of a question that has nothing but a field.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
   refused with `stale_turn`: the person saw it only in the agent's terminal. While
   a card of the same worker waits in the session, its last turn takes the next one.
+- **A call that a worker's hook holds is settled by that worker.** `harness::function::resolve`,
+  with `execute` or `deliver`, goes by the connection that registers the holding function, in
+  the harness's namespace; any other caller gets `function.resolve_not_holder`, and the call
+  keeps waiting. What the harness holds itself, for a conversation's card or a side chat's, is
+  settled by that card. A pending call that no hook holds takes its result from any worker.
+- **An answer about a folder settles only a call that waits for a folder.** `execute` with
+  `fs_scope` on a call that `approval::gate` holds answers `resolved: false`, and the call keeps
+  waiting for the answer to its own card. Other holders send `fs_scope` as before.
+- **`harness::ask::settle` is not for agents**, like `harness::ask::answer` and `::dismiss`.
+- **An agent doesn't install Claude Code.** `provider::claude-code::install` and its `::status`
+  are refused to agents, whatever a policy says: the person starts it, from the apps.
+- **A message that comes out of a queue answers no question card.** A queued `harness::send`
+  doesn't say who queued it, so it is no person's answer; the message itself arrives as before.
+- **Agents' calls wait for the project's approval gate while it is away.** In a project that has
+  approval-gate they wait for it, all together for about 10 seconds, and are then refused until it
+  is back; the agent reads why. The same for what an observer and its conditions call, and for a
+  sub-agent in another harness. A project has the gate when its compose file declares it or when
+  the harness saw it run; one that never had it sees no change. What to know:
+  - To go on without approvals, remove approval-gate from the project (`compose::remove`), and the
+    next call runs. Stopping it is not enough. A gate that is still being installed, or fails to
+    start, counts too.
+  - A gate run by hand is expected until the harness restarts.
+  - A one-shot observer whose target is refused while the gate is away is used up, and its event is
+    lost.
+  - A call that another hook or a side chat's card held is refused when the person allows it while
+    the gate is away. One allowed on the gate's own card runs, but `harness::observe` with a target
+    or conditions, and `coder::scaffold-worker` for the start of its worker, ask the gate once more.
+  - A released call is judged by the gate when the hook that held it does not observe `pre_call`
+    (any more).
+  - Under `filesystem_boundary: auto` the boundary is `workspace` in a project that has the gate,
+    also while the gate is away: a call that waited for it is held to the chat's folder.
+  - An observer's target is refused under an approval-gate too old to have `approval::evaluate`.
+- **A side chat of another harness's conversation stores a call's result the same way with or
+  without a card, and after a retry.** Secrets of a known shape are `[masked]` in its text and in its
+  `details`, so a call's card in the chat shows `[masked]` too, also for a number of six or more
+  digits under a name like `total_tokens`. The chat's list of files and pages is read from there.
+- **A retried answer to words said aloud stays a spoken one**, in every conversation: it is written to
+  be read aloud, where `harness::retry` told the model that the person was typing again. In a side
+  chat of another harness's conversation it still waits for the end of the phrase, and
+  `harness::side-chat::take-back` can take the words back. When the harness restarted in between,
+  nobody says any more that the phrase ended: a call that does more than read is refused after 20
+  seconds, and the person says it again.
 
 ### Changed
+
+- **Permission settings and chat projects are changed by a person, in the console.** An agent's
+  call is refused in every chat and every mode, with no card, and the refusal says what to ask
+  the person: the writes of `harness::projects` and `harness::folders`, `harness::chat-settings::set`,
+  `harness::filesystem::grant`, `configuration::set`, `register`, `ensure` and `migrate` on the
+  entries `approval-gate`, `harness` and `harness-chat` of any namespace, and state writes in the
+  scopes `harness_*` and `approval_*`, which until now only a conversation with limits refused.
+  The same for a call an observer delivers, a post-turn validator's too, and for one named in a
+  pipe, a batch, a schedule, a queued message, a bridge or a plain `iii call` in iii's shell. So an
+  agent can no longer set the default model, change the Chat settings, or create, change or delete
+  a chat project when asked to. Reading them stays as it was, and so do the other settings entries.
+- **What a chat holds is changed by a person.** An agent's call is refused in every chat and every
+  mode, its own chat included, with no card, and the refusal says to ask the person: every
+  `session::*` function but its reads and its events (so also `session::store::*`, and a function
+  that the session-manager adds later), `harness::compact`, `/compact` (in a Claude Code chat also
+  `/claude-compact`) sent with `harness::send` or by a schedule, `harness::side-chat::*` but a side
+  chat's reads of its source, and `harness::filesystem::revoke`. It holds for the calls that the
+  entry above names, and an observer, a condition or a post-turn validator with such a target is
+  refused when it is made, and doesn't run when it was made before the update. None of those calls
+  links a card to a chat either (`harness::link-card`), nor does an `iii call` that another
+  harness's agent writes in a chat with limits: only the agent's own call does, to its own chat. So
+  an agent can no longer rename, copy, delete or compact a chat, or change the memory bank saved on
+  it, when asked to. It still reads and searches chats, archives and unarchives them as the chat's mode
+  says, describes its own chat with `harness::set-description`, and starts sub-agents. `/compact`
+  from a code-runner script or out of a queue is refused as well (`compact_not_yours`). The name
+  decides on any machine: a function of another worker called `<name>::session::*` is refused to
+  agents too, but for Devin's.
+- **An `iii call` among other commands is held to what one alone on its line is.** In iii's shell,
+  in every chat, `cd x && iii call …`, one in a pipe, a loop or `sh -c`, and one with `--engine` are
+  read for the function and what it is given, and refused by this section's other entries as the
+  plain one is. Any other such call runs as before.
+- **What an agent's call makes another worker call is held to what the agent may call itself.** In
+  a pipe, a batch, a schedule, a queued message, a bridge and a plain `iii call` in iii's shell, in
+  every chat: a function no agent calls (`approval::*`, `harness::function::resolve`) is refused. A
+  call that writes files (`coder::*`, `shell::fs::*`, `shell::turns::revert`) is the agent's own or a
+  step of its own `fp::pipe` or `fp::batch`, which carry the chat's folder; a schedule, a queued
+  message, a bridge, an `iii call` and a post-turn validator make none, and neither does a call an
+  observer delivers for a conversation that has no turn in this harness. And `configuration::*`,
+  `state::*`, `coder::*`, `shell::*` and the calls that make others take their fields by name,
+  never as a list.
+- **A post-turn validator an agent makes is called like what its observers call.** Where
+  approval-gate runs, the gate must allow the validator's function without asking, when
+  `harness::observe` makes it and again before each call with the payload that goes out. So
+  `fp::pipe` as a validator now needs an allow rule, an "approve always" or a mode that allows it,
+  also after the person approved the `harness::observe` card. A validator that works in a folder
+  (`shell::*`, `coder::*`, `fp::pipe`, `fp::batch`) gets the folder of the session that made it as
+  its `fs_scope`, and a call the conversation's limits would ask about does not run. One that would
+  be refused, or that writes files, is refused when it is made, and the agent reads why. A validator
+  refused later, or whose checks do not finish within its `timeout_ms`, counts as failed
+  (`on_error`). The same holds for one a person or a worker makes by calling `harness::observe`; a
+  validator a worker registers itself with the SDK is called as before. The validators sessions made
+  run when a turn ends, not on a direct call of `harness::hook::on-post-turn`, and one that is being
+  removed does not run.
+- **An observer's call sends no list as its whole payload.** Such a call is refused and the fired
+  record says why; an event that is a list goes into a field, which `event_into` names. An empty
+  payload goes out as `{}`.
+- **An agent changes a failed queue message by queueing a new one.** Its call to `queue::replace` is
+  refused in every chat and every mode, with no card, also when an observer delivers it or another
+  call names it. This replaces the earlier choice, where the shipped rules asked the person and a yes
+  let the agent do it. The refusal says what to do: queue a corrected message with
+  `engine::queue::enqueue`, which is a new job with a new id, and discard the old one, or ask the
+  person. The queue's own screens, scripts and other workers call `queue::replace` as before.
+- **A worker's own records are written by that worker.** `<worker>::state::get`, `list` and
+  `compare-and-set`, a worker's private state, are refused to agents by the form of the name, where
+  until now they were for the workers in a list: called, observed, named in another call, or as a
+  binding's target. A call that an observer set up before the update would deliver is refused as
+  well, and an observer that watched a worker's private state is retired, with a notice to its
+  conversation. An agent uses the worker's own functions (`cron::schedules::*`, `home::get`).
+  State writes in the scopes where workflow keeps its runs (`workflow_run`, `workflow_def`,
+  `workflow_node_result`, `workflow_session_index`, `workflow_idem`) are refused as those in
+  `harness_*` and `approval_*` are; an agent writes every other scope as before. In a mesh older
+  than machines as namespaces, `<machine>::state::get`, `list` and `compare-and-set` have the same
+  form and are refused too.
+- **An `on-post-call` hook decides the whole result, and can withhold it.** For hooks of your own on
+  `harness::hook::on-post-call`; the ones iii ships (`ide`, approval-gate) answer as before.
+  - New `content` without `details` drops the old `details`, and what the console draws from them.
+    A hook that wants to keep them sends them back. The same `content` keeps them.
+  - `deny` withholds the result: a `result_withheld` error stands in its place, in the chat and for
+    the caller of `harness::function::call`. It names the hook and tells the model not to repeat the
+    call to see the result. `harness::hooks::list` names `deny` among the point's answers.
+  - With `on_error: "fail_closed"`, a hook that fails, times out or answers a `content` that is no
+    list of content blocks withholds the result too. The default stays `fail_open`.
+  - A chain that takes more than ten minutes withholds the result, also when every hook of it asked
+    for `fail_open`.
+  - A withheld result counts as a failed call: it does not move the session to a new worktree, the
+    harness's own file records skip it (a read is not in the session's list of read files, a write
+    not among its writes), and a call withheld twice in a turn with the same arguments is not run a
+    third time (a call released from a hold is not counted).
+  - iii's own hooks see the result as the hooks before them left it. After a hook that withholds it
+    or drops its `details`, approval-gate may not show its card for a folder, and `ide` may miss a
+    file change in its history. A `priority` above 0 lets them go first.
+- **The model reads a file's name where the message mentions it.** A user message's
+  `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
+  report.pdf with login.png`), with the id beside a name that two files share, and with the
+  token kept beside the name of an earlier message's file. In a message that names a file it
+  carries, the `<attachment>` note of each picture stands right before the picture and tells
+  which of the message's pictures it is. A compaction record keeps the names of the files
+  before the tail it leaves (`file_names`, up to 16 KiB, the oldest forgotten first), so that
+  the kept messages are sent as they were. Titles, previews, side chats, memory queries and the
+  context given to another harness's agent get the names as well. The transcript keeps the
+  tokens, and a message without them is sent byte for byte as before. A conversation that
+  already has such messages is read anew once, on its first turn after the update: its cached
+  prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
+  reasoning.
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
@@ -529,12 +891,25 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
+- **A send no longer asks the engine for its function list.** Every send looked
+  there for the directory worker, to find a stored default prompt, and waited for
+  the answer: a second on a busy engine. The harness's own copy of the registry
+  is enough now when it lists the worker.
 - A turn that names only a model (`claude-code/…`, `codex/…`, a bare id the router
   resolves) no longer stores its replies with an empty `provider`. The final write records
   the provider that served the reply, so `harness::metrics` `by_model` and the
   `harness_model_calls` usage telemetry name it instead of `""`. Needs session-manager's
   `session::update-message` `provider` field; an older session-manager ignores it and the
   provider stays empty as before.
+- **A finished answer is kept while the session store is away.** The last write of
+  an answer was tried once. When `session-manager` was restarting or slow at that
+  moment, the step ran again: the model answered a second time, billed again, and
+  the first answer was overwritten. When its storage failed, the turn ended as
+  failed. The write is tried again for about a minute now. It and the write of a
+  function's result are also tried again when the store went away during the call.
+- **A local model's path no longer goes into the anonymous usage reports.** A
+  model named by a path or a model file is reported as `local`. A relative folder
+  with no file ending looks like any other model id and stays.
 - A reply cut at the model's output limit before it made a call or wrote any text (only
   reasoning, or nothing) no longer ends the turn with the task undone: the turn goes on
   with an `output-limit` `model_notice` that asks the model to continue with less
@@ -545,6 +920,14 @@
   reply cut after it wrote text still ends the turn on that text. After a reply kept beside
   `harness::set-description`, a next step cut this way also goes on instead of ending on
   the kept reply, which is still the result if the turn then ends with no text.
+- **A new worker's functions are there at once.** The harness reads the engine's
+  functions again when a worker announces itself, with every schema, and when
+  functions change. When the first was slow and ended last, it put the older
+  list back: a harness or function that had just come was missing for every chat
+  until the next change. The reads take turns now, the harness's first one too,
+  and changes that come during one are read together after it. A call the engine
+  doesn't answer keeps what there is, and what was missing is read again. At its
+  start the harness listens for changes before it reads, for functions and skills.
 - A call an `agent_call` model made under its target's own name (`coder::read-file` with
   `{description, payload}`, which provider-claude-code models send now and then) ran as the
   wrapper would, but stayed in the transcript as the model wrote it: the Chat cards named the

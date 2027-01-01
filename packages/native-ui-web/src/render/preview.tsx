@@ -47,6 +47,8 @@ export interface NativeUiPreviewProps {
   calls?: Record<string, CallHandler>
   /** Fake observed functions by id: what `iii.on` reaches. */
   observers?: Record<string, ObserverHandler>
+  /** The moment the app lives in as it starts, epoch ms (WebHostOptions.now); by default the real one. */
+  now?: number
   /** The storage's initial content (in memory). */
   storage?: Record<string, Json>
   /** The VM's console and the host's notes. */
@@ -128,9 +130,14 @@ function live<T>(ref: { current: Record<string, T> | undefined }): Record<string
   })
 }
 
+/** What a box says of itself as env's width and height; nothing before it is laid out. */
+function boxOf(el: HTMLElement | null): Pick<Env, 'width' | 'height'> {
+  return el?.clientWidth ? { width: el.clientWidth, height: el.clientHeight } : {}
+}
+
 /** Runs a native-ui bundle and draws it, filling its box (give the box a height). */
 export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
-  const { bundle, src, ns, page, params, widget, env, theme, windowClass, storage, className, style } = props
+  const { bundle, src, ns, page, params, widget, env, theme, windowClass, now, storage, className, style } = props
   const { text, error } = useBundle(bundle, src)
   const box = useRef<HTMLDivElement>(null)
   const [host, setHost] = useState<WebHost | null>(null)
@@ -150,21 +157,24 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
   envRef.current = { env, shownTheme, windowClass }
   const widgetRef = useRef(widget)
   widgetRef.current = widget
-  // What restarts the app: another bundle, namespace, page or params (or initial storage), or another widget.
+  // What restarts the app: another bundle, namespace, page, params, moment or initial storage, or another widget.
   const identity = useMemo(
-    () => JSON.stringify([ns, page ?? null, params ?? null, storage ?? null, widget?.id ?? null]),
-    [ns, page, params, storage, widget?.id],
+    () => JSON.stringify([ns, page ?? null, params ?? null, storage ?? null, widget?.id ?? null, now ?? null]),
+    [ns, page, params, storage, widget?.id, now],
   )
 
   useLayoutEffect(() => {
     if (text === null) return
-    const [ns0, page0, params0, storage0] = JSON.parse(identity) as [
+    const [ns0, page0, params0, storage0, , now0] = JSON.parse(identity) as [
       string,
       string | null,
       JsonObject | null,
       JsonObject | null,
+      string | null,
+      number | null,
     ]
-    const width = box.current?.clientWidth ?? 0
+    const size = boxOf(box.current)
+    const width = size.width ?? 0
     const e = envRef.current
     const h = new WebHost({
       ...extraRef.current,
@@ -173,8 +183,10 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
       page: page0 ?? undefined,
       params: params0 ?? undefined,
       storage: storage0 ?? undefined,
+      now: now0 ?? undefined,
       widget: widgetRef.current,
       env: {
+        ...size,
         ...e.env,
         theme: e.shownTheme,
         windowClass: e.windowClass ?? (width >= WIDE_AT ? 'wide' : 'compact'),
@@ -194,20 +206,35 @@ export function NativeUiPreview(props: NativeUiPreviewProps): ReactNode {
     }
   }, [text, identity])
 
-  // The width decides the window class (unless forced).
+  // The box says its size, and its width decides the window class; what the caller gives wins.
   useEffect(() => {
     const el = box.current
     if (!host || !el) return
-    if (windowClass) {
-      host.setEnv({ windowClass })
-      return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let said = 0
+    const say = () => {
+      said = Date.now()
+      const { width, height } = envRef.current.env ?? {}
+      const size = boxOf(el)
+      host.setEnv({
+        width: width ?? size.width,
+        height: height ?? size.height,
+        windowClass: windowClass ?? (el.clientWidth >= WIDE_AT ? 'wide' : 'compact'),
+      })
     }
-    const update = () => host.setEnv({ windowClass: el.clientWidth >= WIDE_AT ? 'wide' : 'compact' })
-    update()
+    // At most ten times a second while it is dragged (catalog.json › env.width), and always where it stops.
+    const update = () => {
+      clearTimeout(timer)
+      timer = setTimeout(say, Math.max(0, said + 100 - Date.now()))
+    }
+    say()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(update)
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      clearTimeout(timer)
+      ro.disconnect()
+    }
   }, [host, windowClass])
 
   useEffect(() => {

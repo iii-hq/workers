@@ -16,6 +16,11 @@ fn console_ui() -> ConsoleUi {
 }
 
 pub fn register(iii: &Arc<IIIClient>) {
+    iii_console_ui::register_configuration_identity(
+        iii,
+        "tailscale",
+        crate::configuration::config_id(),
+    );
     console_ui().register(iii);
 }
 

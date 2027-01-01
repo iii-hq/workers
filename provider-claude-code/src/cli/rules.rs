@@ -599,7 +599,7 @@ impl RemoveError {
 
 /// `not_found` for a conversation the worker doesn't know (the rules list or
 /// a remove for a session id that isn't one of its conversations).
-fn unknown_conversation(session_id: &str) -> Error {
+pub(crate) fn unknown_conversation(session_id: &str) -> Error {
     Error::Remote {
         code: "not_found".into(),
         message: format!("No conversation {session_id} on this engine."),
@@ -773,7 +773,7 @@ fn rules_mode(ledger: &Ledger, claude_args: &[String], files: &[Option<Value>]) 
 
 /// The settings files whose `defaultMode` counts for a conversation in
 /// `cwd` run from `config`'s folder, in the order [`rules_mode`] reads them.
-fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
+pub(crate) fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
     [
         Path::new(cwd).join(".claude/settings.local.json"),
         Path::new(cwd).join(".claude/settings.json"),
@@ -1286,6 +1286,49 @@ impl Worker {
             .any(|r| r.kind.as_deref() == Some(PEERS) && r.state == ACTIVE)
     }
 
+    /// The conversation's own allow rules in force, as a settings file
+    /// writes them.
+    pub(crate) fn conversation_rules(&self, id: &str) -> Vec<String> {
+        let (_, ledger) = self.session_ledger(id);
+        let entries = ledger
+            .rules
+            .iter()
+            .filter(|rule| rule.state == ACTIVE && rule.kind.is_none())
+            .flat_map(Rule::entries)
+            .filter(|entry| entry["type"] == "addRules" && entry["behavior"] == "allow");
+        entries
+            .flat_map(|entry| entry["rules"].as_array().cloned().unwrap_or_default())
+            .filter_map(|rule| {
+                let tool = rule["toolName"].as_str()?;
+                Some(match rule["ruleContent"].as_str() {
+                    Some(content) => format!("{tool}({content})"),
+                    None => tool.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The mode the conversation's rules and settings give ([`rules_mode`]).
+    pub(crate) fn mode_of(&self, id: &str) -> String {
+        let (cwd, folder) = self
+            .with(id, |s| (s.cwd.clone(), s.config_dir.clone()))
+            .unwrap_or_default();
+        let config = self.config.on(folder.as_deref());
+        let files = settings_files(&cwd, &config).map(|path| read_json(&path));
+        let (_, ledger) = self.session_ledger(id);
+        rules_mode(&ledger, &self.mode_args(id), &files)
+    }
+
+    /// The arguments that say the permission mode of the conversation `id`:
+    /// `harness.claude_args`, or those of one with limits (`limited.rs`).
+    fn mode_args(&self, id: &str) -> Vec<String> {
+        let args = &self.config.claude_args;
+        match self.with(id, |s| s.limited) {
+            Some(true) => crate::cli::delegated::limited_args(args),
+            _ => args.clone(),
+        }
+    }
+
     /// `claude-code::permissions::list`.
     pub fn permissions_list(&self, session_id: &str) -> Result<Value, Error> {
         let owner = self
@@ -1379,7 +1422,7 @@ impl Worker {
                 "rules": rows(&files[2], "g", false),
             },
         ]);
-        let mode = rules_mode(&ledger, &self.config.claude_args, &files);
+        let mode = rules_mode(&ledger, &self.mode_args(&owner), &files);
         // An agent's sub-agent never runs in bypassPermissions (`delegated.rs`).
         let (delegated, launch) = self
             .with(&owner, |s| (s.delegated, s.launch.clone()))

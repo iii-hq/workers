@@ -411,7 +411,7 @@ describe('board 11: chat cards', () => {
     expect(text()).toContain('registry/production')
     expect(text()).toContain('commit 3c4d2e0')
     expect(text()).toContain("iii cloud's plan: 3 to fix, at least")
-    expect(text()).toContain('Checks on this machine: 4 problems')
+    expect(text()).toContain('Checks on this machine: 2 problems lock Deploy')
     expect(text()).toContain('2 need your decision')
     const check = (c: { environment_id: string }) => ({ at: 'deploy', env: c.environment_id })
     await click(btn('Open the check'))
@@ -421,6 +421,46 @@ describe('board 11: chat cards', () => {
     expect(text()).toContain('Local run: 3 of 3 workers, 14 routes, healthcheck 200')
     await click(btn('See the local run'))
     expect(h.open).toHaveBeenLastCalledWith({ pageId: 'iii-cloud', context: check(cardRecords.checkReady) })
+  })
+
+  it('MOT-6329: a check that only lacks its local run reads as on the page: the plan passed, and what the run waits for', async () => {
+    const { renderer } = await registered()
+    const token = {
+      ...cardRecords.checkBlocked.problems[0],
+      id: 'p-token',
+      source: 'check_here' as const,
+      code: 'LOCAL_VARIABLE_UNSET',
+      severity: 'block' as const,
+      owner: 'person' as const,
+      title: 'GH_TOKEN has no value here',
+      detail: null,
+    }
+    const note = { ...token, id: 'p-note', code: 'NO_HEALTHCHECK', severity: 'info' as const, title: 'A note' }
+    const waiting = {
+      ...cardRecords.checkReady,
+      id: 'chk-waits',
+      ready: false,
+      deployable: true,
+      run: null,
+      here: { ...cardRecords.checkReady.here, problems: 1 },
+      problems: [token, note],
+    }
+    await show(renderer.tryRender(env(wrap(waiting), 'iii-cloud::check')))
+    expect(text()).toContain('Plan passed')
+    expect(text()).not.toContain('Not ready')
+    expect(text()).toContain("iii cloud's plan is clean")
+    expect(text()).toContain('Local run: waits for GH_TOKEN')
+    // Nothing there locks Deploy, and a value for the local run is no decision about it.
+    expect(text()).not.toContain('Checks on this machine')
+    expect(text()).not.toContain('need your decision')
+    // A secret iii cloud needs a value for still locks Deploy once skipped (the worker keeps it a block).
+    const skipped = { ...token, source: 'cloud_plan' as const, code: 'SECRET_MISSING', skipped: true }
+    const secret = { ...waiting, id: 'chk-skipped', deployable: false, problems: [skipped] }
+    await show(renderer.tryRender(env(wrap(secret), 'iii-cloud::check')))
+    expect(text()).toContain('1 needs your decision')
+    const notRun = { ...waiting, id: 'chk-not-run', problems: [note] }
+    await show(renderer.tryRender(env(wrap(notRun), 'iii-cloud::check')))
+    expect(text()).toContain('Local run: not run yet')
   })
 
   it('a check card turns ready when the hub gets the record of the same id', async () => {
@@ -722,6 +762,11 @@ describe('the hub keeps what a page that is gone cannot', () => {
     await act(async () => send({ ...whole, log_tail: [] }))
     await flush()
     expect(reads()).toBe(before + 1)
+    expect(hub.get().status?.deploys[0].log_tail).toEqual(lines)
+    // Some of a line only.
+    await act(async () => send({ ...whole, unhidden: undefined, log_tail: ['the bank refused [redacted]'] }))
+    await flush()
+    expect(reads()).toBe(before + 2)
     expect(hub.get().status?.deploys[0].log_tail).toEqual(lines)
     off()
   })

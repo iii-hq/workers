@@ -26,7 +26,8 @@ export function list<T>(v: unknown, read: (o: Json) => T | null): T[] {
   }
   return out
 }
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : [])
+export const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []
 
 export interface Person {
   login: string
@@ -82,10 +83,12 @@ export interface PullFacts {
   ready: boolean
   autoMerge: boolean
   closes: Ref[]
+  /** What GitHub did not answer of it this time, `merge` or `checks`: nothing is known of that. */
+  unread: string[]
 }
 
-export type Reason = 'ready' | 'checks' | 'conflicts' | 'reply' | 'changes' | 'review' | 'assigned'
-const REASONS: readonly string[] = ['ready', 'checks', 'conflicts', 'reply', 'changes', 'review', 'assigned']
+const REASONS = ['ready', 'checks', 'conflicts', 'reply', 'changes', 'review', 'assigned', 'draft'] as const
+export type Reason = (typeof REASONS)[number]
 
 export interface Waits {
   reason: Reason
@@ -147,12 +150,13 @@ function facts(v: unknown): PullFacts | null {
     ready: yes(o.ready),
     autoMerge: yes(o.auto_merge),
     closes: list(o.closes, ref),
+    unread: strings(o.unread),
   }
 }
 
 function waits(v: unknown): Waits | null {
   const o = obj(v)
-  if (!o || !REASONS.includes(text(o.reason))) return null
+  if (!o || !(REASONS as readonly string[]).includes(text(o.reason))) return null
   return {
     reason: o.reason as Reason,
     who: person(o.who),
@@ -212,6 +216,8 @@ export interface Told {
   refresh: number
   /** What GitHub kept back. */
   problems: Problem[]
+  /** From before the app was opened, off this device: nothing can be decided from it. */
+  kept: boolean
 }
 const told = (o: Json): Told => ({
   host: text(o.host),
@@ -219,6 +225,7 @@ const told = (o: Json): Told => ({
   late: problem(obj(o.late)),
   refresh: num(o.refresh_ms) || 60_000,
   problems: list(o.problems, problem),
+  kept: yes(o.kept),
 })
 
 export interface Pending extends Told {
@@ -352,6 +359,8 @@ export interface Choices {
   labels: (Label & { description: string | null })[]
   people: Person[]
   milestones: Milestone[]
+  /** Whom GitHub suggests for the review of one pull request: for what they committed, or said, before. */
+  suggested: { who: Person; wrote: boolean; reviewed: boolean }[]
 }
 export function choices(v: unknown): Choices | null {
   const o = obj(v)
@@ -363,6 +372,10 @@ export function choices(v: unknown): Choices | null {
     }),
     people: list(o.people, person),
     milestones: list(o.milestones, milestone),
+    suggested: list(o.suggested, (s) => {
+      const who = person(s.who)
+      return who && { who, wrote: yes(s.wrote), reviewed: yes(s.reviewed) }
+    }),
   }
 }
 
@@ -481,6 +494,8 @@ export interface Pull {
   mergedAt: number | null
   mergedBy: Person | null
   checks: Check[]
+  /** While its newest commit has no check: the last one before that had some. */
+  lastRun: { sha: string; at: number | null; behind: number; checks: Check[] } | null
   mergeState: string
   methods: string[]
   deletesBranch: boolean
@@ -495,6 +510,8 @@ export interface Can {
   review: boolean
   merge: boolean
   autoMerge: boolean
+  /** Out of draft, and back. */
+  ready: boolean
   close: boolean
   reopen: boolean
   triage: boolean
@@ -515,29 +532,37 @@ export interface Item extends Told {
   can: Can
 }
 
+const check = (c: Json): Check | null => {
+  const outcome = OUTCOMES.find((x) => x === c.outcome)
+  if (!outcome || !str(c.name)) return null
+  return {
+    name: text(c.name),
+    workflow: str(c.workflow),
+    outcome,
+    started: moment(c.started_at),
+    completed: moment(c.completed_at),
+    run: id(c.run_id),
+    link: str(c.link),
+  }
+}
 function pull(v: unknown): Pull | null {
   const o = obj(v)
   if (!o) return null
   const mine = obj(o.my_review)
+  const run = obj(o.last_run)
   return {
     head: text(o.head),
     base: text(o.base) || 'main',
     fork: yes(o.fork),
     mergedAt: moment(o.merged_at),
     mergedBy: person(o.merged_by),
-    checks: list(o.checks, (c) => {
-      const outcome = OUTCOMES.find((x) => x === c.outcome)
-      if (!outcome || !str(c.name)) return null
-      return {
-        name: text(c.name),
-        workflow: str(c.workflow),
-        outcome,
-        started: moment(c.started_at),
-        completed: moment(c.completed_at),
-        run: id(c.run_id),
-        link: str(c.link),
-      }
-    }),
+    checks: list(o.checks, check),
+    lastRun: run && {
+      sha: text(obj(run.commit)?.sha),
+      at: moment(run.at),
+      behind: num(run.behind),
+      checks: list(run.checks, check),
+    },
     mergeState: text(o.merge_state),
     methods: strings(o.methods),
     deletesBranch: yes(o.deletes_branch),
@@ -570,6 +595,7 @@ export function item(v: unknown): Item | null {
       review: yes(can.review),
       merge: yes(can.merge),
       autoMerge: yes(can.auto_merge),
+      ready: yes(can.ready),
       close: yes(can.close),
       reopen: yes(can.reopen),
       triage: yes(can.triage),
@@ -683,6 +709,7 @@ export interface ArtifactCard {
   excerpt: string
 }
 export interface Artifacts extends Told {
+  viewer: Person
   /** The newest commit then: how far behind each is, is counted from it. */
   head: string
   available: boolean
@@ -694,6 +721,7 @@ export function artifacts(v: unknown): Artifacts | null {
   if (!o || !Array.isArray(o.artifacts)) return null
   return {
     ...told(o),
+    viewer: person(o.viewer) ?? GHOST,
     head: text(o.head_sha),
     available: yes(o.available),
     why: str(o.why),
@@ -726,6 +754,7 @@ export interface Version {
   behind: number | null
 }
 export interface Artifact extends Told {
+  viewer: Person
   number: number
   name: string
   kind: 'report' | 'html'
@@ -735,12 +764,15 @@ export interface Artifact extends Told {
   versions: Version[]
   body: string
   cut: boolean
+  /** Where its first pictures are, also how it was before: as many as a list has. */
+  pictures: string[]
 }
 export function artifact(v: unknown): Artifact | null {
   const o = obj(v)
   if (!o || !id(o.number)) return null
   return {
     ...told(o),
+    viewer: person(o.viewer) ?? GHOST,
     number: num(o.number),
     name: text(o.name),
     kind: o.kind === 'html' ? 'html' : 'report',
@@ -760,5 +792,9 @@ export function artifact(v: unknown): Artifact | null {
     ),
     body: text(o.body),
     cut: yes(o.cut),
+    pictures: list(o.media, media)
+      .filter((m) => m.kind === 'picture' && m.readable)
+      .slice(0, 12)
+      .map((m) => m.url),
   }
 }

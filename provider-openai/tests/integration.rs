@@ -476,3 +476,20 @@ async fn provider_redeclares_on_router_ready() {
     router2.shutdown();
     provider_iii.shutdown();
 }
+
+/// A person adds the key and comes back to talk: no cached "no key" meets them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_just_added_can_talk_at_once() {
+    let engine = engine_or_skip!();
+    let (router_iii, _provider_iii) = boot_stack(&engine.url).await;
+    let stub = stub_upstream_at(STUB_RESPONSES_SSE, "/v1/responses").await;
+    let state = async || {
+        call(&router_iii, "router::talk::options", json!({}))
+            .await
+            .expect("options")["providers"][0]["state"]
+            .clone()
+    };
+    assert_eq!(state().await, "no_key");
+    configure_stub_key(&router_iii, &stub.url).await;
+    assert_eq!(state().await, "ready");
+}

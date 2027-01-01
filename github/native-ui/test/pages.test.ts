@@ -144,6 +144,21 @@ describe('an artifact', () => {
     expect(host.prop('near', 'zoom')).toBe(true)
   })
 
+  it('the picture stays in its place when a foldable opens and closes', async () => {
+    await page('picture', { ...PULL, artifact: 1, url: `${SHOT}2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303` })
+    await host.select('track', 0)
+    await host.settle()
+    for (const width of [884, 411]) {
+      const before = host.find('track').id
+      await host.env({ width })
+      await host.settle()
+      // A track of its own for each width: an app doesn't move one whose slides became wider.
+      expect(host.find('track').id).not.toBe(before)
+      expect(host.prop('track', 'at')).toBe(0)
+      expect(host.prop('caption', 'text')).toBe('The address stays, and the button stays on')
+    }
+  })
+
   it('is one touch from the pull request on a wide page, at the picture touched, and so are the others', async () => {
     await page('root', {}, world(), WIDE)
     expect(read(host, 'strip')).toContain('by acme-agent, for the newest commit')
@@ -260,7 +275,7 @@ describe('the desk of a wide screen', () => {
     expect(on()).toBe('acme/shop#482')
     expect(read(host, 'title')).toEqual(['Retry warehouse-api with backoff'])
     await keys('j')
-    expect(on()).toBe('acme/mailer#96')
+    expect(on()).toBe('acme/shop#478')
     await keys('k')
     await keys('k')
     expect(on()).toBe('acme/shop#482')
@@ -269,13 +284,13 @@ describe('the desk of a wide screen', () => {
     expect(called(host, 'github::pr::merge')).toEqual([])
   })
 
-  it('is one list, the last updated first, each with its repository', async () => {
+  it('is by repository, the last updated first in each, and says how many wait over it', async () => {
     await page('root', {}, world(), WIDE)
     const rows = host.items('desk-list') as Json[]
-    const times = rows.map((r) => r.at)
-    expect(rows).toHaveLength(7)
+    expect(rows.filter((r) => r.kind === 0).map((r) => r.key)).toEqual(['acme/shop', 'acme/mailer', 'acme/billing'])
+    const times = rows.slice(1, 4).map((r) => r.at)
     expect(times).toEqual([...times].sort((a, b) => b - a))
-    expect(rows[1].detail).toMatch(/^mailer · /)
+    expect(read(host).slice(0, 2)).toEqual(['7 wait for you', 'in 3 repositories'])
     expect(shown(host, 'load-more')).toBe(false)
   })
 
@@ -289,7 +304,7 @@ describe('the desk of a wide screen', () => {
   it('shows everything open, a reading for each repository', async () => {
     await page('root', {}, world(), WIDE)
     expect(called(host, 'github::repo::overview')).toEqual([])
-    await host.select('which', 1)
+    await host.press('step-open')
     await host.settle()
     expect(
       called(host, 'github::repo::overview')

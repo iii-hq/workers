@@ -1,6 +1,9 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useContext } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
-import { useOpenMessageFile } from '@/lib/file-navigation'
+import {
+  FileNavigationEnabledContext,
+  useOpenMessageFile,
+} from '@/lib/file-navigation'
 import {
   canOpenMentionSession,
   openMentionSession,
@@ -14,13 +17,14 @@ import type {
 
 /**
  * What a click on the row's named thing does, or null when nothing here can
- * open it (no chat surface, the worker's page is gone): the name then stays
+ * open it (no chat surface, the worker's page or the IDE is gone): the name then stays
  * plain text. Web addresses are links of their own, not actions.
  */
 export function useRowTargetOpener(
   target: FunctionCallRowTarget | undefined,
 ): (() => void | Promise<void>) | null {
   const openFile = useOpenMessageFile()
+  const filesOpen = useContext(FileNavigationEnabledContext)
   if (!target || 'url' in target) return null
   if ('session' in target) {
     return canOpenMentionSession()
@@ -29,7 +33,7 @@ export function useRowTargetOpener(
   }
   if ('file' in target) {
     const { file: path, line } = target
-    return openFile
+    return openFile && filesOpen && getExtPage('ide')
       ? () =>
           openFile({
             path,
@@ -48,13 +52,13 @@ export function RowTitle({
   title,
   link,
   onOpen,
-  onError,
+  onOpening,
 }: {
   title: string
   link: NonNullable<FunctionCallRowSummary['link']>
   onOpen: (() => void | Promise<void>) | null
-  /** Why the thing could not be opened; null when a new try begins. */
-  onError: (message: string | null) => void
+  /** A try begins. What it gives back is told why that try failed. */
+  onOpening: () => (failure: string) => void
 }): ReactNode {
   // The thing comes last in most sentences, and its name can hold the verb.
   const at = title.lastIndexOf(link.text)
@@ -74,11 +78,11 @@ export function RowTitle({
         data-message-action="open-target"
         title={'file' in link.to ? link.to.file : undefined}
         onClick={async () => {
-          onError(null)
+          const failed = onOpening()
           try {
             await onOpen()
           } catch (cause) {
-            onError(
+            failed(
               cause instanceof Error
                 ? cause.message
                 : 'Could not open this. Try again.',

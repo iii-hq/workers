@@ -218,6 +218,9 @@ interface DiffCacheEntry {
   state: DiffTabState
 }
 
+/** The width up to which the sidebar and the Git window cover the editor. */
+const NARROW_PX = 720
+
 export function ShellExplorerPage({
   host,
   terminalRouter,
@@ -770,9 +773,14 @@ export function ShellExplorerPage({
   // The panel, not the viewport, decides what fits: a shell page shares the
   // console with other panels. Below the same width the stylesheet treats as
   // narrow, the sidebar becomes an overlay, so it starts out of the way.
+  const shownWidthRef = useRef(0)
   useEffect(() => {
     if (!frameEl) return
-    const measure = () => setNarrow(frameEl.getBoundingClientRect().width <= 720)
+    const measure = () => {
+      const { width } = frameEl.getBoundingClientRect()
+      if (width > 0) shownWidthRef.current = width
+      setNarrow(width <= NARROW_PX)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(frameEl)
@@ -783,6 +791,17 @@ export function ShellExplorerPage({
     if (narrow && !narrowRef.current) setCollapsed(true)
     narrowRef.current = narrow
   }, [narrow])
+  // A narrow page's sidebar and Git window lie over the editor, so over what
+  // the chat opens in it too. Measured now: a page the chat just mounted has
+  // not heard its width yet, and one behind another tab has none, so its last
+  // one counts. Says whether the page is narrow.
+  const uncoverEditor = useCallback((): boolean => {
+    const width = frameEl?.getBoundingClientRect().width || shownWidthRef.current
+    if (width === 0 || width > NARROW_PX) return false
+    setCollapsed(true)
+    setGitOpen(false)
+    return true
+  }, [frameEl])
 
   // ── tab verbs ──
   const showTab = useCallback((next: (state: TabsState) => TabsState) => {
@@ -1856,9 +1875,9 @@ export function ShellExplorerPage({
   // ── panel context from other surfaces ──
   const openContextFile = useCallback(
     (path: string, line?: number, endLine?: number, column?: number): boolean => {
-      if (root === null) return false
+      if (root === null || frameEl === null) return false
       setSideTab('files')
-      setCollapsed(false)
+      if (!uncoverEditor()) setCollapsed(false)
       if (!path.startsWith('/')) {
         openFileTab(path, { pin: true, line, endLine, column })
         return true
@@ -1869,7 +1888,7 @@ export function ShellExplorerPage({
       requestOpen(path, line, endLine, column)
       return true
     },
-    [root, openFileTab, requestOpen],
+    [root, frameEl, openFileTab, requestOpen, uncoverEditor],
   )
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes
@@ -1946,11 +1965,12 @@ export function ShellExplorerPage({
       setGitOpen(true)
       return
     }
-    if (root === null) return
+    if (root === null || frameEl === null) return
     appliedContextRef.current = panelContext.id
     const rel = context.path.startsWith('/') ? (relativeToRoot(context.path, root) ?? context.path) : context.path
+    uncoverEditor()
     openDiffTab(rel, { type: 'change', changeId: context.changeId }, true)
-  }, [panelContext, openContextFile, changeRoot, openDiffTab, root])
+  }, [panelContext, openContextFile, changeRoot, openDiffTab, uncoverEditor, root, frameEl])
 
   // ── chat footer summary: the newest turn ──
   const newestTurn = sessionTurns[0] ?? null
@@ -2610,7 +2630,9 @@ export function ShellExplorerPage({
         sessionId={conversationId}
         sourceId={paneKey}
         onSelectFile={(path) => {
-          if (newestTurn) openDiffTab(path, { type: 'turn', turnId: newestTurn.turn_id }, true)
+          if (!newestTurn) return
+          uncoverEditor()
+          openDiffTab(path, { type: 'turn', turnId: newestTurn.turn_id }, true)
         }}
       />
       {header}

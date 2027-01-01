@@ -26,13 +26,15 @@ import {
 } from '@iii-dev/native-ui'
 import { pin } from '../actions'
 import { type Asking, asked, questions, readBy, starts, useAsking } from '../asking'
+import { useKept } from '../hand'
 import { type LeftOut, type Matched, type Memory, type Preview, type Told, WEEK_TAG } from '../model/api'
 import { modelName, THERE } from '../model/goes'
 import { count, grouped } from '../model/time'
 import { shown, sizeOf, through, whyNot } from '../model/told'
 import { capital, heard } from '../model/words'
-import { copy, embedder, mark, memory, moment, place, ready, rulesOf, sends, settings, whatIs } from '../store'
+import { copy, embedder, mark, moment, place, ready, rulesOf, sends, settings } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useHeld, useOpened, Waiting } from '../ui'
+import { isIt, toldOf, type Who, whoOf } from '../who'
 
 export function AskPage(props: { params: JsonObject }) {
   const asking = useAsking(typeof props.params.bank === 'string' ? props.params.bank : '', () =>
@@ -300,8 +302,8 @@ export function Size(props: { asking: Asking; told: Preview }) {
 export function Because(props: { asking: Asking; told: Preview; opened: Opened }) {
   const lines = () => askedFor(props.told)
   // One that is still told is where the answer puts it: this list, or the ones that came close.
-  const opened = { ...props.opened, at: () => (memory(props.opened.at()) ? '' : props.opened.at()) }
-  const keys = useHeld(() => lines().map((t) => t.memory.key), opened)
+  const opened = { ...props.opened, at: () => (toldOf(props.opened.at()) ? '' : props.opened.at()) }
+  const rows = useHeld(() => lines().map((t) => t.memory), opened)
   const none = () => {
     const { meaning, leftOut } = props.told
     if (!props.told.injects) return 'Memories are off here, so no question brings one.'
@@ -321,15 +323,8 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
         <Heading text="Because you asked this" aside={lines().length > 1 ? 'In this order' : null} />
       </Column>
       <Column gap={8} padding={[0, 16]}>
-        <For each={keys()}>
-          {(key, i) => (
-            <Line
-              key={key}
-              no={i() + 1}
-              find={() => lines().find((t) => t.memory.key === key) ?? null}
-              opened={props.opened}
-            />
-          )}
+        <For each={rows()}>
+          {(who, i) => <Line who={who} no={i() + 1} find={() => lineOf(lines(), who)} opened={props.opened} />}
         </For>
         <Column gap={10} visible={!lines().length} padding={[2, 0, 8, 0]} testTag="nothing">
           <Text tone="muted">{none()}</Text>
@@ -344,13 +339,14 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
   )
 }
 
+/** What is said of one, while it is among them. */
+const lineOf = <T extends Told>(lines: readonly T[], who: Who): T | null =>
+  lines.find((t) => isIt(who, t.memory)) ?? null
+
 /** One line that is told, or that is close: its words, the ones of the question strong. */
-function Line(props: { key: string; no?: number; find: () => (Told & { why?: LeftOut }) | null; opened: Opened }) {
+function Line(props: { who: Who; no?: number; find: () => (Told & { why?: LeftOut }) | null; opened: Opened }) {
   const line = createMemo<(Told & { why?: LeftOut }) | null>((last) => props.find() ?? last, null)
-  const now = createMemo<Memory | null>(
-    (last) => whatIs(props.key, last ?? line()?.memory) ?? line()?.memory ?? null,
-    null,
-  )
+  const now = useKept(() => props.who)
   const meta = (m: Memory, by: readonly Matched[], why?: LeftOut) =>
     [place(m.bank).name, why ? whyNot(why, by) : (through(by) ?? heard(m, moment()))].join(' · ')
   return (
@@ -358,11 +354,7 @@ function Line(props: { key: string; no?: number; find: () => (Told & { why?: Lef
       {(line) => (
         <Show when={now()}>
           {(m) => (
-            <Card
-              testTag={`line:${props.key}`}
-              selected={props.opened.is(m())}
-              onPress={() => props.opened.toggle(m())}
-            >
+            <Card testTag={`line:${m().key}`} selected={props.opened.is(m())} onPress={() => props.opened.toggle(m())}>
               <Row gap={12} align="start">
                 <Show when={props.no} fallback={<Icon name="minus" size={16} tone="faint" />}>
                   <Text role="code" tone="accent">
@@ -377,7 +369,7 @@ function Line(props: { key: string; no?: number; find: () => (Told & { why?: Lef
                   <Show when={props.opened.is(m())}>
                     <Open memory={m()} opened={props.opened} all={() => openPage(m())}>
                       <Busy
-                        testTag={`always:${props.key}`}
+                        testTag={`always:${m().key}`}
                         kind="outline"
                         visible={line().why !== undefined && !m().pinned && !m().tags.includes(WEEK_TAG)}
                         about={mark(m())}
@@ -410,10 +402,8 @@ export function Close(props: { told: Preview; opened: Opened }) {
         <Heading text="Close, but not told" />
       </Column>
       <Column gap={8} padding={[0, 16]}>
-        <For each={lines().map((t) => t.memory.key)}>
-          {(key) => (
-            <Line key={key} find={() => lines().find((t) => t.memory.key === key) ?? null} opened={props.opened} />
-          )}
+        <For each={lines().map((t) => whoOf(t.memory))}>
+          {(who) => <Line who={who} find={() => lineOf(lines(), who)} opened={props.opened} />}
         </For>
         <Text role="small" tone="muted" testTag="closer" visible={more() > 0}>
           {`${more()}${props.told.leftOut.length === MOST_LEFT ? ' or more' : ''} others were close too.`}

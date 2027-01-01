@@ -1,6 +1,6 @@
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { TriangleAlert } from '@iii-workers/icons'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -34,7 +34,6 @@ import {
 } from '@/lib/claude-accounts-words'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { requestModelLibrary } from '@/lib/model-library/open'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { AccountDot } from './AccountCard'
 import {
   type AccountActions,
@@ -145,7 +144,7 @@ function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
       className={RINGS_BUTTON}
     >
       <ProviderIcon
-        iconSvg={entry?.icon_svg ?? bundledProviderMark(quota.id)}
+        iconSvg={entry?.icon_svg}
         label={label}
         providerId={quota.id}
         className="size-5"
@@ -174,9 +173,10 @@ function ProviderQuotaRow({ quota }: { quota: ProviderQuota }) {
  * Code mark and a ring per account's week, the global account first, no
  * text; the button's name says every account and a ring's tooltip its own
  * line. The suggestion card above it; a click opens the accounts. Under it,
- * a row per provider whose status reports a quota.
+ * a row per provider whose status reports a quota. `notice` comes before all
+ * of it, and shows without any usage too.
  */
-export function UsageFooter() {
+export function UsageFooter({ notice }: { notice?: ReactNode }) {
   const realBackend = getDefaultBackend().id === 'real'
   const data = useClaudeAccounts(realBackend)
   const actions = useAccountActions(data)
@@ -186,7 +186,7 @@ export function UsageFooter() {
     data.gate === 'full' && data.claude && data.claude.accounts.length > 0
       ? data.claude
       : null
-  if (!claude && quotas.length === 0) return null
+  if (!claude && quotas.length === 0 && !notice) return null
   const open = () => {
     if (!requestClaudeAccountsDialog()) setOwnOpen(true)
   }
@@ -194,8 +194,10 @@ export function UsageFooter() {
     <section
       aria-label={FOOTER_TITLE}
       data-usage-footer=""
-      className="flex shrink-0 flex-col gap-2 border-t border-border px-2 pt-2.5 pb-3"
+      // The notice may have nothing to say.
+      className="flex shrink-0 flex-col gap-2 border-t border-border px-2 pt-2.5 pb-3 empty:hidden"
     >
+      {notice}
       {claude ? (
         <>
           <AccountsStatus data={data} actions={actions} />
@@ -207,7 +209,6 @@ export function UsageFooter() {
             className={RINGS_BUTTON}
           >
             <ProviderIcon
-              iconSvg={bundledProviderMark('claude-code')}
               label="Claude Code"
               providerId="claude-code"
               className="size-5"

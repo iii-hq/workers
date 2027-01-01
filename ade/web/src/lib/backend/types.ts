@@ -27,12 +27,16 @@ export type StreamEvent =
       functionId: string
       /** Engine namespace of a held call; echoed back when resolving it. */
       namespace?: string
+      /** The same, only when the call does not run where it was made. */
+      calledNamespace?: string
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
       functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
+      /** The turn the held call belongs to. */
+      turnId?: string
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a
@@ -45,6 +49,8 @@ export type StreamEvent =
         errorCode?: string
         onceOnly?: boolean
       }
+      /** The gate's `pending_at` of the hold: an answer names it. */
+      pendingAt?: number
     }
   | {
       kind: 'fcall-end'
@@ -67,6 +73,8 @@ export type StreamEvent =
        */
       kind: 'fcall-approval-cleared'
       functionCallId: string
+      /** iii session_id owning this call. */
+      sessionId?: string
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result
@@ -129,6 +137,8 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The send was refused after `signal` aborted, when the stream is over. */
+  onSendFailed?: (error: Error) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -252,10 +262,11 @@ export interface ChatStreamOptions {
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
-export type ApprovalStreamEvent = Extract<
-  StreamEvent,
-  { kind: 'fcall-start' | 'fcall-approval-cleared' }
->
+export type ApprovalStreamEvent =
+  | Extract<StreamEvent, { kind: 'fcall-start' | 'fcall-approval-cleared' }>
+  /** The gate's whole list: a call that isn't in it doesn't wait any more.
+   * `held` has the `callKey` of each, and its turn. */
+  | { kind: 'approvals-listed'; held: ReadonlyMap<string, string> }
 
 export interface ApprovalWatchOptions {
   /** Root session displayed by the chat surface. */
@@ -264,7 +275,8 @@ export interface ApprovalWatchOptions {
   approvalGateAvailable?: boolean
   /** Filters global approval events to this conversation and its descendants. */
   approvalSessionMatcher?: ChatStreamOptions['approvalSessionMatcher']
-  /** Changes when the visible child-session tree changes, forcing a catch-up. */
+  /** Changes when the visible child-session tree changes or the transcript was
+   * read, forcing a catch-up. */
   refreshKey?: string
 }
 
@@ -349,9 +361,9 @@ export interface ChatBackend {
     onEvent: (event: ApprovalStreamEvent) => void,
   ): () => void
   /**
-   * Resolve a pending approval. Returns when the iii bus accepts the
-   * decision; the actual session resume happens asynchronously via
-   * approval-gate's `resume_session` poll.
+   * Resolve a pending approval. Returns when an allowed call is over, and
+   * rejects when the answer decided nothing: the request is not waiting any
+   * more.
    */
   resolveApproval?(
     sessionId: string,
@@ -360,11 +372,13 @@ export interface ChatBackend {
     /**
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
-     * allow a call held in another namespace.
+     * allow a call held in another namespace. Pending at: the hold the person
+     * was shown, the only one the answer settles.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
+      pendingAt?: number
     },
   ): Promise<void>
   /**
@@ -386,6 +400,12 @@ export interface ChatBackend {
    * tab's sends. Empty when idle.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /**
+   * Whether the harness has this message, queued or in the transcript:
+   * asked when a send failed, since the message can arrive and only the
+   * answer be lost. `undefined` when it cannot be told.
+   */
+  hasMessage?(sessionId: string, entryId: string): Promise<boolean | undefined>
   /**
    * The harness's own context accounting for the session's last generate
    * step (`harness::status` → `context`, provider-exact once usage lands).

@@ -28,6 +28,8 @@
   --nui-elevated: #262626;
   --nui-active: #2e2e2e;
   --nui-nav-active: #1f1f1f;
+  /* An empty track on the selected fill: as far from it (nav-active) as a track (elevated) is from the page. */
+  --nui-track-picked: #3b3b3b;
   --nui-hairline: #262626;
   --nui-input-edge: #666666;
   --nui-text: #ededed;
@@ -89,6 +91,7 @@
   --nui-elevated: #f0f0f0;
   --nui-active: #e5e5e5;
   --nui-nav-active: #ededed;
+  --nui-track-picked: #dedede;
   --nui-hairline: #e5e5e5;
   --nui-input-edge: #8c8c8c;
   --nui-text: #0a0a0a;

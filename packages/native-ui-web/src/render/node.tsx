@@ -6,7 +6,7 @@
  */
 
 import { memo, type ReactNode, useContext } from 'react'
-import { catalog, typesByTag } from '../host/catalog'
+import { catalog, propByName, typesByTag, typeTag } from '../host/catalog'
 import type { HostNode } from '../host/tree'
 import { common, ItemContext, ParentContext, type ParentKind, type Props, propsOf, useHost, useNode } from './core'
 
@@ -45,12 +45,16 @@ export const NodeView = memo(function NodeView({ id }: { id: number }): ReactNod
 })
 
 const NEWER = /^Catalogue [56]\b/
-/** The props of those that are drawn here, by type; HtmlView, all of catalogue 6, is too. */
+/** The props of those that are drawn here, by type; HtmlView, all of catalogue 6, is too, and so is Timeline. */
 const DRAWN: Record<string, string[]> = {
+  Chart: ['tones', 'zeros'],
+  Meter: ['selected', 'tones'],
+  Timeline: ['nowLabel'],
   Image: ['file', 'aspect', 'anchor'],
   Text: ['size'],
   Scroll: ['snap', 'at'],
   Button: ['keys'],
+  ListRow: ['time', 'zone', 'timeTone', 'hue', 'depth', 'expandable', 'expanded', 'subtitleTone', 'titleLines'],
 }
 /** What catalogues 5 and 6 added to a type this host draws, by type and prop (or slot), and it doesn't draw. */
 const NOT_DRAWN = new Map(
@@ -65,20 +69,27 @@ const NOT_DRAWN = new Map(
   ]),
 )
 
+const chartKind = {
+  tag: propByName(typeTag('Chart'), 'kind')?.tag as number,
+  bar: catalog.enums.chartKind.indexOf('bar'),
+}
+
 /** Says once what a picture of this node lacks, so that nobody takes it for the whole of it. */
 function noteNewer(host: ReturnType<typeof useHost>, node: HostNode, name: string): void {
   const newer = NOT_DRAWN.get(node.type)
   if (!newer?.props.size && !newer?.slots.size) return
   const said = [...node.props.keys()].map((tag) => newer.props.get(tag))
   said.push(...[...node.slots.keys()].map((slot) => newer.slots.get(slot)))
+  // Of a line and an area catalogue 8 gave the way ahead its drawing; only the bars' is missing.
+  const line = name === 'Chart' && node.props.get(chartKind.tag) !== chartKind.bar
   for (const it of said) {
-    if (it)
+    if (it && !(line && it === 'ahead'))
       host.logOnce(`newer:${name}.${it}`, `${name}.${it} is not drawn in the browser preview: the iii app draws it`)
   }
 }
 
 /** Types a list template can't hold (design §5.5): one node draws every row, and these keep state of their own. */
-const NOT_IN_TEMPLATES = new Set(['TextField', 'List', 'RemoteScreen', 'Sheet', 'Lanes'])
+const NOT_IN_TEMPLATES = new Set(['TextField', 'List', 'RemoteScreen', 'Sheet', 'Lanes', 'Tiles', 'Spine'])
 
 function Placeholder({ p, parent, why }: NodeProps & { why: string }): ReactNode {
   return (

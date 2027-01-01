@@ -22,7 +22,7 @@
       "max_concurrency": 1,
       "default_functions": {
         "allow": ["*"],
-        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
+        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::milestone::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
       },
       "input": {
         "items": [
@@ -69,7 +69,7 @@
       "max_concurrency": 1,
       "default_functions": {
         "allow": ["*"],
-        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
+        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::milestone::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
       },
       "input": {
         "items": [
@@ -115,7 +115,7 @@
       "max_concurrency": 3,
       "default_functions": {
         "allow": ["*"],
-        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
+        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::milestone::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
       },
       "input": {"known": []},
       "nodes": {
@@ -154,7 +154,7 @@
       "max_concurrency": 3,
       "default_functions": {
         "allow": ["*"],
-        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
+        "deny": ["kanban::comment::create", "kanban::ticket::create", "kanban::ticket::update", "kanban::ticket::move", "kanban::ticket::plan", "kanban::ticket::criterion", "kanban::ticket::delete", "kanban::ticket::restore", "kanban::project::*", "kanban::milestone::*", "kanban::release::*", "kanban::label::*", "state::set", "state::update", "state::delete", "state::compare-and-set", "harness::ask", "harness::link-card", "kanban::question::record", "harness::spawn", "harness::send", "harness::stop", "harness::unobserve", "engine::observers::*", "code-runner::*", "sandbox-code-runner::*", "workflow::*", "configuration::*", "compose::*", "approval::*", "harness::hook::*"]
       },
       "input": {"known": []},
       "nodes": {

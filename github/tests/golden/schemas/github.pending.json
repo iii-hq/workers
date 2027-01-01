@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. The last updated come first, and only what the last 30 days touched: `next`, sent back as `before`, gives the ones before. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.",
+  "description": "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes, and their own drafts; reviews asked of them; issues assigned to them or naming them. The last updated come first, and only what the last 30 days touched: `next`, sent back as `before`, gives the ones before. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.",
   "function_id": "github::pending",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -356,7 +356,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
@@ -430,6 +430,13 @@
             "description": "True when nothing keeps it from being merged now.",
             "type": "boolean"
           },
+          "unread": {
+            "description": "What GitHub did not answer of it this time: nothing is known of that, so `checks.total: 0` is not \"no checks\", and `ready` is false.",
+            "items": {
+              "$ref": "#/definitions/Unread"
+            },
+            "type": "array"
+          },
           "waits_for": {
             "description": "Who was asked for a review and has not answered. A team has its `organization/team` for a login.",
             "items": {
@@ -450,6 +457,7 @@
           "head_sha",
           "opinions",
           "ready",
+          "unread",
           "waits_for"
         ],
         "type": "object"
@@ -532,6 +540,13 @@
               "assigned"
             ],
             "type": "string"
+          },
+          {
+            "description": "Theirs, still a draft, and nothing of the above: it waits for them to go on with it or to take it out of draft. Its checks may have failed.",
+            "enum": [
+              "draft"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -599,6 +614,25 @@
           "repo"
         ],
         "type": "object"
+      },
+      "Unread": {
+        "description": "A part of a pull request that is read apart from the others in a list.",
+        "oneOf": [
+          {
+            "description": "Whether it merges: `conflicts` and `decision`.",
+            "enum": [
+              "merge"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its checks.",
+            "enum": [
+              "checks"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Waits": {
         "description": "What waits for the person asking.",
@@ -698,7 +732,7 @@
         "description": "Why this is an older answer, when GitHub did not give a new one: `offline`, `rate_limited`, `timeout` or `github_error`."
       },
       "left_out": {
-        "description": "Open items GitHub's search found that are neither here nor in the pages before: not looked at, so some may not wait.",
+        "description": "Open items GitHub's search found that are neither here nor in the pages before: not looked at, kept back, read only in part, or not worked out by GitHub yet, so some may not wait.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
@@ -711,14 +745,14 @@
         ]
       },
       "order": {
-        "description": "The items of this page in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then assigned issues.",
+        "description": "The items of this page in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then their own drafts and assigned issues.",
         "items": {
           "$ref": "#/definitions/Ref"
         },
         "type": "array"
       },
       "problems": {
-        "description": "What GitHub kept back, such as an organization the token is not authorized for.",
+        "description": "What GitHub kept back, such as an organization the token is not authorized for. Also `unsettled`: it has not worked out yet whether some pull requests can be merged, and asking again in a moment gives them; and `too_many`: more were updated in one second than one read takes.",
         "items": {
           "$ref": "#/definitions/Problem"
         },

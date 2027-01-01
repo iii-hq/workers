@@ -92,6 +92,11 @@ pub struct ApprovalSettings {
     /// Consulted in every mode — remembered human decisions.
     #[serde(default)]
     pub approved_always: Vec<AlwaysAllowEntry>,
+    /// The session's own limits do the asking (`approval::let-through`): a
+    /// call nothing else decided on runs, in every mode, while the harness
+    /// says the session has them. Absent while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limits_ask: bool,
     /// ms epoch
     #[serde(default)]
     pub mode_set_at: i64,
@@ -343,6 +348,10 @@ pub struct HookInput {
     /// user-picked session workspace, absolute + canonical).
     #[serde(default)]
     pub metadata: Option<JsonMap>,
+    /// pre_call: the session has limits of its own, by which the harness
+    /// judges the call after its hooks. Absent from an older harness.
+    #[serde(default)]
+    pub limited: bool,
     /// pre_call payload.
     #[serde(default)]
     pub call: Option<HookCall>,
@@ -421,11 +430,17 @@ pub struct ResolveRequest {
     /// call held in another namespace.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// The `pending_at` of the record the person was shown: the answer
+    /// settles that hold only. Omitted, it settles the one held now.
+    #[serde(default)]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ResolveResponse {
-    /// false: unknown/already-resolved pending call.
+    /// false: unknown/already-resolved pending call, or one held at another
+    /// `pending_at` than the request's. With a `pending_at`, also a call the
+    /// harness no longer waits on.
     pub resolved: bool,
     /// Passthrough from harness::function::resolve.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -494,6 +509,14 @@ pub struct ApproveAlwaysRequest {
     pub function_id: String,
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct LetThroughRequest {
+    pub session_id: String,
+    /// `true`: the session's own limits (the harness's `functions.ask`) do
+    /// the asking in it. `false`: the gate asks again.
+    pub limits: bool,
+}
+
 /// Shared by every settings mutation RPC: the post-mutation record.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SettingsResponse {
@@ -522,6 +545,10 @@ pub struct EvaluateRequest {
     /// constraints. Defaults to `{}`.
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
+    /// The session has limits of its own, by which the harness judges the
+    /// call too.
+    #[serde(default)]
+    pub limited: bool,
 }
 
 /// What [`crate::functions::gate`] WOULD answer for this call.

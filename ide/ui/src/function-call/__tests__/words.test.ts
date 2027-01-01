@@ -1,6 +1,6 @@
 import type { FunctionCallMessage } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
-import { shellRowSummary, withoutSecrets } from '../words'
+import { shellRowSummary } from '../words'
 
 const ok = (details: unknown) => ({ content: [], details })
 const ended = (exit_code: number | null, more = {}) =>
@@ -22,56 +22,131 @@ function words(
   })
 }
 
+const inside = 'pears'
+const refused = {
+  error: { details: { status: 'denied', denied_by: 'user' } },
+}
+
 describe('shell::exec', () => {
   const make = { command: 'make', args: ['site'] }
 
-  it('says what ran, in the tense of the call', () => {
-    expect(words('shell::exec', make, { output: ended(0) })).toEqual({
-      title: 'Ran make site',
-    })
+  it('says what the agent said it is for', () => {
+    const extra = { description: ' Build the site ' }
+    for (const output of [ended(0), ended(3), refused, undefined]) {
+      expect(words('shell::exec', make, { ...extra, output })?.title).toBe(
+        'Build the site',
+      )
+    }
+    expect(
+      words('shell::exec_bg', make, {
+        ...extra,
+        running: true,
+        output: undefined,
+      })?.title,
+    ).toBe('Build the site')
+  })
+
+  it('says plainly that it ran one where nobody said more', () => {
+    for (const description of [undefined, '', '  \n']) {
+      expect(
+        words('shell::exec', make, { description, output: ended(0) }),
+      ).toEqual({ title: 'Ran a command' })
+    }
     expect(
       words('shell::exec', make, { running: true, output: undefined }),
-    ).toEqual({ title: 'Running make site' })
-    expect(
-      words('shell::exec', make, {
-        output: {
-          error: { details: { status: 'denied', denied_by: 'user' } },
-        },
-      }),
-    ).toEqual({ title: 'Declined to run make site' })
+    ).toEqual({ title: 'Running a command' })
+    expect(words('shell::exec', make, { output: refused })).toEqual({
+      title: 'Declined to run a command',
+      subtitle: 'declined',
+    })
+    expect(words('shell::exec_bg', make, { output: ended(0) })?.title).toBe(
+      'Started a command in the background',
+    )
+  })
+
+  it('says plainly what waits for approval', () => {
+    const held = { pendingApproval: true, output: undefined }
+    const description = 'Build the site'
+    expect(words('shell::exec', make, { ...held, description })?.title).toBe(
+      'Run a command',
+    )
   })
 
   it.each([
     [ended(3), 'exit 3'],
-    [
-      ended(1, { stderr: '\nno such file\nmore', stdout: 'x' }),
-      'exit 1 · no such file',
-    ],
-    [ended(2, { stdout: 'bad flag\n' }), 'exit 2 · bad flag'],
     [ended(null), 'killed'],
     [ended(null, { timed_out: true }), 'timed out'],
   ])('a command that did not succeed failed: %#', (output, subtitle) => {
     expect(words('shell::exec', make, { output })).toEqual({
-      title: 'Ran make site',
+      title: 'Ran a command',
       subtitle,
       failed: true,
     })
   })
 
-  it('quotes an argument as the opened card does', () => {
-    expect(
-      words(
-        'shell::exec',
-        { command: 'sh', args: ['-c', 'echo hi'] },
-        { output: ended(0) },
-      )?.title,
-    ).toBe("Ran sh -c 'echo hi'")
+  it('gives the code of an error', () => {
+    const error = { code: 'S210', message: `not allowed: sort ${inside}` }
+    expect(words('shell::exec', make, { output: { error } })).toEqual({
+      title: 'Failed to run a command',
+      subtitle: 'failed · S210',
+    })
+    const said = { error: `could not start sort ${inside}` }
+    expect(words('shell::exec', make, { output: said })?.subtitle).toBe(
+      'failed',
+    )
+  })
+})
+
+describe('what runs, what it printed and what was searched for', () => {
+  const printed = { stdout: inside, stderr: `Error: ${inside}` }
+  const outputs: [string, Partial<FunctionCallMessage>][] = [
+    ['waits', { pendingApproval: true, output: undefined }],
+    ['runs', { running: true, output: undefined }],
+    ['got no answer', { output: undefined }],
+    ['ended', { output: ended(0, printed) }],
+    ['failed', { output: ended(1, printed) }],
+    ['was killed', { output: ended(null, printed) }],
+    ['never started', { output: { error: { message: inside } } }],
+    ['failed in words', { output: { error: inside } }],
+    [
+      'was refused',
+      { output: { error: { ...refused.error, message: inside } } },
+    ],
+    [
+      'was stopped',
+      { output: { error: { message: inside, details: { error: 'interrupted' } } } },
+    ],
+  ]
+  const calls: [string, unknown][] = [
+    ['shell::exec', { command: `sort ${inside}` }],
+    ['shell::exec', { command: inside, args: ['--key', inside] }],
+    ['shell::exec_bg', { command: `sort ${inside}` }],
+    ['shell::fs::grep', { pattern: inside, path: 'src' }],
+    ['shell::fs::sed', { pattern: inside, path: 'src' }],
+    ['shell::fs::sed', { pattern: inside, files: ['a.ts'] }],
+  ]
+
+  it.each(outputs)('are left to the opened card by a call that %s', (_, extra) => {
+    for (const [functionId, input] of calls) {
+      const summary = words(functionId, input, extra)
+      expect(summary?.title).toBeTruthy()
+      expect(JSON.stringify(summary)).not.toContain(inside)
+    }
   })
 
-  it('has no words before there is a command', () => {
-    expect(words('shell::exec', undefined)).toBeNull()
-    expect(words('shell::exec', { command: ' ' })).toBeNull()
-  })
+  it.each(['failed', 'killed', 'finished', 'running'])(
+    'are left to the opened card by a look at a job that is %s',
+    (status) => {
+      for (const exit_code of [null, 0, 2]) {
+        const job = { status, exit_code, argv: ['sort', inside], ...printed }
+        expect(
+          JSON.stringify(
+            words('shell::status', { job_id: 'j' }, { output: ok({ job }) }),
+          ),
+        ).not.toContain(inside)
+      }
+    },
+  )
 })
 
 describe('shell::fs', () => {
@@ -118,7 +193,14 @@ describe('shell::fs', () => {
         { files: ['/r/a.bin'], pattern: 'a', replacement: 'b' },
         { output: ok({ results, total_replacements: 0 }) },
       ),
-    ).toEqual({ title: 'Failed to edit a.bin', subtitle: 'binary', failed: true })
+    ).toEqual({ title: 'Failed to edit a.bin', subtitle: 'failed', failed: true })
+  })
+
+  it('does not claim to have edited what it left as it was', () => {
+    const output = ok({ results: [], total_replacements: 0 })
+    expect(
+      words('shell::fs::sed', { files: ['/r/a.ts'], pattern: 'a' }, { output }),
+    ).toEqual({ title: 'Found nothing to change in a.ts' })
   })
 
   it('a replacement in a folder that failed everywhere failed', () => {
@@ -139,10 +221,20 @@ describe('shell::fs', () => {
     })
   })
 
-  it('names what was searched for, and where', () => {
+  it('does not claim to have made a folder that was there', () => {
+    const output = ok({ created: false, already_existed: true, path: '/r/a' })
     expect(
-      words('shell::fs::grep', { pattern: 'TODO', path: 'src' })?.title,
-    ).toBe('Searched for “TODO” in src')
+      words('shell::fs::mkdir', { path: '/r/a', parents: true }, { output }),
+    ).toEqual({ title: 'Found the folder /r/a already there' })
+  })
+
+  it('says where a search looked', () => {
+    const input = { pattern: 'TODO', path: 'src' }
+    expect(words('shell::fs::grep', input)?.title).toBe('Searched files in src')
+    const description = 'Find what is left to do'
+    expect(words('shell::fs::grep', input, { description })?.title).toBe(
+      description,
+    )
   })
 })
 
@@ -152,9 +244,46 @@ describe('background commands', () => {
     expect(
       words('shell::status', { job_id: 'j' }, { output: ok({ job }) }),
     ).toMatchObject({
-      subtitle: 'It failed: exit 2 · no such pear',
+      subtitle: 'It failed: exit 2',
       failed: true,
     })
+  })
+
+  it.each([
+    [
+      'the engine call failed',
+      { status: 'failed', stderr: 'engine error: no such sandbox' },
+      { subtitle: 'It failed', failed: true },
+    ],
+    [
+      'a signal ended it',
+      { status: 'failed', stderr: '' },
+      { subtitle: 'It failed', failed: true },
+    ],
+    [
+      'it ran into the time limit',
+      {
+        status: 'killed',
+        stderr:
+          'step 1\nbackground job exceeded the host hard cap of 500ms and was killed',
+      },
+      { subtitle: 'It ran out of time', failed: true },
+    ],
+    [
+      'a sandbox ran out of time',
+      { status: 'killed', stderr: 'engine error: Handler { code: "S200" }' },
+      { subtitle: 'It ran out of time', failed: true },
+    ],
+    [
+      'somebody ended it',
+      { status: 'killed', stderr: 'listening on 3000' },
+      { subtitle: 'It was ended before it was done' },
+    ],
+  ])('says how a job without an exit code ended: %s', (_, more, end) => {
+    const job = { exit_code: null, stdout: '', ...more }
+    expect(
+      words('shell::status', { job_id: 'j' }, { output: ok({ job }) }),
+    ).toEqual({ title: 'Checked a background command', ...end })
   })
 
   it('does not claim to have ended what was not running', () => {
@@ -166,50 +295,7 @@ describe('background commands', () => {
       ),
     ).toEqual({
       title: 'Found no background command to end',
-      subtitle: 'already finished',
+      subtitle: 'It was not running',
     })
-  })
-})
-
-describe('withoutSecrets', () => {
-  it('also covers what a failed command says', () => {
-    const output = ended(1, { stderr: 'bad url https://me:pw@x.dev' })
-    expect(words('shell::exec', { command: 'pull' }, { output })?.subtitle).toBe(
-      'exit 1 · bad url https://•••@x.dev',
-    )
-  })
-
-  it('is quick on a very long command', () => {
-    const start = performance.now()
-    withoutSecrets('-'.repeat(200_000))
-    expect(performance.now() - start).toBeLessThan(200)
-  })
-
-  it.each([
-    [
-      "curl -H 'Authorization: Bearer abc.def' https://x.dev",
-      "curl -H 'Authorization: •••' https://x.dev",
-    ],
-    ['git clone https://me:pw@x.dev/a.git', 'git clone https://•••@x.dev/a.git'],
-    ['git clone https://ghp_abc@x.dev/a', 'git clone https://•••@x.dev/a'],
-    ['AWS_SECRET_ACCESS_KEY=abc aws s3 ls', 'AWS_SECRET_ACCESS_KEY=••• aws s3 ls'],
-    ['SECRET_KEY=abc run', 'SECRET_KEY=••• run'],
-    ['curl -u me:pw https://x.dev', 'curl -u me:••• https://x.dev'],
-    ['curl -ume:pw https://x.dev', 'curl -ume:••• https://x.dev'],
-    ['curl --user "me:a b" https://x.dev', 'curl --user "me:•••" https://x.dev'],
-    ['docker run -u 1000:1000 site', 'docker run -u 1000:1000 site'],
-    ['pull --no-token main', 'pull --no-token main'],
-    ["curl -H 'PRIVATE-TOKEN: abc' x.dev", "curl -H 'PRIVATE-TOKEN: •••' x.dev"],
-    [
-      'curl -H Authorization:abc https://x.dev && rm -rf build',
-      'curl -H Authorization:••• https://x.dev && rm -rf build',
-    ],
-    ['psql --no-password -c x', 'psql --no-password -c x'],
-    ['deploy --token abc --dry-run', 'deploy --token ••• --dry-run'],
-    ["API_KEY='a b' make site", 'API_KEY=••• make site'],
-    ['grep token src/a.ts', 'grep token src/a.ts'],
-    ['echo password reset', 'echo password reset'],
-  ])('%s', (command, shown) => {
-    expect(withoutSecrets(command)).toBe(shown)
   })
 })

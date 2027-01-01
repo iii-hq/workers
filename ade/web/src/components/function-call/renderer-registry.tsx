@@ -288,8 +288,7 @@ export function rawRedactor(
 /**
  * The collapsed row's words for one message: the first renderer that declares
  * `rowSummary`, claims the function id and returns a usable summary. Null
- * when none does. Called with the message after `redactRaw`, like the args
- * digest.
+ * when none does. Called with the message after `redactRaw`.
  */
 export function rowSummaryOf(
   renderers: readonly FunctionCallRenderer[],

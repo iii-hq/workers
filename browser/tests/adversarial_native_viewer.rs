@@ -21,6 +21,8 @@ use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
+#[path = "support/page_ratio.rs"]
+mod page_ratio;
 #[path = "support/private_home.rs"]
 mod private_home;
 #[path = "support/required.rs"]
@@ -189,20 +191,23 @@ async fn call(client: &IIIClient, function_id: &str, payload: Value) -> Value {
 
 /// A loopback HTTP server answering every request with `html`; lives as
 /// long as the test process.
+/// Each connection has its own thread: Chromium opens some ahead and sends
+/// nothing on them, and the page's request must not wait behind one of those.
 fn serve_html(html: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
     std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-                html.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     format!("http://{addr}/")
@@ -705,7 +710,18 @@ async fn resize_extremes_clamp_and_answer_what_they_applied() {
         )
         .await;
         let seen = evaluate(&client, &id, "window.devicePixelRatio").await;
-        assert_eq!(seen.as_f64(), Some(want), "device_scale_factor {dpr}");
+        // At the default `frame_density`.
+        let read = page_ratio::page_ratio(want, 2.0);
+        assert_eq!(seen.as_f64(), Some(read), "device_scale_factor {dpr}");
+        let shot = json!({ "session_id": id, "format": "png" });
+        let shot = call(&client, "browser::screenshot", shot).await;
+        let shot = image_size(shot["content"][0]["data"].as_str().expect("png"));
+        let side = |css: f64| (css * want) as u32;
+        assert_eq!(
+            shot,
+            (side(412.0), side(600.0)),
+            "device_scale_factor {dpr}"
+        );
     }
     client.shutdown_async().await;
 }

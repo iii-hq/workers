@@ -1,6 +1,6 @@
 {
   "function_id": "browser::clear-data",
-  "description": "Clear the browsing data of the site the tab is on: its cookies, its storage, and the shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep their logins; browser::clear-browser-data wipes everything.",
+  "description": "Clear the browsing data of the site the tab is on: its cookies, its storage, and the shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep their logins, except on Obscura, where the whole profile's cookies go. browser::clear-browser-data wipes everything.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ClearDataInput",
@@ -54,8 +54,29 @@
           "type": "string"
         }
       },
+      "detail": {
+        "description": "What you have to know of the person who uses this page too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "held": {
+        "description": "A person has this page, and nothing more was done: `detail` (`reason` in `browser::run`) says how to go on.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "ok": {
         "type": "boolean"
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     }
   }

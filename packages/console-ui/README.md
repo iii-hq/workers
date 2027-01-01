@@ -167,6 +167,12 @@ if (result === 'ambiguous') await copyText(reference) // let the operator paste 
 
 Older consoles return nothing; treat that as composed.
 
+`submit: true` sends the text as well, but only together with `sessionId`: the
+page says which chat it means (a card answering for its own chat). Without one
+the console picks the chat, and the text waits there for the operator to send.
+`sendInChat(host.chat, { sessionId, text })` from `@iii-dev/console-ui/chat`
+opens that chat first, waits for it, and answers whether it was handed over.
+
 The host reuses an existing page or places it beside chat, and delivers a
 `panelContext` event to the page's `PageRenderProps`. Use the event `id` to
 react to repeated clicks. Context is ephemeral; fetch large bodies from the
@@ -216,7 +222,8 @@ Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory. A fourth,
 `@iii-dev/console-ui/row-words`, words a call's row for `rowSummary`:
-`callState`, `actionTitle`, `namedFiles` and `failedEntries`.
+`callState`, `actionTitle`, `intentTitle`, `namedFiles`, `failedEntries`,
+`commandFailure`.
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.

@@ -43,7 +43,8 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
 }
 
 /// The catalog must cover exactly the registered functions, in registration
-/// order (kept in lockstep with `register::register_provider`).
+/// order (kept in lockstep with `register::register_provider`, then
+/// `register::register_install`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
     let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
@@ -56,6 +57,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::claude-code::on_router_ready",
             "provider::claude-code::count_tokens",
             "provider::claude-code::auth::status",
+            "provider::claude-code::install",
+            "provider::claude-code::install::status",
+            "provider::claude-code::install::on-changed",
         ]
     );
 }
@@ -77,6 +81,7 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::harness::cancel",
             "claude-code::harness::answer",
             "claude-code::harness::steer",
+            "claude-code::harness::adopt",
             "claude-code::harness::models",
             "claude-code::harness::commands",
             "claude-code::on-session-deleted",
@@ -86,6 +91,7 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::background::stop",
             "claude-code::background::on-changed",
             "claude-code::permissions::list",
+            "claude-code::permissions::check",
             "claude-code::permissions::remove",
             "claude-code::permissions::retry-relay",
             "claude-code::inbox::get",
@@ -93,6 +99,9 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::terminal::needs",
             "claude-code::accounts::switch-now",
             "claude-code::accounts::stop-holders",
+            "claude-code::terminals::list",
+            "claude-code::terminals::set",
+            "claude-code::terminals::on-changed",
         ]
     );
 }

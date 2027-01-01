@@ -255,6 +255,31 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         );
     }
 
+    {
+        let (iii_talk, cache_talk) = (iii.clone(), cache.clone());
+        iii.register_function(
+            surface::TALK_ID,
+            RegisterFunction::new_async(move |req: crate::talk::TalkRequest| {
+                let (iii, cache) = (iii_talk.clone(), cache_talk.clone());
+                async move { crate::talk::talk(&iii, &cache, req).await }
+            })
+            .description(surface::TALK_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+    {
+        let (iii_look, http_look, cache_look) = (iii.clone(), http.clone(), cache.clone());
+        iii.register_function(
+            surface::TALK_OPTIONS_ID,
+            RegisterFunction::new_async(move |req: crate::talk::TalkOptionsRequest| {
+                let (iii, http, cache) = (iii_look.clone(), http_look.clone(), cache_look.clone());
+                async move { crate::talk::options(&iii, &http, &cache, req).await }
+            })
+            .description(surface::TALK_OPTIONS_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+
     // Re-declare whenever the router starts: this handler is the target of
     // the worker's observer of router::on-ready (observed below).
     {

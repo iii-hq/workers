@@ -32,6 +32,14 @@
   max-width: 760px;
 }
 
+/* With less motion asked for, index.css gives everything a transition of
+   0.01ms, and that takes until the next frame. The list's own heights must be
+   there at once, or a frame shows empty space under the last row. */
+.chat-message-stack,
+.chat-message-stack > [data-transcript-spacer] {
+  transition-property: none;
+}
+
 .chat-message {
   min-width: 0;
   gap: 10px;
@@ -39,7 +47,7 @@
 
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the model's mark, the agent's name and the model id
+/* A reply opens with the agent's name, then the model's logo and its name
    as a quiet chip, so one line says who answered and with what. */
 .chat-agent-header {
   display: flex;
@@ -49,15 +57,6 @@
   gap: 8px;
   font-size: 13px;
   line-height: 20px;
-}
-
-/* The agent's logo on its own: no disc or ring behind it. */
-.chat-agent-mark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  place-items: center;
 }
 
 .chat-agent-name {
@@ -70,7 +69,8 @@
   align-items: center;
   gap: calc(var(--spacing) * 1.5);
   min-width: 0;
-  max-width: 50%;
+  /* Half the line for the names, and the logo with its gap. */
+  max-width: calc(50% + var(--spacing) * 5.5);
 }
 
 /* The person's message is the bubble; its copy sits on the bubble's top
@@ -730,7 +730,6 @@
 
 .conversation-transcript [data-message-action="toggle"] {
   border-radius: var(--radius-md);
-  min-height: 32px;
 }
 
 .conversation-transcript .function-call-display-slot {
@@ -882,13 +881,17 @@
 
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
+   choice stays in each trigger's accessible name. Order: memory and the ACP
+   agent's mode first, then the judge (the judge worker folds its own picker
+   at the same width, judge/ui/styles.css), then the agent and the harness.
+   The permission mode drops its chevron, then its shield and Auto's gear (the
+   allowlist stays in Settings), never its word:
+   Manual, Auto or Full decides whether the agent asks, so it reads at a
+   glance at any width. */
 @container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]),
+  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
     display: none;
   }
 
@@ -908,6 +911,14 @@
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */
   .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], .composer-fold-extra),
+  .composer-desktop-toolbar
+    [data-model-trigger]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 
@@ -977,14 +988,6 @@
 
   .chat-prose :is(p, ul, ol) {
     font-size: 16px;
-  }
-
-  .chat-agent-model {
-    max-width: 50%;
-  }
-
-  .chat-tool-group__list {
-    padding-inline: 4px;
   }
 }
 

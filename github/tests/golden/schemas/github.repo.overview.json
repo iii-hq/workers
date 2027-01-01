@@ -388,7 +388,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
@@ -462,6 +462,13 @@
             "description": "True when nothing keeps it from being merged now.",
             "type": "boolean"
           },
+          "unread": {
+            "description": "What GitHub did not answer of it this time: nothing is known of that, so `checks.total: 0` is not \"no checks\", and `ready` is false.",
+            "items": {
+              "$ref": "#/definitions/Unread"
+            },
+            "type": "array"
+          },
           "waits_for": {
             "description": "Who was asked for a review and has not answered. A team has its `organization/team` for a login.",
             "items": {
@@ -482,6 +489,7 @@
           "head_sha",
           "opinions",
           "ready",
+          "unread",
           "waits_for"
         ],
         "type": "object"
@@ -537,6 +545,13 @@
               "assigned"
             ],
             "type": "string"
+          },
+          {
+            "description": "Theirs, still a draft, and nothing of the above: it waits for them to go on with it or to take it out of draft. Its checks may have failed.",
+            "enum": [
+              "draft"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -558,6 +573,25 @@
           "repo"
         ],
         "type": "object"
+      },
+      "Unread": {
+        "description": "A part of a pull request that is read apart from the others in a list.",
+        "oneOf": [
+          {
+            "description": "Whether it merges: `conflicts` and `decision`.",
+            "enum": [
+              "merge"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its checks.",
+            "enum": [
+              "checks"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Waits": {
         "description": "What waits for the person asking.",

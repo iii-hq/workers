@@ -476,11 +476,13 @@
   flex-shrink: 0;
   overflow: hidden;
   background: var(--nui-hairline);
+  border-radius: 999px;
 }
 
 .nui-root .nui-progress-bar {
   position: absolute;
   inset: 0 auto 0 0;
+  border-radius: 999px;
   transition: width 200ms var(--nui-ease-out);
 }
 
@@ -813,7 +815,10 @@
 
 .nui-root .nui-segmented {
   position: relative;
-  display: flex;
+  /* Segments of one width, the widest one's where it is as wide as they ask. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   align-items: stretch;
   height: 40px;
   padding: 3px;
@@ -843,7 +848,6 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  flex: 1 1 0;
   min-width: 0;
   padding: 0 8px;
   border-radius: var(--nui-radius-sm);
@@ -1081,6 +1085,52 @@
   flex: 1 1 0;
   min-width: 0;
   padding: 6px 0;
+}
+
+/* In the middle of the row, or of its first line when the title may take more (they are given a height then). */
+.nui-root .nui-list-row-time,
+.nui-root .nui-list-row-opens,
+.nui-root .nui-list-row-end {
+  display: grid;
+  align-content: center;
+  flex-shrink: 0;
+}
+.nui-root .nui-list-row[data-lines] > :is(.nui-list-row-time, .nui-list-row-opens, .nui-list-row-end) {
+  align-self: flex-start;
+}
+
+.nui-root .nui-list-row-time {
+  white-space: nowrap;
+}
+.nui-root .nui-list-row-time > * {
+  grid-area: 1 / 1;
+}
+.nui-root .nui-list-row-time > [aria-hidden] {
+  visibility: hidden;
+}
+
+/* In the row's start padding: it takes no room of its own, so titles of one depth line up. */
+.nui-root .nui-list-row-opens {
+  width: 14px;
+  margin-inline: -14px -12px;
+}
+.nui-root .nui-list-row-opens > * {
+  transition: transform 150ms;
+}
+.nui-root .nui-list-row-opens[data-open] > * {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .nui-root .nui-list-row-opens > * {
+    transition: none;
+  }
+}
+
+.nui-root .nui-list-row-stroke {
+  align-self: stretch;
+  flex-shrink: 0;
+  width: 4px;
+  border-radius: 2px;
 }
 
 .nui-root .nui-list-row-trailing {

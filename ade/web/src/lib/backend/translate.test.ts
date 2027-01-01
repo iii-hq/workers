@@ -20,7 +20,7 @@ function pendingRecord(
     session_id: 'sess-a',
     turn_id: 't-1',
     arguments_excerpt: { path: '/tmp/x' },
-    pending_at: 0,
+    pending_at: 7,
     expires_at: 1_000,
     status: 'pending',
     ...over,
@@ -41,6 +41,24 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
+        pendingAt: 7,
+      },
+    ])
+  })
+
+  it('takes a call that was allowed already as running', () => {
+    expect(
+      translateTurnSource({
+        kind: 'approval-created',
+        record: pendingRecord({ approved: true }),
+      }),
+    ).toEqual([
+      {
+        kind: 'fcall-approval-cleared',
+        functionCallId: 'fc-1',
+        sessionId: 'sess-a',
+        running: true,
       },
     ])
   })
@@ -70,6 +88,8 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
+        pendingAt: 7,
       },
     ])
   })
@@ -95,6 +115,8 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        turnId: 't-1',
+        pendingAt: 7,
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
           attemptedPath: '/abs/existing/dir/secret.txt',
@@ -117,7 +139,7 @@ describe('translateTurnSource — approvals', () => {
       false,
     ],
     ['no namespace', {}, false],
-  ])('filesystemAccess.onceOnly for %s', (_n, extra, once) => {
+  ])('calledNamespace and onceOnly for %s', (_n, extra, once) => {
     const [t] = translateTurnSource({
       kind: 'approval-created',
       record: pendingRecord({
@@ -133,6 +155,8 @@ describe('translateTurnSource — approvals', () => {
     const fa = (t as { filesystemAccess: { onceOnly?: boolean } })
       .filesystemAccess
     expect(fa.onceOnly).toBe(once ? true : undefined)
+    const { calledNamespace } = t as { calledNamespace?: string }
+    expect(calledNamespace).toBe(once ? 'laptop' : undefined)
   })
 
   it('omits filesystemAccess for a plain function-call record (kind absent)', () => {
@@ -170,6 +194,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        sessionId: 'sess-a',
         running: true,
       },
     ])
@@ -192,6 +217,7 @@ describe('translateTurnSource — approvals', () => {
       {
         kind: 'fcall-approval-cleared',
         functionCallId: 'fc-1',
+        sessionId: 'sess-a',
         running: false,
       },
     ])

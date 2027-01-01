@@ -88,7 +88,7 @@ fn spec() -> config_client::EntrySpec {
         id: config_id(),
         form_id: DEFAULT_CONFIG_ID,
         name: "web",
-        description: "Limits for fetching web pages.",
+        description: "Limits for fetching web pages, and the worker that reads them first.",
         schema: WebConfig::json_schema(),
         default_value: WebConfig::default().to_json(),
     }
@@ -136,9 +136,10 @@ pub fn register_config_observer(iii: &Arc<IIIClient>, state: SharedState) -> con
                 match fetch_config(&engine).await {
                     Ok(cfg) => {
                         let inject = cfg.inject_guidance;
+                        let reader = cfg.reader_label().to_owned();
                         apply_config(&state, cfg).await;
                         apply_guidance(&engine, &state.guidance, inject);
-                        tracing::info!(inject_guidance = inject, "web configuration reloaded");
+                        tracing::info!(inject_guidance = inject, page_reader = %reader, "web configuration reloaded");
                     }
                     Err(e) => tracing::error!(error = %e, "config-change: keeping previous config"),
                 }

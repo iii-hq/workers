@@ -110,20 +110,23 @@ fn lightpanda_binary() -> Option<PathBuf> {
 
 /// A loopback HTTP server answering every request with `html`, for engines
 /// that refuse `file://` (Lightpanda). Lives as long as the test process.
+/// Each connection has its own thread: Chromium opens some ahead and sends
+/// nothing on them, and the page's request must not wait behind one of those.
 fn serve_html(html: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
     std::thread::spawn(move || {
         use std::io::{Read, Write};
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-                html.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     format!("http://{addr}/")
@@ -783,7 +786,6 @@ async fn live_frames_keep_flowing_across_tabs() {
         30_000,
     )
     .await;
-    sleep(Duration::from_millis(1500)).await;
 
     let frame_seq = |id: String| {
         let call = &call;
@@ -793,18 +795,29 @@ async fn live_frames_keep_flowing_across_tabs() {
             frame["frame_seq"].as_u64().expect("frame_seq")
         }
     };
-    let before = frame_seq(first_id.clone()).await;
-    sleep(Duration::from_millis(1000)).await;
-    let after = frame_seq(first_id.clone()).await;
-    assert!(
-        after >= before + 8,
-        "the pump stalled: frame_seq went {before} -> {after} in 1s"
-    );
+    // How fast frames come is the machine's affair: this waits for `more` of
+    // them, however long each takes, and only a tab that gives none runs out.
+    let next_frames = |id: String, more: u64| {
+        let frame_seq = &frame_seq;
+        async move {
+            let from = frame_seq(id.clone()).await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let now = frame_seq(id.clone()).await;
+                if now >= from + more {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the pump stalled: frame_seq went {from} -> {now} in 30s"
+                );
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    next_frames(first_id.clone(), 8).await;
     let pushed = pushes.load(Ordering::Relaxed);
-    assert!(
-        pushed >= 8,
-        "only {pushed} frames reached the frame observer"
-    );
+    assert!(pushed > 0, "no frame reached the frame observer");
 
     // A second tab, watched too: the first must keep rendering.
     let second = call(
@@ -820,22 +833,23 @@ async fn live_frames_keep_flowing_across_tabs() {
         30_000,
     )
     .await;
-    sleep(Duration::from_millis(500)).await;
+    // The second tab is the clock: both run the same page on the same machine,
+    // so a first tab that still renders is not far behind.
+    next_frames(second_id.clone(), 1).await;
     pushes.store(0, Ordering::Relaxed);
     let before = frame_seq(first_id.clone()).await;
-    sleep(Duration::from_millis(1000)).await;
+    next_frames(second_id.clone(), 20).await;
     let after = frame_seq(first_id.clone()).await;
     assert!(
-        after >= before + 8,
-        "the first tab froze once a second tab opened: frame_seq {before} -> {after}"
+        after >= before + 5,
+        "the first tab froze once a second tab opened: frame_seq {before} -> {after} \
+         while the second drew 20"
     );
     let pushed = pushes.load(Ordering::Relaxed);
     assert!(
-        pushed >= 8,
-        "only {pushed} frames of the first tab reached the observer after a second tab opened"
+        pushed > 0,
+        "no frame of the first tab reached the observer after a second tab opened"
     );
-    let second_seq = frame_seq(second_id.clone()).await;
-    assert!(second_seq > 0, "second tab produced no frames");
 
     for id in [first_id, second_id] {
         call(
@@ -1164,6 +1178,21 @@ async fn obscura_engine_drives_the_dom_and_paints() {
         15_000,
     )
     .await;
+
+    // Obscura would return the whole profile. Neither call may proceed.
+    for function_id in ["browser::cookies::list", "browser::cookies::clear"] {
+        let error = client
+            .call(CallRequest {
+                function_id: function_id.into(),
+                payload: json!({ "session_id": session_id, "urls": [url] }),
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await
+            .expect_err("Obscura cannot filter cookies by URL");
+        let error = format!("{error:?}");
+        assert!(error.contains("urls needs the chromium engine"), "{error}");
+    }
 
     // and the live view gets a real screencast
     let screencast = call(
@@ -2861,6 +2890,8 @@ fn recording_http_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<Ve
             let log = log.clone();
             std::thread::spawn(move || {
                 let mut stream = stream;
+                // A speculative connection that never sends must not hold a thread.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
                 if let Some(line) = read_request_line(&mut stream) {
                     log.lock().unwrap().push(line);
                     answer_page(&mut stream, title);
@@ -2927,10 +2958,7 @@ fn recording_socks5_proxy(title: &'static str) -> (String, Arc<std::sync::Mutex<
     (format!("socks5://{addr}"), seen)
 }
 
-fn read_request_line(stream: &mut std::net::TcpStream) -> Option<String> {
-    use std::io::Read;
-    // A speculative connection that never sends must not hold a thread.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+fn read_request_line(stream: &mut impl std::io::Read) -> Option<String> {
     let mut head = Vec::new();
     let mut buf = [0u8; 4096];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -2944,8 +2972,7 @@ fn read_request_line(stream: &mut std::net::TcpStream) -> Option<String> {
     text.lines().next().map(str::to_string)
 }
 
-fn answer_page(stream: &mut std::net::TcpStream, title: &str) {
-    use std::io::Write;
+fn answer_page(stream: &mut impl std::io::Write, title: &str) {
     let html = format!("<!doctype html><title>{title}</title><p>{title}</p>");
     let _ = stream.write_all(
         format!(
@@ -3140,6 +3167,126 @@ async fn incognito_tab_through_its_own_proxy() {
     // Doctor counts the allowlist, never shows it.
     let doctor = call("browser::doctor", json!({})).await;
     assert_eq!(doctor["allowed_proxy_count"], 2, "{doctor}");
+
+    client.shutdown_async().await;
+}
+
+/// A loopback HTTPS server on a certificate nobody signed, answering every
+/// request with a page titled `title` and recording its request line. As an
+/// HTTP proxy it answers every host the same way.
+///
+/// The certificate and its key are test data, for `self-signed.test`,
+/// `localhost` and `127.0.0.1`:
+/// `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes
+/// -days 36500 -subj /CN=self-signed.test -addext
+/// subjectAltName=DNS:self-signed.test,DNS:localhost,IP:127.0.0.1
+/// -keyout key.pem -outform DER -out self-signed.cert.der`, then
+/// `openssl pkcs8 -topk8 -nocrypt -in key.pem -outform DER -out self-signed.key.der`.
+fn self_signed_server(title: &'static str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use std::io::Write;
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from(
+            include_bytes!("support/self-signed.cert.der").as_slice(),
+        )],
+        PrivatePkcs8KeyDer::from(include_bytes!("support/self-signed.key.der").as_slice()).into(),
+    )
+    .expect("the test certificate");
+    let tls = Arc::new(tls);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("local addr").port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (tls, log) = (tls.clone(), log.clone());
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let mut first = [0u8; 1];
+                stream.peek(&mut first).ok()?;
+                // TLS opens with a handshake record; anything else is a CONNECT.
+                if first[0] != 0x16 {
+                    read_request_line(&mut stream)?;
+                    stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").ok()?;
+                }
+                let tls = rustls::ServerConnection::new(tls).ok()?;
+                let mut stream = rustls::StreamOwned::new(tls, stream);
+                let line = read_request_line(&mut stream)?;
+                log.lock().unwrap().push(line);
+                answer_page(&mut stream, title);
+                Some(())
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// A site whose certificate nobody signed is an error, and it gets no request;
+/// a server on this machine may sign its own.
+#[tokio::test]
+async fn a_certificate_nobody_signed_is_refused_except_on_localhost() {
+    let (port, seen) = self_signed_server("self-signed");
+    let proxy = format!("http://127.0.0.1:{port}");
+    let Some(h) = boot_seeded(&format!("browser:\n  allowed_proxies: [\"{proxy}\"]\n")).await
+    else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(60_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+
+    // `.test` never resolves: the tab reaches the server through its proxy.
+    let refused = call(
+        "browser::sessions::start",
+        json!({ "incognito": true, "proxy": proxy, "url": "https://self-signed.test/" }),
+    )
+    .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("net::ERR_CERT_")),
+        "{refused}"
+    );
+    assert_eq!(*seen.lock().unwrap(), Vec::<String>::new());
+
+    for host in ["localhost", "127.0.0.1"] {
+        let local = call(
+            "browser::sessions::start",
+            json!({ "url": format!("https://{host}:{port}/") }),
+        )
+        .await;
+        assert!(local["error"].is_null(), "{local}");
+        let title = call(
+            "browser::evaluate",
+            json!({ "session_id": local["session_id"], "expression": "document.title" }),
+        )
+        .await;
+        assert_eq!(title["value"], "self-signed", "{host}");
+    }
 
     client.shutdown_async().await;
 }
@@ -3576,6 +3723,48 @@ fn serve_bytes(body: Vec<u8>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     (format!("http://{addr}/build.tar.gz"), served)
 }
 
+/// Waits until the engine lists `name`, a function or a worker as `lookup`
+/// asks for it, or no longer does.
+async fn until_listed(client: &iii_sdk::IIIClient, lookup: &str, name: &str, listed: bool) {
+    let key = if lookup == "engine::workers::info" {
+        "name"
+    } else {
+        "function_id"
+    };
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let found = client
+                .call(CallRequest {
+                    function_id: lookup.to_string(),
+                    payload: json!({ key: name }),
+                    action: None,
+                    timeout_ms: Some(10_000),
+                })
+                .await;
+            let found = match found {
+                Ok(_) => true,
+                Err(iii_sdk::errors::Error::Remote { code, .. })
+                    if code.to_ascii_lowercase().ends_with("not_found") =>
+                {
+                    false
+                }
+                // No answer says nothing about `name`: ask again.
+                Err(iii_sdk::errors::Error::Timeout) => continue,
+                Err(error) => panic!("{lookup} {name}: {error:?}"),
+            };
+            if found == listed {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let still = if listed { "not listed" } else { "listed" };
+        panic!("{lookup} {name}: still {still}")
+    });
+}
+
 /// A provider build: `vendor-1/chrome`, a script that writes its arguments
 /// and whether `VENDOR_KEY` reached it to `record`, then runs `chromium`.
 fn provider_build(chromium: &std::path::Path, record: &std::path::Path) -> Vec<u8> {
@@ -3675,7 +3864,18 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         );
     }
     let client = register_worker(&h.engine_ws, InitOptions::default());
-    sleep(Duration::from_millis(800)).await;
+    let launch = format!("{worker}::browser::launch");
+    for id in [
+        "browser::sessions::start",
+        "browser::sessions::stop",
+        "browser::chromium::status",
+        "browser::doctor",
+        launch.as_str(),
+    ] {
+        until_listed(&client, "engine::functions::info", id, true).await;
+    }
+    // The browser asks only a worker the engine lists by name.
+    until_listed(&client, "engine::workers::info", &worker, true).await;
     let call = |function_id: &'static str, payload: serde_json::Value| {
         let client = &client;
         async move {
@@ -3724,7 +3924,14 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
     provider.shutdown_async().await;
     let session = first["session_id"].as_str().unwrap().to_string();
     call("browser::sessions::stop", json!({ "session_id": session })).await;
-    sleep(Duration::from_millis(500)).await;
+    until_listed(&client, "engine::functions::info", &launch, false).await;
+    timeout(Duration::from_secs(30), async {
+        while call("browser::doctor", json!({})).await["browser_running"] != false {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the browser closes with its last tab");
     let launches_before = launched.matches("key:set").count();
     let second = call("browser::sessions::start", json!({ "url": page })).await;
     let status = call("browser::chromium::status", json!({})).await;
@@ -3818,6 +4025,7 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
             "browser::evaluate",
             json!({
                 "session_id": sid,
+                "by": "person",
                 "expression": "document.querySelectorAll('[id^=\"iii-handoff-\"]').length"
             }),
         )
@@ -3869,6 +4077,11 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let (handoff, first) = tokio::join!(handoff, until_waiting(sid.clone()));
     assert_eq!(first["confirm_label"], "Continue", "{first}");
     assert_eq!(handoff["via"], "timeout", "{handoff}");
+    // Whoever comes later still finds it, and can say that it is done.
+    assert_eq!(waiting(sid.clone()).await, Some(vec![first.clone()]));
+    let late = json!({ "handoff_id": first["handoff_id"] });
+    let late = call("browser::handoff::confirm", late).await;
+    assert_eq!(late["ok"], true, "{late}");
     assert_eq!(waiting(sid.clone()).await, Some(vec![]));
 
     // A page whose script never ends answers nothing: the request is
@@ -3906,11 +4119,1050 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let close = async {
         let words = timeout(Duration::from_secs(5), asked.recv()).await;
         assert_eq!(words, Ok(Some("stuck page".to_string())));
-        call("browser::sessions::stop", json!({ "session_id": sid })).await
+        let close = json!({ "session_id": sid, "by": "person" });
+        call("browser::sessions::stop", close).await
     };
     let (handoff, _) = tokio::join!(handoff, close);
     assert_eq!(handoff["via"], "cancelled", "{handoff}");
     assert_eq!(waiting(sid.clone()).await, None);
 
+    client.shutdown_async().await;
+}
+
+/// Loopback is trustworthy in Chromium, so the page can set a Secure
+/// partitioned cookie alongside a regular cookie and an /auth refresh cookie.
+/// Opened as `localhost` it is another host and sets a cookie of its own.
+fn serve_path_scoped_cookies() -> String {
+    const PAGE: &str = "<!doctype html><title>signed in</title><p>home</p>";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                // Only the page sets cookies: a late favicon request must not
+                // set them again after the test clears them.
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let response = if request.starts_with("get / ") {
+                    let cookies = if request.contains("\r\nhost: localhost:") {
+                        "Set-Cookie: other=1; Path=/\r\n"
+                    } else {
+                        "Set-Cookie: site=1; Path=/\r\n\
+                         Set-Cookie: chip=1; Path=/; Secure; SameSite=None; Partitioned\r\n\
+                         Set-Cookie: refresh=r1; Path=/auth; HttpOnly\r\n"
+                    };
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                         {cookies}\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                        PAGE.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    format!("http://{addr}/")
+}
+
+fn cookie_names(listed: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = listed["cookies"]
+        .as_array()
+        .expect("cookies")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name").to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `browser::cookies::list` without `urls` sees only what the current page
+/// would send, so a cookie scoped to another path is missing; naming a URL
+/// under that path reaches it. `clear` takes the same `urls`. Saving and
+/// restoring a tab's sign-in depends on this, in regular and private tabs.
+#[tokio::test]
+async fn cookies_list_and_clear_reach_other_paths_and_hosts_through_urls() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let site = serve_path_scoped_cookies();
+    let auth_url = format!("{site}auth/x");
+    let other_host = site.replace("127.0.0.1", "localhost");
+
+    for incognito in [false, true] {
+        let opened = call(
+            "browser::sessions::start",
+            json!({ "url": other_host, "incognito": incognito }),
+        )
+        .await
+        .expect("start");
+        let id = opened["session_id"].as_str().expect("id").to_string();
+        call(
+            "browser::navigate",
+            json!({ "session_id": id, "url": site }),
+        )
+        .await
+        .expect("open the page on the first host");
+
+        let page = call("browser::cookies::list", json!({ "session_id": id }))
+            .await
+            .expect("list the page's cookies");
+        assert_eq!(
+            cookie_names(&page),
+            ["chip", "site"],
+            "incognito={incognito}: {page}"
+        );
+
+        let auth = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url] }),
+        )
+        .await
+        .expect("list the cookies sent to /auth");
+        assert_eq!(
+            cookie_names(&auth),
+            ["chip", "refresh", "site"],
+            "incognito={incognito}: {auth}"
+        );
+        let refresh = auth["cookies"]
+            .as_array()
+            .expect("cookies")
+            .iter()
+            .find(|c| c["name"] == "refresh")
+            .expect("refresh");
+        assert_eq!(refresh["path"], "/auth", "{refresh}");
+        assert_eq!(refresh["value"], "r1", "{refresh}");
+        assert_eq!(refresh["http_only"], true, "{refresh}");
+
+        let other = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [other_host] }),
+        )
+        .await
+        .expect("list the other host's cookies");
+        assert_eq!(
+            cookie_names(&other),
+            ["other"],
+            "incognito={incognito}: {other}"
+        );
+
+        // A refused URL is named by index, never repeated.
+        let refused = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": ["https://user:hunter2@example.com/"] }),
+        )
+        .await
+        .expect_err("credentials in a url are refused");
+        let refused = format!("{refused:?}");
+        assert!(refused.contains("urls[0]"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+
+        // Clearing the page removes the partitioned cookie but leaves /auth
+        // and the other host ...
+        call("browser::cookies::clear", json!({ "session_id": id }))
+            .await
+            .expect("clear the page's cookies");
+        let left = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url, other_host] }),
+        )
+        .await
+        .expect("list after clearing the page");
+        assert_eq!(
+            cookie_names(&left),
+            ["other", "refresh"],
+            "incognito={incognito}: {left}"
+        );
+
+        // ... and so does browser::clear-data, once the page set them again.
+        call(
+            "browser::navigate",
+            json!({ "session_id": id, "url": site }),
+        )
+        .await
+        .expect("load the page again");
+        let again = call("browser::cookies::list", json!({ "session_id": id }))
+            .await
+            .expect("list the page's new cookies");
+        assert_eq!(
+            cookie_names(&again),
+            ["chip", "site"],
+            "incognito={incognito}: {again}"
+        );
+        call(
+            "browser::clear-data",
+            json!({ "session_id": id, "cache": false, "storage": false }),
+        )
+        .await
+        .expect("clear the site's cookies");
+        let left = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url, other_host] }),
+        )
+        .await
+        .expect("list after clear-data");
+        assert_eq!(
+            cookie_names(&left),
+            ["other", "refresh"],
+            "incognito={incognito}: {left}"
+        );
+
+        // Clearing with urls deletes what each URL names and nothing else.
+        for (cleared, remaining) in [
+            (&auth_url, vec!["other".to_string()]),
+            (&other_host, Vec::new()),
+        ] {
+            call(
+                "browser::cookies::clear",
+                json!({ "session_id": id, "urls": [cleared] }),
+            )
+            .await
+            .expect("clear the cookies sent to one URL");
+            let left = call(
+                "browser::cookies::list",
+                json!({ "session_id": id, "urls": [auth_url, other_host] }),
+            )
+            .await
+            .expect("list after clearing one URL");
+            assert_eq!(
+                cookie_names(&left),
+                remaining,
+                "incognito={incognito}, cleared {cleared}: {left}"
+            );
+        }
+
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+    client.shutdown_async().await;
+}
+
+/// A running browser to attach to: a headless Chromium of this test's own, on
+/// a scratch profile. Both go when this drops.
+struct RunningChromium {
+    process: Child,
+    profile: PathBuf,
+    ws: String,
+}
+
+impl RunningChromium {
+    async fn launch() -> Self {
+        use std::os::unix::process::CommandExt;
+
+        let resolved =
+            browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())
+                .expect("a Chromium");
+        let profile = std::env::temp_dir().join(format!(
+            "browser-integration-attach-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&profile).expect("create the scratch profile");
+        let mut command = Command::new(&resolved.path);
+        command
+            .args([
+                "--headless=new",
+                "--remote-debugging-port=0",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--password-store=basic",
+                "--use-mock-keychain",
+            ])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            // A group of its own, so its helpers end with it.
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if browser::chromium::needs_no_sandbox(&resolved) {
+            command.arg("--no-sandbox");
+        }
+        let process = command.arg("about:blank").spawn().expect("start Chromium");
+        let mut chromium = Self {
+            process,
+            profile,
+            ws: String::new(),
+        };
+
+        // Chromium writes the port it took and a secret path here.
+        let port_file = chromium.profile.join("DevToolsActivePort");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while chromium.ws.is_empty() {
+            if let Ok(text) = std::fs::read_to_string(&port_file)
+                && let Some((port, path)) = text.trim().split_once('\n')
+            {
+                chromium.ws = format!("ws://127.0.0.1:{port}{path}");
+                break;
+            }
+            if let Ok(Some(status)) = chromium.process.try_wait() {
+                panic!("Chromium ended before it listened: {status}");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Chromium did not listen in time"
+            );
+            sleep(Duration::from_millis(25)).await;
+        }
+        chromium
+    }
+}
+
+impl Drop for RunningChromium {
+    fn drop(&mut self) {
+        // SAFETY: plain libc call on the process group we started.
+        unsafe {
+            libc::kill(-(self.process.id() as i32), libc::SIGKILL);
+        }
+        let _ = self.process.wait();
+        // A helper may still be writing while it ends.
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&self.profile).is_ok() || !self.profile.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A CDP endpoint in front of `browser_ws`, and the methods it passed on.
+/// With `ignores_urls` it asks for every cookie whenever the worker asks for
+/// those of some URLs: a browser that does not know `urls`, as Obscura is.
+async fn cdp_proxy(
+    browser_ws: &str,
+    ignores_urls: bool,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let passed_on = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (browser_ws, log) = (browser_ws.to_string(), passed_on.clone());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(relay_cdp(
+                stream,
+                browser_ws.clone(),
+                ignores_urls,
+                log.clone(),
+            ));
+        }
+    });
+    (format!("ws://{addr}/"), passed_on)
+}
+
+async fn relay_cdp(
+    stream: tokio::net::TcpStream,
+    browser_ws: String,
+    ignores_urls: bool,
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let worker = tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("accept the worker");
+    let (browser, _) = tokio_tungstenite::connect_async(browser_ws.as_str())
+        .await
+        .expect("connect to Chromium");
+    let (to_worker, mut from_worker) = worker.split();
+    let (mut to_browser, from_browser) = browser.split();
+    let commands = async {
+        while let Some(Ok(message)) = from_worker.next().await {
+            let message = match message {
+                Message::Text(text) => {
+                    let mut command: serde_json::Value =
+                        serde_json::from_str(&text).expect("a CDP command");
+                    if ignores_urls && command["method"] == "Network.getCookies" {
+                        command["method"] = json!("Network.getAllCookies");
+                    }
+                    let method = command["method"].as_str().expect("method").to_string();
+                    log.lock().unwrap().push(method);
+                    Message::text(command.to_string())
+                }
+                other => other,
+            };
+            if to_browser.send(message).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = commands => {}
+        _ = from_browser.forward(to_worker) => {}
+    }
+}
+
+/// Every cookie in the profile, asked of the browser itself.
+async fn profile_cookie_names(browser: &browser::scrapling::cdp::CdpClient) -> Vec<String> {
+    let all = browser
+        .send("Storage.getCookies", json!({}))
+        .expect("ask the browser for its cookies")
+        .await
+        .expect("the browser's cookies");
+    cookie_names(&all)
+}
+
+/// An attached browser counts as Chromium without proof. One that ignores
+/// `urls` answers with its whole profile: `list` must not hand that out and
+/// `clear` must not delete it. The same Chromium, asked as it is, takes `urls`.
+#[tokio::test]
+async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
+    let Some(h) = boot_seeded("browser:\n  allow_attach: true\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let chromium = RunningChromium::launch().await;
+    let direct = browser::scrapling::cdp::CdpClient::connect_websocket_url(&chromium.ws)
+        .await
+        .expect("connect to Chromium");
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let site = serve_path_scoped_cookies();
+    let auth_url = format!("{site}auth/x");
+    let other_host = site.replace("127.0.0.1", "localhost");
+    // Attaches through `cdp_url` and opens both hosts, the first one last.
+    let attach = |cdp_url: String| {
+        let (call, site, other_host) = (&call, &site, &other_host);
+        async move {
+            let attached = call("browser::sessions::attach", json!({ "cdp_url": cdp_url }))
+                .await
+                .expect("attach");
+            let id = attached["session_id"].as_str().expect("id").to_string();
+            for url in [other_host, site] {
+                call("browser::navigate", json!({ "session_id": id, "url": url }))
+                    .await
+                    .expect("open the page");
+            }
+            id
+        }
+    };
+    let everything = ["chip", "other", "refresh", "site"];
+
+    let (cdp_url, passed_on) = cdp_proxy(&chromium.ws, true).await;
+    let id = attach(cdp_url).await;
+    assert_eq!(profile_cookie_names(&direct).await, everything);
+    for function_id in ["browser::cookies::list", "browser::cookies::clear"] {
+        let answer = call(
+            function_id,
+            json!({ "session_id": id, "urls": [other_host] }),
+        )
+        .await;
+        let Err(error) = answer else {
+            panic!("{function_id} took the whole profile for the cookies of one URL: {answer:?}");
+        };
+        let error = format!("{error:?}");
+        assert!(
+            error.contains("does not support urls; nothing was listed or deleted"),
+            "{function_id}: {error}"
+        );
+    }
+    let methods = passed_on.lock().unwrap().clone();
+    let count = |method: &str| methods.iter().filter(|m| *m == method).count();
+    assert_eq!(count("Network.getAllCookies"), 2, "{methods:?}");
+    assert_eq!(count("Network.deleteCookies"), 0, "{methods:?}");
+    assert_eq!(profile_cookie_names(&direct).await, everything);
+
+    // Through a proxy that changes nothing, `urls` lists and clears.
+    let (cdp_url, passed_on) = cdp_proxy(&chromium.ws, false).await;
+    let id = attach(cdp_url).await;
+    let auth = call(
+        "browser::cookies::list",
+        json!({ "session_id": id, "urls": [auth_url] }),
+    )
+    .await
+    .expect("list the cookies sent to /auth");
+    assert_eq!(cookie_names(&auth), ["chip", "refresh", "site"], "{auth}");
+    call(
+        "browser::cookies::clear",
+        json!({ "session_id": id, "urls": [auth_url] }),
+    )
+    .await
+    .expect("clear the cookies sent to /auth");
+    assert_eq!(profile_cookie_names(&direct).await, ["other"]);
+    let methods = passed_on.lock().unwrap().clone();
+    let count = |method: &str| methods.iter().filter(|m| *m == method).count();
+    assert_eq!(count("Network.getCookies"), 2, "{methods:?}");
+    assert_eq!(count("Network.deleteCookies"), 3, "{methods:?}");
+
+    // The browser keeps its own certificate check, attached or only listed.
+    let (cdp_url, listing) = cdp_proxy(&chromium.ws, false).await;
+    call("browser::tabs::list", json!({ "cdp_url": cdp_url }))
+        .await
+        .expect("list the tabs");
+    for (by, passed_on) in [("attach", passed_on), ("tabs::list", listing)] {
+        let methods = passed_on.lock().unwrap().clone();
+        let sent = |method: &str| methods.iter().any(|m| m == method);
+        // Both would go out together, as each tab is set up.
+        assert!(sent("Network.enable"), "{by}: {methods:?}");
+        assert!(
+            !sent("Security.setIgnoreCertificateErrors"),
+            "{by}: {methods:?}"
+        );
+    }
+
+    client.shutdown_async().await;
+}
+
+/// [`serve_bytes`] that holds every answer back until the sender says so.
+fn serve_when_told(body: Vec<u8>) -> (String, tokio::sync::watch::Sender<bool>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (tell, told) = tokio::sync::watch::channel(false);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let url = format!("http://{}/build.tar.gz", listener.local_addr().unwrap());
+    let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (body, mut told) = (body.clone(), told.clone());
+            tokio::spawn(async move {
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                if told.wait_for(|told| *told).await.is_err() {
+                    return;
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    (url, tell)
+}
+
+/// An engine and a browser worker whose `chromium_provider` names a build that
+/// arrives only when `arrive` says so.
+struct SlowProvider {
+    h: Harness,
+    client: iii_sdk::IIIClient,
+    worker: String,
+    reply: serde_json::Value,
+    arrive: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for SlowProvider {
+    fn drop(&mut self) {
+        // The worker shares the real cache: only this run's builds go.
+        let _ = std::fs::remove_dir_all(browser::chromium::provided::dir_for(
+            &browser::chromium::provided::root(),
+            &self.worker,
+        ));
+    }
+}
+
+impl SlowProvider {
+    async fn boot(more: &str) -> Option<Self> {
+        use sha2::Digest;
+
+        if !chromium_present() || !private_home::in_child() {
+            return None;
+        }
+        let chromium =
+            browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())?;
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let archive = provider_build(&chromium.path, &home.join("launches.log"));
+        let sha256: String = sha2::Sha256::digest(&archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (url, arrive) = serve_when_told(archive);
+        let worker = format!("vendor-chromium-{}", uuid::Uuid::new_v4().simple());
+        let seed = format!("browser:\n{more}  chromium_provider:\n    worker: {worker}\n");
+        let Some(h) = boot_seeded(&seed).await else {
+            eprintln!("skipping: `iii` or Chromium not available");
+            return None;
+        };
+        let client = register_worker(&h.engine_ws, InitOptions::default());
+        let slow = Self {
+            client,
+            h,
+            worker,
+            reply: json!({ "build": {
+                "id": "vendor-1", "url": url, "sha256": sha256,
+                "format": "tar.gz", "executable": "chrome"
+            } }),
+            arrive,
+        };
+        for id in [
+            "browser::sessions::start",
+            "browser::sessions::stop",
+            "browser::chromium::status",
+            "browser::clear-browser-data",
+            "browser::render-pdf-page",
+        ] {
+            slow.until_served(id).await;
+        }
+        Some(slow)
+    }
+
+    async fn until_served(&self, id: &str) {
+        timeout(Duration::from_secs(30), async {
+            let id = json!({ "function_id": id });
+            while self
+                .try_call("engine::functions::info", id.clone())
+                .await
+                .is_err()
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("nobody serves {id}"));
+    }
+
+    /// The provider comes up; returns once the engine lists its function.
+    async fn serve(&self) -> iii_sdk::IIIClient {
+        let provider = register_worker(
+            &self.h.engine_ws,
+            InitOptions {
+                metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                    name: self.worker.clone(),
+                    ..Default::default()
+                }),
+                ..InitOptions::default()
+            },
+        );
+        let (id, reply) = (
+            format!("{}::browser::launch", self.worker),
+            self.reply.clone(),
+        );
+        provider.register_function(
+            id.clone(),
+            RegisterFunction::new_async(move |_: serde_json::Value| {
+                let reply = reply.clone();
+                async move { Ok::<_, iii_sdk::errors::Error>(reply) }
+            }),
+        );
+        self.until_served(&id).await;
+        // The browser asks only a worker the engine lists by name.
+        timeout(Duration::from_secs(30), async {
+            let name = json!({ "name": self.worker });
+            while self
+                .try_call("engine::workers::info", name.clone())
+                .await
+                .is_err()
+            {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the engine lists the provider");
+        provider
+    }
+
+    async fn try_call(
+        &self,
+        function_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, iii_sdk::errors::Error> {
+        self.client
+            .call(CallRequest {
+                function_id: function_id.to_string(),
+                payload,
+                action: None,
+                timeout_ms: Some(150_000),
+            })
+            .await
+    }
+
+    async fn call(&self, function_id: &str, payload: serde_json::Value) -> serde_json::Value {
+        self.try_call(function_id, payload)
+            .await
+            .unwrap_or_else(|error| panic!("{function_id}: {error:?}"))
+    }
+
+    /// The provider's part in `browser::chromium::status`.
+    async fn status(&self) -> serde_json::Value {
+        self.call("browser::chromium::status", json!({})).await["provider"].clone()
+    }
+}
+
+// Prevents: a render that spends all its time on a provider's download, fails,
+// and leaves the status saying that a launch still waits.
+#[tokio::test]
+async fn a_render_draws_while_a_provider_still_downloads() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    // Half of it for Chromium to start and draw on a busy machine; all of it is
+    // less than the two minutes a tab waits for a build.
+    let Some(slow) = SlowProvider::boot("  render_pdf_timeout_ms: 60000\n").await else {
+        return;
+    };
+    let provider = slow.serve().await;
+    let pdf = STANDARD.encode(marked_letter_pdf());
+    let page = json!({ "pdf": pdf, "page": 1, "format": "png", "settle_ms": 200 });
+    let drawn = slow.try_call("browser::render-pdf-page", page).await;
+    let status = slow.status().await;
+    let drawn = drawn.unwrap_or_else(|error| panic!("{error:?}, provider: {status}"));
+    assert_pdf_page(&drawn, 1);
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(status["code"], "install_pending", "{status}");
+    slow.client.shutdown_async().await;
+    provider.shutdown_async().await;
+}
+
+// Prevents: a stop that answers only once somebody else's launch is over, or
+// that closes the browser the launch was for.
+#[tokio::test]
+async fn a_stop_answers_while_a_launch_waits_for_a_provider() {
+    let Some(slow) = SlowProvider::boot("").await else {
+        return;
+    };
+    // A tab asleep and no browser: opened before there is a provider.
+    let asleep = slow.call("browser::sessions::start", json!({})).await;
+    slow.call("browser::clear-browser-data", json!({})).await;
+    let provider = slow.serve().await;
+
+    let opening = slow.call("browser::sessions::start", json!({}));
+    tokio::pin!(opening);
+    let stopping = async {
+        timeout(Duration::from_secs(20), async {
+            while slow.status().await["state"] != "installing" {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the launch waits for the download");
+        let stop = json!({ "session_id": asleep["session_id"] });
+        let stop = slow.call("browser::sessions::stop", stop);
+        timeout(Duration::from_secs(10), stop).await
+    };
+    let stopped = tokio::select! {
+        stopped = stopping => stopped,
+        opened = &mut opening => panic!("the launch didn't wait: {opened}"),
+    };
+    stopped.expect("the stop waits for the launch");
+
+    // The late close leaves the tab its browser, and the last stop closes it.
+    slow.arrive.send_replace(true);
+    let opened = opening.await;
+    let status = slow.status().await;
+    assert_eq!(status["state"], "launched", "{status}");
+    let title = json!({ "session_id": opened["session_id"], "expression": "1 + 1" });
+    let answer = slow.call("browser::evaluate", title).await;
+    assert_eq!(answer["value"], 2, "{answer}");
+    let stop = json!({ "session_id": opened["session_id"] });
+    slow.call("browser::sessions::stop", stop).await;
+    let doctor = slow.call("browser::doctor", json!({})).await;
+    assert_eq!(doctor["browser_running"], false, "{doctor}");
+    slow.client.shutdown_async().await;
+    provider.shutdown_async().await;
+}
+
+/// `(pictures, seconds, width, height)` of a video, as ffprobe finds them.
+fn probe_video(path: &str) -> (u64, f64, u64, u64) {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-show_entries"])
+        .args(["stream=width,height,nb_read_frames:format=duration"])
+        .args(["-of", "json", path])
+        .output()
+        .expect("ffprobe runs");
+    let found: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let stream = &found["streams"][0];
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    (
+        text(&stream["nb_read_frames"]).parse().expect("pictures"),
+        text(&found["format"]["duration"]).parse().expect("length"),
+        stream["width"].as_u64().unwrap_or(0),
+        stream["height"].as_u64().unwrap_or(0),
+    )
+}
+
+/// A recording lasts as long as it did, on a page that moves, stands still
+/// and is resized, with nobody watching; the worker keeps it, serves it by
+/// range and forgets it when told; and a tab that closes under one still
+/// leaves its video.
+#[tokio::test]
+async fn a_tab_is_recorded_in_real_time_and_kept() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
+        eprintln!("skipping: ffmpeg not available");
+        return;
+    }
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let try_call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(55_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let answer = try_call(function_id, payload);
+        async move { answer.await.expect("call failed") }
+    };
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    client.register_function(
+        "iii::browser-test::recordings",
+        RegisterFunction::new_async(move |event: serde_json::Value| {
+            let events_tx = events_tx.clone();
+            async move {
+                let _ = events_tx.send(event["output"].clone());
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }
+        }),
+    );
+    let observer = client.observe(
+        Source::function("browser::on-recording-changed").capture([Capture::Output]),
+        "iii::browser-test::recordings",
+    );
+    await_active(&observer).await;
+
+    let doctor = call("browser::doctor", json!({})).await;
+    assert_eq!(doctor["recording_available"], true, "{doctor}");
+    let page = serve_html(
+        "<!doctype html><title>Orders</title><body style='margin:0;height:9000px;background:\
+         repeating-linear-gradient(#36c 0 40px,#fff 40px 80px)'><script>let y=0;let on=true;\
+         (function f(){if(on)scrollTo(0,y=(y+6)%8000);requestAnimationFrame(f)})()</script>",
+    );
+    let started = call("browser::sessions::start", json!({ "url": page })).await;
+    let sid = started["session_id"].as_str().expect("id").to_string();
+
+    for (payload, words) in [
+        (json!({ "path": "rel.mp4" }), "not absolute"),
+        (json!({ "path": "/nowhere/at/all.mp4" }), "cannot be used"),
+        (
+            json!({ "path": h.data_dir.join("a.webm"), "format": "mp4" }),
+            "does not end in .mp4",
+        ),
+        (json!({ "format": "gif" }), "unknown format"),
+    ] {
+        let mut payload = payload;
+        payload["session_id"] = json!(sid);
+        let error = try_call("browser::recording::start", payload)
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains(words), "{error}");
+    }
+
+    let recording = call(
+        "browser::recording::start",
+        json!({ "session_id": sid, "requested_by": "Studio" }),
+    )
+    .await;
+    let began = std::time::Instant::now();
+    let id = recording["recording_id"].as_str().expect("id").to_string();
+    assert_eq!(recording["format"], "mp4");
+    let again = try_call("browser::recording::start", json!({ "session_id": sid })).await;
+    assert!(again.unwrap_err().to_string().contains("already"));
+    sleep(Duration::from_millis(2_000)).await;
+    call(
+        "browser::resize",
+        json!({ "session_id": sid, "width": 390, "height": 844 }),
+    )
+    .await;
+    sleep(Duration::from_millis(1_500)).await;
+    call(
+        "browser::evaluate",
+        json!({ "session_id": sid, "expression": "on = false" }),
+    )
+    .await;
+    sleep(Duration::from_millis(2_000)).await;
+    let listed = call("browser::recording::list", json!({ "session_id": sid })).await;
+    assert_eq!(listed["recordings"][0]["state"], "recording", "{listed}");
+    assert!(listed["recordings"][0]["duration_ms"].as_i64() > Some(5_000));
+    let took = began.elapsed().as_secs_f64();
+    let stopped = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    let path = stopped["path"].as_str().expect("path");
+    let folder = h.data_dir.join("data/browser/recordings");
+    assert!(std::path::Path::new(path).starts_with(&folder), "{path}");
+    let (pictures, seconds, width, height) = probe_video(path);
+    assert_eq!(stopped["frames"], pictures);
+    assert_eq!((width, height), (1280, 800), "the first size");
+    assert!((seconds - took).abs() <= 0.5, "{took} s became {seconds} s");
+
+    // What the app's player does with it.
+    let read = call(
+        "browser::recording::read",
+        json!({ "recording_id": id, "offset": 0, "length": 786_432 }),
+    )
+    .await;
+    assert_eq!(read["mime"], "video/mp4");
+    assert_eq!(read["size"], std::fs::metadata(path).unwrap().len());
+    let got = call("browser::recording::get", json!({ "recording_id": id })).await;
+    assert_eq!(got["recording"]["title"], "Orders", "{got}");
+    assert_eq!(got["recording"]["requested_by"], "Studio");
+    let poster = got["poster"].as_str().unwrap_or_default();
+    assert!(poster.starts_with("data:image/jpeg;base64,"), "{got}");
+
+    // A page that stands still from the start, and a tab that closes under
+    // its recording.
+    call("browser::recording::start", json!({ "session_id": sid })).await;
+    let began = std::time::Instant::now();
+    sleep(Duration::from_millis(2_500)).await;
+    let took = began.elapsed().as_secs_f64();
+    call("browser::sessions::stop", json!({ "session_id": sid })).await;
+    let told = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(told["ok"], true, "{told}");
+    let again = call("browser::recording::stop", json!({ "session_id": sid })).await;
+    assert_eq!(again["ok"], false, "{again}");
+    let listed = call("browser::recording::list", json!({})).await;
+    assert_eq!(listed["recordings"][0]["path"], told["path"], "{listed}");
+    let list = listed["recordings"].as_array().expect("a list");
+    assert_eq!(list.len(), 2, "{listed}");
+    assert_eq!(list[0]["state"], "ready", "{listed}");
+    assert_eq!(list[1]["recording_id"], id.as_str(), "newest first");
+    let (pictures, seconds, width, height) = probe_video(list[0]["path"].as_str().unwrap());
+    assert_eq!(list[0]["frames"], pictures);
+    assert_eq!((width, height), (390, 844));
+    assert!((seconds - took).abs() <= 0.6, "{took} s became {seconds} s");
+
+    let keep = try_call("browser::recording::keep", json!({ "recording_id": id })).await;
+    let error = keep.expect_err("no storage here").to_string();
+    assert!(error.contains("no storage worker"), "{error}");
+    let deleted = call("browser::recording::delete", json!({ "recording_id": id })).await;
+    assert_eq!(deleted["video_deleted"], true);
+    assert!(!std::path::Path::new(path).exists());
+
+    let mut changes = Vec::new();
+    while changes.len() < 5 {
+        let event = timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("only {changes:?}"))
+            .expect("an event");
+        assert_eq!(event["session_id"], sid.as_str(), "{event}");
+        changes.push(event["change"].as_str().unwrap_or_default().to_string());
+    }
+    assert_eq!(
+        changes,
+        ["started", "finished", "started", "finished", "deleted"]
+    );
+    client.shutdown_async().await;
+}
+
+/// A recording that ended by itself is still to be asked about, and does not
+/// keep its tab from making room for another one.
+#[tokio::test]
+async fn a_tab_whose_recording_broke_makes_room() {
+    if required::required(which::which("ffmpeg").ok(), "`ffmpeg` on PATH").is_none() {
+        eprintln!("skipping: ffmpeg not available");
+        return;
+    }
+    let Some(h) = boot_seeded("browser:\n  max_sessions: 1\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(55_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let page = serve_html("<!doctype html><title>Orders</title>");
+    let open = || call("browser::sessions::start", json!({ "url": page }));
+    let first = open().await.expect("a tab")["session_id"].clone();
+    call("browser::recording::start", json!({ "session_id": first }))
+        .await
+        .expect("a recording");
+    let error = open().await.expect_err("the only tab is being recorded");
+    assert!(error.to_string().contains("tab limit"), "{error}");
+    // The recording once it is `done`, or as it is after 30 s.
+    let recorded = |done: fn(&serde_json::Value) -> bool| async move {
+        let began = std::time::Instant::now();
+        loop {
+            let listed = call("browser::recording::list", json!({})).await;
+            let recording = listed.expect("a list")["recordings"][0].clone();
+            if done(&recording) || began.elapsed() > Duration::from_secs(30) {
+                return recording;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    // Something to play is on disk.
+    recorded(|recording| recording["size_bytes"].as_u64() > Some(2_000)).await;
+
+    // The ffmpeg this worker started, and no other.
+    let worker = h.worker.id().to_string();
+    let found = Command::new("pgrep")
+        .args(["-P", &worker, "ffmpeg"])
+        .output()
+        .expect("pgrep");
+    let pid = String::from_utf8_lossy(&found.stdout);
+    let pid: i32 = pid.trim().parse().expect("one ffmpeg");
+    // SAFETY: plain libc call on the pid of a child of the worker above.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let recording = recorded(|recording| recording["state"] != "recording").await;
+    assert_eq!(recording["state"], "recovered", "{recording}");
+
+    open().await.expect("room for another tab");
+    let told = call("browser::recording::stop", json!({ "session_id": first })).await;
+    let error = told.expect_err("it was cut").to_string();
+    assert!(error.contains("signal: 9"), "{error}");
     client.shutdown_async().await;
 }

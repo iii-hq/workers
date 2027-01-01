@@ -15,6 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
 use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
@@ -28,7 +29,14 @@ fn apply_deferred_contract_updates_after_append(
 }
 
 /// Settle a pending call and resume the parked turn.
-pub async fn resolve(
+pub fn resolve(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+) -> impl Future<Output = Result<FunctionResolveResponse, HarnessError>> + Send {
+    boxed(|| resolve_unboxed(deps, req))
+}
+
+async fn resolve_unboxed(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
@@ -57,6 +65,10 @@ pub async fn resolve(
         // Already delivered / unknown — duplicate resolves are no-ops.
         return Ok(not_resolved());
     }
+    if req.checked_holder.is_some() && req.checked_holder != checkpoint.held_by {
+        // Their first release went through, and a later hook holds the call now.
+        return Ok(not_resolved());
+    }
 
     let action = req.action.as_deref().unwrap_or("deliver");
     match action {
@@ -83,6 +95,7 @@ pub async fn resolve(
             if let Some(changes) = checkpoint.reconciled.as_deref() {
                 crate::reconcile::note_result(&mut delivered, &mut origin, changes, &function_id);
             }
+            let delivered = crate::side_chat::consult::mask::result(&record, delivered);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -128,6 +141,14 @@ pub async fn resolve(
             let Some(held_by) = checkpoint.held_by.clone() else {
                 return Ok(not_resolved());
             };
+            if held_by == crate::limits::HOLDER && !req.by_card {
+                return Ok(not_resolved());
+            }
+            // approval-gate sends `fs_scope`, empty or not, only with the answer to a
+            // folder request, and its folder watch holds the calls that wait for one.
+            if held_by == crate::hooks::APPROVAL_GATE_ID && req.fs_scope.is_some() {
+                return Ok(not_resolved());
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
@@ -146,6 +167,7 @@ pub async fn resolve(
             {
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                let data = crate::side_chat::consult::mask::result(&record, data);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
@@ -192,20 +214,20 @@ pub async fn resolve(
             };
             // The wrapper's description lives only in the transcript.
             let description = find_call_description(deps, &record, &req.function_call_id).await;
-            let (arguments, pre_annotations) = match deps
-                .hooks
-                .run_pre_call(
-                    &record,
-                    record.step,
-                    &req.function_call_id,
-                    &function_id,
-                    &namespace,
-                    &arguments,
-                    description.as_deref(),
-                    Some(&held_by),
-                )
-                .await
-            {
+            // What came to be refused since the hold does not run, whatever
+            // the person answered.
+            let released = crate::limits::release(
+                deps,
+                &record,
+                &held_by,
+                &req.function_call_id,
+                &function_id,
+                &namespace,
+                arguments,
+                description.as_deref(),
+            )
+            .await;
+            let (arguments, pre_annotations) = match released {
                 crate::hooks::runner::PreCallOutcome::Continue {
                     arguments,
                     annotations,
@@ -229,6 +251,7 @@ pub async fn resolve(
                     }
                     let entry_id =
                         ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                    let data = crate::side_chat::consult::mask::result(&record, data);
                     let message = AgentMessage::FunctionResult(FunctionResultMessage {
                         role: FunctionResultRoleTag::FunctionResult,
                         function_call_id: req.function_call_id.clone(),
@@ -332,6 +355,7 @@ pub async fn resolve(
                 .await;
                 let entry_id =
                     ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
+                let data = crate::side_chat::consult::mask::result(&record, data);
                 let message = AgentMessage::FunctionResult(FunctionResultMessage {
                     role: FunctionResultRoleTag::FunctionResult,
                     function_call_id: req.function_call_id.clone(),
@@ -407,24 +431,32 @@ pub async fn resolve(
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
             let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
-            let engine = deps.engine().await;
+            // Held, but still the agent's own call.
+            let engine = deps.engine().await.for_agent_call();
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.
-            let raw = crate::functions::observe::invoke(
-                deps,
-                &engine,
-                &policy,
-                &function_id,
-                checkpoint.namespace.as_deref(),
-                &arguments,
-                &record.session_id,
-                true, // resolve holds this session's lock
-                Some(crate::functions::observe::CallerModel::from_options(
-                    &record.options,
-                )),
+            let call = crate::policy::PlannedCall {
+                id: req.function_call_id.clone(),
+                function_id: function_id.clone(),
+                arguments: arguments.clone(),
+                kind: crate::policy::CallKind::Call,
+                namespace: checkpoint.namespace.clone(),
+            };
+            let Some(raw) = crate::turn_loop::invoke_unless_stopped(
+                deps, &engine, &policy, &record, &call, &arguments,
             )
-            .await;
+            .await
+            else {
+                // The stop waits for this session's lock to end the turn. If it
+                // cannot, the step this resumes sees the same signal.
+                crate::turn_loop::append_stopped(&session, &mut record, &call).await?;
+                let turn_resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+                return Ok(FunctionResolveResponse {
+                    resolved: true,
+                    turn_resumed,
+                });
+            };
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
             let post_outcome = deps
                 .hooks
@@ -513,6 +545,7 @@ pub async fn resolve(
             let file_result = (namespace == implicit
                 && crate::context_items::files::file_function(&function_id).is_some())
             .then(|| (function_id.clone(), data.clone()));
+            let data = crate::side_chat::consult::mask::result(&record, data);
             let message = AgentMessage::FunctionResult(FunctionResultMessage {
                 role: FunctionResultRoleTag::FunctionResult,
                 function_call_id: req.function_call_id.clone(),
@@ -701,9 +734,11 @@ pub async fn resolve_parent(
         content: Some(content),
         is_error: Some(is_error),
         details: Some(details),
+        by_card: false,
+        checked_holder: None,
     };
-    // Boxed: every child finalize awaits this inline, and a debug build reserves
-    // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
+    // Every child finalize awaits this inline. `resolve` hands out a box, so its
+    // large state is in none of their frames (`crate::stack`).
     match Box::pin(resolve(deps, req)).await {
         Ok(resp) => resp.resolved,
         Err(e) => {
@@ -774,6 +809,8 @@ pub async fn sweep_expired(
             )]),
             is_error: Some(true),
             details: Some(json!({ "error": "pending_timeout" })),
+            by_card: false,
+            checked_holder: None,
         };
         match resolve(deps, req).await {
             Ok(r) if r.resolved => resolved += 1,
@@ -783,7 +820,7 @@ pub async fn sweep_expired(
     Ok(resolved)
 }
 
-fn not_resolved() -> FunctionResolveResponse {
+pub(crate) fn not_resolved() -> FunctionResolveResponse {
     FunctionResolveResponse {
         resolved: false,
         turn_resumed: false,

@@ -231,7 +231,9 @@ async function fileFor(
       })
       if (stored?.data) {
         const mime = stored.attachment?.mime || entry.type
-        return new File([base64ToBlob(stored.data, mime)], entry.name, {
+        // A message just sent has the picture's size behind its name.
+        const name = stored.attachment?.name || entry.name
+        return new File([base64ToBlob(stored.data, mime)], name, {
           type: mime,
         })
       }
@@ -260,15 +262,19 @@ export async function promptClipboardEntries(
 ): Promise<Array<Attachment | null>> {
   const same = remembered.get(payload.token)
   const remembers = same?.length === payload.attachments.length
-  const files: Array<File | null> = []
+  const files: Array<{ file: File; name: string } | null> = []
   for (const [index, entry] of payload.attachments.entries()) {
+    // The file itself doesn't know that its chip became `image-2.png`.
     const kept = remembers ? same?.[index]?.file : undefined
-    files.push(kept ?? (await fileFor(entry, fetchStored)))
+    const file = kept ?? (await fileFor(entry, fetchStored))
+    files.push(file && { file, name: kept ? entry.name : file.name })
   }
   return Promise.all(
-    files.map(async (file) =>
-      file ? ((await attachmentsFromFiles([file]))[0] ?? null) : null,
-    ),
+    files.map(async (found) => {
+      if (!found) return null
+      const [attachment] = await attachmentsFromFiles([found.file])
+      return attachment ? { ...attachment, name: found.name } : null
+    }),
   )
 }
 

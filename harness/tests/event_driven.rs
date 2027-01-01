@@ -324,6 +324,7 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
             allow: vec!["sink::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }),
         dedup_key: Some(json!({ "function_id": "state::on-changed" })),
         fires: 0,
@@ -408,6 +409,22 @@ async fn a_binding_that_fires_before_its_deadline_cancels_its_timer() {
             .unwrap()
             .appended("e_obsexpired_sub_fired")
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_sends_no_list_as_its_whole_payload() {
+    for (event, goes_out) in [(json!(["a", "b"]), 0), (json!({ "n": 1 }), 1)] {
+        let stack = Stack::new().await;
+        let mut binding = call_binding("sub_list", true, AgentMessage::now_ms() + 60_000);
+        binding.target.event_into = Some(String::new());
+        stack.insert_binding(&binding);
+        let meta = Some(json!({ "__binding": "sub_list" }));
+        let result =
+            harness::functions::observer_deliver::handle(&stack.deps, event, meta, None).await;
+        let store = stack.store.lock().unwrap();
+        assert_eq!(store.called("sink::record"), goes_out, "{result:?}");
+        assert_eq!(store.called("approval::evaluate"), goes_out, "{result:?}");
+    }
 }
 
 /// The e2e regression: a once Compose observer's terminal event reached the

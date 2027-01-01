@@ -10,6 +10,7 @@ import {
   actionTitle,
   callState,
   failedEntries,
+  intentTitle,
   namedFiles,
 } from '@iii-dev/console-ui/row-words'
 import { unwrapEnvelope } from '@/components/chat/sandbox/parsers'
@@ -27,8 +28,7 @@ const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
 
-const inputOf = (message: FunctionCallMessage) =>
-  fields(unwrapEnvelope(message.input))
+const inputOf = (message: FunctionCallMessage) => fields(message.input)
 const outputOf = (message: FunctionCallMessage) =>
   fields(unwrapEnvelope(message.output))
 
@@ -59,7 +59,8 @@ function aboutFiles(
   // A batch can fail inside a call that succeeded.
   const failure =
     callState(message) === 'done'
-      ? failedEntries(outputOf(message).results)
+      ? // Why an edit failed is in the opened row.
+        failedEntries(outputOf(message).results, { quote: forms !== EDIT })
       : undefined
   const state = failure?.all ? 'failed' : callState(message)
   const done = state === 'done'
@@ -126,12 +127,12 @@ export function coderRowSummary(message: FunctionCallMessage): Words {
         input.line_from ?? first.line_from,
       )
     }
-    case 'coder::search': {
-      const query = text(input.query) ?? text(input.pattern)
-      return query
-        ? say(message, SEARCH, `for “${query}”${inFolder(input.path)}`)
-        : null
-    }
+    case 'coder::search':
+      return {
+        title: intentTitle(message, SEARCH, `files${inFolder(input.path)}`),
+        // Why is in the opened row.
+        ...(callState(message) === 'failed' ? { subtitle: 'failed' } : {}),
+      }
     case 'coder::tree':
     case 'coder::list-folder':
       return say(message, LIST, `files${inFolder(input.path)}`)
@@ -144,15 +145,17 @@ export function coderRowSummary(message: FunctionCallMessage): Words {
 
 /* ── web::* ─────────────────────────────────────────────────────────── */
 
-/** An address without what may be a secret: its sign-in and its query. */
+/** An address without its sign-in and its query. */
 function shownAddress(url: string): string {
   try {
-    const { host, pathname } = new URL(url)
-    if (host) return `${host}${pathname === '/' ? '' : pathname}`
+    const { host, pathname } = new URL(
+      /^\w+:\/\//.test(url) ? url : `https://${url}`,
+    )
+    return `${host}${pathname === '/' ? '' : pathname}`
   } catch {
-    // Still being written, or never one.
+    // Still being written, or never one: no telling which part is what.
+    return ''
   }
-  return url.replace(/[?#].*$/s, '').replace(/^(\w+:\/\/)?[^/@]*@/, '$1')
 }
 
 export function webRowSummary(message: FunctionCallMessage): Words {
@@ -162,26 +165,35 @@ export function webRowSummary(message: FunctionCallMessage): Words {
   const shown = shownAddress(url)
   if (!shown) return null
   const method = text(input.method)?.toUpperCase() ?? 'GET'
+  const a = `${/^[AEIOU]/.test(method) ? 'an' : 'a'} ${method}`
   const forms: ActionForms =
     method === 'GET'
       ? FETCH
-      : [`send a ${method} to`, `sending a ${method} to`, `sent a ${method} to`]
+      : [`send ${a} to`, `sending ${a} to`, `sent ${a} to`]
   const answer = callState(message) === 'done' ? outputOf(message) : {}
   // Its own errors come back as an answer, and so does a server's "no".
   const failed = answer.ok === false
   const refused = typeof answer.status === 'number' && answer.status >= 400
-  const line = failed
-    ? // Its reason can name the address again, query and all.
-      text(answer.message)?.replace(/https?:\/\/[^\s)]+/g, shownAddress)
-    : refused
-      ? `HTTP ${answer.status} ${text(answer.status_text) ?? ''}`.trim()
+  const { error } = fields(message.output)
+  const reason = failed
+    ? text(answer.message)
+    : callState(message) === 'failed'
+      ? (text(error) ?? text(fields(error).message))
       : undefined
+  const line = refused
+    ? `HTTP ${answer.status} ${text(answer.status_text) ?? ''}`.trim()
+    : // It can name the address again, query and all.
+      reason?.replace(
+        /https?:\/\/[^\s)]+/g,
+        (address) => shownAddress(address) || 'an address',
+      )
   return {
     title: actionTitle(failed ? 'failed' : callState(message), forms, shown),
     ...(line ? { subtitle: line } : {}),
     ...(failed || refused ? { failed: true } : {}),
-    // A click fetches it as a page: only what was read that way.
-    ...(method === 'GET' && !message.running
+    // A click fetches it as a page, query and all: only what was read that
+    // way, never what a person refused or was not asked about yet.
+    ...(method === 'GET' && !failed && callState(message) === 'done'
       ? { link: { text: shown, to: { url } } }
       : {}),
   }
@@ -191,11 +203,14 @@ export function webRowSummary(message: FunctionCallMessage): Words {
 
 export function engineRowSummary(message: FunctionCallMessage): Words {
   const input = inputOf(message)
-  const search = text(input.search)
-  const about = search ? ` for “${search}”` : ''
+  // What it looked for is in the opened row.
+  const find = (thing: string) =>
+    text(input.search)
+      ? { title: intentTitle(message, SEARCH, thing) }
+      : say(message, LIST, thing)
   switch (message.functionId) {
     case 'engine::functions::list':
-      return say(message, LIST, `functions${about}`)
+      return find('functions')
     case 'engine::functions::info': {
       const ids = [input.function_id, ...list(input.function_ids)].flatMap(
         (id) => text(id) ?? [],
@@ -222,7 +237,7 @@ export function engineRowSummary(message: FunctionCallMessage): Words {
           }
         : say(message, REMOVE, 'an observer')
     case 'engine::workers::list':
-      return say(message, LIST, `workers${about}`)
+      return find('workers')
     case 'engine::workers::info': {
       const name = text(input.name)
       return name ? say(message, LOOK_UP, `the worker ${name}`) : null
@@ -244,8 +259,15 @@ export function harnessRowSummary(message: FunctionCallMessage): Words {
   if (message.functionId === 'submit_result')
     return say(message, ['hand in', 'handing in', 'handed in'], 'the result')
   if (message.functionId !== 'harness::spawn') return null
+  // In quotes, as a name, and without quotes of its own.
   const name = text(fields(inputOf(message).display).name)
-  const summary = say(message, START, name ?? 'a sub-agent')
+    ?.replace(/["“”„‟″]/g, '')
+    .trim()
+  const summary = say(
+    message,
+    START,
+    name ? `the sub-agent “${name}”` : 'a sub-agent',
+  )
   const session = text(outputOf(message).child_session_id)
   return name && session
     ? { ...summary, link: { text: name, to: { session } } }

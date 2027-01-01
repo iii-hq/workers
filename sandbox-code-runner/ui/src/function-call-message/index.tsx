@@ -34,6 +34,7 @@ import { createListRuntimesRenderer } from './list-runtimes'
 import { createRegisterFunctionRenderer } from './register-function'
 import { createRunRenderer } from './run'
 import { createTeardownRenderer } from './teardown'
+import { runnerRowSummary } from './words'
 
 /**
  * `redactRaw` is attached here rather than card by card: the console's
@@ -52,5 +53,9 @@ export function createSandboxCodeRunnerRenderers(
     createRegisterFunctionRenderer(host),
     createTeardownRenderer(host),
     createListRuntimesRenderer(host),
-  ].map((renderer) => ({ ...renderer, redactRaw: redactRuntimeIdsDeep }))
+  ].map((renderer) => ({
+    ...renderer,
+    redactRaw: redactRuntimeIdsDeep,
+    rowSummary: runnerRowSummary,
+  }))
 }

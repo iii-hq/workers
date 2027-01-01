@@ -368,7 +368,7 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     index.approval_created(held("old"), 0);
     let started = index.generation();
     // While the gate's list is read: one call resolves, one is held.
-    index.approval_resolved(&approval_item_id("s", "old"), 1_000);
+    index.approval_resolved(&approval_item_id("s", "old"), 1_000, 1_000);
     index.approval_created(held("new"), 1_000);
     // The list read before both still names "old" and not "new".
     let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
@@ -396,6 +396,95 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     assert_eq!(ids(&index), ["ny_q_1_s.q"]);
 }
 
+// Prevents: a call that waits for a yes nobody sees, because the model gave it the id of
+// one that was resolved a moment ago.
+#[test]
+fn a_new_call_with_the_id_of_a_resolved_one_is_shown() {
+    let id = approval_item_id("s", "call_0");
+    let again = || Item {
+        since_ms: 1_001,
+        ..held("call_0")
+    };
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, 1_000, 1_000);
+    assert_eq!(index.approval_created(again(), 1_002).len(), 1);
+
+    // The first one's event comes after the second one's.
+    let index = NeedsYou::starting_at(0);
+    assert_eq!(index.approval_created(again(), 1_002).len(), 1);
+    assert_eq!(index.approval_resolved(&id, 1_000, 1_000), []);
+    assert_eq!(ids(&index), std::slice::from_ref(&id));
+
+    // Its event was lost, and the gate lists it.
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, 1_000, 1_000);
+    let listed = BTreeMap::from([(id.clone(), again())]);
+    let events = index.reconcile_approvals(index.generation(), listed, true, 1_002);
+    assert_eq!(events.len(), 1);
+    assert_eq!(ids(&index), [id]);
+}
+
+// Prevents: a card left over or missing when the four events of two calls with one id
+// arrive mixed up: after every event, what is known of the newer call decides.
+#[test]
+fn two_calls_with_one_id_in_any_order_of_their_events() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Event {
+        Created(i64),
+        Resolved(i64),
+    }
+    use Event::{Created, Resolved};
+    let id = approval_item_id("s", "call_0");
+    let all = [Created(10), Resolved(20), Created(30), Resolved(40)];
+    let mut orders = 0;
+    for code in 0..256_usize {
+        let order = [0, 2, 4, 6].map(|shift| all[(code >> shift) & 3]);
+        if all.iter().any(|event| !order.contains(event)) {
+            continue;
+        }
+        orders += 1;
+        let index = NeedsYou::starting_at(0);
+        for (at, event) in order.iter().enumerate() {
+            match *event {
+                Created(since_ms) => {
+                    let item = Item {
+                        since_ms,
+                        ..held("call_0")
+                    };
+                    index.approval_created(item, 100);
+                }
+                Resolved(resolved_at) => {
+                    index.approval_resolved(&id, resolved_at, 100);
+                }
+            }
+            let seen = &order[..=at];
+            let resolved = seen.iter().filter_map(|event| match event {
+                Resolved(at) => Some(*at),
+                Created(_) => None,
+            });
+            let resolved = resolved.max().unwrap_or(0);
+            let held = seen.iter().filter_map(|event| match event {
+                Created(at) if *at > resolved => Some(*at),
+                _ => None,
+            });
+            let shown = index.index().items.get(&id).map(|item| item.since_ms);
+            assert_eq!(shown, held.max(), "{seen:?}");
+        }
+    }
+    assert_eq!(orders, 24);
+}
+
+// Prevents: a resolved call back in the list because the gate's clock is behind: how long
+// it is remembered is the harness's own time.
+#[test]
+fn a_resolved_call_is_remembered_whatever_the_gates_clock_says() {
+    let index = NeedsYou::starting_at(0);
+    let now = 5 * RESOLVED_MEMORY_MS;
+    index.approval_resolved(&approval_item_id("s", "fc"), 20, now);
+    assert_eq!(index.approval_created(held("fc"), now + 1), []);
+    assert!(ids(&index).is_empty());
+}
+
 // Prevents: a call the gate still holds hidden for good because its
 // resolved event once came first: the memory of a resolved call lasts
 // RESOLVED_MEMORY_MS, in every lookup, not only until the next resolve.
@@ -403,13 +492,13 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
 fn a_resolved_call_is_remembered_for_a_while_only() {
     let index = NeedsYou::starting_at(0);
     let id = approval_item_id("s", "fc");
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, 1_000, 1_000);
     let later = 1_000 + RESOLVED_MEMORY_MS;
     assert_eq!(index.approval_created(held("fc"), later - 1), []);
     assert_eq!(index.approval_created(held("fc"), later).len(), 1);
 
     let index = NeedsYou::starting_at(0);
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, 1_000, 1_000);
     let listed = || BTreeMap::from([(id.clone(), held("fc"))]);
     let started = index.generation();
     assert!(
@@ -423,6 +512,37 @@ fn a_resolved_call_is_remembered_for_a_while_only() {
         (1, vec![id.clone()]),
         "the gate still holds it"
     );
+}
+
+// Prevents: a card back in the list because the created event of a call came after a list
+// that no longer had it; and one hidden that the gate, away for a moment, lists again.
+#[test]
+fn a_call_the_gate_no_longer_lists_comes_back_only_with_a_list() {
+    let index = NeedsYou::starting_at(0);
+    let id = approval_item_id("s", "call_0");
+    let second = || Item {
+        since_ms: 30,
+        ..held("call_0")
+    };
+    let list = |items: Vec<Item>| {
+        let items = items.into_iter().map(|item| (item.id.clone(), item));
+        index.reconcile_approvals(index.generation(), items.collect(), true, 100)
+    };
+    index.approval_resolved(&id, 20, 100);
+    assert_eq!(list(vec![second()]).len(), 1);
+    assert_eq!(list(vec![]).len(), 1);
+
+    assert_eq!(index.approval_created(second(), 100), []);
+    assert!(ids(&index).is_empty());
+
+    assert_eq!(list(vec![second()]).len(), 1);
+    assert_eq!(ids(&index), std::slice::from_ref(&id));
+    list(vec![]);
+    let third = Item {
+        since_ms: 31,
+        ..held("call_0")
+    };
+    assert_eq!(index.approval_created(third, 100).len(), 1);
 }
 
 // Prevents: a gate list cut at its page cap clearing every held call

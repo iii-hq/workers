@@ -53,6 +53,7 @@ pub mod rollback_transaction;
 pub mod run_statement;
 pub mod saved;
 pub mod schema;
+mod sql_pieces;
 pub mod table_view;
 pub mod test_connection;
 pub mod transaction;

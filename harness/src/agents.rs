@@ -78,6 +78,43 @@ struct AgentGetWire {
     /// resolve; the served prompt is then the file's own body only.
     #[serde(default)]
     inheritance_error: Option<String>,
+    #[serde(default)]
+    extends: Option<String>,
+    /// Whose file it is; older directories omit the field.
+    #[serde(default)]
+    source: Option<SourceWire>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SourceWire {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    kit: Option<String>,
+    #[serde(default)]
+    modified: Option<bool>,
+}
+
+/// The kit that the directory installs by itself.
+const BASE_KIT: &str = "iii/base";
+
+impl AgentGetWire {
+    /// The prompt is iii's, word for word, by the directory's mark and never
+    /// by the profile's name. The mark is of the file alone: what it extends
+    /// may be the person's.
+    fn is_iiis(&self) -> bool {
+        self.extends.is_none()
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|source| match source.kind.as_str() {
+                    "builtin" => true,
+                    "kit" => {
+                        source.kit.as_deref() == Some(BASE_KIT) && source.modified == Some(false)
+                    }
+                    _ => false,
+                })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,6 +134,9 @@ pub struct ResolvedAgent {
     /// The profile's resolved system prompt, verbatim — the whole identity
     /// of a session running as this agent (nothing built-in underneath).
     pub prompt: String,
+    /// The prompt is iii's own words, to which the harness may add
+    /// ([`crate::prompt::with_lines`]). What a person wrote or edited is not.
+    pub iiis_words: bool,
     /// The profile's preloaded skill ids, in declaration order (the
     /// directory's root-first union through `extends`) — the bodies rendered
     /// into `prompt` by [`resolve`] (ids the directory could not serve are
@@ -424,7 +464,7 @@ pub(crate) fn effective_contract(
     policy: &crate::policy::CompiledPolicy,
     snapshot: &crate::discovery::FunctionsSnapshot,
 ) -> Option<PreloadedContract> {
-    if !policy.allows(id) {
+    if !policy.offers(id) {
         return None;
     }
     if let Some((description, schema)) = crate::functions::observe::control_contract(id) {
@@ -482,7 +522,7 @@ async fn attach_preloaded_functions(
     let (unread, unavailable): (Vec<String>, Vec<String>) =
         unavailable.into_iter().partition(|id| failed.contains(id));
     let (denied, unknown): (Vec<&String>, Vec<&String>) =
-        unavailable.iter().partition(|id| !policy.allows(id));
+        unavailable.iter().partition(|id| !policy.offers(id));
     if !unknown.is_empty() {
         tracing::warn!(
             agent = %agent.identity.id,
@@ -538,7 +578,7 @@ pub(crate) async fn lookup_contracts(
     let mut contracts: HashMap<String, PreloadedContract> = HashMap::new();
     let mut pending: Vec<String> = Vec::new();
     for id in ids {
-        if !policy.allows(id) {
+        if !policy.offers(id) {
             continue;
         }
         match effective_contract(id, policy, &snapshot) {
@@ -563,7 +603,7 @@ pub(crate) async fn lookup_contracts(
         match response {
             Ok(response) => {
                 for contract in contracts_in_info_batch(&response) {
-                    if chunk.contains(&contract.function_id) && policy.allows(&contract.function_id)
+                    if chunk.contains(&contract.function_id) && policy.offers(&contract.function_id)
                     {
                         contracts.insert(contract.function_id.clone(), contract);
                     }
@@ -779,6 +819,7 @@ fn classify_fetch_error(message: &str) -> HarnessError {
 }
 
 fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
+    let iiis_words = wire.is_iiis();
     let name = if wire.name.trim().is_empty() {
         id.to_string()
     } else {
@@ -791,6 +832,7 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
         .color
         .and_then(|token| serde_json::from_value::<SubagentColor>(Value::String(token)).ok());
     ResolvedAgent {
+        iiis_words,
         identity: AgentIdentity {
             id: id.to_string(),
             name: Some(name.clone()),
@@ -810,6 +852,7 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
                 allow: p.allow.unwrap_or_else(|| vec!["*".into()]),
                 deny: p.deny,
                 expose: Default::default(),
+                ..Default::default()
             }),
         },
         prompt: wire.system_prompt,
@@ -1363,16 +1406,19 @@ mod tests {
                     allow: vec!["*".into()],
                     deny: vec![],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy {
                     allow: vec!["*".into()],
                     deny: vec!["harness::observe".into()],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy {
                     allow: vec![],
                     deny: vec![],
                     expose,
+                    ..Default::default()
                 }),
             ] {
                 let policy = CompiledPolicy::from(policy.as_ref());

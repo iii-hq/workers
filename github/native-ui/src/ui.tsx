@@ -30,7 +30,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { Label, Pending, Person, Problem, Told } from './model/api'
 import { fitting, ROOM } from './model/much'
-import { failureText, hueOf, nameOf, nothing } from './model/say'
+import { ago, failureText, hueOf, nameOf, nothing } from './model/say'
 import { OnScreen, type Paged, type Reading, settings, usePlace } from './store'
 
 /** A page of the app: what is in it knows when another page covers it. `first`: the one under all others. */
@@ -250,7 +250,14 @@ export function LateLine(props: { of: Reading<Told> }) {
 export const oldness = (of: Reading<Told>): Problem | null => of.value()?.late ?? (of.value() ? of.error() : null)
 /** The words for nothing that waits, as sure as the reading lets them be. */
 export const nothingWaits = (of: Reading<Pending>) =>
-  nothing(of.value() ?? { leftOut: 0, problems: [], repos: [] }, oldness(of), !!settings().repos?.length)
+  of.value()?.kept && !of.error()
+    ? { title: 'Nothing waited at the last look', detail: 'Reading what waits now.', sure: false }
+    : nothing(of.value() ?? { leftOut: 0, problems: [], repos: [] }, oldness(of), !!settings().repos?.length)
+/** Over what this device kept: from when that is, '' over what was read. */
+export const keptSaid = (of: Reading<Told>): string => {
+  const v = of.value()
+  return v?.kept ? `from ${ago(Date.now() - (v.readAt ?? 0))}${of.busy() ? ', updating' : ''}` : ''
+}
 
 /** At the end of what waits: the ones updated before. */
 export function LoadMore(props: { of: Paged }) {

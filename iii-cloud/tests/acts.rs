@@ -65,7 +65,8 @@ impl Agent {
     }
     async fn deploy(&self) -> Res<Deploy> {
         let r = AutoDeployRequest {
-            handoff_id: self.id.clone(),
+            handoff_id: Some(self.id.clone()),
+            check_id: None,
             why: Some("The pool is 10 again. Fixes #12 for @leo".into()),
             expected_serving: Some(V2.into()),
         };
@@ -123,8 +124,12 @@ impl Agent {
         found_ready(&self.s, &self.id, &sha);
         sha
     }
+    /// What the fake `gh` answers from now on. Put there whole: it may be reading the one before.
     fn gh(&self, file: &str, text: &str) {
-        std::fs::write(self.s.root.path().join("fakegh").join(file), text).unwrap();
+        let file = self.s.root.path().join("fakegh").join(file);
+        let new = file.with_extension("new");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(&new, &file).unwrap();
     }
     fn gh_calls(&self, what: &str) -> Vec<String> {
         std::fs::read_to_string(self.s.root.path().join("fakegh/argv.log"))
@@ -176,7 +181,7 @@ async fn back_to_a_version_that_served() {
     let d = a.rollback(V1).await.unwrap();
     assert_eq!(a.s.writes(), [format!("POST /deployments/{V1}/rollback")]);
     // It says who made it, and whose project it is, whatever the page shows.
-    assert_eq!(d.by.as_ref().unwrap().agent, a.id);
+    assert_eq!(d.by.as_ref().unwrap().agent.as_ref(), Some(&a.id));
     assert!(
         d.console_url.contains("courier") && !d.console_url.contains("shop"),
         "{}",
@@ -217,7 +222,7 @@ async fn back_to_a_version_that_served() {
             .ctx
             .store
             .read(|st| st.deploys.iter().find(|x| x.id == d.id).cloned().unwrap());
-    assert_eq!(known.by.unwrap().agent, a.id);
+    assert_eq!(known.by.unwrap().agent.as_ref(), Some(&a.id));
 }
 
 #[tokio::test]
@@ -317,7 +322,7 @@ async fn a_failed_one_again_only_of_what_its_check_found_ready() {
     assert!(a.s.writes().is_empty());
     let d = a.retry(&own).await.unwrap();
     assert_eq!(a.s.writes(), [format!("POST /deployments/{own}/retry")]);
-    assert_eq!(d.by.unwrap().agent, a.id);
+    assert_eq!(d.by.unwrap().agent.as_ref(), Some(&a.id));
 }
 
 #[tokio::test]
@@ -457,7 +462,7 @@ async fn it_opens_the_pull_request_merges_it_and_deploys_the_merge() {
     let d = a.deploy_and_push("main").await.unwrap();
     let main = git(&a.s.origin, &["rev-parse", "main"]);
     assert_eq!((d.pr, d.commit.sha.as_str()), (Some(7), main.as_str()));
-    assert_eq!(d.by.unwrap().agent, a.id);
+    assert_eq!(d.by.unwrap().agent.as_ref(), Some(&a.id));
     let created = a.gh_calls("pr create").join("\n");
     assert!(created.contains("--repo acme/courier") && created.contains("--base main"));
     // What it wrote calls nobody and closes nothing.
@@ -575,10 +580,9 @@ async fn an_open_pull_request_without_checks_yet_waits_for_them() {
             .store
             .update(|st| st.handoffs[0].live.pushed = None);
         a.gh("list.json", &first);
-        let list = a.s.root.path().join("fakegh/list.json");
         let (out, _) = tokio::join!(a.deploy(), async {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            std::fs::write(&list, &queued).unwrap();
+            a.gh("list.json", &queued);
         });
         assert_eq!(code(out), "PR_CHECKS");
         assert!(a.gh_calls("pr merge").is_empty() && a.s.writes().is_empty());
@@ -637,7 +641,7 @@ async fn a_pull_request_at_another_commit_is_said_so_and_not_merged() {
         let (out, _) = tokio::join!(a.deploy(), async {
             if opened {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                std::fs::write(&list, &other).unwrap();
+                a.gh("list.json", &other);
             }
         });
         let e = out.unwrap_err();

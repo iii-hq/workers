@@ -1,7 +1,9 @@
 /**
- * The words on the row of a `shell::*` call: what ran or which file it was,
- * in the tense of the call. Read loosely: the arguments may still be
- * streaming in, and a shape nobody knows only costs the words.
+ * The words on the row of a `shell::*` call: what a command was for or which
+ * file it was, in the tense of the call. The command, what it printed and what
+ * was searched for are in the opened card. Read loosely: the
+ * arguments may still be streaming in, and a shape nobody knows only costs the
+ * words.
  */
 
 import type {
@@ -13,10 +15,11 @@ import {
   actionTitle,
   type CallState,
   callState,
+  commandFailure,
   failedEntries,
+  intentTitle,
   namedFiles,
 } from '@iii-dev/console-ui/row-words'
-import { formatShellCommand } from './format'
 import { parseShellErrorDisplay, unwrapEnvelope } from './parsers'
 
 type Fields = Record<string, unknown>
@@ -35,70 +38,56 @@ const READ: ActionForms = ['read', 'reading', 'read']
 const EDIT: ActionForms = ['edit', 'editing', 'edited']
 const DELETE: ActionForms = ['delete', 'deleting', 'deleted']
 
-/** The line as the opened card writes it, quotes included. */
-function commandLine(input: Fields): string | undefined {
-  const command = text(input.command)
-  if (!command) return undefined
-  const args = Array.isArray(input.args)
-    ? input.args.filter((arg): arg is string => typeof arg === 'string')
-    : null
-  return withoutSecrets(formatShellCommand({ command, args }))
+type Ending = Pick<FunctionCallRowSummary, 'subtitle' | 'failed'>
+
+/** How a command or a search ended when it did not go well. Of an error the row
+    has the worker's code, the opened card the rest. */
+function commandEnd(message: FunctionCallMessage): Ending {
+  const state = callState(message)
+  if (state === 'stopped') return { subtitle: 'stopped before it ended' }
+  if (state === 'declined') return { subtitle: 'declined' }
+  if (state === 'failed') {
+    const display = parseShellErrorDisplay(message.output)
+    const code = display?.variant === 'wire' ? display.error.code : undefined
+    return {
+      subtitle: /^[A-Z]\d{3}$/.test(code ?? '') ? `failed · ${code}` : 'failed',
+    }
+  }
+  const failure =
+    state === 'done'
+      ? commandFailure(fields(unwrapEnvelope(message.output)))
+      : undefined
+  return failure ? { subtitle: failure, failed: true } : {}
 }
 
-/** A row is on screen without anyone opening it: the usual ways to hand a
-    command a credential are covered. The opened card shows the command. */
-export function withoutSecrets(command: string): string {
-  return (
-    command
-      .slice(0, 1000)
-      // A header in quotes, then one without.
-      .replace(
-        /((["'])[\w-]*(?:authorization|cookie|token|api-key|secret)\s*:\s*)(?:(?!\2).)+/gi,
-        '$1•••',
-      )
-      .replace(
-        /((?:^|\s)[\w-]*(?:authorization|cookie|token|api-key|secret):)[^\s'"]+/gi,
-        '$1•••',
-      )
-      // The sign-in of an address, and curl's.
-      .replace(/(:\/\/)[^\s/@'"]+@/g, '$1•••@')
-      .replace(
-        /(\bcurl\b.*?\s(?:-u|--user)[ =]?(["'])[^:'"]+:)(?:(?!\2).)+/g,
-        '$1•••',
-      )
-      .replace(
-        /(\bcurl\b.*?\s(?:-u|--user)[ =]?[^\s:'"]+:)[^\s'"]+/g,
-        '$1•••',
-      )
-      // --token x, API_KEY=x, AWS_SECRET_ACCESS_KEY=x
-      .replace(
-        /((?:(?<![\w-])--?(?!-|no-)[\w-]*(?:token|secret|password|passwd|api-?key)(?:=|\s+(?!-))|\b\w*(?:token|secret|password|passwd|api_?key|secret_\w*key|private_key)=))("[^"]*"|'[^']*'|[^\s'"]+)/gi,
-        '$1•••',
-      )
+/** How a background job ended, when it did not do so well. */
+function jobEnd(job: Fields): Ending {
+  if (job.status === 'failed') {
+    // Without an exit code it never got one, or a signal ended it.
+    const why =
+      typeof job.exit_code === 'number' ? commandFailure(job) : undefined
+    return { subtitle: why ? `It failed: ${why}` : 'It failed', failed: true }
+  }
+  if (job.status !== 'killed') return {}
+  // Only the worker's own note, its last line, tells a limit from somebody
+  // who ended it.
+  const note = text(job.stderr)?.split('\n').at(-1)?.trim() ?? ''
+  return /^engine error:.*(?:S200|timed? ?out)|^background job exceeded/i.test(
+    note,
   )
-}
-
-/** Why a command that ended did not succeed; undefined when it did. */
-function commandFailure(output: Fields): string | undefined {
-  const { exit_code: exit, timed_out: timedOut } = output
-  if (timedOut === true) return 'timed out'
-  // Null is a command a signal ended.
-  if (exit === null) return 'killed'
-  if (typeof exit !== 'number' || exit === 0) return undefined
-  const said = [output.stderr, output.stdout]
-    .flatMap((stream) => text(stream)?.split('\n') ?? [])
-    .find((line) => line.trim())
-  return said ? `exit ${exit} · ${withoutSecrets(said.trim())}` : `exit ${exit}`
+    ? { subtitle: 'It ran out of time', failed: true }
+    : { subtitle: 'It was ended before it was done' }
 }
 
 /** A batch can fail inside a call that succeeded. */
 function batchState(
   message: FunctionCallMessage,
+  quote = true,
 ): { state: CallState; failed?: true; subtitle?: string } {
   const state = callState(message)
   const failure =
     state === 'done'
-      ? failedEntries(fields(unwrapEnvelope(message.output)).results)
+      ? failedEntries(fields(unwrapEnvelope(message.output)).results, { quote })
       : undefined
   if (!failure) return { state }
   return {
@@ -116,7 +105,7 @@ function aboutFiles(
 ): FunctionCallRowSummary | null {
   const files = namedFiles(paths)
   if (!files) return null
-  const { state, ...failure } = batchState(message)
+  const { state, ...failure } = batchState(message, forms !== EDIT)
   const title = actionTitle(state, forms, files.thing)
   if (failure.failed) return { title, ...failure }
   // A sandbox's file is not one the IDE can open; a deleted one is gone.
@@ -135,7 +124,7 @@ function failureLine(message: FunctionCallMessage): string | undefined {
     (display?.variant === 'wire' ? text(display.error.message) : undefined) ??
     text(error) ??
     text(fields(error).message)
-  return line && withoutSecrets(line)
+  return line
 }
 
 export function shellRowSummary(
@@ -146,7 +135,10 @@ export function shellRowSummary(
   const state = callState(message)
   const subtitle =
     state === 'failed' || state === 'stopped' || state === 'declined'
-      ? failureLine(message)
+      ? // The error is in the opened card.
+        message.functionId === 'shell::fs::sed'
+        ? commandEnd(message).subtitle
+        : failureLine(message)
       : undefined
   return subtitle ? { ...summary, subtitle } : summary
 }
@@ -154,7 +146,7 @@ export function shellRowSummary(
 function wordsFor(
   message: FunctionCallMessage,
 ): FunctionCallRowSummary | null {
-  const input = fields(unwrapEnvelope(message.input))
+  const input = fields(message.input)
   const output = fields(unwrapEnvelope(message.output))
   const state = callState(message)
   const say = (forms: ActionForms, thing: string) => ({
@@ -163,40 +155,30 @@ function wordsFor(
   const folder = text(input.path)
   const inFolder = folder && folder !== '.' ? ` in ${folder}` : ''
   switch (message.functionId) {
-    case 'shell::exec': {
-      const command = commandLine(input)
-      if (!command) return null
-      const failure =
-        state === 'done'
-          ? commandFailure(output)
-          : undefined
-      return failure
-        ? { ...say(RUN, command), subtitle: failure, failed: true }
-        : say(RUN, command)
-    }
-    case 'shell::exec_bg': {
-      const command = commandLine(input)
-      return command ? say(START, `${command} in the background`) : null
-    }
+    case 'shell::exec':
+      return {
+        title: intentTitle(message, RUN, 'a command'),
+        ...commandEnd(message),
+      }
+    case 'shell::exec_bg':
+      return {
+        title: intentTitle(message, START, 'a command in the background'),
+        ...commandEnd(message),
+      }
     case 'shell::status': {
       const words = say(
         ['check', 'checking', 'checked'],
         'a background command',
       )
-      const job = fields(output.job)
-      return state === 'done' && job.status === 'failed'
-        ? {
-            ...words,
-            subtitle: `It failed: ${commandFailure(job) ?? 'no reason given'}`,
-            failed: true,
-          }
+      return state === 'done'
+        ? { ...words, ...jobEnd(fields(output.job)) }
         : words
     }
     case 'shell::kill':
       return state === 'done' && output.killed === false
         ? {
             title: 'Found no background command to end',
-            subtitle: text(output.reason) ?? 'It was not running',
+            subtitle: 'It was not running',
           }
         : say(['end', 'ending', 'ended'], 'a background command')
     case 'shell::list':
@@ -232,6 +214,9 @@ function wordsFor(
         [input.path],
       )
     case 'shell::fs::mkdir':
+      if (folder && state === 'done' && output.already_existed === true) {
+        return { title: `Found the folder ${folder} already there` }
+      }
       return folder
         ? say(['create', 'creating', 'created'], `the folder ${folder}`)
         : null
@@ -239,20 +224,24 @@ function wordsFor(
       return aboutFiles(message, ['move', 'moving', 'moved'], input, [
         state === 'done' ? input.dst : input.src,
       ])
-    case 'shell::fs::grep': {
-      const pattern = text(input.pattern)
-      return pattern
-        ? say(
-            ['search', 'searching', 'searched'],
-            `for “${pattern}”${inFolder}`,
-          )
-        : null
-    }
+    case 'shell::fs::grep':
+      return {
+        title: intentTitle(
+          message,
+          ['search', 'searching', 'searched'],
+          `files${inFolder}`,
+        ),
+        ...commandEnd(message),
+      }
     case 'shell::fs::sed': {
       const files = list(input.files)
+      const { state: ended, ...failure } = batchState(message, false)
+      if (state === 'done' && !failure.failed && output.total_replacements === 0) {
+        const thing = namedFiles(files)?.thing ?? (folder && `files in ${folder}`)
+        return thing ? { title: `Found nothing to change in ${thing}` } : null
+      }
       if (files.length > 0) return aboutFiles(message, EDIT, input, files)
       if (!folder) return null
-      const { state: ended, ...failure } = batchState(message)
       return { title: actionTitle(ended, EDIT, `files in ${folder}`), ...failure }
     }
     default:

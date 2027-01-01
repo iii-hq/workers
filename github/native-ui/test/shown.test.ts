@@ -865,7 +865,7 @@ describe('of all that was read', () => {
   it('and it is read again for the list of everything open, all of it', async () => {
     await many(world())
     const rows = async () => {
-      await host.select('which', 1)
+      await host.press('step-open')
       await later(SECOND)
       return (host.items('desk-list') as Json[]).map((r) => r.key)
     }
@@ -875,7 +875,7 @@ describe('of all that was read', () => {
         before.some((k) => k.startsWith(`${repo}#`)),
         repo,
       ).toBe(true)
-    await host.select('which', 0)
+    await host.press('step-all')
     await all60()
     expect(await rows()).toEqual(before)
   })
@@ -907,7 +907,7 @@ describe('of all that was read', () => {
     const { issues } = w.day['github::repo::overview {"repo":"acme/shop"}']
     for (let n = 1000; n < 1060; n++) issues.push({ ...copy(issues[0]), number: n })
     await many(w)
-    await host.select('which', 1)
+    await host.press('step-open')
     await later(SECOND)
     const rows = () => (host.items('desk-list') as Json[]).map((r) => r.key)
     const before = rows()
@@ -947,11 +947,13 @@ describe('a repository on another host', () => {
     const far = 'ghe.example.com/acme/shop'
     const there = JSON.parse(JSON.stringify(w.day).replaceAll(`"repo":"${SHOP}"`, `"repo":"${far}"`))
     const ITS = '{"number":482,"repo":"acme/shop"}'
-    for (const fn of [ITEM, 'github::pr::artifacts'])
-      w.day[`${fn} ${ITS.replace(SHOP, far)}`] = {
-        ...there[`${fn} ${ITS}`],
-        viewer: { login: 'ana-corp', name: 'Ana', bot: false },
-      }
+    const who = { host: 'ghe.example.com', viewer: { login: 'ana-corp', name: 'Ana', bot: false } }
+    for (const key of [
+      `${ITEM} ${ITS}`,
+      `github::pr::artifacts ${ITS}`,
+      `github::pr::artifact {"artifact":1,${ITS.slice(1)}`,
+    ])
+      w.day[key.replace(SHOP, far)] = { ...there[key], ...who }
     await open('root', {}, w)
     const lists = called(host, 'github::pending').length
     await host.mount('item', { repo: far, number: 482 })

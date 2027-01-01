@@ -5,7 +5,9 @@
 #   '*::list'          → allow any worker's ::list leaf
 #   '!function_id'     → deny (quote required — bare ! is YAML tag syntax)
 #   no match           → needs_approval
-# Harness loads via config `permissions_path` and hot-reloads on save.
+# No worker loads this file when it runs: the policy in force is the
+# `approval-gate` configuration entry. Tests of fp keep the calls it refuses as
+# steps in line with the denies here.
 
 version: 1
 
@@ -37,15 +39,21 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
-  # The same from Voice's page: a check that asks the service, and a voice that
-  # says its sentence, may be paid by the person.
+  # The same from Voice's page: a check that asks the service, a voice that says
+  # its sentence and a real-time talk may be paid by the person.
   - '!voice::choices::check'
   - '!voice::voices::sample'
+  - '!voice::talk::*'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
+  - '!router::talk'
   - '!router::abort'
   - '!router::route'
+  # Both spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself.
+  - '!router::draft'
+  - '!router::title'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'
@@ -79,6 +87,37 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # chat-client: who may read a person's private messages (machines, keys, the
+  # recovery code, the team) is that person's to say; the worker refuses an
+  # agent's call by itself, too. Reading and writing messages has no rule, so it
+  # waits for the person. chat-server's doors are for the members' machines.
+  - '!chat-client::ui-content'
+  - '!chat-client::native-ui'
+  - '!chat-client::file::part'
+  - '!chat-client::on-config-change'
+  - '!chat-client::on-team-change'
+  - '!chat-client::typing'
+  - '!chat-client::setup::*'
+  - '!chat-client::machine::*'
+  - '!chat-client::recovery::*'
+  - '!chat-client::person::verify'
+  - '!chat-client::person::trust'
+  - '!chat-client::team::*'
+  - chat-client::status
+  - chat-client::person::list
+  - '!chat-server::team::*'
+  - '!chat-server::host::*'
+  - '!chat-server::on-config-change'
+  - '!chat-server::on-team-change'
+  - chat-server::status
+  # identity: who comes into a team and who goes is the person's to say, and an
+  # invite or a token opens the team to whoever reads it. The two reads name
+  # people and servers, no token and no code.
+  - identity::team::get
+  - identity::servers::list
+  - '!identity::*'
+  - '!identity-*::token'
+  - '!identity-*::verify'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -91,6 +130,9 @@ rules:
   - mcp::linear::whoami
   - mcp::linear::extract_images
   - mcp::linear::instructions
+  # mcp-server: where MCP clients from outside call in. The harness, fp and
+  # code-runner refuse it to agents whatever a policy says.
+  - '!mcp-server::handler'
   # acp-client. Its probe starts agent processes, and an agent must not drive
   # another agent's turns: that agent runs with its own permissions. The
   # harness, fp and code-runner refuse these whatever a policy says.
@@ -133,6 +175,13 @@ rules:
   # Harness-internal stop sweep: kills every job a session owns, so a model
   # could reap another session's jobs. harness::stop calls it worker-to-worker.
   - '!shell::kill-session-jobs'
+  # The person's background commands (chat-harnesses H26): their output and
+  # stop, for the apps through the harness. `shell::list` leaves command lines
+  # out because one can hold a secret; these carry them. The harness, fp and
+  # code-runner refuse them whatever a policy says.
+  - '!shell::background::*'
+  - '!iii::background::*'
+  - '!harness::background::*'
   # The agent-CLI terminals (the terminal halves of claude-code and pi) are opened by
   # a person from the console: their describe/activity/ui-content surfaces are
   # plumbing, `activity` writes to the events stream on the session's behalf,
@@ -156,8 +205,9 @@ rules:
   - '!shell::ui-state::*'
   # The Commit panel's Generate button: `commit-message` spends an LLM call
   # through router::complete, outside the harness loop's accounting (the same
-  # reason router::complete itself is denied above), and both functions are
-  # console plumbing the page calls on the person's behalf.
+  # reason router::complete itself is denied above), and so do the functions
+  # that name a branch or a stash. All of them are console plumbing a page calls
+  # on the person's behalf.
   - '!shell::scm::*'
   - '!run::start'
   - '!ade::conversations::*'
@@ -170,8 +220,9 @@ rules:
   - '!session::ensure'
   - '!session::set-meta'
   - '!session::patch-meta'
-  # Archiving takes a conversation out of the person's lists: their choice,
-  # never an agent's. session::sizes is a read and follows session::list.
+  # Archiving takes a conversation out of the person's lists. The harness
+  # refuses its agents the other writes here whatever a policy says, and leaves
+  # these two to the policy. session::sizes is a read and follows session::list.
   - '!session::archive'
   - '!session::unarchive'
   - '!session::set-harness'
@@ -187,6 +238,7 @@ rules:
   # is what a `file` block resolves to). get-/list-attachments are reads and
   # stay at the needs_approval default.
   - '!session::put-attachment'
+  - '!session::upload-*'
   - '!session::delete-attachment'
   # The @attachment chat mention provider is console/app plumbing (like
   # database's below); agents read a mentioned or attached file through
@@ -226,6 +278,8 @@ rules:
   - '!database::testConnection'
   - '!database::mention::search'
   - '!database::mention::get'
+  # The message of the Chat, for the iii app alone.
+  - '!database::native-ui'
   - '!judge::on-config-change'
   - '!judge-semif::on-config-change'
   - '!judge-semif::on-judge-config-change'
@@ -250,6 +304,9 @@ rules:
   - '!storage::saveBucket'
   - '!storage::deleteBucket'
   - '!storage::testBucket'
+  # The message of the Chat and the files it draws, for the iii app alone.
+  - '!storage::native-ui'
+  - '!storage::readForMessage'
   # harness: deny-by-default for in-run agents (harness.md § Agent exposure).
   # send/run let a model start arbitrary turns outside any max_turns guard;
   # compact rewrites a session's history (the console's control plane);
@@ -269,6 +326,9 @@ rules:
   - '!harness::turn'
   - '!harness::function::call'
   - '!harness::function::resolve'
+  # The key that ties another harness's agent to its chat. The harness refuses
+  # it to its own agents whatever a policy says.
+  - '!harness::chat-key::*'
   - '!harness::stop'
   # Moving a chat to another harness is the person's call from the harness
   # selector; the hand-off text is read by the worker that opens the new
@@ -304,6 +364,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # The folders a chat may use beside its own: the person's yes, and their
+  # taking it back.
+  - '!harness::filesystem::grant'
+  - '!harness::filesystem::revoke'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
@@ -330,12 +394,33 @@ rules:
   - '!harness::side-chat::close'
   - '!harness::side-chat::keep'
   - '!harness::side-chat::summarize'
+  # The model that consults a conversation is the person's to choose, and what
+  # is said in a voice talk is written by the voice worker alone.
+  - '!harness::side-chat::consult'
+  - '!harness::side-chat::digest'
+  - '!harness::side-chat::said'
+  - '!harness::side-chat::settle'
+  - '!harness::side-chat::take-back'
+  # What a conversation asks the person about, and what the person always
+  # allows in it (chat-harnesses Part 9): the agent it holds never reads or
+  # changes it.
+  - '!harness::limits::check'
+  - '!harness::limits::get'
+  - '!harness::limits::forget'
+  - '!harness::limits::always'
+  # A call made for a conversation while no turn makes it (a widget its agent
+  # wrote), and the person's yes to it. The harness, code-runner and fp refuse
+  # these to an agent whatever a policy says.
+  - '!harness::outside::*'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
   # Usage over a window (chat-ux W1.9) names every conversation's title and
   # cost; the person reads it on the settings page, agents never do.
   - '!harness::metrics::usage'
+  # What each worker knows of a conversation, any one that is asked about, for
+  # the pane beside it in the iii app.
+  - '!harness::context-widgets'
   # Autocompact (chat-projects phase 3): the settings page's models with
   # their limits and the engine's log of automatic compactions, which names
   # every conversation's title; the person reads them, agents never do.
@@ -362,10 +447,20 @@ rules:
   # create whose `lead` is `deepwork` or `workflow` is allowed. Rules cannot
   # see the caller, so this is scoped by argument (an agent could spoof it;
   # the worst case is a stray project). Any other create matches no rule and
-  # waits for a person.
+  # waits for a person. Who shares a board, what goes to the team's and what is
+  # restored is the person's to say as well, and an invite opens the board to
+  # whoever reads it.
   - '!kanban::ui-content'
   - '!kanban::on-config-change'
   - '!kanban::dispatch::on-turn-completed'
+  - '!kanban::on-team-change'
+  - '!kanban::team::*'
+  - '!kanban::member::invite'
+  - '!kanban::member::remove'
+  - '!kanban::board::rekey'
+  - '!kanban::backup::create'
+  - '!kanban::backup::restore'
+  - '!kanban::inbox::read'
   - '!kanban::ticket::delete'
   - '!kanban::ticket::restore'
   - function: kanban::project::create
@@ -381,12 +476,35 @@ rules:
   - '!kanban::project::update'
   - '!kanban::project::archive'
   - '!kanban::project::restore'
+  # How many agents work at once is what the person pays for.
+  - '!kanban::project::agents'
   - '!kanban::release::create'
   - '!kanban::release::update'
   - '!kanban::release::ship'
   - '!kanban::release::reopen'
   - '!kanban::release::delete'
   - '!kanban::label::convert'
+  # A milestone is over when a person says so: agents make them, put tickets in
+  # them and say one is ready, but never complete, reopen or delete one.
+  - '!kanban::milestone::complete'
+  - '!kanban::milestone::reopen'
+  - '!kanban::milestone::delete'
+  # The chat mention providers are console/app plumbing; agents read what is
+  # mentioned through each provider's declared details: kanban::ticket::get,
+  # kanban::overview::get and kanban::milestone::get. So are the sinks that
+  # follow the sessions at work.
+  - '!kanban::mention::search'
+  - '!kanban::mention::get'
+  - '!kanban::mention::project::search'
+  - '!kanban::mention::project::get'
+  - '!kanban::mention::milestone::search'
+  - '!kanban::mention::milestone::get'
+  - '!kanban::working::on-status-changed'
+  - '!kanban::working::on-turn-completed'
+  # What the form of a widget offers, for the iii app: an agent reads the same
+  # with kanban::project::list and kanban::milestone::list.
+  - '!kanban::project::options'
+  - '!kanban::milestone::options'
   # stories: console asset delivery, the /ui-files content function and the
   # configuration reload sink are engine plumbing. Reads, comparisons,
   # renders and line builds are allowlisted below.
@@ -427,7 +545,8 @@ rules:
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
   # human gestures (the console drives them as user-initiated SDK calls,
   # which bypass this gate); screencast::*/stream::*/frame exist only to
-  # feed the console viewport. The agent-facing surface (sessions, navigate, snapshot,
+  # feed the console viewport; sessions::take and give_back, field::* and
+  # ask::file are the hands of the person who watches. The agent-facing surface (sessions, navigate, snapshot,
   # act, evaluate, console/network reads, dom/styles, history, screenshot)
   # stays at the needs_approval default.
   - '!browser::pick::start'
@@ -441,7 +560,14 @@ rules:
   - '!browser::stream::answer'
   - '!browser::stream::renew'
   - '!browser::stream::stop'
+  - '!browser::sessions::take'
+  - '!browser::sessions::give_back'
+  - '!browser::field::get'
+  - '!browser::field::edit'
+  - '!browser::field::step'
+  - '!browser::ask::file'
   - '!browser::on-config-change'
+  - '!browser::on-turn-over'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents
   # build page URLs from it instead of assuming port 3111.
@@ -515,6 +641,7 @@ rules:
   - '!slack::on-config-change'
   - '!slack::on-message-added'
   - '!slack::on-message-updated'
+  - '!slack::on-turn-started'
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
@@ -615,6 +742,12 @@ rules:
   - harness::set-description
   - harness::todo
   - harness::projects::list
+  # Writing to another chat's agent, and which chats there are. The harness asks
+  # the person itself before the first message between two projects, and before
+  # one to a chat that runs without asking (harness/README.md, "Agents that write
+  # to each other"). harness::send stays denied.
+  - harness::peers
+  - harness::tell
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list
@@ -644,28 +777,36 @@ rules:
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list
   - directory::registry::workers::info
-  # Read-only worktree registry surface; mutating worktree ops stay
-  # approval-gated (see the deny block above).
-  - worktree::list
-  - worktree::get
-  - worktree::status
+  # worktree: says whether a path is a usable repository. The rest stays
+  # approval-gated (see the deny block above), the reads list, get and status
+  # too: each runs git over all the files of the worktrees it is asked about.
   - worktree::validate
   # kanban: reads plus the ticket working loop (claim, report, move) that the
   # bundled agent profiles run — see kanban/skills/kanban-tickets.md.
   - kanban::config::info
   - kanban::board::get
+  - kanban::overview::get
   - kanban::ticket::list
   - kanban::ticket::get
   - kanban::ticket::links
   - kanban::ticket::create
   - kanban::ticket::update
+  - kanban::ticket::claim
   - kanban::ticket::move
+  - kanban::ticket::criterion
+  - kanban::ticket::plan
   - kanban::project::list
+  - kanban::milestone::list
+  - kanban::milestone::get
+  - kanban::milestone::create
+  - kanban::milestone::update
   - kanban::release::list
   - kanban::comment::create
   - kanban::comment::list
   - kanban::activity::list
   - kanban::agent::list
+  - kanban::member::list
+  - kanban::inbox::list
   # stories: reads, comparisons and renders, plus building a line (git plus
   # the project's own Vite inside data/stories) — see stories/skills/.
   - stories::workspaces
@@ -736,6 +877,51 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # home: agents look at the Home of the iii app and arrange it: every change
+  # can be undone, and says who made it. The board as the state worker keeps it
+  # is home's own, and what a device says of itself is the device's.
+  - '!home::state::*'
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  - '!home::on-session-deleted'
+  # Home's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!home::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!home::context::*'
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
+  # palette: what the person chose in a palette is theirs to say. Its search
+  # shows titles and lines of chats, and asks as session::search does.
+  - '!palette::picked'
+  # widgets: agents write widgets in their own conversation; what one does
+  # later is its conversation's to allow.
+  # The iii app's: it opens a widget to draw it, says where the person keeps it
+  # and what went wrong on their screen. A pass of widgets::open is what the
+  # calls of a widget go with.
+  - '!widgets::open'
+  - '!widgets::keep'
+  - '!widgets::report'
+  # What this worker observes with.
+  - '!widgets::on-event'
+  - '!widgets::on-conversation-deleted'
+  # What a widget's own script reaches, by the app and with its pass.
+  - '!widget::*'
+  # widgets::on-change has no rule: a deny would keep agents from observing it
+  # too, and it carries nothing to hide. A call, which would make an event up,
+  # asks.
+  # A widget does nothing by being written: each call it makes later goes by the
+  # rules of its conversation, and one that changes something waits for a touch.
+  - widgets::guide
+  - widgets::write
+  - widgets::read
+  - widgets::list
+  - widgets::remove
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,
@@ -826,10 +1012,12 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
-  # tailscale::devices::* has no rule on purpose, reads included: with an admin
-  # API credential they read owners, hostnames and subnet routes across the
-  # credential's whole inventory, so they fall through to needs_approval
-  # unless an operator grants that inventory access.
+  # tailscale::devices::*, keys::*, dns::config::*, users::* and
+  # tailnet::settings::* have no rule on purpose, reads included: with an admin
+  # API credential they read every user's login, hostnames, subnet routes, what
+  # each auth key and OAuth client may do, internal domains and security
+  # settings across the credential's whole inventory, so they fall through to
+  # needs_approval unless an operator grants that access.
   # Read-only code surface (coder::*, now served by the shell worker).
   # Mutating ops (create/update/move/delete-file) stay approval-gated, and so
   # does coder::scaffold-worker: it writes a whole worker package, so it has
@@ -874,12 +1062,14 @@ rules:
   - fp::max
   - fp::groupBy
   - fp::countBy
-  # github: read-only GitHub queries (list/view/diff/checks/attention/search)
-  # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create/branch create/commit create) and
-  # the escape hatches
-  # (github::exec — arbitrary gh commands; github::api — any REST endpoint
-  # including writes) stay at the needs_approval default.
+  # github: read-only GitHub queries (list/view/diff/checks/attention/search,
+  # and gist revisions/comments) are safe reads. Mutations (create/
+  # edit/merge/comment/reply/review/close/rerun/cancel/workflow run/release
+  # create/branch create/commit create, and every gist write) and the escape
+  # hatches (github::exec — arbitrary gh commands; github::api — any REST
+  # endpoint including writes) stay at the needs_approval default. So do
+  # github::gist::list, which returns the links of secret gists (they open
+  # without a login), and github::gist::view, which returns their contents.
   - github::info
   - github::pr::list
   - github::pr::view
@@ -904,9 +1094,11 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  - github::gist::revisions
+  - github::gist::comments
   # The reads behind its native UI; that UI's writes (issue::reopen,
-  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
-  # needs_approval.
+  # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
+  # pr::viewed) keep needs_approval.
   - github::pending
   - github::item
   - github::repo::recent
@@ -1000,6 +1192,7 @@ rules:
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
+  - '!*::shell::background::*'
   - '!*::shell::on-config-change'
 
   # iii-cloud: the agent may call everything except what the person does on the
@@ -1030,6 +1223,8 @@ rules:
   - '!iii-cloud::handoff::bind'
   # How far an agent may go in an environment: the person's word, never an agent's.
   - '!iii-cloud::handoff::reach'
+  # Lets any agent deploy to an environment: the person's word, on the page.
+  - '!iii-cloud::agents::allow'
   # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
   - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
@@ -1051,6 +1246,7 @@ rules:
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
   - '!iii-cloud::ui-content'
+  - '!iii-cloud::native-ui'
   # values::save writes the values the person chose (secrets too): the page's.
   - '!iii-cloud::values::save'
   # values::skip is the person's "skip for now", on the page.
@@ -1071,4 +1267,6 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
+  # iii cloud as a provider of the identity worker: who the person is, as a token. That worker's alone.
+  - '!identity-iii-cloud::*'
   - 'iii-cloud::*'

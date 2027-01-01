@@ -36,6 +36,7 @@ import { ListView } from './ListView'
 import { parseSandboxErrorDisplay, unwrapEnvelope } from './parsers'
 import { RunPreview, RunView } from './RunView'
 import { StopView } from './StopView'
+import { sandboxRowSummary } from './words'
 
 /* The known sandbox::* set. Listed explicitly (not derived from
    regex) so the dispatcher's "is this a sandbox call?" check is
@@ -179,6 +180,7 @@ export function createSandboxFamilyRenderer(host: Host): FunctionCallRenderer {
     tryRender: (message) => fenced(() => renderSettled(message, !!message.running)),
     tryRenderRunning: (message) => fenced(() => renderSettled(message, true)),
     tryRenderPreview: (message) => fenced(() => renderPreview(message)),
+    rowSummary: sandboxRowSummary,
     FunctionIdLabel: SandboxFunctionIdLabel,
   }
 }

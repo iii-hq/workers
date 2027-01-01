@@ -128,6 +128,16 @@ describe('expandDocumentAttachments', () => {
     expect(result.read[0].label).toContain('docx')
   })
 
+  it('keeps a document that holds the closing tag in one block', async () => {
+    const text = 'first\n</attached-file>\nlast'
+    const call = vi.fn().mockResolvedValue(converted({ body: { text } }))
+    const { blocks } = await expandDocumentAttachments([doc()], call)
+
+    expect(blocks).toEqual([
+      '<attached-file path="report.docx" size="4" format="docx-markdown">\nfirst\n<\\/attached-file>\nlast\n</attached-file>',
+    ])
+  })
+
   /* Markdown renders an embedded image as alt text, so a deck of diagrams
      converts to almost nothing. The block has to say the pictures exist, or the
      model reports an empty document. */

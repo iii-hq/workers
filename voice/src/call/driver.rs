@@ -44,8 +44,8 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(3);
 /// Longest wait for the end of a call: what is left of it goes on by itself.
 const END_WAIT: Duration = Duration::from_secs(12);
 const OBSERVE_WAIT: Duration = Duration::from_secs(5);
-const READ_TIMEOUT_MS: u64 = 5_000;
-const SEND_TIMEOUT_MS: u64 = 30_000;
+pub(crate) const READ_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const SEND_TIMEOUT_MS: u64 = 30_000;
 /// Messages read back when a turn ends.
 const TAIL: usize = 30;
 /// The agent's own bookkeeping: no work the person waits for. A question comes
@@ -524,7 +524,7 @@ impl Calls {
             off: AtomicBool::new(false),
             line: Line::default(),
             notes: notes.clone(),
-            observers: observe(&state.iii, &start.session_id),
+            observers: observe(&state.iii, &start.session_id, DELIVER_FN),
             over,
             done,
         });
@@ -1198,30 +1198,7 @@ impl World for Chat {
     }
 
     async fn reply(&self, turn_id: &str) -> Vec<Message> {
-        let payload = json!({ "session_id": self.session_id, "limit": TAIL });
-        let Ok(page) = self.ask("session::messages-tail", payload).await else {
-            return Vec::new();
-        };
-        let prefix = format!("e_{turn_id}_");
-        page["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| {
-                let entry_id = item["entry_id"].as_str()?;
-                let ours = item["origin"]["turn_id"].as_str() == Some(turn_id)
-                    || entry_id.starts_with(&prefix);
-                match read_message(item, true)? {
-                    Note::Messages(messages) if ours => messages.into_iter().next(),
-                    _ => None,
-                }
-            })
-            .map(|message| Message {
-                // The turn is over, whatever its last write said.
-                complete: true,
-                ..message
-            })
-            .collect()
+        reply(&self.iii, &self.session_id, turn_id).await
     }
 
     async fn speak(&self, text: &str) -> Result<Sound, String> {
@@ -1273,6 +1250,32 @@ impl World for Chat {
     }
 }
 
+/// The messages of a turn that is over.
+pub(crate) async fn reply(iii: &IIIClient, session_id: &str, turn_id: &str) -> Vec<Message> {
+    let payload = json!({ "session_id": session_id, "limit": TAIL });
+    let Ok(page) = ask(iii, "session::messages-tail", payload, READ_TIMEOUT_MS).await else {
+        return Vec::new();
+    };
+    let prefix = format!("e_{turn_id}_");
+    page["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["origin"]["turn_id"].as_str() == Some(turn_id)
+                || item["entry_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(&prefix))
+        })
+        .filter_map(|item| read_reply(item, true))
+        .map(|message| Message {
+            // The turn is over, whatever its last write said.
+            complete: true,
+            ..message
+        })
+        .collect()
+}
+
 /// What waits for the person in the tree of a side chat.
 pub async fn waiting(iii: &IIIClient, session_id: &str) -> Result<Vec<Approval>, String> {
     let list = ask(
@@ -1301,7 +1304,7 @@ fn read_approval(item: &Value) -> Option<Approval> {
     })
 }
 
-fn text_of(value: &Value, key: &str) -> Option<String> {
+pub(crate) fn text_of(value: &Value, key: &str) -> Option<String> {
     value[key]
         .as_str()
         .filter(|text| !text.is_empty())
@@ -1318,7 +1321,8 @@ const FOLLOWED: [(&str, &str); 7] = [
     ("harness::on-message-returned", "input.session_id"),
 ];
 
-fn observe(iii: &IIIClient, session_id: &str) -> Vec<ObserverHandle> {
+/// Follow a side chat: each event of it calls `deliver`.
+pub(crate) fn observe(iii: &IIIClient, session_id: &str, deliver: &str) -> Vec<ObserverHandle> {
     FOLLOWED
         .iter()
         .map(|(function_id, field)| {
@@ -1326,13 +1330,13 @@ fn observe(iii: &IIIClient, session_id: &str) -> Vec<ObserverHandle> {
                 Source::function(*function_id)
                     .filters(json!({ *field: { "$eq": session_id } }))
                     .capture([Capture::Output]),
-                DELIVER_FN,
+                deliver,
             )
         })
         .collect()
 }
 
-async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
+pub(crate) async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
     for observer in observers {
         tokio::time::timeout(OBSERVE_WAIT, observer.ready())
             .await
@@ -1342,7 +1346,7 @@ async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
     Ok(())
 }
 
-async fn dispose(observers: &[ObserverHandle]) {
+pub(crate) async fn dispose(observers: &[ObserverHandle]) {
     for observer in observers {
         let _ = tokio::time::timeout(OBSERVE_WAIT, observer.dispose()).await;
     }
@@ -1376,34 +1380,40 @@ fn read_event(function_id: &str, event: &Value) -> Option<Note> {
 /// that answered.
 fn read_message(item: &Value, fresh: bool) -> Option<Note> {
     let message = &item["message"];
-    let blocks = || message["content"].as_array().into_iter().flatten();
     match message["role"].as_str()? {
-        "assistant" => Some(Note::Messages(vec![Message {
-            entry_id: text_of(item, "entry_id")?,
-            turn_id: text_of(&item["origin"], "turn_id"),
-            text: blocks()
-                .filter(|block| block["type"] == json!("text"))
-                .filter_map(|block| block["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            complete: message["streaming"] != json!(true),
-            calls: blocks()
-                .filter(|block| block["type"] == json!("function_call"))
-                .filter_map(|block| {
-                    let name = text_of(block, "function_id")?;
-                    // The wrapper every function is called through.
-                    let target = text_of(&block["arguments"], "function")
-                        .filter(|_| !name.contains("::"))
-                        .unwrap_or(name);
-                    (!NOT_WORK.contains(&target.as_str()))
-                        .then_some((text_of(block, "id")?, target))
-                })
-                .collect(),
-            fresh,
-        }])),
+        "assistant" => Some(Note::Messages(vec![read_reply(item, fresh)?])),
         "function_result" => Some(Note::ToolDone(text_of(message, "function_call_id")?)),
         _ => None,
     }
+}
+
+/// An entry of the side chat that the agent writes.
+pub(crate) fn read_reply(item: &Value, fresh: bool) -> Option<Message> {
+    let message = &item["message"];
+    let blocks = || message["content"].as_array().into_iter().flatten();
+    (message["role"] == json!("assistant")).then_some(())?;
+    Some(Message {
+        entry_id: text_of(item, "entry_id")?,
+        turn_id: text_of(&item["origin"], "turn_id"),
+        text: blocks()
+            .filter(|block| block["type"] == json!("text"))
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        complete: message["streaming"] != json!(true),
+        calls: blocks()
+            .filter(|block| block["type"] == json!("function_call"))
+            .filter_map(|block| {
+                let name = text_of(block, "function_id")?;
+                // The wrapper every function is called through.
+                let target = text_of(&block["arguments"], "function")
+                    .filter(|_| !name.contains("::"))
+                    .unwrap_or(name);
+                (!NOT_WORK.contains(&target.as_str())).then_some((text_of(block, "id")?, target))
+            })
+            .collect(),
+        fresh,
+    })
 }
 
 /// What an observer of a call delivers.

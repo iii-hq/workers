@@ -4,12 +4,50 @@
 
 ### Added
 
+- **`router::title`, `router::draft` and `router::kinds` write short texts.** A
+  small model writes a title for any text, or a draft such as a commit message
+  in the person's style, without a conversation. A worker adds a kind of text
+  with `writing_kind` in the metadata of a function it registers anyway, and
+  `router::kinds` lists them. The new block `writing` of the router's entry has
+  the model, the style and the rules, per kind and per scope. When a model
+  fails, the next one of `small_models` writes. New codes: `router/no_model`,
+  `router/bad_answer` and `router/unknown_kind`.
+- **The model `small` in `router::complete`.** Without a `provider` it is the
+  first usable model of the new setting `small_models` (with `local_only`, the
+  first on this machine), or `router/no_model`. Without the setting a built-in
+  order counts, from GPT-6 Luna and Claude Haiku 5.5 down to every provider's
+  default model. A model whose id is exactly `small` now needs its `provider`.
+- **Strict settings for who gets a text.** `configuration::set` refuses an
+  invalid `small_models` or `writing`, and an invalid edit of the YAML file
+  leaves the last valid value. When the router starts with one, chats work, but
+  titles and drafts, and with an invalid `small_models` the model `small`, fail
+  with `router/no_model` and the name of the field, instead of going to a
+  provider you left out. Remove both settings, with `configuration::set` or in
+  the entry's YAML file, before you go back to an older router: it doesn't start
+  while one of them is saved.
+- **Reasoning efforts for models whose provider does not list them.** The
+  router ships a model file (`model-manifest.json`) and fills
+  `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
+  where a provider's row leaves them open, so a Claude model behind a gateway
+  that sends ids and limits only has its effort choices again. What a provider
+  reports always wins, and requests that name no level go out as before. Update
+  `provider-anthropic` and this worker together: an older provider ignores a
+  chosen `max` without a warning, and with an older router the new provider
+  sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
+  are listed without `capabilities`.
 - **`router::transcribe_live` writes speech while it is said.** It resolves the
   provider as `router::transcribe` does and passes the caller's two streams on
   to `provider::<id>::transcribe_live`: the sound to read, and the text so far
   to write as `{text}` messages. The reply, once the sound ends, is
   `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
   the function answers `router/no_speech_provider`.
+- **`router::talk`: talk with a model that hears and speaks at once.** It passes
+  the caller's two streams on to `provider::<id>::talk`, the sound and the
+  events both ways, and answers with the seconds billed. The provider must be
+  named: the person agreed to one service, and no other takes its place.
+  `router::talk::options` lists those that talk with their models, prices a
+  minute and voices, and whether each can start now. `provider-openai` serves
+  both, with GPT-Live.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus

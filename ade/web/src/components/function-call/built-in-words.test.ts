@@ -68,7 +68,7 @@ describe('coder::*', () => {
       ),
     ).toMatchObject({
       title: 'Failed to edit b.ts',
-      subtitle: 'no match',
+      subtitle: 'failed',
       failed: true,
     })
   })
@@ -116,8 +116,70 @@ describe('coder::*', () => {
   })
 
   it('has no words without arguments', () => {
-    for (const id of ['read-file', 'update-file', 'search', 'move'])
+    for (const id of ['read-file', 'update-file', 'move'])
       expect(coderRowSummary(call(`coder::${id}`, undefined))).toBeNull()
+  })
+})
+
+describe('a search of the engine', () => {
+  it('leaves the words it looked for to the opened row', () => {
+    const listed = (input: unknown) =>
+      engineRowSummary(call('engine::functions::list', input))?.title
+    expect(listed({ search: 'pears' })).toBe('Searched functions')
+    expect(listed({})).toBe('Listed functions')
+  })
+})
+
+describe('an edit that did not work', () => {
+  it('says so without the text it looked for', () => {
+    const error = {
+      code: 'C210',
+      message: 'replace pattern "pears" matched 0 times',
+    }
+    const one = [{ path: 'a.ts', success: false, error }]
+    const edit = (results: unknown[]) =>
+      coderRowSummary(
+        call(
+          'coder::update-file',
+          { files: [{ path: 'a.ts' }] },
+          { output: ok({ results }) },
+        ),
+      )
+    expect(edit(one)).toEqual({
+      title: 'Failed to edit a.ts',
+      subtitle: 'failed',
+      failed: true,
+    })
+    expect(edit([...one, { path: 'b.ts', success: true }])?.subtitle).toBe(
+      '1 of 2 failed',
+    )
+  })
+})
+
+describe('coder::search', () => {
+  const input = { query: 'pears', path: 'src' }
+
+  it('says what the agent looks for in its own words, else where', () => {
+    expect(coderRowSummary(call('coder::search', input))).toEqual({
+      title: 'Searched files in src',
+    })
+    const description = 'Find where it is used'
+    expect(
+      coderRowSummary(call('coder::search', input, { description }))?.title,
+    ).toBe(description)
+  })
+
+  it('leaves the words it looked for to the opened row', () => {
+    const states: Partial<FunctionCallMessage>[] = [
+      { pendingApproval: true, output: undefined },
+      { running: true, output: undefined },
+      { output: undefined },
+      { output: { error: { message: 'bad pattern pears' } } },
+    ]
+    for (const state of states) {
+      const summary = coderRowSummary(call('coder::search', input, state))
+      expect(JSON.stringify(summary)).not.toContain('pears')
+    }
   })
 })
 
@@ -163,6 +225,44 @@ describe('web::fetch, beyond a page', () => {
     ).toEqual({ title: 'Send a DELETE to api.example.com/users/5' })
   })
 
+  it.each([
+    ['waits for approval', { pendingApproval: true, output: undefined }],
+    [
+      'was refused',
+      {
+        output: { error: { details: { status: 'denied', denied_by: 'user' } } },
+      },
+    ],
+    ['failed', { output: { error: 'no' } }],
+    ['still runs', { running: true, output: undefined }],
+  ])('links no address of a call that %s', (_, extra) => {
+    const url = 'https://example.com/a?confirm=1'
+    expect(fetched({ url }, {}, extra)?.link).toBeUndefined()
+  })
+
+  it.each(['https://me:hunter2', 'https://me:pa#hunter2@host/'])(
+    'has no words for %s, which is no address',
+    (url) => {
+      expect(webRowSummary(call('web::fetch', { url }))).toBeNull()
+    },
+  )
+
+  it('links no page that could not be read', () => {
+    const url = 'https://example.com/a'
+    expect(fetched({ url }, { ok: false, message: 'no' })?.link).toBeUndefined()
+    expect(fetched({ url, method: 'options' }, { ok: true })?.title).toBe(
+      'Sent an OPTIONS to example.com/a',
+    )
+  })
+
+  it('names an address in the reason without its query', () => {
+    const url = 'https://x.dev/a?key=1'
+    const output = { error: `no answer from ${url}` }
+    expect(fetched({ url }, {}, { output })?.subtitle).toBe(
+      'no answer from x.dev/a',
+    )
+  })
+
   it("a server's error is one", () => {
     expect(
       fetched(
@@ -187,7 +287,7 @@ describe('web::fetch, beyond a page', () => {
     ['example.com/v1?key=SECRET', 'example.com/v1'],
     ['https://me:pass@', undefined],
     ['https://me:SECRET@example.com/a', 'example.com/a'],
-  ])('shows no secret of %s', (url, shown) => {
+  ])('shows %s without its sign-in and its query', (url, shown) => {
     const title = fetched(
       { url },
       {},
@@ -209,8 +309,40 @@ describe('the rest', () => {
         ),
       ),
     ).toEqual({
-      title: 'Started Checker',
+      title: 'Started the sub-agent “Checker”',
       link: { text: 'Checker', to: { session: 's2' } },
+    })
+  })
+
+  it('puts the name of a sub-agent in quotes, also while it waits', () => {
+    const waiting = (name?: string) =>
+      harnessRowSummary(
+        call(
+          'harness::spawn',
+          { display: { name } },
+          { output: undefined, pendingApproval: true },
+        ),
+      )?.title
+    expect(waiting('Checker')).toBe('Start the sub-agent “Checker”')
+    expect(waiting()).toBe('Start a sub-agent')
+    expect(waiting('the “quick” one')).toBe(
+      'Start the sub-agent “the quick one”',
+    )
+    expect(waiting('”“')).toBe('Start a sub-agent')
+  })
+
+  it('links a sub-agent by the name its row shows', () => {
+    expect(
+      harnessRowSummary(
+        call(
+          'harness::spawn',
+          { display: { name: 'the "quick” one' } },
+          { output: ok({ child_session_id: 's2', child_turn_id: 't' }) },
+        ),
+      ),
+    ).toEqual({
+      title: 'Started the sub-agent “the quick one”',
+      link: { text: 'the quick one', to: { session: 's2' } },
     })
   })
 

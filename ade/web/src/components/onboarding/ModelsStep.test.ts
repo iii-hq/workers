@@ -111,6 +111,16 @@ describe('connectBlocker', () => {
     ).toBe('Finish signing in to GitHub Copilot')
   })
 
+  it('asks for no scan of a Claude Code that is not installed', () => {
+    const missing = { ...claude, tool: { installed: false } } as ProviderChoice
+    expect(
+      connectBlocker({ waitingSignIn: missing, nothingToDo: true }),
+    ).toEqual({
+      text: 'Finish setting up Claude Code',
+      target: 'claude-code',
+    })
+  })
+
   it('asks for a tick when nothing is, and stays quiet when Connect can go', () => {
     expect(connectBlocker({ nothingToDo: true })).toEqual({
       text: 'Tick a provider to connect it',

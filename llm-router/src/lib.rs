@@ -18,11 +18,14 @@ pub mod registry;
 pub mod routing;
 pub mod secrets;
 pub mod settings;
+pub mod small;
 pub mod speech;
 pub mod state;
 pub mod surface;
+pub mod talk;
 pub mod testkit;
 pub mod types;
 #[cfg(feature = "console-ui")]
 pub mod ui;
 pub mod voices;
+pub mod writing;

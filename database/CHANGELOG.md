@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+Update if you use PostgreSQL, or to see the rows an agent was asked for in the
+iii app's Chat.
+
+### Changed
+
+- **A Postgres read costs less.** Seven commands clean a connection's session
+  before the next call uses it. After a read they had nothing to clean: it is
+  rolled back, and it releases its locks. So they no longer run then. After a
+  write or a transaction they run as before.
+- A connection to Postgres that finished a read less than 500 ms ago is not
+  asked whether it still answers. The README says what that means when the
+  network drops it without a word.
+
+### Added
+
+- **`show` in `database::query`**, `{ title }`: the rows are the answer that the person asked for,
+  and the iii app's Chat shows them under that title instead of the call: bars for a name and a
+  number, else a small table, or one row's columns. A column that looks like a credential is never
+  shown; one that looks personal (an e-mail address, a phone number, an address) is hidden until
+  somebody asks. This keeps things from being shown by accident and protects nothing: the rows are
+  in the conversation, as before. It needs an iii app that draws catalogue 10.
+- `pool.statement_cache` (Postgres, off by default): how many statements each
+  connection keeps prepared, so that the server does not parse and plan them for
+  every call. Not for a pooler in transaction mode. The README says what to look
+  at before you turn it on.
+- `pool.reset_on_return` (Postgres, off by default): clean the session right
+  after a write or a transaction, so that the next call does not wait for it.
+
+### Fixed
+
+- A `database::transaction` on Postgres that was cancelled in the middle left
+  its connection in the pool with the transaction open. The next
+  `database::execute` on it reported a write that was never committed.
+
+## 0.6.13
+
+Update if you run the SQL that `database::formatSql` returns.
+
+### Fixed
+
+- `database::formatSql` could return a statement that is not the one it got.
+  With a comment directly behind an operator (`price = 2 *-- double`), code of
+  the next line went into the comment. Comments that start with `-- fmt:` were
+  dropped. `0xFF`, `1E5`, `a$b`, `a=@b` and `@@version` were cut in two, and
+  `group_concat(a)` became `group_concat (a)`, which MySQL does not run. Now
+  only white space and the case of keywords change. If the formatter can not
+  keep all the rest, the answer is the input.
+- A name that is also a keyword (`view`, `end`, `offset`) keeps its case for
+  MySQL and SQLite.
+
+### Changed
+
+- `database::formatSql` returns large texts unchanged.
+
 ## 0.6.11
 
 Update if an agent or a client that you do not fully trust can call

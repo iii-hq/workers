@@ -101,6 +101,20 @@ pub fn attachment_text(
     session_id: Option<&str>,
     image_twin: bool,
 ) -> String {
+    let picture = image_twin.then_some("The picture is in this message");
+    attachment_note(attachment_id, name, mime, size, session_id, picture)
+}
+
+/// [`attachment_text`] with `picture`, where the message's copy of the file's
+/// picture is, ahead of the call.
+pub(super) fn attachment_note(
+    attachment_id: &str,
+    name: &str,
+    mime: &str,
+    size: u64,
+    session_id: Option<&str>,
+    picture: Option<&str>,
+) -> String {
     let quoted = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
     let args = match session_id {
         Some(sid) => format!(
@@ -110,12 +124,11 @@ pub fn attachment_text(
         ),
         None => format!("{{\"attachment_id\":{}}}", quoted(attachment_id)),
     };
-    let body = if image_twin {
-        format!(
-            "The picture is in this message; read the file with {READ_ATTACHMENT_FUNCTION} {args}"
-        )
-    } else {
-        format!("Read it with {READ_ATTACHMENT_FUNCTION} {args}")
+    let body = match picture {
+        Some(picture) => {
+            format!("{picture}; read the file with {READ_ATTACHMENT_FUNCTION} {args}")
+        }
+        None => format!("Read it with {READ_ATTACHMENT_FUNCTION} {args}"),
     };
     format!(
         "<attachment id=\"{}\" name=\"{}\" mime=\"{}\" size=\"{size}\">\n{body}\n</attachment>",

@@ -14,7 +14,8 @@ what an agent may do:
 
 **`approval-gate` configuration `rules`** is the single deployment policy.
 Auto-mode trust that used to live in `always_allow_seed` is expressed as
-`allow` rules with `"modes": ["auto"]`. Session `always_allow` /
+`allow` rules with `"modes": ["auto"]` and no `args`; one with `args` stays a
+rule, checked on every call. Session `always_allow` /
 `approved_always` remain per-session human deltas.
 
 ## Consumers

@@ -86,7 +86,6 @@ function Transcript({ children }: { children: React.ReactNode }) {
 function Header() {
   return (
     <header className="chat-agent-header flex flex-wrap items-center font-sans">
-      <span className="chat-agent-mark" aria-hidden="true" />
       <span className="chat-agent-name">Workflow</span>
       <span className="chat-agent-model">codex/gpt-6.2-astra</span>
       <MemoryChip
@@ -104,7 +103,7 @@ function Header() {
 
 function Panel(props: React.ComponentProps<typeof MemoryChipPanel>) {
   return (
-    <div className="flex w-[26rem] flex-col gap-3 rounded-xl bg-popover p-3 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge">
+    <div className="flex w-[26rem] flex-col gap-2.5 rounded-xl bg-popover p-2.5 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge">
       <MemoryChipPanel {...props} />
     </div>
   )

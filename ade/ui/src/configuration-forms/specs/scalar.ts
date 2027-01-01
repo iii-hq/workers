@@ -74,6 +74,32 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
     ],
   },
   {
+    id: 'chat-server',
+    title: 'Chat server',
+    description: "Where the team's messages are kept, and how large a file may be.",
+    sections: [
+      {
+        title: 'Storage',
+        fields: [
+          text('data_path', 'Folder', 'Messages and files. Read when the worker starts.'),
+          number('max_file_mb', 'Largest file (MB)', 'Read when the worker starts.', { min: 1, max: 200 }),
+        ],
+      },
+      {
+        title: 'This computer',
+        fields: [
+          toggle(
+            'host_can_chat',
+            'Chat from this computer',
+            "Lets this engine's own pages in as the host, without a token. Leave it off when several people reach this computer directly.",
+            { defaultValue: false },
+          ),
+        ],
+      },
+    ],
+    expectedFields: ['data_path', 'max_file_mb', 'host_can_chat'],
+  },
+  {
     id: 'computer',
     title: 'Computer',
     description: 'Desktop sessions, capture and sandbox.',
@@ -720,6 +746,18 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             defaultValue: true,
           }),
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
+          text(
+            'page_reader',
+            'Page reader',
+            'Leave blank or name a trusted worker other than web. It receives page URLs and caller context. Verify that it checks its own connections and redirects.',
+            { optional: true },
+          ),
+          toggle(
+            'page_reader_allow_query',
+            'Send query strings to the page reader',
+            'Allow the reader to receive URLs with query strings, including signed links and access tokens.',
+            { defaultValue: false },
+          ),
         ],
       },
     ],
@@ -733,6 +771,8 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'user_agent',
       'allow_loopback',
       'inject_guidance',
+      'page_reader',
+      'page_reader_allow_query',
     ],
   },
   {

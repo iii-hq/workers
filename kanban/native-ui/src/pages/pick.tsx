@@ -3,9 +3,13 @@
  * existing ticket to attach), a label, a project or a release. Pushed by the
  * ticket screen, the new ticket and the card menu; it leaves through
  * `nav.pop({value})`, where `null` is "none" and Back is no answer at all.
+ * What a ticket comes after is several tickets: chosen here and saved here, so
+ * that what the worker has against one of them is said over the choice.
  */
 
 import {
+  Button,
+  Column,
   createEffect,
   createList,
   createMemo,
@@ -16,19 +20,37 @@ import {
   type JsonObject,
   List,
   ListRow,
+  onCleanup,
   onMount,
   Page,
+  Row,
   Show,
   Spinner,
   Text,
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { kanban, type Release, type Summary } from '../api'
-import { allLabels, fold } from '../filters'
-import { hueOf, plural, shortDate, statusLabel } from '../format'
+import { type Agent, kanban, type Project, type Release, type Summary, type Ticket } from '../api'
+import { scene } from '../derived'
+import { allLabels, fold, toggled } from '../filters'
+import { listed, plural, projectHue, shortDate, statusLabel } from '../format'
+import { faceHue } from '../look'
 import { keyNumber, pickRefusal } from '../rules'
-import { agents, columns, loadAgents, projects, readable, releases } from '../state'
+import { isOpen } from '../stages'
+import {
+  agents,
+  columns,
+  loadAgents,
+  OFFLINE,
+  onChange,
+  online,
+  projectOf,
+  projects,
+  readable,
+  releases,
+  unsure,
+  wrote,
+} from '../state'
 
 export type PickKind = 'agent' | 'ticket' | 'label' | 'project' | 'release'
 
@@ -37,11 +59,17 @@ export interface PickParams {
   /** The value now (an agent, project or release id), shown selected. */
   current?: string | null
   /** `ticket`: which tickets qualify. */
-  mode?: 'parent' | 'attach'
+  mode?: 'parent' | 'attach' | 'after'
   /** `ticket`: the ticket asking (never a choice). */
   self?: string
+  /** `after`: its key, its project, and the ids of the tickets it comes after now. */
+  key?: string
+  project?: string | null
+  chosen?: string[]
   /** `label`: the labels the ticket already has. */
   exclude?: string[]
+  /** `project`: the runs of the agent kits alone, to look at one. */
+  runs?: boolean
 }
 
 /** Pushes the picker; resolves with the choice (`value: null` = none), or null after Back. */
@@ -52,7 +80,21 @@ export async function pick(params: PickParams): Promise<{ value: string | null }
   return { value: typeof value === 'string' ? value : null }
 }
 
-/** An agent id, null for Unassigned, undefined after Back. */
+/** Chooses what a ticket comes after, and saves it: whether it did. */
+export const pickAfter = async (t: Ticket): Promise<boolean> =>
+  !!(await pick({
+    kind: 'ticket',
+    mode: 'after',
+    self: t.id,
+    key: t.key,
+    project: t.project_id,
+    chosen: t.after.map((a) => a.id),
+  }))
+
+/** Tickets listed at once: past these, a search finds the others. */
+const MOST_TICKETS = 200
+
+/** An agent id, null for nobody, undefined after Back. */
 export async function pickAgent(current: string | null): Promise<string | null | undefined> {
   const picked = await pick({ kind: 'agent', current })
   return picked ? picked.value : undefined
@@ -89,6 +131,7 @@ const choice = (fields: Partial<PickRow> & { key: string; title: string; value: 
   enabled: true,
   ...fields,
 })
+const tooMany = (n: number) => `${plural(n - MOST_TICKETS, 'more ticket')}: search for a word of the title or a number`
 const header = (title: string): PickRow => choice({ key: `h:${title}`, kind: 1, title, value: '', enabled: false })
 
 export function PickPage(props: { params: JsonObject }) {
@@ -103,6 +146,12 @@ export function PickPage(props: { params: JsonObject }) {
   const [tickets, setTickets] = createSignal<Summary[] | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   let timer: number | undefined
+  const several = kind === 'ticket' && params.mode === 'after'
+  const was: readonly string[] = (several && params.chosen) || []
+  const [chosen, setChosen] = createSignal(was)
+  const [saving, setSaving] = createSignal(false)
+  /** Why what was chosen isn't saved. */
+  const [refused, setRefused] = createSignal('')
 
   const needsBoard = kind === 'ticket' || kind === 'label'
   onMount(() => {
@@ -115,6 +164,14 @@ export function PickPage(props: { params: JsonObject }) {
     }
   })
 
+  onCleanup(() => clearTimeout(timer))
+  // Nothing is written on a ticket that was deleted while the person chose.
+  let deleted = false
+  onCleanup(
+    onChange(({ ticket: t }, late) => {
+      if (t && t.id === params.self && !late) deleted = !!t.deleted_at
+    }),
+  )
   const typed = (value: string) => {
     setText(value)
     clearTimeout(timer)
@@ -127,38 +184,69 @@ export function PickPage(props: { params: JsonObject }) {
 
   const all = createMemo((): PickRow[] => {
     switch (kind) {
-      case 'agent':
+      case 'agent': {
+        const row = (a: Agent) =>
+          choice({
+            key: a.id,
+            title: a.name,
+            subtitle: a.person ? '' : a.id,
+            icon: a.person ? 'user-round' : 'bot',
+            hue: faceHue(a.name, a.color),
+            value: a.id,
+            selected: a.id === current,
+          })
+        const found = (list: PickRow[]) => list.filter((r) => matchesQuery(r.title, r.subtitle))
+        // Nothing new goes to somebody who left.
+        const people = found(
+          agents()
+            .filter((a) => a.person && !a.gone)
+            .map(row),
+        )
+        const profiles = found(
+          agents()
+            .filter((a) => !a.person)
+            .map(row),
+        )
         return [
-          choice({ key: 'none', title: 'Unassigned', icon: 'circle-dashed', value: '', selected: current === null }),
-          ...agents().map((a) =>
-            choice({
-              key: a.id,
-              title: a.name,
-              subtitle: a.id,
-              icon: 'bot',
-              hue: hueOf(a.color),
-              value: a.id,
-              selected: a.id === current,
-            }),
-          ),
-        ].filter((r) => matchesQuery(r.title, r.subtitle))
+          ...found([
+            choice({ key: '@none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
+            choice({ key: 'user', title: 'You', icon: 'user-round', value: 'user', selected: current === 'user' }),
+          ]),
+          ...people,
+          ...(people.length && profiles.length ? [header('Your agents')] : []),
+          ...profiles,
+        ]
+      }
       case 'project': {
         // Active projects; the current one stays listed even when archived.
-        const list = projects().filter((p) => !p.archived || p.id === current)
+        const list = projects().filter((p) => (!p.archived || p.id === current) && matchesQuery(p.name))
+        const row = (p: Project) =>
+          choice({
+            key: p.id,
+            title: p.archived ? `${p.name} (archived)` : p.name,
+            subtitle: plural(p.total, 'ticket'),
+            icon: p.run ? 'bot' : 'folder',
+            hue: projectHue(p.color),
+            value: p.id,
+            selected: p.id === current,
+          })
+        const runs = list.filter((p) => p.run).map(row)
+        if (params.runs === true) return runs
         return [
-          choice({ key: 'none', title: 'No project', icon: 'circle-dashed', value: '', selected: current === null }),
-          ...list.map((p) =>
-            choice({
-              key: p.id,
-              title: p.archived ? `${p.name} (archived)` : p.name,
-              subtitle: plural(p.total, 'ticket'),
-              icon: 'folder',
-              hue: hueOf(p.color),
-              value: p.id,
-              selected: p.id === current,
-            }),
-          ),
-        ].filter((r) => matchesQuery(r.title))
+          ...(matchesQuery('No project')
+            ? [
+                choice({
+                  key: 'none',
+                  title: 'No project',
+                  icon: 'circle-dashed',
+                  value: '',
+                  selected: current === null,
+                }),
+              ]
+            : []),
+          ...list.filter((p) => !p.run).map(row),
+          ...(runs.length ? [header('Agent runs'), ...runs] : []),
+        ]
       }
       case 'release': {
         const row = (r: Release) =>
@@ -213,14 +301,39 @@ export function PickPage(props: { params: JsonObject }) {
         const keys = new Map(list.map((t) => [t.id, t.key]))
         const parents = new Set(list.filter((t) => t.parent_id).map((t) => t.parent_id as string))
         const self = typeof params.self === 'string' ? params.self : ''
+        if (several) {
+          const { stages } = scene()
+          const place = (t: Summary) =>
+            was.includes(t.id) ? 0 : !isOpen(stages.get(t.status)) ? 3 : t.project_id === params.project ? 1 : 2
+          const found = list
+            .filter((t) => t.id !== self && matchesQuery(t.key, t.title))
+            .sort((a, b) => place(a) - place(b) || keyNumber(a.key) - keyNumber(b.key))
+          return [
+            ...found.slice(0, MOST_TICKETS).map((t) =>
+              choice({
+                key: t.id,
+                title: `${t.key}  ${t.title}`,
+                subtitle: [
+                  statusLabel(columns(), t.status),
+                  t.project_id === params.project ? '' : projectOf(t.project_id)?.name,
+                ]
+                  .filter(Boolean)
+                  .join(', '),
+                icon: chosen().includes(t.id) ? 'circle-check' : 'circle',
+                selected: chosen().includes(t.id),
+                value: t.id,
+              }),
+            ),
+            ...(found.length > MOST_TICKETS ? [header(tooMany(found.length))] : []),
+          ]
+        }
         const mode = params.mode === 'attach' ? 'attach' : 'parent'
-        return list
-          .filter((t) => matchesQuery(t.key, t.title))
+        const found = list
+          .filter((t) => t.id !== self && matchesQuery(t.key, t.title))
           .map((t) => ({ t, why: pickRefusal(t, self, mode, parents, keys) }))
-          .filter(({ t }) => t.id !== self)
           .sort((a, b) => Number(!!a.why) - Number(!!b.why) || keyNumber(a.t.key) - keyNumber(b.t.key))
-          .slice(0, 200)
-          .map(({ t, why }) =>
+        return [
+          ...found.slice(0, MOST_TICKETS).map(({ t, why }) =>
             choice({
               key: t.id,
               title: `${t.key}  ${t.title}`,
@@ -229,7 +342,9 @@ export function PickPage(props: { params: JsonObject }) {
               value: mode === 'parent' ? t.key : t.id,
               enabled: !why,
             }),
-          )
+          ),
+          ...(found.length > MOST_TICKETS ? [header(tooMany(found.length))] : []),
+        ]
       }
     }
   })
@@ -237,14 +352,49 @@ export function PickPage(props: { params: JsonObject }) {
 
   const choose = (item: PickRow) => {
     if (!item.enabled || item.kind !== 0) return
+    if (several) {
+      if (saving()) return
+      setRefused('')
+      return void setChosen(toggled(chosen(), item.value))
+    }
     page.pop({ value: item.value || null })
+  }
+  /** What is chosen, which the search may hide. */
+  const words = () => {
+    const keys = new Map(tickets()?.map((t) => [t.id, t.key]))
+    return `After ${listed(chosen().flatMap((id) => keys.get(id) ?? [])) || 'no ticket'}`
+  }
+  const same = () => chosen().length === was.length && chosen().every((id) => was.includes(id))
+  const save = async () => {
+    if (saving()) return
+    if (!online()) return void setRefused(OFFLINE)
+    if (deleted) return void setRefused(`${params.key} was deleted`)
+    setSaving(true)
+    setRefused('')
+    try {
+      // Only what the person did to the list: what somebody else did to it meanwhile stays.
+      const added = chosen().filter((id) => !was.includes(id))
+      const removed = was.filter((id) => !chosen().includes(id))
+      const id = params.self ?? ''
+      wrote(
+        await kanban.update(id, {
+          ...(added.length && { add_after: added }),
+          ...(removed.length && { remove_after: removed }),
+        }),
+      )
+      page.pop({ value: id })
+    } catch (err) {
+      setRefused(unsure(err) ? `It isn't known whether it was saved. ${readable(err)}` : readable(err))
+    } finally {
+      setSaving(false)
+    }
   }
   const searchable = () => needsBoard || all().length > 8 || !!text()
 
   return (
     <Page
       testTag="pick"
-      title={TITLES[kind] ?? 'Pick'}
+      title={params.runs === true ? 'Agent runs' : several ? `${params.key} comes after` : (TITLES[kind] ?? 'Pick')}
       top={
         <Show when={searchable()}>
           <TextField
@@ -266,6 +416,29 @@ export function PickPage(props: { params: JsonObject }) {
               if (kind === 'label' && first) choose(first)
             }}
           />
+        </Show>
+      }
+      bottom={
+        <Show when={several}>
+          <Column gap={8} padding={[8, 12]}>
+            <Text testTag="pick-refused" role="small" tone="danger" visible={!!refused()}>
+              {refused()}
+            </Text>
+            <Row gap={12}>
+              <Text testTag="pick-chosen" role="small" tone="muted" weight={1} maxLines={2}>
+                {tickets() ? words() : ''}
+              </Text>
+              <Button
+                testTag="pick-save"
+                kind="primary"
+                loading={saving()}
+                enabled={online() && !!tickets() && !same()}
+                onPress={() => void save()}
+              >
+                Save
+              </Button>
+            </Row>
+          </Column>
         </Show>
       }
     >

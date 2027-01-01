@@ -16,12 +16,14 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod outside;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
@@ -55,7 +57,7 @@ pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \
      history with the session's (or the named) model, keep the recent tail verbatim, and tell \
      every client watching the session. `/compact` through harness::send starts the same \
-     compaction without waiting.";
+     compaction without waiting. Only a person does either: agents are refused.";
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
@@ -296,6 +298,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
         deps,
@@ -402,12 +405,52 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
+    );
     register(
         iii,
         deps,
         link_card::ID,
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
+    );
+    // An agent outside iii calls them with `iii call`, which then says whose
+    // chat it is by itself (crates/caller-session).
+    let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
+    register_meta(
+        iii,
+        deps,
+        crate::tell::TELL_ID,
+        crate::tell::TELL_DESC,
+        callers(),
+        |d, r| async move { crate::tell::handle(&d, r).await },
+    );
+    register_meta(
+        iii,
+        deps,
+        crate::tell::peers::PEERS_ID,
+        crate::tell::peers::PEERS_DESC,
+        callers(),
+        |d, r| async move { crate::tell::peers::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which
@@ -458,7 +501,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { function_resolve::handle(&d, r).await },
     );
     register_internal(iii, deps, STOP_ID, STOP_DESC, |d, r| async move {
-        stop::handle(&d, r).await
+        stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
         status::handle(&d, r).await
@@ -704,6 +747,133 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // Calls made for a conversation outside its turns. Who calls is read in the
+    // handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        outside::CALL_ID,
+        outside::CALL_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::call(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::JUDGE_ID,
+        outside::JUDGE_DESC,
+        |d, r| async move { outside::judge(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ASKED_ID,
+        outside::ASKED_DESC,
+        |d, r| async move { outside::asked(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ANSWER_ID,
+        outside::ANSWER_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::answer(&d, r, caller).await
+        },
+    );
+    outside::feed::register(deps);
+
+    // A conversation's limits (chat-harnesses Part 9).
+    {
+        use crate::limits::check;
+        register_internal(
+            iii,
+            deps,
+            check::CHECK_ID,
+            check::CHECK_DESC,
+            |d, r| async move { check::check(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::GET_ID,
+            check::GET_DESC,
+            |d, r| async move { check::get(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::FORGET_ID,
+            check::FORGET_DESC,
+            |d, r| async move { check::forget_all(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::ALWAYS_ID,
+            check::ALWAYS_DESC,
+            |d, r| async move { check::allow_always(&d, r).await },
+        );
+    }
+
+    // The side chat of another harness's conversation (chat-harnesses Part 8).
+    {
+        use crate::side_chat::consult::{self, source, talk};
+        // Offered by the turn loop to such a side chat only, which answers
+        // them itself with the conversation it consults.
+        register_internal(
+            iii,
+            deps,
+            source::SEARCH_ID,
+            source::SEARCH_DESC,
+            |_d, r| async move { consult::direct_search(r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            source::READ_ID,
+            source::READ_DESC,
+            |_d, r| async move { consult::direct_read(r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            consult::CONSULT_ID,
+            consult::CONSULT_DESC,
+            |d, r| async move { consult::consult(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::DIGEST_ID,
+            talk::DIGEST_DESC,
+            |d, r| async move { talk::digest(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::SAID_ID,
+            talk::SAID_DESC,
+            |d, r| async move { talk::said(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::SETTLE_ID,
+            talk::SETTLE_DESC,
+            |d, r| async move { talk::settle(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::TAKE_BACK_ID,
+            talk::TAKE_BACK_DESC,
+            |d, r| async move { talk::take_back(&d, r).await },
+        );
+    }
+
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
     // control-plane like the rest (D37). Agents are denied `harness::retry`.
     register_internal(
@@ -797,6 +967,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        hooks_list::ID,
+        hooks_list::DESC,
+        |d, r| async move { hooks_list::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -832,6 +1009,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
+    crate::context_widgets::register_event(iii, deps);
+    crate::context_widgets::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -882,6 +1061,15 @@ mod tests {
     /// What `register_all` registers, by id: `true` when the function is on
     /// the default catalog (neither `metadata.internal` nor private).
     async fn registered_visibility() -> std::collections::BTreeMap<String, bool> {
+        registered().await.0
+    }
+
+    /// The same, and the functions that take the caller's conversation in
+    /// their `session_id`.
+    async fn registered() -> (
+        std::collections::BTreeMap<String, bool>,
+        std::collections::BTreeSet<String>,
+    ) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
 
@@ -931,9 +1119,14 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
+        let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if frame["metadata"]["caller_session_field"] == "session_id" {
+                callers.insert(id.clone());
+            }
             let internal = frame["metadata"]["internal"] == serde_json::json!(true);
             let private = frame["private"] == serde_json::json!(true);
             seen.insert(id, !internal && !private);
@@ -954,7 +1147,17 @@ mod tests {
         }
         iii.shutdown();
         server.abort();
-        seen
+        (seen, callers)
+    }
+
+    // An agent outside iii writes to another chat without saying its own
+    // (crates/caller-session): without the field in their metadata, each of
+    // its calls comes back with "session_id is missing".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_writing_to_another_chat_takes_the_callers_own() {
+        let (_, callers) = registered().await;
+        let writing = [crate::tell::peers::PEERS_ID, crate::tell::TELL_ID];
+        assert_eq!(callers.iter().collect::<Vec<_>>(), writing);
     }
 
     /// D54: `harness::projects::list` is internal again, like every harness
@@ -980,6 +1183,8 @@ mod tests {
             "harness::folders::upsert",
             "harness::folders::delete",
             "harness::context-items",
+            "harness::context-widgets",
+            "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::projects::on-changed",
@@ -996,11 +1201,16 @@ mod tests {
             "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",
@@ -1017,6 +1227,9 @@ mod tests {
             "harness::accounts::resolve",
             "harness::accounts::on-changed",
             "harness::accounts::on-tmux-changed",
+            crate::chat_key::REGISTER_ID,
+            crate::chat_key::REVOKE_ID,
+            crate::chat_key::CHECK_ID,
         ] {
             assert_eq!(
                 seen.get(id),
@@ -1044,10 +1257,12 @@ mod tests {
                 "harness::observe",
                 "harness::observers::dispose",
                 "harness::observers::list",
+                "harness::peers",
                 "harness::session-tree",
                 "harness::set-description",
                 "harness::spawn",
                 "harness::status",
+                "harness::tell",
                 "harness::todo",
                 "harness::unobserve",
             ]
