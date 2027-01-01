@@ -303,8 +303,11 @@ export function ChatPanel({
         activeId !== givenIdRef.current
       if (own && !picked && !known && !missingConversationIds.has(own)) return
       if (picked) handedBackRef.current = true
-      else if (known && own !== activeId && writesOutside(surfaceRef.current))
-        setQuietId(own)
+      else if (known && own !== activeId) {
+        // Also in a pane that doesn't lead: a phone stays on its list.
+        broughtBackRef.current = own
+        if (writesOutside(surfaceRef.current)) setQuietId(own)
+      }
       setWaiting(false)
     }
     if (!leads) return
@@ -325,12 +328,17 @@ export function ChatPanel({
   const claimLead = useCallback(() => {
     if (ownKey === undefined || isChatPaneLead(ownKey)) return
     claimChatPaneLead(ownKey)
-    // A press alone is no choice: a pane that waits goes on waiting.
-    if (waiting) return
+    // A press alone is no choice: a pane that waits goes on waiting. What is
+    // active by then is the other pane's doing, also when the effect above has
+    // not seen it yet.
+    if (waiting) {
+      if (givenIdRef.current !== null) givenIdRef.current = activeId
+      return
+    }
     handedBackRef.current = true
     const own = ownIdRef.current
     if (own && conversationsRef.current.some((c) => c.id === own)) select(own)
-  }, [ownKey, select, waiting])
+  }, [ownKey, select, waiting, activeId])
   /** Show `id` in this pane (and make it the active chat). */
   const showInPane = useCallback(
     (id: string) => {

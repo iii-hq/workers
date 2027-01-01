@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useEffect, useRef, useState } from 'react'
+import { act, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -231,6 +231,8 @@ let page: {
   select: (id: string) => void
 }
 
+let whenDrawn: ((activeId: string | null) => void) | undefined
+
 /** The store as it boots, its rule for the active chat included. */
 function Booting({ children }: { children: () => React.ReactNode }) {
   const [list, setList] = useState<Conversation[]>([draft])
@@ -255,6 +257,8 @@ function Booting({ children }: { children: () => React.ReactNode }) {
   useEffect(() => {
     if (activeId) localStorage.setItem('active', activeId)
   }, [activeId])
+  // Drawn, and no pane's effect has run yet.
+  useLayoutEffect(() => whenDrawn?.(activeId), [activeId])
   globalActive = activeId
   page = {
     arrive: (found, gone = []) => {
@@ -484,6 +488,39 @@ describe('a reload', () => {
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
     // The pane pressed last is the one the person is in.
     expect(globalActive).toBe('chat-b')
+  })
+
+  it('waits on when it is pressed just as the other pane has its chat back', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-2')
+    let pressed = 0
+    whenDrawn = (active) => {
+      if (active !== 'chat-b' || pressed++ > 0) return
+      host
+        .querySelector('[data-pane="tab-a:pane-1"] > *')
+        ?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    }
+    await arrive(conversations.filter(({ id }) => id !== 'chat-c'))
+    whenDrawn = undefined
+    expect(pressed).toBeGreaterThan(0)
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('leaves a phone on the list of the pane that is not in front, too', async () => {
+    mocks.phone = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[data-pane="tab-a:pane-1"] [data-back]')
+        ?.click(),
+    )
+    expect(shownIn('tab-a:pane-1')).toBeUndefined()
+    await press('pane-2')
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(shownIn('tab-a:pane-1')).toBeUndefined()
   })
 
   it('leaves a phone on the list it was opened on meanwhile', async () => {
