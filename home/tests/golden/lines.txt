@@ -673,6 +673,7 @@ router::title  each time
 router::transcribe  each time
 router::transcribe_live  each time
 router::voices::list  asks
+router::writing-places  asks
 sandbox-code-runner::inject-guidance  each time
 sandbox-code-runner::list_runtimes  each time
 sandbox-code-runner::register_function  each time
