@@ -19,7 +19,7 @@
   gap: 0.25rem;
 }
 
-@media (width < 640px) {
+@media (max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px) {
   /* The sheet's own side padding would cut the footer's hairline short. */
   [data-project-dialog] {
     padding-inline: 0;

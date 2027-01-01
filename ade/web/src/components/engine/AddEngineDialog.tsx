@@ -27,8 +27,8 @@ import {
 } from '@/lib/engines'
 import { CloudPanel } from './CloudPanel'
 
-// viewport: phone chrome — the form is a bottom sheet with 44px fields below
-// 640px; see viewport-breakpoint-conformance.test.ts.
+// viewport: phone chrome — the form is a bottom sheet with 44px fields in
+// the phone layout; see viewport-breakpoint-conformance.test.ts.
 
 type Source = 'address' | 'cloud'
 

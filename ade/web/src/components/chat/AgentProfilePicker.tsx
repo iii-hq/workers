@@ -32,7 +32,7 @@ import { AgentProfileIcon } from '@/components/ui/AgentProfileIcon'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type AgentEntry,
   type KitUpdateEntry,
@@ -438,7 +438,7 @@ export function AgentProfilePicker({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   // A phone gets a bottom sheet, like the model and folder pickers.
-  const sheet = useMediaQuery('(max-width: 767px)')
+  const sheet = useMediaQuery(SHEET_QUERY)
   const updates = useKitUpdates(kitUpdates)
   const markerBase = useId()
   const updateFor = (entry: AgentEntry | undefined) =>

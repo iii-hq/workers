@@ -99,7 +99,7 @@ describe('ExtOverlays', () => {
     // A worker overlay docked at a fixed 72px covered the pane header's
     // split and close controls (QA 2026-11-16). The layer publishes the
     // chrome's bottom edge: a 56px bar + 56px header on phones, 48 + 44
-    // from 640px, each with its 1px hairline.
+    // on a desktop, each with its 1px hairline.
     const css = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), '../index.css'),
       'utf8',
@@ -108,7 +108,7 @@ describe('ExtOverlays', () => {
       /\[data-ext-overlays\] \{\s*--overlay-inset-top:\s*(\d+)px;/,
     )
     const desktop = css.match(
-      /@media \(min-width: 640px\) \{\s*\[data-ext-overlays\] \{\s*--overlay-inset-top:\s*(\d+)px;/,
+      /@media \(min-width: 1024px\), [^{]* \{\s*\[data-ext-overlays\] \{\s*--overlay-inset-top:\s*(\d+)px;/,
     )
     expect(Number(phone?.[1])).toBe(56 + 56 + 1)
     expect(Number(desktop?.[1])).toBe(48 + 44 + 1)

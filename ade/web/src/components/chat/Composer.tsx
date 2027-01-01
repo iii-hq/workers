@@ -44,7 +44,11 @@ import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
-import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import {
+  DESKTOP_LAYOUT_QUERY,
+  MOBILE_LAYOUT_QUERY,
+  useMediaQuery,
+} from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -157,8 +161,6 @@ import { useFileDrop } from './use-file-drop'
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
-const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
-
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
   const platform = shortcutPlatform()
@@ -169,14 +171,14 @@ function sendShortcutLabel(sendKey: SendKey): string {
 
 function subscribeWideToolbar(onChange: () => void): () => void {
   if (typeof window.matchMedia !== 'function') return () => {}
-  const query = window.matchMedia(WIDE_TOOLBAR_QUERY)
+  const query = window.matchMedia(DESKTOP_LAYOUT_QUERY)
   query.addEventListener('change', onChange)
   return () => query.removeEventListener('change', onChange)
 }
 
 function readWideToolbar(): boolean {
   if (typeof window.matchMedia !== 'function') return true
-  return window.matchMedia(WIDE_TOOLBAR_QUERY).matches
+  return window.matchMedia(DESKTOP_LAYOUT_QUERY).matches
 }
 
 /**

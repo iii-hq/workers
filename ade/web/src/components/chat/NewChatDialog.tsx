@@ -36,7 +36,7 @@ import {
 } from './system-prompt-selection'
 import { VoiceSetupMic } from './VoiceSetupMic'
 
-// viewport: phone chrome — the dialog is a bottom sheet below 640px, its
+// viewport: phone chrome — the dialog is a bottom sheet in the phone layout, its
 // toolbar in two rows there (the pickers, then the actions); see
 // viewport-breakpoint-conformance.test.ts.
 

@@ -1,4 +1,4 @@
-// viewport: phone chrome — a menu is a bottom sheet below 640px and only
+// viewport: phone chrome — a menu is a bottom sheet in the phone layout and only
 // there needs a title; see viewport-breakpoint-conformance.test.ts.
 
 /**

@@ -65,14 +65,14 @@ test('the transcript shows the notice verbatim and builds each marker from its r
   ])
   // /compact and a record from before phase 3 read as today.
   const today = transcript.locator(
-    'article:not([data-compaction-trigger]):has(details)',
+    'article:not([data-compaction-trigger]):has(.chat-divider)',
   )
   await expect(today).toHaveCount(2)
   await expect(today.nth(0)).toContainText('1,200 tokens')
   await expect(today.nth(1)).toContainText('98,000 tokens')
   // The summary stays one click away.
   await markers.first().click()
-  await expect(transcript).toContainText(
+  await expect(page.getByRole('dialog')).toContainText(
     'The parser fix, the open TODOs and PR 412.',
   )
 })
@@ -88,7 +88,7 @@ test('the meter carries the tick and "auto 400k"', async ({ page }) => {
   await expect(page.locator('[data-autocompact-line]')).toHaveText(
     'Auto-compact at 400k · global rule',
   )
-  await expect(page.locator('[data-slot="fact-meter-tick"]')).toBeVisible()
+  await expect(page.locator('[data-window-tick]')).toBeVisible()
 })
 
 test('Settings › Chat › Auto-compact reads the engine and writes at once', async ({
@@ -242,7 +242,7 @@ test('lists projects and sessions with their effective size, and opens them', as
 // past the dialog's edge. Where and Effective wrap; nothing is clipped.
 for (const viewport of [
   { width: 1440, height: 900 },
-  { width: 700, height: 900 },
+  { width: 740, height: 900 },
 ]) {
   test(`the overrides table fits the dialog at ${viewport.width}×${viewport.height}`, async ({
     page,

@@ -16,6 +16,7 @@ const { values, positionals } = parseArgs({
     chat: { type: 'string' },
     theme: { type: 'string', default: 'light' },
     size: { type: 'string', default: '390x664' },
+    touch: { type: 'boolean', default: false },
     speed: { type: 'string' },
     do: { type: 'string', multiple: true, default: [] },
     wait: { type: 'string', default: '500' },
@@ -261,7 +262,7 @@ const audit = (page) =>
 
 async function shoot(browser, file, { scene, theme, size, chat, steps }) {
   const [width, height] = size.split('x').map(Number)
-  const touch = width < 640
+  const touch = width < 720 || values.touch
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: touch ? 2 : 1,

@@ -28,7 +28,7 @@ import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 /** The workspace's own chords a field hands back (`lib/workspace-keys`). */
 export { WORKSPACE_KEYS_WHILE_SEARCHING }
 
-const DESKTOP_PANE_SEARCH_QUERY = `(min-width: 640px) and ${DESKTOP_POINTER_QUERY}`
+const DESKTOP_PANE_SEARCH_QUERY = `(min-width: 720px) and ${DESKTOP_POINTER_QUERY}`
 
 interface EmptyPaneProps {
   screenOptions: ScreenOption[]

@@ -38,7 +38,7 @@ import {
 } from '@/components/shadcn/dropdown-menu'
 import { cn } from '@/lib/utils'
 
-// viewport: phone chrome — below 640px the menu is a bottom sheet, and a
+// viewport: phone chrome — in the phone layout the menu is a bottom sheet, and a
 // checkbox row's box moves to the sheet's margin.
 
 export const DropdownMenu = BaseDropdownMenu

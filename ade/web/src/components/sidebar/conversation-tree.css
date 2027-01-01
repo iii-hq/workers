@@ -81,8 +81,12 @@
   background: var(--color-surface-selected);
 }
 
+.conversation-tree[data-split] .iii-ui-tree-item[aria-current="page"] {
+  background: var(--color-surface-selected);
+}
+
 /* As the whole page, the list shows no open chat: picking one leaves it. */
-.conversation-tree[data-narrow]
+.conversation-tree[data-narrow]:not([data-split])
 .iii-ui-tree-item[aria-current="page"]:not(:hover) {
   background: transparent;
 }

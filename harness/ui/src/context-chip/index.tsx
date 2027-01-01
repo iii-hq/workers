@@ -42,8 +42,8 @@ import {
   type Host,
   IconButton,
   KeyCombo,
-  type LiveAnnouncement,
   ListItem,
+  type LiveAnnouncement,
   LiveRegion,
   SearchField,
   SegmentedControl,
@@ -58,7 +58,11 @@ import {
   TableViewport,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { errorMessage, formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
+import {
+  errorMessage,
+  formatRelative,
+  unwrapEnvelope,
+} from '@iii-dev/console-ui/format'
 import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import {
   ArrowLeft,
@@ -73,12 +77,22 @@ import {
 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { type AutocompactMark, autocompactMark, chipLabel, tickRatio } from '../lib/autocompact'
+import {
+  type AutocompactMark,
+  autocompactMark,
+  chipLabel,
+  tickRatio,
+} from '../lib/autocompact'
 import { formatCost, formatTokens } from '../lib/format'
 import { compactions, growth, type StepPoint, stepPoints } from '../lib/history'
-import { AutocompactLine, ChipAutoLabel, HeroAutoLabel, StackTick } from './autocompact'
-import { RingGauge } from './icons'
-import { COLOR_FREE, categories, type LegendEntry, legendRows, PREVIEW_CATEGORIES, percentOf } from '../lib/legend'
+import {
+  COLOR_FREE,
+  categories,
+  type LegendEntry,
+  legendRows,
+  PREVIEW_CATEGORIES,
+  percentOf,
+} from '../lib/legend'
 import {
   type ContextSnapshot,
   type ConversationTree,
@@ -103,6 +117,13 @@ import {
   type UsageTotals,
 } from '../lib/metrics'
 import { TONE_COLOR, type Tone, toneFor } from '../lib/tone'
+import {
+  AutocompactLine,
+  ChipAutoLabel,
+  HeroAutoLabel,
+  StackTick,
+} from './autocompact'
+import { RingGauge } from './icons'
 
 /** Per-tab handler id (host.iii.on namespaces it `::<browserId>`). */
 const STATE_FN = 'iii::harness-ui::ctx-state'
@@ -116,8 +137,10 @@ const HISTORY_PAGE = 500
     tree took over 30 s. Past this the skeleton gives way to the error and its
     retry. */
 const METRICS_TIMEOUT_MS = 90_000
-/** Phone chrome only (sheet vs dialog), the console's one viewport breakpoint. */
-const PHONE_QUERY = '(max-width: 639px)'
+/** Phone chrome only (sheet vs dialog): who gets the ADE's phone layout, as its
+    `MOBILE_LAYOUT_QUERY` has it. */
+const PHONE_QUERY =
+  '(max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px)'
 
 export interface SessionChipProps {
   sessionId: string
@@ -140,7 +163,9 @@ interface StateEvent {
 
 function usePhone(): boolean {
   const [phone, setPhone] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia?.(PHONE_QUERY).matches === true,
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia?.(PHONE_QUERY).matches === true,
   )
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
@@ -249,7 +274,12 @@ type HistoryState =
  * again when a new turn lands while it stays open. A read that fails keeps
  * the last series; the chart is a convenience, never a blocker.
  */
-function useContextHistory(host: Host, sessionId: string, open: boolean, turnId: string | undefined) {
+function useContextHistory(
+  host: Host,
+  sessionId: string,
+  open: boolean,
+  turnId: string | undefined,
+) {
   const [state, setState] = useState<HistoryState>({ status: 'idle' })
   const current = useRef(state)
   current.current = state
@@ -262,7 +292,10 @@ function useContextHistory(host: Host, sessionId: string, open: boolean, turnId:
     const known = current.current
     if (known.status === 'ready' && known.key === key) return
     let cancelled = false
-    setState((prev) => ({ status: 'loading', points: prev.status === 'idle' ? undefined : prev.points }))
+    setState((prev) => ({
+      status: 'loading',
+      points: prev.status === 'idle' ? undefined : prev.points,
+    }))
     const pages: unknown[] = []
     const read = async () => {
       let cursor: string | undefined
@@ -275,9 +308,12 @@ function useContextHistory(host: Host, sessionId: string, open: boolean, turnId:
           limit: HISTORY_PAGE,
         }
         if (cursor) payload.cursor = cursor
-        const value = await host.iii.call(MESSAGES_FN, payload, { timeoutMs: 30_000 })
+        const value = await host.iii.call(MESSAGES_FN, payload, {
+          timeoutMs: 30_000,
+        })
         pages.push(value)
-        const next = (unwrapEnvelope(value) as { next_cursor?: unknown } | null)?.next_cursor
+        const next = (unwrapEnvelope(value) as { next_cursor?: unknown } | null)
+          ?.next_cursor
         if (typeof next !== 'string' || next === '' || next === cursor) break
         cursor = next
       }
@@ -288,7 +324,11 @@ function useContextHistory(host: Host, sessionId: string, open: boolean, turnId:
         if (!cancelled) setState({ status: 'ready', points, key })
       })
       .catch(() => {
-        if (!cancelled) setState((prev) => ({ status: 'error', points: prev.status === 'idle' ? undefined : prev.points }))
+        if (!cancelled)
+          setState((prev) => ({
+            status: 'error',
+            points: prev.status === 'idle' ? undefined : prev.points,
+          }))
       })
     return () => {
       cancelled = true
@@ -299,16 +339,29 @@ function useContextHistory(host: Host, sessionId: string, open: boolean, turnId:
 
 /** Hours and minutes, the user's locale; the day is not worth the width. */
 const clock = (ms: number) =>
-  ms > 0 ? new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : ''
+  ms > 0
+    ? new Date(ms).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : ''
 
-const tokensOrDash = (n: number | undefined) => (n == null ? '—' : formatTokens(n))
+const tokensOrDash = (n: number | undefined) =>
+  n == null ? '—' : formatTokens(n)
 const costOrDash = (n: number | undefined) => (n == null ? '—' : formatCost(n))
 /** Grouped the English way, whatever the browser locale: the copy is English. */
 const num = (n: number) => n.toLocaleString('en-US')
-const plural = (n: number, word: string) => `${num(n)} ${word}${n === 1 ? '' : 's'}`
+const plural = (n: number, word: string) =>
+  `${num(n)} ${word}${n === 1 ? '' : 's'}`
 
 /** A lower bound — some session left the counter unreported — reads `≥`. */
-function Bound({ partial, children }: { partial: boolean; children: ReactNode }) {
+function Bound({
+  partial,
+  children,
+}: {
+  partial: boolean
+  children: ReactNode
+}) {
   return partial ? (
     <>
       <span className="harness-ui-bound">≥ </span>
@@ -321,13 +374,16 @@ function Bound({ partial, children }: { partial: boolean; children: ReactNode })
 
 /** Cache hit tone: a cold or broken prefix re-bills the whole prompt at the
     write premium every turn, which is worth a mark. */
-const hitTone = (pct: number) => (pct >= 70 ? 'ok' : pct < 30 ? 'warn' : undefined)
+const hitTone = (pct: number) =>
+  pct >= 70 ? 'ok' : pct < 30 ? 'warn' : undefined
 
 /** "a, b and 3 more" — a long list of ids would bury the sentence. */
 function idList(ids: string[], self: string, limit = 3) {
   const names = ids.map((id) => (id === self ? 'this conversation' : id))
   const shown = names.slice(0, limit).join(', ')
-  return names.length > limit ? `${shown} and ${names.length - limit} more` : shown
+  return names.length > limit
+    ? `${shown} and ${names.length - limit} more`
+    : shown
 }
 
 /** The headline: how much of the window is in use, and the share as a pill. */
@@ -351,7 +407,9 @@ function Hero({
     <div className="harness-ui-hero">
       <div className="harness-ui-hero-main">
         <span className="harness-ui-hero-num">{`${estimated ? '~' : ''}${formatTokens(total)}`}</span>
-        <span className="harness-ui-hero-of">of {formatTokens(usable)} tokens</span>
+        <span className="harness-ui-hero-of">
+          of {formatTokens(usable)} tokens
+        </span>
         <HeroAutoLabel total={total} mark={mark ?? null} running={running} />
       </div>
       <span className="harness-ui-pill" data-tone={toneFor(ratio)}>
@@ -366,7 +424,13 @@ function Hero({
  * bar, legend rows and footer line — so nothing moves when the numbers land.
  * Every category reads "—" until it is counted; the whole window is Free.
  */
-function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; sessionId: string }) {
+function EmptyWindow({
+  contextWindow,
+  sessionId,
+}: {
+  contextWindow?: number
+  sessionId: string
+}) {
   const sized = contextWindow !== undefined && contextWindow > 0
   return (
     <>
@@ -374,7 +438,9 @@ function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; ses
         <div className="harness-ui-hero-main">
           <span className="harness-ui-hero-num">0</span>
           <span className="harness-ui-hero-of">
-            {sized ? `of ${formatTokens(contextWindow)} tokens` : 'tokens counted'}
+            {sized
+              ? `of ${formatTokens(contextWindow)} tokens`
+              : 'tokens counted'}
           </span>
         </div>
         {sized ? <span className="harness-ui-pill">0%</span> : null}
@@ -383,7 +449,10 @@ function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; ses
       <div className="harness-ui-legend" aria-label="What the window will hold">
         {PREVIEW_CATEGORIES.map((category) => (
           <div key={category.key} className="harness-ui-legend-row">
-            <span className="harness-ui-swatch" style={{ background: category.color }} />
+            <span
+              className="harness-ui-swatch"
+              style={{ background: category.color }}
+            />
             <span className="harness-ui-legend-text">{category.label}</span>
             <span className="harness-ui-legend-val" data-pending="">
               —
@@ -393,9 +462,14 @@ function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; ses
         ))}
         {sized ? (
           <div className="harness-ui-legend-row">
-            <span className="harness-ui-swatch" style={{ background: COLOR_FREE }} />
+            <span
+              className="harness-ui-swatch"
+              style={{ background: COLOR_FREE }}
+            />
             <span className="harness-ui-legend-text">Free</span>
-            <span className="harness-ui-legend-val">{formatTokens(contextWindow)}</span>
+            <span className="harness-ui-legend-val">
+              {formatTokens(contextWindow)}
+            </span>
             <span className="harness-ui-legend-pct">100%</span>
           </div>
         ) : null}
@@ -405,7 +479,10 @@ function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; ses
           <span>
             {sized ? (
               <>
-                <span className="harness-ui-strong">{formatTokens(contextWindow)}</span> tokens left ·{' '}
+                <span className="harness-ui-strong">
+                  {formatTokens(contextWindow)}
+                </span>{' '}
+                tokens left ·{' '}
               </>
             ) : null}
             counted after the first reply
@@ -420,7 +497,15 @@ function EmptyWindow({ contextWindow, sessionId }: { contextWindow?: number; ses
 /** The window as a thin bar: one rounded segment per category, 2px apart.
     With a `tick` (0–1), an amber mark stands over it where auto-compact
     fires; the bar clips its segments, so the mark sits on a frame around it. */
-function StackBar({ pct, tick, children }: { pct: number; tick?: number | null; children?: ReactNode }) {
+function StackBar({
+  pct,
+  tick,
+  children,
+}: {
+  pct: number
+  tick?: number | null
+  children?: ReactNode
+}) {
   const bar = (
     <div
       className="harness-ui-stack"
@@ -445,7 +530,10 @@ function StackBar({ pct, tick, children }: { pct: number; tick?: number | null; 
 /** One legend row: swatch, label, tokens, share. */
 function LegendRow({ row, usable }: { row: LegendEntry; usable: number }) {
   return (
-    <div className="harness-ui-legend-row" data-group={row.group ? '' : undefined}>
+    <div
+      className="harness-ui-legend-row"
+      data-group={row.group ? '' : undefined}
+    >
       <span
         className="harness-ui-swatch"
         style={row.color ? { background: row.color } : { visibility: 'hidden' }}
@@ -453,7 +541,9 @@ function LegendRow({ row, usable }: { row: LegendEntry; usable: number }) {
       <span className="harness-ui-legend-text">{row.label}</span>
       {row.badge ? <Badge variant="warn">{row.badge}</Badge> : null}
       <span className="harness-ui-legend-val">{formatTokens(row.tokens)}</span>
-      <span className="harness-ui-legend-pct">{percentOf(row.tokens, usable)}</span>
+      <span className="harness-ui-legend-pct">
+        {percentOf(row.tokens, usable)}
+      </span>
     </div>
   )
 }
@@ -498,7 +588,8 @@ function StepBars({
   if (picked) {
     meta = (
       <>
-        Step {num(picked.step)} · <span className="harness-ui-strong">{formatTokens(picked.prompt)}</span>
+        Step {num(picked.step)} ·{' '}
+        <span className="harness-ui-strong">{formatTokens(picked.prompt)}</span>
         {picked.cost != null ? <> · {formatCost(picked.cost)}</> : null}
         {drops.has(hover as number) ? ' · compacted' : null}
         {picked.at ? <> · {clock(picked.at)}</> : null}
@@ -507,9 +598,17 @@ function StepBars({
   } else if (pace && pace.perStep > 0) {
     meta = (
       <>
-        Avg <span className="harness-ui-strong">+{formatTokens(pace.perStep)}</span> / step
+        Avg{' '}
+        <span className="harness-ui-strong">+{formatTokens(pace.perStep)}</span>{' '}
+        / step
         {pace.stepsLeft != null ? (
-          <> · {pace.stepsLeft === 0 ? 'full next step' : `~${num(pace.stepsLeft)} left`}</>
+          <>
+            {' '}
+            ·{' '}
+            {pace.stepsLeft === 0
+              ? 'full next step'
+              : `~${num(pace.stepsLeft)} left`}
+          </>
         ) : null}
       </>
     )
@@ -535,7 +634,11 @@ function StepBars({
               title={`Step ${num(point.step)} · ${formatTokens(point.prompt)}`}
               onPointerEnter={() => setHover(index)}
             >
-              <span style={{ height: `${Math.max(6, (point.prompt / peak) * 100)}%` }} />
+              <span
+                style={{
+                  height: `${Math.max(6, (point.prompt / peak) * 100)}%`,
+                }}
+              />
             </div>
           )
         })}
@@ -564,14 +667,25 @@ function Tile({
     <div className="harness-ui-tile">
       <span className="harness-ui-tile-label">
         {label}
-        {tone ? <span className="harness-ui-tile-dot" data-tone={tone} /> : null}
+        {tone ? (
+          <span className="harness-ui-tile-dot" data-tone={tone} />
+        ) : null}
       </span>
       <span className="harness-ui-tile-val">
         <span className="harness-ui-strong">{value}</span>
         {of ? <span className="harness-ui-tile-of"> {of}</span> : null}
       </span>
-      <span className="harness-ui-tile-bar" data-dashed={dashed ? '' : undefined}>
-        {ratio != null ? <span style={{ width: `${Math.round(Math.min(1, Math.max(0, ratio)) * 100)}%` }} /> : null}
+      <span
+        className="harness-ui-tile-bar"
+        data-dashed={dashed ? '' : undefined}
+      >
+        {ratio != null ? (
+          <span
+            style={{
+              width: `${Math.round(Math.min(1, Math.max(0, ratio)) * 100)}%`,
+            }}
+          />
+        ) : null}
       </span>
     </div>
   )
@@ -602,7 +716,9 @@ function StatTiles({
   const hit: number | null =
     self && self.cacheHit != null
       ? self.cacheHit
-      : snapshot.usage && (snapshot.usage.cache_read ?? 0) + (snapshot.usage.cache_write ?? 0) > 0
+      : snapshot.usage &&
+          (snapshot.usage.cache_read ?? 0) + (snapshot.usage.cache_write ?? 0) >
+            0
         ? cacheHitPct({
             turns: 1,
             function_calls: 0,
@@ -612,11 +728,16 @@ function StatTiles({
             cache_write_tokens: snapshot.usage.cache_write,
           })
         : null
-  const cost = self ? self.cost_usd : liveCost ?? undefined
+  const cost = self ? self.cost_usd : (liveCost ?? undefined)
   const loading = !self && state.status === 'loading' && cost == null
   return (
     <div className="harness-ui-tiles">
-      <Tile label="Free" value={formatTokens(free)} of={`of ${formatTokens(usable)}`} ratio={usable > 0 ? free / usable : 0} />
+      <Tile
+        label="Free"
+        value={formatTokens(free)}
+        of={`of ${formatTokens(usable)}`}
+        ratio={usable > 0 ? free / usable : 0}
+      />
       <Tile
         label="Cache hit"
         value={hit == null ? '—' : `${hit}%`}
@@ -630,13 +751,18 @@ function StatTiles({
           loading ? (
             <Skeleton className="harness-ui-skeleton" />
           ) : (
-            <Bound partial={self?.partial.includes('cost_usd') ?? false}>{costOrDash(cost)}</Bound>
+            <Bound partial={self?.partial.includes('cost_usd') ?? false}>
+              {costOrDash(cost)}
+            </Bound>
           )
         }
         of={
           total && total.cost_usd != null ? (
             <>
-              <Bound partial={total.partial.includes('cost_usd')}>{formatCost(total.cost_usd)}</Bound> with sub-agents
+              <Bound partial={total.partial.includes('cost_usd')}>
+                {formatCost(total.cost_usd)}
+              </Bound>{' '}
+              with sub-agents
             </>
           ) : undefined
         }
@@ -662,12 +788,18 @@ function Footer({
     <div className="harness-ui-pop-footer">
       <span className="harness-ui-pop-footer-text">
         <span>
-          <span className="harness-ui-strong">{formatTokens(Math.max(0, snapshot.free))}</span> tokens left
+          <span className="harness-ui-strong">
+            {formatTokens(Math.max(0, snapshot.free))}
+          </span>{' '}
+          tokens left
         </span>
         {self ? (
           <span>
-            · {plural(self.turns, 'step')} · {plural(self.function_calls, 'call')}
-            {self.function_call_errors ? ` · ${num(self.function_call_errors)} failed` : ''}
+            · {plural(self.turns, 'step')} ·{' '}
+            {plural(self.function_calls, 'call')}
+            {self.function_call_errors
+              ? ` · ${num(self.function_call_errors)} failed`
+              : ''}
           </span>
         ) : null}
       </span>
@@ -724,7 +856,11 @@ function WindowCard({
       />
     ) : null
   const partial = tree ? treeTotals(tree, liveCost) : null
-  const unreported = partial?.total?.unreported.length ? partial.total : partial?.self.partial.length ? partial.self : null
+  const unreported = partial?.total?.unreported.length
+    ? partial.total
+    : partial?.self.partial.length
+      ? partial.self
+      : null
   return (
     <>
       <Hero
@@ -755,11 +891,20 @@ function WindowCard({
         ))}
       </div>
       <StepBars history={history} usable={usable} current={snapshot.total} />
-      <StatTiles snapshot={snapshot} state={state} tree={tree} liveCost={liveCost} />
+      <StatTiles
+        snapshot={snapshot}
+        state={state}
+        tree={tree}
+        liveCost={liveCost}
+      />
       {unreported && tree ? (
         <p className="harness-ui-note harness-ui-footnote">
           <Info size={16} aria-hidden />
-          <span>≥ leaves out what {idList(unreported.unreported, tree.self.session_id)} did not report.</span>
+          <span>
+            ≥ leaves out what{' '}
+            {idList(unreported.unreported, tree.self.session_id)} did not
+            report.
+          </span>
         </p>
       ) : null}
       {failure}
@@ -770,7 +915,9 @@ function WindowCard({
 /** The models a session or a group ran on, most steps first. */
 function modelsLine(rows: SessionUsage[]) {
   const names = modelTotals(rows).map(modelLabel)
-  return names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2} more` : names.join(', ')
+  return names.length > 2
+    ? `${names.slice(0, 2).join(', ')} +${names.length - 2} more`
+    : names.join(', ')
 }
 
 /** The steps / calls / failures / context / age line of one session, led by
@@ -779,9 +926,11 @@ function sessionMeta(usage: SessionUsage, lead?: string, models = false) {
   const parts = lead ? [lead] : []
   if (models) parts.push(modelsLine([usage]))
   parts.push(plural(usage.turns, 'step'))
-  if (usage.function_call_errors > 0) parts.push(`${num(usage.function_call_errors)} failed`)
+  if (usage.function_call_errors > 0)
+    parts.push(`${num(usage.function_call_errors)} failed`)
   const context = usage.context
-  if (context && context.usable > 0) parts.push(`context ${percentOf(context.total, context.usable)}`)
+  if (context && context.usable > 0)
+    parts.push(`context ${percentOf(context.total, context.usable)}`)
   if (context?.timestamp) parts.push(ago(context.timestamp))
   return parts.join(' · ')
 }
@@ -793,12 +942,16 @@ function groupMeta(group: SubAgentGroup, models = false) {
   const t = group.totals
   const parts = models ? [modelsLine(group.rows)] : []
   parts.push(
-    shown < group.size ? `${num(shown)} of ${plural(group.size, 'sub-agent')}` : plural(group.size, 'sub-agent'),
+    shown < group.size
+      ? `${num(shown)} of ${plural(group.size, 'sub-agent')}`
+      : plural(group.size, 'sub-agent'),
     plural(t.turns, 'step'),
   )
-  if (t.function_call_errors > 0) parts.push(`${num(t.function_call_errors)} failed`)
+  if (t.function_call_errors > 0)
+    parts.push(`${num(t.function_call_errors)} failed`)
   const unpriced = t.unreported.length
-  if (t.partial.includes('cost_usd') && unpriced) parts.push(`${num(unpriced)} without cost`)
+  if (t.partial.includes('cost_usd') && unpriced)
+    parts.push(`${num(unpriced)} without cost`)
   if (group.lastActive) parts.push(ago(group.lastActive))
   return parts.join(' · ')
 }
@@ -812,7 +965,10 @@ function ago(ms: number) {
 function share(cost: number | undefined, total: number | undefined) {
   if (cost == null || total == null || total <= 0) return null
   const pct = (cost / total) * 100
-  return { label: pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`, width: `${Math.max(pct, cost > 0 ? 1 : 0)}%` }
+  return {
+    label: pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`,
+    width: `${Math.max(pct, cost > 0 ? 1 : 0)}%`,
+  }
 }
 
 /** One ranked row: label, meta line, cost, share, and a bar of the share. */
@@ -845,14 +1001,26 @@ function CostRow({
       <span className="harness-ui-cost-line">
         {expanded !== undefined ? (
           expanded ? (
-            <ChevronDown className="harness-ui-sub-icon" size={16} aria-hidden />
+            <ChevronDown
+              className="harness-ui-sub-icon"
+              size={16}
+              aria-hidden
+            />
           ) : (
-            <ChevronRight className="harness-ui-sub-icon" size={16} aria-hidden />
+            <ChevronRight
+              className="harness-ui-sub-icon"
+              size={16}
+              aria-hidden
+            />
           )
         ) : null}
         <span className="harness-ui-cost-main">
-          <span className={mono ? 'harness-ui-sub-id' : 'harness-ui-cost-label'}>
-            {action && onClick ? <span className="harness-ui-sr-only">{action} </span> : null}
+          <span
+            className={mono ? 'harness-ui-sub-id' : 'harness-ui-cost-label'}
+          >
+            {action && onClick ? (
+              <span className="harness-ui-sr-only">{action} </span>
+            ) : null}
             {label}
           </span>
           <span className="harness-ui-sub-meta">{meta}</span>
@@ -862,7 +1030,11 @@ function CostRow({
         </span>
         <span className="harness-ui-cost-share">{part?.label ?? ''}</span>
       </span>
-      <span className="harness-ui-cost-bar" aria-hidden data-indent={expanded !== undefined ? '' : undefined}>
+      <span
+        className="harness-ui-cost-bar"
+        aria-hidden
+        data-indent={expanded !== undefined ? '' : undefined}
+      >
         <span style={{ width: part?.width ?? 0 }} />
       </span>
     </>
@@ -884,21 +1056,35 @@ function CostRow({
 /** More than one model anywhere in the conversation's subtree: only then
     do the sub-agent rows say which model each ran on. */
 function mixesModels(tree: ConversationTree) {
-  return modelTotals([tree.self, ...tree.subAgents.map((row) => row.usage)]).length > 1
+  return (
+    modelTotals([tree.self, ...tree.subAgents.map((row) => row.usage)]).length >
+    1
+  )
 }
 
 /** One model in one column: its cost, then its steps (and, over the
     subtree, the sessions that ran it). Tokens without a cost read "no
     cost"; nothing reported reads "—". */
-function ModelCell({ entry, sessions = false }: { entry?: ModelTotals; sessions?: boolean }) {
+function ModelCell({
+  entry,
+  sessions = false,
+}: {
+  entry?: ModelTotals
+  sessions?: boolean
+}) {
   if (!entry) return <>—</>
   const t = entry.totals
-  const tokens = t.input_tokens != null || t.output_tokens != null || t.cache_read_tokens != null
+  const tokens =
+    t.input_tokens != null ||
+    t.output_tokens != null ||
+    t.cache_read_tokens != null
   return (
     <span className="harness-ui-model-cell">
       <span data-unpriced={t.cost_usd == null ? '' : undefined}>
         {t.cost_usd != null ? (
-          <Bound partial={t.partial.includes('cost_usd')}>{formatCost(t.cost_usd)}</Bound>
+          <Bound partial={t.partial.includes('cost_usd')}>
+            {formatCost(t.cost_usd)}
+          </Bound>
         ) : tokens ? (
           'no cost'
         ) : (
@@ -952,7 +1138,9 @@ function ModelsSection({
         <h3 id={headingId} className={uiClasses.eyebrow}>
           Models
         </h3>
-        <span className="harness-ui-section-meta">{plural(rows.length, 'model')}</span>
+        <span className="harness-ui-section-meta">
+          {plural(rows.length, 'model')}
+        </span>
       </div>
       <TableViewport>
         <Table className="harness-ui-table harness-ui-models" density="compact">
@@ -960,8 +1148,12 @@ function ModelsSection({
             <TableHeader>
               <TableRow>
                 <TableHead>Model</TableHead>
-                <TableHead className="harness-ui-num">This conversation</TableHead>
-                <TableHead className="harness-ui-num">With {plural(subCount, 'sub-agent')}</TableHead>
+                <TableHead className="harness-ui-num">
+                  This conversation
+                </TableHead>
+                <TableHead className="harness-ui-num">
+                  With {plural(subCount, 'sub-agent')}
+                </TableHead>
               </TableRow>
             </TableHeader>
           ) : null}
@@ -971,10 +1163,14 @@ function ModelsSection({
                 <TableHead scope="row">
                   <span className="harness-ui-model">
                     <span className="harness-ui-model-name">
-                      <span className="harness-ui-model-id">{modelLabel(entry)}</span>
+                      <span className="harness-ui-model-id">
+                        {modelLabel(entry)}
+                      </span>
                       {inUse(entry) ? <Chip>in use</Chip> : null}
                     </span>
-                    <span className="harness-ui-model-provider">{entry.provider}</span>
+                    <span className="harness-ui-model-provider">
+                      {entry.provider}
+                    </span>
                   </span>
                 </TableHead>
                 <TableCell className="harness-ui-num">
@@ -1030,7 +1226,9 @@ function CostSection({
   const ranked = groups.slice(0, cut)
   const rest = groups.slice(cut)
   const nested = groups.some((group) => group.rows.length > 1)
-  const restTotals = rest.length ? sumUsage(rest.flatMap((group) => group.rows)) : null
+  const restTotals = rest.length
+    ? sumUsage(rest.flatMap((group) => group.rows))
+    : null
   const count = tree.subAgents.length
   const mixed = mixesModels(tree)
   return (
@@ -1039,7 +1237,11 @@ function CostSection({
         <h3 id={headingId} className={uiClasses.eyebrow}>
           Where the cost went
         </h3>
-        <span className="harness-ui-section-meta">{nested ? `${plural(count, 'sub-agent')} · ${num(groups.length)} direct` : plural(count, 'sub-agent')}</span>
+        <span className="harness-ui-section-meta">
+          {nested
+            ? `${plural(count, 'sub-agent')} · ${num(groups.length)} direct`
+            : plural(count, 'sub-agent')}
+        </span>
       </div>
       <div className="harness-ui-cost-list">
         <CostRow
@@ -1049,7 +1251,9 @@ function CostSection({
             mixed ? modelsLine([tree.self]) : null,
             plural(self.turns, 'step'),
             plural(self.function_calls, 'call'),
-            self.function_call_errors ? `${num(self.function_call_errors)} failed` : null,
+            self.function_call_errors
+              ? `${num(self.function_call_errors)} failed`
+              : null,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -1061,7 +1265,11 @@ function CostSection({
           <CostRow
             key={group.head.session_id}
             label={group.head.session_id}
-            meta={group.rows.length > 1 ? groupMeta(group, mixed) : sessionMeta(group.head, undefined, mixed)}
+            meta={
+              group.rows.length > 1
+                ? groupMeta(group, mixed)
+                : sessionMeta(group.head, undefined, mixed)
+            }
             cost={group.totals.cost_usd}
             partial={group.totals.partial.includes('cost_usd')}
             total={totalCost}
@@ -1085,7 +1293,9 @@ function CostSection({
                 'sub-agent',
               ),
               plural(restTotals.turns, 'step'),
-              restTotals.function_call_errors ? `${num(restTotals.function_call_errors)} failed` : null,
+              restTotals.function_call_errors
+                ? `${num(restTotals.function_call_errors)} failed`
+                : null,
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -1098,7 +1308,13 @@ function CostSection({
         ) : null}
       </div>
       {nested || rest.length ? (
-        <Button ref={allButton} variant="ghost" size="sm" className="harness-ui-all" onClick={() => onShowAll()}>
+        <Button
+          ref={allButton}
+          variant="ghost"
+          size="sm"
+          className="harness-ui-all"
+          onClick={() => onShowAll()}
+        >
           All {plural(count, 'sub-agent')}
           <ChevronRight size={16} aria-hidden />
         </Button>
@@ -1119,7 +1335,8 @@ function sortRows(rows: SessionUsage[], by: GroupSort) {
   const cost = (row: SessionUsage) => row.cost_usd ?? 0
   rest.sort((a, b) =>
     by === 'recent'
-      ? (b.context?.timestamp ?? 0) - (a.context?.timestamp ?? 0) || cost(b) - cost(a)
+      ? (b.context?.timestamp ?? 0) - (a.context?.timestamp ?? 0) ||
+        cost(b) - cost(a)
       : by === 'failed'
         ? b.function_call_errors - a.function_call_errors || cost(b) - cost(a)
         : cost(b) - cost(a),
@@ -1162,9 +1379,13 @@ function SubAgentsPage({
   const needle = query.trim().toLowerCase()
   const filtering = needle !== ''
   const matches = filtering
-    ? tree.subAgents.filter((row) => row.usage.session_id.toLowerCase().includes(needle)).length
+    ? tree.subAgents.filter((row) =>
+        row.usage.session_id.toLowerCase().includes(needle),
+      ).length
     : 0
-  const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
+  const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(
+    null,
+  )
   useEffect(() => {
     if (!needle) return
     setAnnouncement((prev) => ({
@@ -1186,19 +1407,28 @@ function SubAgentsPage({
       ? `${subTotals.partial.includes('cost_usd') ? '≥ ' : ''}${formatCost(subTotals.cost_usd)}`
       : null,
     plural(subTotals.turns, 'step'),
-    subTotals.function_call_errors ? `${num(subTotals.function_call_errors)} failed` : null,
+    subTotals.function_call_errors
+      ? `${num(subTotals.function_call_errors)} failed`
+      : null,
   ]
     .filter(Boolean)
     .join(' · ')
   return (
     <div className="harness-ui-pop" data-page="sub-agents">
       <div className="harness-ui-pop-head harness-ui-page-head">
-        <IconButton ref={back} label="Back to context" tooltip={false} onClick={onBack}>
+        <IconButton
+          ref={back}
+          label="Back to context"
+          tooltip={false}
+          onClick={onBack}
+        >
           <ArrowLeft size={16} aria-hidden />
         </IconButton>
         <div className="harness-ui-page-title">
           <DialogTitle>Sub-agents</DialogTitle>
-          <DialogDescription className="harness-ui-pop-usage">{summary}</DialogDescription>
+          <DialogDescription className="harness-ui-pop-usage">
+            {summary}
+          </DialogDescription>
         </div>
       </div>
       <div className="harness-ui-page-tools">
@@ -1209,7 +1439,13 @@ function SubAgentsPage({
           placeholder="Filter by id"
           className="harness-ui-page-search"
         />
-        <SegmentedControl variant="radio" aria-label="Sort by" value={sort} onChange={setSort} options={SORTS} />
+        <SegmentedControl
+          variant="radio"
+          aria-label="Sort by"
+          value={sort}
+          onChange={setSort}
+          options={SORTS}
+        />
       </div>
       {filtering && matches > 0 ? (
         <p className="harness-ui-note">
@@ -1220,13 +1456,18 @@ function SubAgentsPage({
       <div className="harness-ui-cost-list">
         {groups.map((group) => {
           const nested = group.rows.length > 1
-          const open = nested && (filtering || expanded.has(group.head.session_id))
+          const open =
+            nested && (filtering || expanded.has(group.head.session_id))
           const id = group.head.session_id
           return (
             <div key={id} className="harness-ui-group">
               <CostRow
                 label={id}
-                meta={nested ? groupMeta(group, mixed) : sessionMeta(group.head, undefined, mixed)}
+                meta={
+                  nested
+                    ? groupMeta(group, mixed)
+                    : sessionMeta(group.head, undefined, mixed)
+                }
                 cost={group.totals.cost_usd}
                 partial={group.totals.partial.includes('cost_usd')}
                 total={totalCost}
@@ -1250,17 +1491,44 @@ function SubAgentsPage({
                     <ListItem
                       key={row.session_id}
                       as={onOpenSession ? 'button' : 'div'}
-                      onClick={onOpenSession ? () => onOpenSession(row.session_id) : undefined}
+                      onClick={
+                        onOpenSession
+                          ? () => onOpenSession(row.session_id)
+                          : undefined
+                      }
                       leading={<CornerDownRight size={16} aria-hidden />}
-                      label={<span className="harness-ui-sub-id">{row.session_id}</span>}
-                      description={sessionMeta(row, index === 0 ? 'spawned the rest' : undefined, mixed)}
+                      label={
+                        <span className="harness-ui-sub-id">
+                          {row.session_id}
+                        </span>
+                      }
+                      description={sessionMeta(
+                        row,
+                        index === 0 ? 'spawned the rest' : undefined,
+                        mixed,
+                      )}
                       trailing={
                         <span className="harness-ui-sub-trailing">
-                          <span className="harness-ui-sub-cost" data-unpriced={row.cost_usd == null && row.turns > 0 ? '' : undefined}>
-                            {row.cost_usd == null ? (row.turns > 0 ? 'no cost' : '—') : formatCost(row.cost_usd)}
+                          <span
+                            className="harness-ui-sub-cost"
+                            data-unpriced={
+                              row.cost_usd == null && row.turns > 0
+                                ? ''
+                                : undefined
+                            }
+                          >
+                            {row.cost_usd == null
+                              ? row.turns > 0
+                                ? 'no cost'
+                                : '—'
+                              : formatCost(row.cost_usd)}
                           </span>
                           {onOpenSession ? (
-                            <ChevronRight className="harness-ui-sub-icon" size={16} aria-hidden />
+                            <ChevronRight
+                              className="harness-ui-sub-icon"
+                              size={16}
+                              aria-hidden
+                            />
                           ) : null}
                         </span>
                       }
@@ -1272,25 +1540,34 @@ function SubAgentsPage({
           )
         })}
         {filtering && groups.length === 0 ? (
-          <p className="harness-ui-note">No sub-agent id contains “{query.trim()}”.</p>
+          <p className="harness-ui-note">
+            No sub-agent id contains “{query.trim()}”.
+          </p>
         ) : null}
       </div>
     </div>
   )
 }
 
-const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
+const MAC =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad/.test(navigator.userAgent)
 
 /** The session id's copy button, for the card's footer: the label names
     the id, the flash says it copied, the live region says so aloud. */
 function CopySessionId({ sessionId }: { sessionId: string }) {
   const { state, copy } = useCopyFlash(sessionId, 1400)
-  const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
+  const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(
+    null,
+  )
   useEffect(() => {
     if (state === 'idle') return
     setAnnouncement((prev) => ({
       seq: (prev?.seq ?? 0) + 1,
-      text: state === 'copied' ? 'Session id copied' : "Couldn't copy the session id",
+      text:
+        state === 'copied'
+          ? 'Session id copied'
+          : "Couldn't copy the session id",
       urgency: state === 'copied' ? 'polite' : 'assertive',
     }))
   }, [state])
@@ -1304,13 +1581,16 @@ function CopySessionId({ sessionId }: { sessionId: string }) {
         data-copy={state}
         className="harness-ui-copy"
       >
-        {copied ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
+        {copied ? (
+          <Check size={16} aria-hidden />
+        ) : (
+          <Copy size={16} aria-hidden />
+        )}
       </IconButton>
       <LiveRegion announcement={announcement} />
     </>
   )
 }
-
 
 function ParentRow({
   parentId,
@@ -1357,9 +1637,13 @@ function PopoverHead({
       <DialogTitle>Context usage</DialogTitle>
       <DialogDescription className="harness-ui-pop-model">
         <span className="harness-ui-pop-model-id">{model}</span>
-        {provider ? <span className="harness-ui-pop-provider">· {provider}</span> : null}
+        {provider ? (
+          <span className="harness-ui-pop-provider">· {provider}</span>
+        ) : null}
         {estimated != null ? (
-          <span className="harness-ui-pop-provider">· {estimated ? 'estimate' : 'exact'}</span>
+          <span className="harness-ui-pop-provider">
+            · {estimated ? 'estimate' : 'exact'}
+          </span>
         ) : null}
       </DialogDescription>
     </div>
@@ -1382,7 +1666,9 @@ interface ContextPopoverProps {
 /** Which page of the breakdown is showing; the sub-agents page may open on
     one group. Closing the dialog unmounts it, so it always reopens on the
     overview. */
-type PopoverView = { page: 'overview'; returned?: boolean } | { page: 'sub-agents'; expand?: string }
+type PopoverView =
+  | { page: 'overview'; returned?: boolean }
+  | { page: 'sub-agents'; expand?: string }
 
 function ContextPopover({
   snapshot,
@@ -1439,7 +1725,9 @@ function ContextPopover({
       <PopoverHead
         model={live?.model || modelId || 'model'}
         provider={live?.provider}
-        estimated={live ? !live.estimator || live.estimator === 'heuristic' : undefined}
+        estimated={
+          live ? !live.estimator || live.estimator === 'heuristic' : undefined
+        }
       />
       {live ? (
         <WindowCard
@@ -1515,7 +1803,9 @@ function ContextChipSurface({
           </button>
         </Trigger>
         {phone ? (
-          <BottomSheetContent className="harness-ui-sheet">{popover}</BottomSheetContent>
+          <BottomSheetContent className="harness-ui-sheet">
+            {popover}
+          </BottomSheetContent>
         ) : (
           <DialogContent className="harness-ui-dialog">{popover}</DialogContent>
         )}
@@ -1533,7 +1823,12 @@ export function createContextChip(host: Host) {
   }: SessionChipProps) {
     const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null)
     const [open, setOpen] = useState(false)
-    const metrics = useConversationMetrics(host, sessionId, open, snapshot?.turn_id)
+    const metrics = useConversationMetrics(
+      host,
+      sessionId,
+      open,
+      snapshot?.turn_id,
+    )
     const history = useContextHistory(host, sessionId, open, snapshot?.turn_id)
     const selectConversation = host.chat?.selectConversation
     const onOpenSession = selectConversation
@@ -1604,7 +1899,9 @@ export function createContextChip(host: Host) {
       }
     }, [host, sessionId])
 
-    const caret = <ChevronDown className="harness-ui-chip-caret" size={16} aria-hidden />
+    const caret = (
+      <ChevronDown className="harness-ui-chip-caret" size={16} aria-hidden />
+    )
     const popover = (
       <ContextPopover
         snapshot={snapshot}
@@ -1622,7 +1919,12 @@ export function createContextChip(host: Host) {
     /* The ring carries proportion; the counts carry the number you act on;
        the percentage keeps its job in the label, the tooltip and the
        breakdown's hero. */
-    const ring = (ratio: number, pct: number, tone: Tone, tick: number | null = null) => (
+    const ring = (
+      ratio: number,
+      pct: number,
+      tone: Tone,
+      tick: number | null = null,
+    ) => (
       <span
         className="harness-ui-chip-ring"
         role="progressbar"
@@ -1631,7 +1933,13 @@ export function createContextChip(host: Host) {
         aria-valuemin={0}
         aria-valuemax={100}
       >
-        <RingGauge ratio={ratio} size={16} stroke={2.5} color={TONE_COLOR[tone]} tick={tick} />
+        <RingGauge
+          ratio={ratio}
+          size={16}
+          stroke={2.5}
+          color={TONE_COLOR[tone]}
+          tick={tick}
+        />
       </span>
     )
     const counts = (used: string, window: string) => (
@@ -1694,9 +2002,21 @@ export function createContextChip(host: Host) {
         triggerLabel={`context: ${snapshot.total.toLocaleString()} of ${snapshot.usable.toLocaleString()} tokens (${pct}%)${autoLabel ? `, ${autoLabel.toLowerCase()}` : ''} — click for the breakdown`}
         trigger={
           <>
-            {ring(ratio, pct, tone, tickRatio(mark?.effective, snapshot.usable))}
-            {counts(formatTokens(snapshot.total), formatTokens(snapshot.usable))}
-            <ChipAutoLabel total={snapshot.total} mark={mark} running={isStreaming} />
+            {ring(
+              ratio,
+              pct,
+              tone,
+              tickRatio(mark?.effective, snapshot.usable),
+            )}
+            {counts(
+              formatTokens(snapshot.total),
+              formatTokens(snapshot.usable),
+            )}
+            <ChipAutoLabel
+              total={snapshot.total}
+              mark={mark}
+              running={isStreaming}
+            />
             {caret}
           </>
         }

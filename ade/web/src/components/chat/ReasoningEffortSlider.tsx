@@ -98,7 +98,7 @@ interface ReasoningEffortSliderProps {
   disabled?: boolean
   className?: string
   /**
-   * `auto` puts label, track and value on one row from 640px up (a wide
+   * `auto` puts label, track and value on one row on a desktop (a wide
    * sheet page); `stacked` keeps the track on its own full-width row at
    * any width — the 360px menu, where the stop names need the room.
    */

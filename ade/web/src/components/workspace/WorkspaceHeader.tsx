@@ -38,7 +38,7 @@ export interface WorkspaceHeaderProps {
 /**
  * The console's top bar, set in Inter on the neutral palette.
  *
- * Desktop (640px and up) is a 48px menu bar: the wordmark, the workspace
+ * A desktop is a 48px menu bar: the wordmark, the workspace
  * tab strip, then the control cluster — search (spelling its own chord),
  * the theme, help and the settings toggle. A phone has no top bar of its
  * own: each page's header is the only one, and the bottom bar (`PhoneBar`)

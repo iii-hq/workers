@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
 import { useTheme } from '@/hooks/use-theme'
 import { FILE_DIFF_THEME } from '@/lib/file-diff-theme'
 import { cn } from '@/lib/utils'
@@ -354,7 +355,7 @@ export function FileDiff({
  min-width: max-content;
  padding-inline: 12px;
         }
-        @media (max-width: 639px) {
+        @media ${MOBILE_LAYOUT_QUERY} {
  [data-separator="line-info"], [data-separator="line-info-basic"] {
  height: 48px;
           }

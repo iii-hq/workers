@@ -4,7 +4,7 @@ import { DotMatrix } from '@/components/ui/DotMatrix'
 import type { RowActivity } from '@/lib/chat-row-activity'
 
 // viewport: phone chrome — the card's actions are 44px and share its width
-// below 640px; see viewport-breakpoint-conformance.test.ts.
+// in the phone layout; see viewport-breakpoint-conformance.test.ts.
 
 /**
  * The full-window card the engine overlays share (the engine dropped, a

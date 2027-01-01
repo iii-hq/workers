@@ -37,7 +37,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
 import { SheetPage } from '@/components/ui/SheetNavigation'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   deleteSavedFolder,
   listSavedFolders,
@@ -530,7 +530,7 @@ export function DirectoryPicker({
   const [wtLoading, setWtLoading] = useState(false)
   const [wtError, setWtError] = useState<string | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const mobileSheet = useMediaQuery('(max-width: 767px)')
+  const mobileSheet = useMediaQuery(SHEET_QUERY)
   const browseInDialog = !embedded && !mobileSheet
   const touch = embedded || mobileSheet
 

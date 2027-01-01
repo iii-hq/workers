@@ -221,7 +221,7 @@ export const BottomSheetContent = React.forwardRef<
           <DialogPrimitive.Popup
             ref={ref}
             className={cn(
-              'iii-ui-motion-sheet fixed inset-x-0 bottom-0 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
+              'iii-ui-motion-sheet fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[calc(100dvh-1.5rem)] max-w-140 flex-col overflow-hidden overscroll-contain md:hidden',
               'rounded-t-xl border-t border-edge bg-popover font-inter text-ink shadow-floating',
               'pb-[max(0.75rem,env(safe-area-inset-bottom))] focus:outline-none',
               className,

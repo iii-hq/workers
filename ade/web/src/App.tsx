@@ -62,7 +62,12 @@ import {
   useHashRoute,
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
-import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import {
+  DESKTOP_LAYOUT_QUERY,
+  MOBILE_LAYOUT_QUERY,
+  REDUCED_MOTION_QUERY,
+  useMediaQuery,
+} from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -242,7 +247,7 @@ export function App({
   const { setDirty: setSettingsDirty, tryNavigate: trySettingsNavigation } =
     useUnsavedGuard({ guardHashNavigation: true })
   const [view] = useHashRoute()
-  const narrowSettings = useMediaQuery('(max-width: 639px)')
+  const narrowSettings = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   // The sidebar's help button and any worker page open the same dialog.
   useEffect(() => onShortcutsDialogRequest(() => setShortcutsOpen(true)), [])
@@ -664,55 +669,57 @@ export function App({
           onThemeChange={setThemePreference}
         />
         <ConnectionNotice />
-        {phoneHome ? (
-          <PhoneHome
-            workspace={workspace}
-            onOpenWorkspace={(tabId) => {
-              workspace.activateTab(tabId)
-              setPhoneHome(false)
-            }}
-            onCloseWorkspace={requestCloseTab}
-            onOpenScreen={openWorkspaceScreen}
-            onOpenPalette={() => {
-              setPaletteQuery('')
-              setPaletteOpen(true)
-            }}
-            onOpenSettings={openSettings}
-          />
-        ) : null}
-        {/* Under Home the workspace stays mounted: coming back finds every
+        <div className="phone-shell flex min-h-0 flex-1 flex-col rail:flex-row">
+          {phoneHome ? (
+            <PhoneHome
+              workspace={workspace}
+              onOpenWorkspace={(tabId) => {
+                workspace.activateTab(tabId)
+                setPhoneHome(false)
+              }}
+              onCloseWorkspace={requestCloseTab}
+              onOpenScreen={openWorkspaceScreen}
+              onOpenPalette={() => {
+                setPaletteQuery('')
+                setPaletteOpen(true)
+              }}
+              onOpenSettings={openSettings}
+            />
+          ) : null}
+          {/* Under Home the workspace stays mounted: coming back finds every
             page, draft and scroll as it was. */}
-        <div
-          className={cn(
-            'flex min-h-0 flex-1 flex-col',
-            phoneHome && 'max-sm:hidden',
-          )}
-        >
-          <WorkspacePanes
+          <div
+            className={cn(
+              'flex min-h-0 min-w-0 flex-1 flex-col',
+              phoneHome && 'max-sm:hidden',
+            )}
+          >
+            <WorkspacePanes
+              workspace={workspace}
+              commandsRef={panelCommandsRef}
+              mobilePanelIndex={mobilePanelIndex}
+              onMobilePanelIndexChange={setMobilePanelIndex}
+              onRequestClosePanes={requestClosePanes}
+              onRequestClosePaneTab={requestClosePaneTab}
+              onPaneInteraction={(paneId) => {
+                decisionCaller.current = { tabId: activeTabId, paneId }
+              }}
+            />
+          </div>
+          <PhoneBar
             workspace={workspace}
-            commandsRef={panelCommandsRef}
-            mobilePanelIndex={mobilePanelIndex}
-            onMobilePanelIndexChange={setMobilePanelIndex}
-            onRequestClosePanes={requestClosePanes}
-            onRequestClosePaneTab={requestClosePaneTab}
-            onPaneInteraction={(paneId) => {
-              decisionCaller.current = { tabId: activeTabId, paneId }
+            home={phoneHome}
+            panelIndex={Math.max(
+              0,
+              Math.min(tabColumns(workspace.activeTab) - 1, mobilePanelIndex),
+            )}
+            onHome={() => setPhoneHome(true)}
+            onOpen={(column) => {
+              setMobilePanelIndex(column)
+              setPhoneHome(false)
             }}
           />
         </div>
-        <PhoneBar
-          workspace={workspace}
-          home={phoneHome}
-          panelIndex={Math.max(
-            0,
-            Math.min(tabColumns(workspace.activeTab) - 1, mobilePanelIndex),
-          )}
-          onHome={() => setPhoneHome(true)}
-          onOpen={(column) => {
-            setMobilePanelIndex(column)
-            setPhoneHome(false)
-          }}
-        />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />
@@ -799,7 +806,6 @@ interface PanelDragState {
   overPaneId: string
 }
 
-const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
 /** Conservative safety net if CSS animation events are interrupted. */
 const PANEL_MOTION_FALLBACK_MS = 400
 
@@ -832,9 +838,8 @@ export function WorkspacePanes({
     )
     return () => window.cancelAnimationFrame(frame)
   }, [activeTab])
-  // Match Tailwind's sm breakpoint even with a custom browser font size.
-  const singleColumn = useMediaQuery('(width < 40rem)')
-  const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
+  const singleColumn = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const desktopPanelMotion = useMediaQuery(DESKTOP_LAYOUT_QUERY)
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
@@ -975,7 +980,7 @@ export function WorkspacePanes({
 
   const focusMobilePanel = useCallback(
     (index: number) => {
-      if (window.matchMedia('(min-width: 640px)').matches) return
+      if (window.matchMedia(DESKTOP_LAYOUT_QUERY).matches) return
       onMobilePanelIndexChange(index)
       const container = containerRef.current
       if (container) {

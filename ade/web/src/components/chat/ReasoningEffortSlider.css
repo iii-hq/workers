@@ -36,7 +36,7 @@
 }
 
 /* viewport: phone chrome — one row on a wide sheet page, stacked in the phone sheet */
-@media (min-width: 640px) {
+@media (min-width: 1024px), (min-width: 720px) and (not (pointer: coarse)) {
   .reasoning-effort {
     --effort-track-h: 24px;
     grid-template-columns: auto minmax(0, 1fr) auto;

@@ -1,4 +1,4 @@
-// viewport: phone chrome — Home exists below 640px only.
+// viewport: phone chrome — Home exists in the phone layout only.
 
 import { Check, Plus, Search, Settings, X } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
@@ -158,7 +158,7 @@ export function PhoneHome({
           >
             Pages
           </h2>
-          <div className="grid grid-cols-4 gap-x-2 gap-y-2.5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(5rem,1fr))] gap-x-2 gap-y-2.5">
             {screenOptions.map((option) => (
               <PageTile
                 key={option.value}

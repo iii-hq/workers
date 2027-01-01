@@ -31,7 +31,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
 import { SheetPage } from '@/components/ui/SheetNavigation'
 import { useKeyboardLift } from '@/hooks/use-keyboard-lift'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
@@ -434,7 +434,7 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const ctx = useConversationsCtxOptional()
   const presentProviders = providers ?? ctx?.presentProviders ?? []
-  const mobileSheet = useMediaQuery('(max-width: 767px)')
+  const mobileSheet = useMediaQuery(SHEET_QUERY)
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)

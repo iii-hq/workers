@@ -91,7 +91,7 @@ import {
 } from './use-onboarding'
 import { WelcomeStep } from './WelcomeStep'
 
-// viewport: phone chrome — below 640px setup is a screen of its own, and its
+// viewport: phone chrome — in the phone layout setup is a screen of its own, and its
 // notices sit under the chat's header; see
 // viewport-breakpoint-conformance.test.ts.
 

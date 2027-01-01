@@ -112,6 +112,7 @@ import {
   forkStripText,
   lockPresentation,
   PHONE_PAGE,
+  PhonePageScrim,
   SideChatForkStrip,
   SideChatHeader,
   SideChatMenu,
@@ -1931,6 +1932,7 @@ function PhonePanel({
     >
       <SheetPortal>
         <PortalScope>
+          <PhonePageScrim />
           <PhonePanelContent {...page} onClose={close} />
         </PortalScope>
       </SheetPortal>

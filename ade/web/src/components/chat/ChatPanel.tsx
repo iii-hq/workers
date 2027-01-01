@@ -17,7 +17,11 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import {
+  MOBILE_LAYOUT_QUERY,
+  SPLIT_LAYOUT_QUERY,
+  useMediaQuery,
+} from '@/hooks/use-media-query'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -113,7 +117,6 @@ const NARROW_BELOW = 560
 const SIDE_CHAT_IDLE_MS = 2 * 60 * 60 * 1000
 /** …checked this often while the ADE stays open. */
 const SIDE_CHAT_SWEEP_MS = 5 * 60 * 1000
-const MOBILE_VIEWPORT_QUERY = '(max-width: 639px)'
 
 /**
  * The chat surface: conversation sidebar + active chat.
@@ -389,8 +392,10 @@ export function ChatPanel({
 
   const [rootRef, containerNarrow] = useContainerNarrow(NARROW_BELOW)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
-  const mobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY)
-  const narrow = containerNarrow || mobileViewport
+  const mobileViewport = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  // A phone wide enough keeps the list beside the chat, both a phone's.
+  const split = useMediaQuery(SPLIT_LAYOUT_QUERY) && !containerNarrow
+  const narrow = containerNarrow || (mobileViewport && !split)
   // Which page the narrow flow shows. Only consulted while narrow; kept
   // across resizes so widening and re-squeezing lands where you left off.
   const [narrowView, setNarrowView] = useState<'list' | 'chat'>(() =>
@@ -571,6 +576,7 @@ export function ChatPanel({
   const phoneChatOpen =
     visible &&
     mobileViewport &&
+    !split &&
     !pinned &&
     narrowView === 'chat' &&
     Boolean(displayedConversation)
@@ -758,6 +764,7 @@ export function ChatPanel({
               'learn-iii-conversations bg-sidebar',
               /* The hairline where the list meets the chat. */
               'border-border',
+              split && 'basis-[clamp(17.5rem,36%,21rem)] grow-0',
               panelSide === 'right' ? 'border-l' : 'border-r',
             )}
             label="Chats"
@@ -768,7 +775,7 @@ export function ChatPanel({
             maxWidth={420}
             collapsible
             resizable
-            narrow={narrow}
+            narrow={narrow || split}
             /* The toggle ends the top row on the edge facing the chat;
  New chat, search and import are navigation rows inside the sidebar. */
             togglePlacement="inner"
@@ -805,8 +812,9 @@ export function ChatPanel({
               conversations={listedConversations}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
-              narrow={narrow}
-              toggleGutter={!narrow}
+              narrow={narrow || split}
+              split={split}
+              toggleGutter={!narrow && !split}
               onCreate={openNewChat}
               onClose={
                 narrow && !pinned && displayedConversation
@@ -818,7 +826,7 @@ export function ChatPanel({
               onImport={() => setImportOpen(true)}
               notice={
                 <TerminalSessionsNotice
-                  narrow={narrow}
+                  narrow={narrow || split}
                   onOpened={handleSelect}
                 />
               }
@@ -861,7 +869,8 @@ export function ChatPanel({
             // The header is the chat's title: no tab row. Chats switch from
             // the sidebar or the palette (⌘K), so the title gets the room.
             panelTitle={displayedConversation.title || 'New chat'}
-            onRequestClose={onRequestClose}
+            // Beside its list the chat is the page itself: nothing to close.
+            onRequestClose={split && !pinned ? undefined : onRequestClose}
             commands={commands}
             onBack={narrow && !pinned ? handleBack : undefined}
             onUpdateModel={setModel}

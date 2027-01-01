@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { SHEET_QUERY } from '@/hooks/use-media-query'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -38,8 +39,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches:
-      query === '(max-width: 767px)' ||
-      query === '(prefers-reduced-motion: reduce)',
+      query === SHEET_QUERY || query === '(prefers-reduced-motion: reduce)',
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   }))

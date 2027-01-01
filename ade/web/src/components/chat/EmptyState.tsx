@@ -163,7 +163,7 @@ export function EmptyState({
     >
       <div
         className={cn(
-          'my-auto flex w-full flex-col py-6',
+          'my-auto flex w-full flex-col py-6 short:py-3',
           ready
             ? 'max-w-170 items-center gap-5 text-center'
             : 'max-w-130 gap-4',
@@ -282,12 +282,17 @@ function ReadyBody() {
 function WelcomeMark() {
   const reply = useContext(ReplyHarnessContext)
   if (!reply || reply.id === 'iii') {
-    return <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
+    return (
+      <Wordmark
+        appearance="inset"
+        className="size-10 fill-ink-faint/60 short:hidden"
+      />
+    )
   }
   return (
     <HarnessMark
       harness={harnessEntry(reply.catalog, reply.id)}
-      className="size-10"
+      className="size-10 short:hidden"
     />
   )
 }

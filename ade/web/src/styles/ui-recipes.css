@@ -1518,9 +1518,9 @@ a.iii-ui-tree-item {
   }
 }
 
-/* viewport: phone chrome — 16px text and 48px switches below the
-   console's 640px phone breakpoint; the row layout itself is container-driven above. */
-@media (min-width: 641px) {
+/* viewport: phone chrome — 16px text and 48px switches in the
+   phone layout; the row layout itself is container-driven above. */
+@media (min-width: 1024px), (min-width: 720px) and (not (pointer: coarse)) {
   .iii-ui-switch {
     --iii-ui-switch-travel: 1rem;
     width: 2.25rem;
@@ -1561,7 +1561,7 @@ a.iii-ui-tree-item {
 }
 
 /* viewport: phone chrome — 48px touch hit area and 16px search text */
-@media (max-width: 640px) {
+@media (max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px) {
   .iii-ui-selector-search {
     height: 3rem;
     font-size: 1rem;
@@ -1659,7 +1659,7 @@ a.iii-ui-tree-item {
 
 /* A menu, a popover or a form dialog as a phone's bottom sheet: full bleed,
    a grabber, the safe area, and the sheet's own rise instead of the
-   anchored zoom. Written once; the components opt in below 640px. */
+   anchored zoom. Written once; the components opt in in the phone layout. */
 @utility phone-sheet {
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   box-shadow: 0 -1px 0 var(--color-edge);
@@ -1864,7 +1864,7 @@ a.iii-ui-tree-item {
 }
 
 /* viewport: phone chrome — touch row heights and stacked dialog actions */
-@media (max-width: 640px) {
+@media (max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px) {
   .iii-ui-list-item {
     min-height: 3rem;
   }

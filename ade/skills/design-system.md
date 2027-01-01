@@ -291,10 +291,10 @@ The single source of truth — other skills link here and never restate these.
 | Desktop controls | icon button 30, button sm/default/lg 28/32/36, input 36 | `shadcn/button.tsx`, `Input.tsx` |
 | Narrow pane | tree rows 44, tree caret/action 40 (`data-narrow`) | `.iii-ui-tree[data-narrow]` |
 | Narrow container | settings controls and actions 48 under 30rem | `@container (max-width: 30rem)` |
-| Phone (< 640px) rows | list rows 48, segmented items 44, settings rows 56 | `ui-recipes.css` |
+| Phone layout rows | list rows 48, segmented items 44, settings rows 56 | `ui-recipes.css` |
 | Phone icon actions | header close and gear 48, sheet close 48, switch hit 48 | `PageChrome.tsx`, `BottomSheet.tsx` |
 | List row | 44px min everywhere, 48 on phones | `.iii-ui-list-item` |
-| Chrome breakpoint | 640px viewport (`sm:`), phone vs desktop presentation only | `use-media-query.ts` |
+| Chrome breakpoint | phone layout: a window under 720px, or a touch screen under 1024px (`max-sm:`, `MOBILE_LAYOUT_QUERY`); `sm:` is every other window. Phone vs desktop presentation only | `index.css`, `use-media-query.ts` |
 | Pane steps | `@2xl` 672px, `@3xl` 768px, `@5xl` 1024px container queries | `PageShell` is `@container` |
 | Narrow-pane threshold | 720px default (`useContainerNarrow`); chat pane uses 560 | `hooks.d.mts`, `ChatPanel.tsx` |
 | Settings row stacking | under 30rem (480px) container | `.iii-ui-settings-row` |
@@ -490,8 +490,8 @@ The six hooks are `@iii-dev/console-ui/hooks`; the formatters are `@iii-dev/cons
 - Use Geist for copy and controls (Inter fallback), Geist Mono for machine values, the code font for code.
 - Keep every number `tabular-nums`; keep authored case; `Eyebrow` is the one uppercase.
 - Ration the accent to focus, live/running state, primary actions and semantic data.
-- Lay panes out with `@container` and `@2xl:` / `@3xl:` / `@5xl:`; reserve the 640px viewport
-  breakpoint for console chrome (phone sheet vs popover, 16px inputs, 48px touch targets).
+- Lay panes out with `@container` and `@2xl:` / `@3xl:` / `@5xl:`; reserve the viewport
+  breakpoint (`sm:` / `max-sm:`) for console chrome (phone sheet vs popover, 16px inputs, 48px touch targets).
 - Use the four shadows (`raised`, `floating`, `lift`, `keycap`) and the motion tokens; honour
   reduced motion by default (the tokens already do).
 - Use Lucide icons at 16px and give every icon-only control a `label`.

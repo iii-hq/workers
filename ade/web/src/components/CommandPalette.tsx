@@ -57,7 +57,7 @@ import { Kbd } from '@/components/ui/Kbd'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { DESKTOP_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTypewriter } from '@/hooks/use-typewriter'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -239,7 +239,7 @@ function useKeyboardInset(active: boolean): CSSProperties | undefined {
   const [inset, setInset] = useState<{ top: number; height: number } | null>(
     null,
   )
-  const pointer = useMediaQuery('(min-width: 640px)')
+  const pointer = useMediaQuery(DESKTOP_LAYOUT_QUERY)
 
   useEffect(() => {
     if (!active || pointer || typeof window === 'undefined') {

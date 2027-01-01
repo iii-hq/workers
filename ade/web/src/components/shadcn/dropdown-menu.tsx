@@ -5,7 +5,7 @@ import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
-// viewport: phone chrome — below 640px a menu is a bottom sheet: the full
+// viewport: phone chrome — in the phone layout a menu is a bottom sheet: the full
 // width, 48px rows, its own scrim. Callers change nothing.
 
 /** The positioner lets go of its anchor on a phone and sits at the foot. */
@@ -69,7 +69,7 @@ function DropdownMenuContent({
             className={cn(
               NEUTRAL_SURFACE,
               'z-50 max-h-(--available-height) w-auto min-w-44 origin-(--transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-floating ring-1 ring-popover-edge duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95',
-              'max-sm:phone-sheet max-sm:max-h-[85dvh] max-sm:w-full max-sm:max-w-none max-sm:min-w-0',
+              'max-sm:phone-sheet max-sm:max-h-[85dvh] max-sm:mx-auto max-sm:w-full max-sm:max-w-140 max-sm:min-w-0',
               className,
             )}
             {...props}

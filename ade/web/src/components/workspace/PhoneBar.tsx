@@ -1,4 +1,5 @@
-// viewport: phone chrome — the bottom bar exists below 640px only.
+// viewport: phone chrome — the bar exists in the phone layout only: along the
+// foot, or down the left side where height is short (`rail:`).
 
 import { AppWindow, House, Plus } from '@iii-workers/icons'
 import { Pressable } from '@/components/ui/Pressable'
@@ -74,9 +75,10 @@ interface PhoneBarProps {
 }
 
 /**
- * The phone's bottom bar: Home, then the pages of the open workspace. The
- * page on show is a tab cut out of the bar in the screen's own colour. Root
- * screens carry it; an open conversation holds it away (`useHoldPhoneBar`).
+ * The phone's bar: Home, then the pages of the open workspace. The page on
+ * show is a tab cut out of the bar in the screen's own colour. Root screens
+ * carry it; an open conversation holds it away (`useHoldPhoneBar`), unless the
+ * list stands beside it.
  */
 export function PhoneBar({
   workspace,
@@ -104,7 +106,7 @@ export function PhoneBar({
     <nav
       aria-label="Workspace"
       data-phone-bar=""
-      className="phone-bar flex shrink-0 overflow-x-auto border-edge border-t bg-bar px-3 font-inter sm:hidden"
+      className="phone-bar flex shrink-0 overflow-x-auto border-edge border-t bg-bar px-3 font-inter sm:hidden rail:order-first rail:flex-col rail:overflow-x-hidden rail:overflow-y-auto rail:border-t-0 rail:border-r rail:px-0 rail:py-2"
     >
       <PhoneBarButton
         icon={House}
@@ -159,7 +161,7 @@ function PhoneBarButton({
       aria-current={active ? 'page' : undefined}
       aria-label={waiting ? `${label}, a chat needs you` : undefined}
       className={cn(
-        'relative flex h-14 min-w-18 flex-1 flex-col items-center justify-center gap-1',
+        'relative flex h-14 min-w-18 flex-1 flex-col items-center justify-center gap-1 rail:flex-none rail:w-18',
         active ? 'phone-bar-tab text-ink' : 'text-ink-faint',
       )}
     >

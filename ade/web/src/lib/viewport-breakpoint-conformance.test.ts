@@ -2,13 +2,19 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import {
+  DESKTOP_LAYOUT_QUERY,
+  MOBILE_LAYOUT_QUERY,
+  SHEET_QUERY,
+  SPLIT_LAYOUT_QUERY,
+} from '@/hooks/use-media-query'
 
 /**
  * Panel layouts respond to the pane, not the viewport (ade/skills/design-system.md,
  * "Numbers" and "Do / Don't"):
  * `@container` on the region and `@2xl:` / `@3xl:` / `@5xl:` inside. The
  * one legitimate viewport-wide switch is the console chrome's phone-vs-
- * desktop presentation at 640px: bottom sheet vs popover, the phone menu,
+ * desktop presentation (`MOBILE_LAYOUT_QUERY`): bottom sheet vs popover, the phone menu,
  * 16px inputs and 48px touch targets on phones, safe-area padding.
  *
  * This is a ratchet. A file may keep viewport utilities only while it is
@@ -16,7 +22,8 @@ import { describe, expect, it } from 'vitest'
  */
 const srcRoot = fileURLToPath(new URL('../', import.meta.url))
 
-const TOUCH = 'phone chrome: 48px touch targets and 16px text below 640px'
+const TOUCH =
+  'phone chrome: 48px touch targets and 16px text in the phone layout'
 const SHEET =
   'phone chrome: bottom sheet rows at 56px/16px vs desktop popover rows'
 
@@ -173,10 +180,14 @@ const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
     max: 1,
     reason: 'phone chrome: one row in the popover, stacked in the phone sheet',
   },
+  'components/projects/project-dialog.css': {
+    max: 1,
+    reason: 'phone chrome: the sheet’s side padding, left to its parts',
+  },
   'pages/Workers/workers.css': {
     max: 1,
     reason:
-      'phone chrome: the header bar is 56px with 48px touch targets below 640px; a narrow desktop pane keeps 32px controls',
+      'phone chrome: the header bar is 56px with 48px touch targets in the phone layout; a narrow desktop pane keeps 32px controls',
   },
 }
 
@@ -211,8 +222,16 @@ function walk(ext: string): string[] {
     .sort()
 }
 
+/** A source file, less the definitions of the layout classes themselves. */
+function source(file: string): string {
+  return readFileSync(join(srcRoot, file), 'utf8').replace(
+    /@custom-variant [\w-]+ \{\s*@media[^{]+\{/g,
+    '',
+  )
+}
+
 function count(file: string, pattern: RegExp): number {
-  return readFileSync(join(srcRoot, file), 'utf8').match(pattern)?.length ?? 0
+  return source(file).match(pattern)?.length ?? 0
 }
 
 describe('Viewport breakpoint ratchet', () => {
@@ -254,5 +273,35 @@ describe('Viewport breakpoint ratchet', () => {
         ),
     )
     expect(unmarked).toEqual([])
+  })
+})
+
+describe('The phone layout', () => {
+  const css = readFileSync(join(srcRoot, 'index.css'), 'utf8')
+  const variant = (name: string) =>
+    css.match(
+      new RegExp(`@custom-variant ${name} \\{\\s*@media ([^{]+?) \\{`),
+    )?.[1]
+
+  it('is the same one in the classes and in the code', () => {
+    expect(variant('max-sm')).toBe(MOBILE_LAYOUT_QUERY)
+    expect(variant('sm')).toBe(DESKTOP_LAYOUT_QUERY)
+    expect(variant('max-md')).toBe(SHEET_QUERY)
+    expect(variant('split')).toBe(SPLIT_LAYOUT_QUERY)
+  })
+
+  it('is the same one in every stylesheet', () => {
+    const known = [MOBILE_LAYOUT_QUERY, DESKTOP_LAYOUT_QUERY]
+    const other = Object.keys(cssMediaAllowlist).flatMap((file) =>
+      [
+        ...source(file)
+          .replace(/ and \(\s*prefers-reduced-motion: no-preference\s*\)/g, '')
+          .matchAll(/@media ([^{]*(?:min|max)-width[^{]*?) \{/g),
+      ]
+        .map((match) => match[1].replace(/\s+/g, ' '))
+        .filter((query) => !known.includes(query))
+        .map((query) => `${file}: ${query}`),
+    )
+    expect(other).toEqual([])
   })
 })

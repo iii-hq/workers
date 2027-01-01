@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SelectContent } from '@/components/shadcn/select'
 import { composerPillClass } from '@/components/ui/ComposerPill'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import {
   BottomSheet,
@@ -155,7 +155,7 @@ export function Select<T extends string>({
   const pageId = useId()
   const pageTitleId = `${pageId}-title`
   const pageDescriptionId = `${pageId}-description`
-  const mobileSheet = useMediaQuery('(max-width: 767px)')
+  const mobileSheet = useMediaQuery(SHEET_QUERY)
   const pageNavigation = useBottomSheetPageNavigation()
   const embeddedInSheet = mobileSheet && pageNavigation !== null
   const closeSheetPage = pageNavigation?.closePage

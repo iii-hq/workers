@@ -35,7 +35,7 @@ import {
 import { ComposerPickerListContext } from './ComposerPickerRow'
 import { ProviderIcon } from './ProviderIcon'
 
-// viewport: phone chrome — the popover is a bottom sheet below 640px, with
+// viewport: phone chrome — the popover is a bottom sheet in the phone layout, with
 // 44px actions and 13px second lines; see
 // viewport-breakpoint-conformance.test.ts.
 

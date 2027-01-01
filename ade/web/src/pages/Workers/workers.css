@@ -1403,18 +1403,24 @@
   min-height: 48px;
 }
 
-/* viewport: phone chrome — 48px touch targets on a 56px bar below the
-   console's 640px phone breakpoint. A narrow pane on a desktop keeps the
+/* viewport: phone chrome — 48px touch targets on a 56px bar in the
+   phone layout. A narrow pane on a desktop keeps the
    bar's 32px controls (the container rule above). */
-@media (max-width: 640px) {
+@media (max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px) {
   .wk-header {
     min-height: 56px;
   }
 
   .wk-add-worker {
-    width: var(--spacing-control-lg);
     min-width: var(--spacing-control-lg);
     height: var(--spacing-control-lg);
+  }
+
+  /* Square only where its label folds away. */
+  @container (max-width: 560px) {
+    .wk-add-worker {
+      width: var(--spacing-control-lg);
+    }
   }
 }
 

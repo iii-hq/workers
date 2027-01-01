@@ -33,7 +33,7 @@ describe('Switch', () => {
     expect(css).toContain(':has(.iii-ui-switch__input:focus-visible)')
     expect(css).toContain(':has(.iii-ui-switch__input:disabled)')
     expect(css).toMatch(
-      /@media \(max-width: 640px\)[\s\S]*?\.iii-ui-switch__input[\s\S]*?width: 3rem;[\s\S]*?height: 3rem;/,
+      /@media \(max-width: 719\.98px\)[\s\S]*?\.iii-ui-switch__input[\s\S]*?width: 3rem;[\s\S]*?height: 3rem;/,
     )
   })
 })

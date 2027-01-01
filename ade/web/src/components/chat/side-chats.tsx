@@ -281,9 +281,17 @@ export function SideChatHeader({
   )
 }
 
-/** A phone page over the conversation: the whole screen, in from the right. */
+/** A phone page over the conversation, in from the right: the whole screen, or
+ *  its right side where the list stands beside the conversation. */
 export const PHONE_PAGE =
-  'side-panel-safe-area fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none'
+  'side-panel-safe-area fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none split:left-auto split:w-104 split:border-l split:border-edge'
+
+/** Dims what such a page leaves in sight; a tap on it closes the page. */
+export function PhonePageScrim() {
+  return (
+    <DialogPrimitive.Backdrop className="iii-ui-motion-sheet-overlay fixed inset-0 z-50 hidden bg-scrim split:block" />
+  )
+}
 
 interface SideChatPageProps {
   onBack: () => void
@@ -318,6 +326,7 @@ export function SideChatPage({
     >
       <SheetPortal>
         <PortalScope>
+          <PhonePageScrim />
           <SideChatPageContent
             {...page}
             title={shown.current.title}

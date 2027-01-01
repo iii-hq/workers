@@ -5,7 +5,7 @@ import { SelectContent, SelectTrigger } from '@/components/shadcn/select'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { Select } from '@/components/ui/Select'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   getPrompt,
   listPrompts,
@@ -172,7 +172,7 @@ export function SystemPromptPicker({
 }: SystemPromptPickerProps) {
   const [open, setOpen] = useState(false)
   const [entries, setEntries] = useState<PromptEntry[] | null>(null)
-  const mobileSheet = useMediaQuery('(max-width: 767px)')
+  const mobileSheet = useMediaQuery(SHEET_QUERY)
 
   /* Fetch on EVERY open (keeping the last list while loading): a prompt
  added on disk or written by `directory::system-prompts::create` shows

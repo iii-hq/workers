@@ -14,7 +14,7 @@ import {
   type WorkerRoute,
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useThemePreference } from '@/hooks/use-theme'
 import {
   ConversationsProvider,
@@ -63,7 +63,7 @@ export function Standalone({
   const closeSettings = useCallback(() => {
     if (route) window.location.replace(hashForStandalone(route))
   }, [route])
-  const narrowSettings = useMediaQuery('(max-width: 639px)')
+  const narrowSettings = useMediaQuery(MOBILE_LAYOUT_QUERY)
   useKeybindings({
     'app.settings': () => {
       if (settingsOpen) tryNavigate(closeSettings)

@@ -95,6 +95,8 @@ interface ConversationSidebarProps {
   /** The list is the whole narrow page: its own header, chips, tall rows and
    *  a floating New chat. On a phone it is the chat's root screen. */
   narrow?: boolean
+  /** That page stands beside the open chat, so the list marks which it is. */
+  split?: boolean
   /** The host's collapse toggle sits at the right end of the header (a
    *  PageSidebar with no title row), which stops short of it. */
   toggleGutter?: boolean
@@ -246,6 +248,7 @@ export function ConversationSidebar({
   conversations,
   activeId,
   narrow = false,
+  split = false,
   toggleGutter = false,
   onCreate,
   onClose,
@@ -1271,6 +1274,7 @@ export function ConversationSidebar({
             <div
               className={cn(uiClasses.tree, 'conversation-tree shrink-0')}
               data-narrow={narrow || undefined}
+              data-split={split || undefined}
             >
               {virtualItems
                 ? rowsWithSpacers(

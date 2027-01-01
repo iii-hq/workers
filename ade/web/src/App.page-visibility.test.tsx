@@ -5,6 +5,7 @@ import { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { WorkspacePanes } from '@/App'
+import { MOBILE_LAYOUT_QUERY } from '@/hooks/use-media-query'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { registerExtPage } from '@/lib/ui-slots'
 import type { WorkspaceTab } from '@/lib/workspace-tabs'
@@ -37,7 +38,7 @@ it('updates mounted pages when their tab, column or layout changes', async () =>
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const phone = Object.assign(new EventTarget(), { matches: false })
   vi.stubGlobal('matchMedia', (query: string) =>
-    query === '(width < 40rem)'
+    query === MOBILE_LAYOUT_QUERY
       ? phone
       : Object.assign(new EventTarget(), { matches: false }),
   )

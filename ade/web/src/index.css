@@ -25,6 +25,55 @@
   &:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *)
 );
 
+/* viewport: phone chrome — who gets the phone layout, here and in
+   `use-media-query.ts` (MOBILE_LAYOUT_QUERY, which says why). `sm:` is the
+   desktop's and `max-sm:` the phone's; a touch screen under 1024px is a
+   phone's at any width, so `md:` leaves it out too. */
+@custom-variant sm {
+  @media (min-width: 1024px), (min-width: 720px) and (not (pointer: coarse)) {
+    @slot;
+  }
+}
+@custom-variant max-sm {
+  @media (max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px) {
+    @slot;
+  }
+}
+@custom-variant md {
+  @media (min-width: 1024px), (min-width: 768px) and (not (pointer: coarse)) {
+    @slot;
+  }
+}
+@custom-variant max-md {
+  @media (max-width: 767.98px), (pointer: coarse) and (max-width: 1023.98px) {
+    @slot;
+  }
+}
+/* A phone wide enough for two: the list stands beside what it opens
+   (SPLIT_LAYOUT_QUERY). */
+@custom-variant split {
+  @media (pointer: coarse) and (min-width: 720px) and (max-width: 1023.98px) {
+    @slot;
+  }
+}
+/* The phone's bar down the left side: in that same layout, and on a phone held sideways, which has no
+   height to give a bar at its foot. */
+@custom-variant rail {
+  @media (pointer: coarse) and (min-width: 720px) and (max-width: 1023.98px),
+    (pointer: coarse) and (min-width: 560px) and (max-width: 719.98px) and (
+      max-height: 430px
+    ) {
+    @slot;
+  }
+}
+
+/* A phone held sideways: no height for what only decorates. */
+@custom-variant short {
+  @media (pointer: coarse) and (min-width: 560px) and (max-height: 430px) {
+    @slot;
+  }
+}
+
 /* Inter's stand-in while the web font downloads: Arial scaled and given
    Inter's vertical metrics (Inter 4: ascender 1984, descender 494, gap 0
    per 2048 units), so the swap changes the letterforms but no line breaks
@@ -1824,7 +1873,10 @@
 }
 
 /* viewport: phone chrome — panels only sit side by side on desktop */
-@media (min-width: 640px) and (prefers-reduced-motion: no-preference) {
+@media (min-width: 1024px) and (prefers-reduced-motion: no-preference),
+  (min-width: 720px) and (not (pointer: coarse)) and (
+    prefers-reduced-motion: no-preference
+  ) {
   .workspace-panel-enter-left,
   .workspace-panel-enter-right {
     animation: workspace-panel-expand var(--motion-duration-panel)
@@ -2325,7 +2377,7 @@
    folded under the finger and the model, agent, mic and send taps landed on
    nothing. Nothing on the card may move when focus does. */
 /* viewport: phone chrome — the phone composer */
-@media (max-width: 639px) {
+@media (max-width: 719.98px), (pointer: coarse) and (max-width: 1023.98px) {
   .composer-editor[data-composer-height-ready] {
     transition-property: height, min-height, padding-bottom;
   }
@@ -2353,7 +2405,7 @@
 
 /* viewport: phone chrome — the desktop composer rests at about two lines,
    growing as the draft does */
-@media (min-width: 640px) {
+@media (min-width: 1024px), (min-width: 720px) and (not (pointer: coarse)) {
   .composer-editor {
     min-height: 60px;
   }
@@ -2488,13 +2540,13 @@
 /* viewport: phone chrome — the `overlays` slot's `--overlay-inset-top`
    (ExtOverlays.tsx): the bottom of the shell's chrome, the top bar plus a
    pane's header row and their hairlines. Phones stack a 56px bar over a
-   56px pane header; from 640px it is a 48px bar over a 44px header. A
+   56px pane header; on a desktop it is a 48px bar over a 44px header. A
    worker overlay docked to a top corner sits below this line. */
 [data-ext-overlays] {
   --overlay-inset-top: 113px;
 }
 
-@media (min-width: 640px) {
+@media (min-width: 1024px), (min-width: 720px) and (not (pointer: coarse)) {
   [data-ext-overlays] {
     --overlay-inset-top: 93px;
   }
@@ -2569,6 +2621,48 @@
       var(--background) 12px
     )
     right / 12px 12px no-repeat;
+}
+
+/* Held sideways, a phone keeps its camera and its system controls beside the
+   page. The bar down the left side takes that side's inset into its own
+   ground. */
+.phone-shell {
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+}
+
+/* Down the left side, the tab opens to the right. */
+@variant rail {
+  .phone-shell:has(> .phone-bar) {
+    padding-left: 0;
+  }
+
+  .phone-bar {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    padding-left: env(safe-area-inset-left);
+  }
+
+  .phone-bar-tab::before {
+    inset: 4px -1px 4px 0;
+    border-radius: 12px 0 0 12px;
+  }
+
+  .phone-bar-tab::after {
+    top: -4px;
+    right: -1px;
+    bottom: -4px;
+    left: auto;
+    width: 12px;
+    height: auto;
+    background:
+      radial-gradient(circle at 0 0, transparent 11.5px, var(--background) 12px)
+      top / 12px 12px no-repeat,
+      radial-gradient(
+        circle at 0 100%,
+        transparent 11.5px,
+        var(--background) 12px
+      )
+      bottom / 12px 12px no-repeat;
+  }
 }
 
 .app-safe-top {

@@ -58,7 +58,8 @@ less than 44×44 px, and whatever makes the page scroll sideways.
 | Option | |
 | --- | --- |
 | `--scene`, `--theme`, `--chat`, `--speed` | As in the address |
-| `--size 390x664` | Below 640 px wide it is a touch phone at 2×, above it has a mouse |
+| `--size 390x664` | Below 720 px wide it is a touch phone at 2×, above it has a mouse |
+| `--touch` | A touch screen at any width: a folding phone open on its side is `--size 951x585 --touch` |
 | `--do <step> <step> …` | Done in order before the picture |
 | `--wait 500` | Milliseconds before the picture |
 | `--asked` | Also lists the functions the app asked for and this engine lacks |

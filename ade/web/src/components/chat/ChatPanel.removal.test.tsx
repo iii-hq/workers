@@ -23,7 +23,8 @@ vi.mock('@/hooks/use-container-narrow', () => ({
   useContainerNarrow: () => [() => {}, false],
 }))
 vi.mock('@/hooks/use-media-query', () => ({
-  MOBILE_LAYOUT_QUERY: '(max-width: 639.98px)',
+  MOBILE_LAYOUT_QUERY: 'phone',
+  SPLIT_LAYOUT_QUERY: 'split',
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
   useMediaQuery: () => false,
 }))

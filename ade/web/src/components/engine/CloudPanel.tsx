@@ -39,7 +39,7 @@ import {
   upsertSavedEngine,
 } from '@/lib/engines'
 
-// viewport: phone chrome — 44px actions and fields below 640px, where the
+// viewport: phone chrome — 44px actions and fields in the phone layout, where the
 // dialog is a bottom sheet; see viewport-breakpoint-conformance.test.ts.
 
 /** How often the panel reads the sign-in, and a computer that is settling. */

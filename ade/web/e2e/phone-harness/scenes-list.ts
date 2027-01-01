@@ -13,7 +13,10 @@ import {
 
 /** The chat list: every state a row can be in, importing and terminals. */
 
-const GIT = { [ACME_API]: 'feat/retry-policy', [ACME_WEB]: 'main' }
+const GIT: Record<string, string> = {
+  [ACME_API]: 'feat/retry-policy',
+  [ACME_WEB]: 'main',
+}
 
 /** What the harness writes on a chat at each turn: the branch it ran on. */
 function withBranches(world: World) {

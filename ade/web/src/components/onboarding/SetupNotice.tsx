@@ -12,7 +12,7 @@ import {
   SLOW_STEP_MS,
 } from './use-onboarding'
 
-// viewport: phone chrome — 44px actions below 640px; see
+// viewport: phone chrome — 44px actions in the phone layout; see
 // viewport-breakpoint-conformance.test.ts.
 
 /**

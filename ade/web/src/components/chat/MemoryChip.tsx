@@ -9,7 +9,7 @@ import {
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { getMemory, type MemoryItem } from '@/lib/memory'
 import { MemoryList } from './MemoryList'
 
@@ -43,7 +43,7 @@ export type MemoryLoad =
 export function MemoryChip({ memory }: MemoryChipProps) {
   const [open, setOpen] = useState(false)
   const [load, setLoad] = useState<MemoryLoad>({ state: 'idle' })
-  const phone = useMediaQuery('(max-width: 767px)')
+  const phone = useMediaQuery(SHEET_QUERY)
 
   const counts = []
   if (memory.memories > 0) counts.push(plural(memory.memories, 'memory'))

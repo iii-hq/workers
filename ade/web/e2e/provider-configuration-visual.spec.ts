@@ -183,14 +183,14 @@ const visualCases: Array<{
   },
   {
     name: 'desktop-app-sheet-light',
-    width: 700,
+    width: 740,
     height: 900,
     theme: 'light',
     pickerSurface: 'sheet',
   },
   {
     name: 'desktop-app-sheet-dark',
-    width: 700,
+    width: 740,
     height: 900,
     theme: 'dark',
     pickerSurface: 'sheet',

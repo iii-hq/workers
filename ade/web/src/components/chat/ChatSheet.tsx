@@ -27,7 +27,7 @@ import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — a chat's forms are bottom sheets with 44px
-// actions below 640px and centred dialogs from there up; see
+// actions in the phone layout and centred dialogs from there up; see
 // viewport-breakpoint-conformance.test.ts.
 
 /*

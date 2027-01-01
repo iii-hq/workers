@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
 import { Pressable } from '@/components/ui/Pressable'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { SHEET_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { listSkills } from '@/lib/backend/directory-prompts'
 import type { IiiClient } from '@/lib/iii-client'
 import { getIiiClient } from '@/lib/iii-client'
@@ -134,7 +134,7 @@ export function SessionAddonsPicker({
   const [entries, setEntries] = useState<
     { name: string; description: string }[] | null
   >(null)
-  const mobileSheet = useMediaQuery('(max-width: 767px)')
+  const mobileSheet = useMediaQuery(SHEET_QUERY)
 
   /* Radix keeps the menu open across toggles, so update the ref immediately
  rather than waiting for the parent render between adjacent clicks. */

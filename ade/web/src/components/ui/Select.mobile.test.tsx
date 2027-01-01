@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SHEET_QUERY } from '@/hooks/use-media-query'
 import { BottomSheet, BottomSheetContent } from './BottomSheet'
 import { Select } from './Select'
 
@@ -21,8 +22,7 @@ const mounted: Array<() => void> = []
 beforeEach(() => {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches:
-      query === '(max-width: 767px)' ||
-      query === '(prefers-reduced-motion: reduce)',
+      query === SHEET_QUERY || query === '(prefers-reduced-motion: reduce)',
     addEventListener: () => {},
     removeEventListener: () => {},
   }))
