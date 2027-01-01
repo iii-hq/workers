@@ -43,6 +43,15 @@ describe('main.tsx injectable UI readiness wiring', () => {
   })
 })
 
+describe('main.tsx messages in the corner', () => {
+  const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+
+  it('has them once, around the console and a page that stands alone', () => {
+    expect(src).toMatch(/const Root = .*\? Standalone : App\n/)
+    expect(src).toMatch(/<ToastProvider>\s*<Root [^>]*>\s*<\/ToastProvider>/)
+  })
+})
+
 describe('main.tsx official favicon wiring', () => {
   const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
   const icon = readFileSync(

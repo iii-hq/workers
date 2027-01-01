@@ -38,6 +38,7 @@ import {
   type LexicalEditor,
   OUTDENT_CONTENT_COMMAND,
   PASTE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical'
 import {
   type RefObject,
@@ -578,6 +579,10 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
     return onComposerInsert(({ text, inline, submit, focus }) => {
       // One that sends itself is the composer's (`Composer`).
       if (submit) return
+      // Told to leave the caret alone, the editor doesn't put its own
+      // selection back on the page either: that would take the caret.
+      const options =
+        focus === false ? { tag: SKIP_DOM_SELECTION_TAG } : undefined
       editor.update(() => {
         const root = $getRoot()
         // A file is a draft too, though it has no text of its own.
@@ -607,7 +612,7 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
         paragraph.append($createTextNode(text))
         root.append(paragraph)
         if (focus !== false) paragraph.selectEnd()
-      })
+      }, options)
       if (focus !== false) editor.focus()
     }, composerId)
   }, [editor, composerId])
@@ -628,7 +633,15 @@ function FocusOnRequestPlugin({
   const [editor] = useLexicalComposerContext()
   useEffect(() => {
     if (!enabled) return
-    return onComposerFocusRequest(() => editor.focus(), composerId)
+    return onComposerFocusRequest(() => {
+      // Lexical's own focus does nothing in an editor nobody has written in.
+      // Here and not in its callback: a phone shows its keyboard only for a
+      // focus inside the tap.
+      const root = editor.getRootElement()
+      if (!root?.contains(document.activeElement))
+        root?.focus({ preventScroll: true })
+      editor.focus()
+    }, composerId)
   }, [editor, enabled, composerId])
   return null
 }

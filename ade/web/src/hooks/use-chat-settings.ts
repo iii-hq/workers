@@ -20,6 +20,7 @@ import {
   setChatSettings,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { type GlobalWorktrees, parseGlobalWorktrees } from '@/lib/chat-worktree'
 import {
   type ClaudeAutoCompact,
   parseClaudeAutoCompact,
@@ -176,6 +177,14 @@ function subscribe(listener: () => void): () => void {
 
 const getState = () => state
 
+function parseProjectsFolder(
+  settings: ChatSettings | null,
+): string | null | undefined {
+  if (!settings || !('projects_folder' in settings)) return undefined
+  const folder = settings.projects_folder
+  return typeof folder === 'string' && folder ? folder : null
+}
+
 export interface ChatSettingsApi {
   /** The engine has `harness::chat-settings::*`. */
   available: boolean
@@ -211,6 +220,14 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** New chats in git worktrees; null until read, and on a harness without it. */
+  worktrees: GlobalWorktrees | null
+  /** Change it; a rejection is thrown back with the shown value restored. */
+  setWorktrees: (patch: Partial<GlobalWorktrees>) => Promise<void>
+  /** Where clones and new projects go (`projects_folder`): null is the home
+   *  folder; undefined until read, and on a harness without it. */
+  projectsFolder: string | null | undefined
+  setProjectsFolder: (folder: string | null) => Promise<void>
   /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
@@ -260,6 +277,34 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      worktrees: parseGlobalWorktrees(current.settings),
+      setWorktrees: async (patch: Partial<GlobalWorktrees>) => {
+        const before = current.settings
+        const change = {
+          ...(patch.newChats === undefined
+            ? {}
+            : { new_chats: patch.newChats }),
+          ...(patch.fromRemote === undefined
+            ? {}
+            : { from_remote: patch.fromRemote }),
+        }
+        if (before) {
+          const shown = before.worktrees as Record<string, unknown> | undefined
+          set({ ...before, worktrees: { ...shown, ...change } })
+        }
+        try {
+          set(await setChatSettings({ worktrees: change }))
+        } catch (err) {
+          // Only this setting: another one may have changed meanwhile.
+          if (state.settings)
+            set({ ...state.settings, worktrees: before?.worktrees })
+          throw err
+        }
+      },
+      projectsFolder: parseProjectsFolder(current.settings),
+      setProjectsFolder: async (folder: string | null) => {
+        set(await setChatSettings({ projects_folder: folder }))
+      },
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
     }),

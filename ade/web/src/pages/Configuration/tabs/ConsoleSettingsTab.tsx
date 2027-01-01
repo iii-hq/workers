@@ -58,6 +58,7 @@ import {
   useNewChatMode,
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
@@ -73,10 +74,13 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AskProjectRow } from './AskProjectRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { ProjectsFolderRow } from './ProjectsFolderRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
+import { WorktreeRows } from './WorktreeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -156,9 +160,7 @@ export function ConsoleSettingsTab({
   const chatCaps = useChatCapabilities(realBackend)
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
-  const [projectDialog, setProjectDialog] = useState<{
-    project: ChatProject | null
-  } | null>(null)
+  const [editingProject, setEditingProject] = useState<ChatProject | null>(null)
   const [descriptionsError, setDescriptionsError] = useState<string | null>(
     null,
   )
@@ -397,11 +399,11 @@ export function ConsoleSettingsTab({
 
       <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
         <ProjectDialog
-          open={projectDialog !== null}
+          open={editingProject !== null}
           onOpenChange={(open) => {
-            if (!open) setProjectDialog(null)
+            if (!open) setEditingProject(null)
           }}
-          project={projectDialog?.project ?? null}
+          project={editingProject}
           projects={chatProjects.projects}
           conversations={ctx?.conversations ?? []}
         />
@@ -427,7 +429,7 @@ export function ConsoleSettingsTab({
                   {chatProjects.projects.map((project) => (
                     <li key={project.id}>
                       <Pressable
-                        onClick={() => setProjectDialog({ project })}
+                        onClick={() => setEditingProject(project)}
                         aria-label={`Edit project ${project.name}`}
                         className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
                       >
@@ -445,9 +447,11 @@ export function ConsoleSettingsTab({
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => setProjectDialog({ project: null })}
+                      onClick={() =>
+                        requestPaletteOpen({ page: 'add-project' })
+                      }
                     >
-                      New project
+                      Add project
                     </Button>
                   </li>
                 </ul>
@@ -473,6 +477,8 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <WorktreeRows />
+          <ProjectsFolderRow />
           <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
@@ -682,6 +688,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <AskProjectRow />
           <SettingsRow
             id={GENERAL_ANCHOR.tabLimit}
             label="Tab limit"

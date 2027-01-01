@@ -2,7 +2,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { beginChatStart } from '@/lib/chat-start'
 import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
+import { holdMessage, releaseMessage } from '@/lib/held-message'
 import { publishLiveDraft } from '@/lib/live-drafts'
 import type { Conversation } from '@/types/chat'
 import { useUnsentRows, useUnsentTexts } from './use-unsent-rows'
@@ -92,6 +94,20 @@ it('shows no draft for a chat whose first message is on its way', async () => {
   claimDraftSend('a')
   await show(list, null)
   expect(rows).toEqual(['a: Go'])
+})
+
+it('leaves a chat that starts, or could not, to the list itself', async () => {
+  const list = [draft('a', { draftText: 'the next words' })]
+  await show(list, null)
+  expect(rows).toEqual(['a: the next words'])
+  const begun = beginChatStart('a')
+  await act(async () => {})
+  expect(rows).toEqual([])
+  await act(async () => holdMessage(list[0], 'Go', []))
+  await act(async () => begun?.end())
+  expect(rows).toEqual([])
+  await act(async () => releaseMessage('a'))
+  expect(rows).toEqual(['a: the next words'])
 })
 
 it('keeps the row of a chat whose first send failed', async () => {

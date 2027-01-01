@@ -393,6 +393,29 @@ describe('the composer', () => {
     )
   }
 
+  // Prevents: a new chat whose row under the box says "Manual" while the
+  // agent's own setting allows everything.
+  it("shows it under a new chat's box by the same rule", async () => {
+    const fresh = {
+      showSuggestions: true,
+      showWorkingDir: true,
+      workingDir: '/repo',
+      onWorkingDirChange: vi.fn(),
+    }
+    const row = (container: HTMLElement) =>
+      container.querySelector(
+        '.composer-context-row [aria-label="approval mode"]',
+      )
+    const decides = row(await composer(fresh))
+    expect(decides).toBeTruthy()
+    // It folds in the box's crowded line only; the row has room for it whole.
+    expect(decides?.closest('.composer-fold')).toBeNull()
+    const agentOptions = handle({ ...codex, autoAllow: true })
+    const other = await composer({ ...fresh, agentOptions })
+    expect(other.querySelector('.composer-context-row')).toBeTruthy()
+    expect(row(other)).toBeNull()
+  })
+
   it('shows the permission mode only where it decides', async () => {
     const mode = (container: HTMLElement) =>
       container.querySelector(

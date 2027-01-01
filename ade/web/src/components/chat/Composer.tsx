@@ -15,6 +15,7 @@ import {
   type LexicalNode,
   mergeRegister,
   PASTE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
@@ -30,13 +31,16 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { PermissionButton } from '@/components/permissions/PermissionButton'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import type { WorktreeChoice } from '@/hooks/use-worktree-choice'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
@@ -61,7 +65,9 @@ import {
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import {
+  claimHeldFiles,
   markComposerUsed,
   onComposerAttach,
   onComposerInsert,
@@ -101,6 +107,8 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { ComposerPlace } from './composer/ComposerPlace'
+import { type FolderRequest, focusProjectControl } from './folder-request'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -110,7 +118,11 @@ import {
 } from '@/components/shadcn/tooltip'
 import { composerCardClass } from './composer-chrome'
 import { stageComposerHandoff } from './composer-handoff'
-import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
+import {
+  DirectoryPicker,
+  type FolderPickerProps,
+  type WorktreePickerOptions,
+} from './DirectoryPicker'
 import { LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
@@ -334,6 +346,11 @@ interface ComposerProps {
    * to `true` so existing callers / Storybook keep the picker.
    */
   showPermissionMode?: boolean
+  /**
+   * What holds in a chat the mode above does not decide, shown in its place:
+   * Claude Code's own mode, or that nothing asks.
+   */
+  permissionNote?: PermissionNote | null
   thinkingLevel: ThinkingLevel
   /** This chat's inference speed; shown for models that advertise a tier. */
   speed?: SpeedLevel
@@ -361,7 +378,7 @@ interface ComposerProps {
    * picker (e.g. an embedded/read-only surface).
    */
   workingDirLocked?: boolean
-  /** Stale-dir validation failure; auto-opens the picker with the message. */
+  /** What is wrong with the folder (gone, can't be reached): the row says it. */
   workingDirError?: string | null
   /** Stack default folder — pinned "default" row in the picker. */
   defaultWorkingDir?: string | null
@@ -417,6 +434,14 @@ interface ComposerProps {
    * that text.
    */
   claimDraftSend?: () => string | undefined
+  /** The person sent this themselves, with Enter or the button; told before
+   *  `onSubmit`, which gets every message. */
+  onSentByHand?: (sent: {
+    text: string
+    /** They wrote in the box: the page did not put all of it there. */
+    typed: boolean
+    withFiles: boolean
+  }) => void
   /** Placeholder while `blocked` is true. */
   blockedPlaceholder?: string
   /**
@@ -521,6 +546,12 @@ interface ComposerProps {
   modelProviders?: ProviderListEntry[]
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
+  /** What stands under the box instead of the starter prompts. */
+  renderSuggestions?: (box: {
+    /** Something is typed or attached. */
+    dormant: boolean
+    fill: (prompt: string) => void
+  }) => ReactNode
   /**
    * Injected per-session settings rendered beside the model picker (the
    * `host.chat.registerComposerControl` slot), already built by the host.
@@ -528,12 +559,24 @@ interface ComposerProps {
   composerControls?: ReactNode
   /**
    * The same slot's `placement: 'project'` controls, rendered in the
-   * working-directory strip right after the folder (so only while that
-   * strip shows).
+   * working-directory strip right after the folder.
    */
   projectControls?: ReactNode
   /** The chat's project colour: the folder chip's folder wears it. */
   projectColor?: ProjectColor
+  /**
+   * Off once the chat has started (`shouldShowFolderRow`): the folder and
+   * its controls are in the Context pane then.
+   */
+  folderRow?: boolean
+  /** Whether a new chat gets a worktree of its own; without it no choice. */
+  worktreeChoice?: WorktreeChoice
+  /** An ask from the palette to change the folder or the branch here. */
+  folderRequest?: FolderRequest
+  /** A new chat's row has the folder: its headline has none (no project yet). */
+  folderInRow?: boolean
+  /** Open the picker in a new chat's headline, where its folder stands. */
+  openInHeadline?: () => void
   functionEntries?: FunctionEntry[]
   /**
    * File search under `workingDir` for the `@` / `#` menus. Absent (mock
@@ -646,6 +689,7 @@ export function Composer({
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
+  permissionNote,
   thinkingLevel,
   speed,
   onSpeedChange,
@@ -678,6 +722,7 @@ export function Composer({
   onHeldDropped,
   heldSends,
   claimDraftSend,
+  onSentByHand,
   blockedPlaceholder = 'chat unavailable…',
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
   inputLabel,
@@ -701,9 +746,15 @@ export function Composer({
   harness,
   modelProviders,
   showSuggestions = false,
+  renderSuggestions,
   composerControls,
   projectControls,
   projectColor,
+  folderRow = true,
+  worktreeChoice,
+  folderRequest,
+  folderInRow = false,
+  openInHeadline,
   functionEntries,
   searchFiles,
   mentionContext,
@@ -729,6 +780,13 @@ export function Composer({
   }, [])
   const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<'settings' | 'permissions'>(
+    'settings',
+  )
+  const openMobileSettings = (page: 'settings' | 'permissions') => {
+    setSettingsPage(page)
+    setMobileSettingsOpen(true)
+  }
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
   const workingDirShown = Boolean(
@@ -1065,6 +1123,46 @@ export function Composer({
     setPending,
   ])
 
+  // Whether the person wrote in this box, or the page alone put words there.
+  const typedRef = useRef(false)
+  useEffect(() => {
+    const box = shell.current
+    if (!box) return
+    const typed = (event: Event) => {
+      const kind = event instanceof InputEvent ? event.inputType : 'paste'
+      if (/^(paste|insert(?!Paragraph|LineBreak))/.test(kind))
+        typedRef.current = true
+    }
+    box.addEventListener('beforeinput', typed, true)
+    box.addEventListener('paste', typed, true)
+    return () => {
+      box.removeEventListener('beforeinput', typed, true)
+      box.removeEventListener('paste', typed, true)
+    }
+  }, [])
+
+  /** Enter and the button: the person's own hand, unlike the sends below. */
+  const submitByHand = useCallback(() => {
+    const text = textRef.current.trim()
+    // One that waits goes out by itself, so it counts now.
+    if (text && browseId === null && (!submitDisabled || holdSubmit)) {
+      onSentByHand?.({
+        text,
+        typed: typedRef.current,
+        withFiles: attachments.length > 0,
+      })
+      typedRef.current = false
+    }
+    handleSubmit()
+  }, [
+    browseId,
+    submitDisabled,
+    holdSubmit,
+    onSentByHand,
+    handleSubmit,
+    attachments.length,
+  ])
+
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
   // after the editor was already cleared. The editor reports no change for
@@ -1092,9 +1190,15 @@ export function Composer({
       })
       // The chips go into the draft where the caret is (the toolbar's
       // pointerdown is cancelled, so it is still there), or at its end.
-      lexicalEditorRef.current?.update(() => {
-        $insertAttachmentNodes(next, placement)
-      })
+      // A file that arrives under a window over the chat leaves the caret there.
+      const inWindow =
+        document.activeElement?.closest('[role="dialog"]') != null
+      lexicalEditorRef.current?.update(
+        () => {
+          $insertAttachmentNodes(next, placement)
+        },
+        inWindow ? { tag: SKIP_DOM_SELECTION_TAG } : undefined,
+      )
     },
     [updateAttachments],
   )
@@ -1333,10 +1437,19 @@ export function Composer({
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
+  const shell = useRef<HTMLDivElement>(null)
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shell.current?.closest('[inert]')),
+    [],
+  )
   // One of the chats outside text can be handed to while it is mounted.
   useEffect(
-    () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
-    [composerId, externalInput, sessionId],
+    () =>
+      externalInput
+        ? registerComposer(composerId, sessionId, isHidden)
+        : undefined,
+    [composerId, externalInput, sessionId, isHidden],
   )
   useEffect(
     () =>
@@ -1345,6 +1458,12 @@ export function Composer({
         : undefined,
     [attachFiles, externalInput, composerId],
   )
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId, isHidden])
 
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
@@ -1419,7 +1538,6 @@ export function Composer({
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
   // of a screenshot, lands here too, and the editor never gets to eat it.
-  const shell = useRef<HTMLDivElement>(null)
   // The typeahead menus take the card's width and hang above it.
   const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({
@@ -1504,7 +1622,12 @@ export function Composer({
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
     isStreaming &&
-    !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
+    // What can't go into the queue either leaves the button to Stop.
+    !(
+      queueWhileStreaming &&
+      !submitBlocked &&
+      (hasText || attachments.length > 0)
+    ) ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -1543,7 +1666,7 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={submitByHand}
               disabled={inputDisabled || (submitBlocked && !holdSubmit)}
               aria-busy={waits || undefined}
               aria-label={
@@ -1584,10 +1707,12 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
+          // Emptied again: what comes next can be the page's.
+          if (!text.trim()) typedRef.current = false
           if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
-        onSubmit={handleSubmit}
+        onSubmit={submitByHand}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1617,10 +1742,81 @@ export function Composer({
   const compactRow = compact && mobileLayout
   const attachInputRef = useRef<HTMLInputElement>(null)
 
-  /* The tray above the card, at every width: the folder, the branch and,
+  // A new chat has where it works, and what it may do, in a row under the box;
+  // its headline has the folder. Both are gone from there once the first
+  // message is on its way, and while a notice asks for another folder.
+  const below = showSuggestions && folderRow
+  const folderInHeadline = below && !folderInRow
+  // In both phone layouts: a message can be sent from either.
+  const permissionButton =
+    permissionNote || permissionModeDecides ? (
+      <PermissionButton
+        note={permissionNote}
+        mode={permissionModeLoading ? null : permissionMode}
+        named={below}
+        // A note is explained in the sheet; a mode is picked on its page.
+        onOpen={() =>
+          openMobileSettings(permissionNote ? 'settings' : 'permissions')
+        }
+      />
+    ) : null
+  const permissionPicker = permissionNote ? (
+    <PermissionNotePill note={permissionNote} />
+  ) : permissionModeDecides ? (
+    <PermissionModePicker
+      value={permissionMode}
+      onChange={onPermissionModeChange}
+      disabled={optionsDisabled}
+      loading={permissionModeLoading}
+    />
+  ) : null
+
+  /* The strip on top of the card, at every width: the folder, the branch and,
      at its right end, the harness. A phone gets the same layout as the
      desktop, so its toolbar row keeps room for the agent and the model. */
-  const showTray = workingDirShown
+  const showTray = workingDirShown && folderRow
+  // Gone from sight it stays mounted: a worker's control that is making a
+  // worktree when the first message goes still moves the chat, or says why not.
+  const hadTray = useRef(false)
+  if (showTray) hadTray.current = true
+  const folderPicker: FolderPickerProps = {
+    value: workingDir ?? null,
+    onChange: (dir) => onWorkingDirChange?.(dir),
+    externalError: workingDirError,
+    defaultDir: defaultWorkingDir,
+    worktrees: worktreePicker,
+    noProject: workingDirNoProject,
+  }
+  const trayRef = useRef<HTMLDivElement>(null)
+  const handledFolderRequest = useRef(folderRequest)
+  // The row's picker takes a request for the folder itself.
+  useEffect(() => {
+    if (!folderRequest || handledFolderRequest.current === folderRequest) return
+    handledFolderRequest.current = folderRequest
+    if (folderInHeadline && folderRequest.part === 'folder') openInHeadline?.()
+    else if (showTray && folderRequest.part === 'branch') {
+      // After the palette has given the focus back.
+      requestAnimationFrame(() => focusProjectControl(trayRef.current))
+    }
+  }, [folderRequest, showTray, folderInHeadline, openInHeadline])
+
+  const dormant = hasText || attachments.length > 0
+  const fillFromSuggestion = (prompt: string) => {
+    if (textRef.current.trim()) return
+    // What was typed before is gone: these words are the page's.
+    typedRef.current = false
+    const target = lexicalEditorRef.current
+    // Commit the content before focus adds a history-merge tag,
+    // which the editor's draft-change listener deliberately skips.
+    target?.update(
+      () => {
+        $fillComposerMarkdown(prompt)
+        $getRoot().getLastChild()?.selectEnd()
+      },
+      { discrete: true },
+    )
+    target?.focus()
+  }
 
   return (
     <div
@@ -1631,43 +1827,9 @@ export function Composer({
       data-composer-streaming={isStreaming ? 'true' : undefined}
       data-composer-compact={compactRow ? 'true' : undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
-      className="learn-iii-composer composer-shell relative"
+      className="learn-iii-composer composer-shell relative flex flex-col"
       data-composer-welcome={showSuggestions || undefined}
     >
-      {/* The tray above the card: where the message runs — the folder and
- a worker's project controls (the branch). */}
-      {showTray ? (
-        <div className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint">
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            {
-              <>
-                <DirectoryPicker
-                  value={workingDir ?? null}
-                  color={projectColor}
-                  onChange={(dir) => onWorkingDirChange?.(dir)}
-                  locked={workingDirLocked}
-                  disabled={optionsDisabled || workingDirPending}
-                  externalError={workingDirError}
-                  defaultDir={defaultWorkingDir}
-                  worktrees={worktreePicker}
-                  noProject={workingDirNoProject}
-                  triggerAppearance="chip"
-                  popoverAlign="start"
-                  className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
-                />
-                {projectControls}
-              </>
-            }
-          </div>
-          {/* Who answers sits at the tray's right end, opposite where the
-              message runs; the card's own row keeps only the model. */}
-          {harnessPicker ? (
-            <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
-              {harnessPicker}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
       <div
         ref={card}
         className={cn(
@@ -1717,12 +1879,13 @@ export function Composer({
                 variant="quiet"
                 size="icon-touch"
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => setMobileSettingsOpen(true)}
+                onClick={() => openMobileSettings('settings')}
                 aria-label="attach files, model and settings"
                 className="relative"
               >
                 <Plus className="size-5 shrink-0" aria-hidden />
               </Button>
+              {below ? null : permissionButton}
               <div className="composer-editor-slot min-w-0 flex-1">
                 {editor}
               </div>
@@ -1751,13 +1914,14 @@ export function Composer({
                 <Button
                   variant="secondary"
                   size="icon"
-                  onClick={() => setMobileSettingsOpen(true)}
+                  onClick={() => openMobileSettings('settings')}
                   aria-label="attach files, model and settings"
                   className="relative"
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
-                {showTray ? null : harnessPicker}
+                {below ? null : permissionButton}
+                {showTray && !below ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
@@ -1884,21 +2048,18 @@ export function Composer({
                   />
                 </span>
               ) : null}
-              {permissionModeDecides ? (
+              {/* It folds only here: the row under a new chat's box has room. */}
+              {permissionPicker && !below ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
-                  data-fold="permissions"
+                  data-fold={permissionNote ? 'permission-note' : 'permissions'}
                 >
-                  <PermissionModePicker
-                    value={permissionMode}
-                    onChange={onPermissionModeChange}
-                    disabled={optionsDisabled || !!permissionModeLoading}
-                  />
+                  {permissionPicker}
                 </span>
               ) : null}
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
-              {showTray ? null : harnessPicker}
+              {showTray && !below ? null : harnessPicker}
               {!harnessControls.model ? null : lockedModel ? (
                 <LockedModelLabel
                   label={lockedModel.label}
@@ -1937,31 +2098,61 @@ export function Composer({
           </div>
         </div>
       </div>
-      {/* The prompts stay mounted while a draft exists — faded and inert —
- because the welcome stack is centred: unmounting them on the first
- keystroke would shrink the stack and drop the composer mid-type. */}
+      <ComposerPlace
+        ref={trayRef}
+        below={below}
+        strip={showTray}
+        folderInRow={folderInRow}
+        picker={
+          showTray || (hadTray.current && workingDirShown) ? (
+            <DirectoryPicker
+              {...folderPicker}
+              color={projectColor}
+              locked={workingDirLocked}
+              // Out of sight it takes no request, now or once it is back.
+              disabled={
+                optionsDisabled ||
+                workingDirPending ||
+                !showTray ||
+                folderInHeadline
+              }
+              hidden={!showTray || folderInHeadline}
+              openRequest={
+                folderRequest?.part === 'folder' ? folderRequest.seq : undefined
+              }
+              triggerAppearance="chip"
+              popoverAlign="start"
+              className="min-w-0 max-w-[55%] shrink-0 [&>button]:h-7 [&>button]:rounded-md [&>button]:px-2 [&>button]:text-sm [&>button]:text-ink-faint [&>button:hover]:bg-surface-hover [&>button:hover]:text-ink"
+            />
+          ) : null
+        }
+        controls={projectControls}
+        worktree={worktreeChoice}
+        locked={optionsDisabled || workingDirPending}
+        error={workingDirError}
+        permissions={mobileLayout ? permissionButton : permissionPicker}
+      >
+        {/* Who answers sits at the strip's right end, opposite where the
+            message runs; the card's own row keeps only the model. */}
+        {harnessPicker ? (
+          <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
+            {harnessPicker}
+          </div>
+        ) : null}
+      </ComposerPlace>
+      {/* The prompts stay mounted while a draft exists, faded and inert:
+          clearing the draft brings them back where they were. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (
-        <StarterPrompts
-          dormant={hasText || attachments.length > 0}
-          onPick={(prompt) => {
-            if (textRef.current.trim()) return
-            const target = lexicalEditorRef.current
-            // Commit the content before focus adds a history-merge tag,
-            // which the editor's draft-change listener deliberately skips.
-            target?.update(
-              () => {
-                $fillComposerMarkdown(prompt)
-                $getRoot().getLastChild()?.selectEnd()
-              },
-              { discrete: true },
-            )
-            target?.focus()
-          }}
-        />
+        renderSuggestions ? (
+          renderSuggestions({ dormant, fill: fillFromSuggestion })
+        ) : (
+          <StarterPrompts dormant={dormant} onPick={fillFromSuggestion} />
+        )
       ) : null}
 
       <ChatSettingsSheet
         open={mobileSettingsOpen}
+        openAt={settingsPage}
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
@@ -1969,24 +2160,18 @@ export function Composer({
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={permissionModeDecides}
+        permissionNote={permissionNote}
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
-        showWorkingDir={showWorkingDir}
-        workingDir={workingDir}
         showMemoryBank={showMemoryBank}
         memoryBank={memoryBank}
-        workingDirLocked={workingDirLocked}
-        workingDirError={workingDirError}
-        defaultWorkingDir={defaultWorkingDir}
-        worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
           modelLocked || lockedModel !== undefined || !harnessControls.model
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}
-        onWorkingDirChange={onWorkingDirChange}
         onThinkingLevelChange={onThinkingLevelChange}
         onPermissionModeChange={onPermissionModeChange}
         attachDisabled={inputDisabled}

@@ -1,9 +1,13 @@
+import { type ReactNode, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import { CommandCard } from '@/components/ui/CommandCard'
-import { Wordmark } from '@/components/ui/Wordmark'
+import { Pressable } from '@/components/ui/Pressable'
 import type { HarnessAction } from '@/hooks/use-harness-status'
+import { hoverTitle } from '@/lib/keybindings/registry'
+import { useNewChatMode } from '@/lib/new-chat-mode'
 import { cn } from '@/lib/utils'
-import type { WorktreePickerOptions } from './DirectoryPicker'
+import { DirectoryPicker, type DirectoryPickerProps } from './DirectoryPicker'
+import { basename } from './FolderBrowser'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -12,7 +16,7 @@ import type { WorktreePickerOptions } from './DirectoryPicker'
 /**
  * The chat empty state, as a small set of presentational variants:
  *
- *   - `ready`           — harness present + a model available (the hero copy)
+ *   - `ready`           — harness present + a model available (the headline)
  *   - `no-provider`     — harness present, no model configured -> configure CTA
  *   - `no-harness`      — harness worker missing -> install CTA + cli hint
  *   - `harness-stopped` — harness declared in compose but not running ->
@@ -62,8 +66,33 @@ export interface EmptyStateProps {
   onWorkingDirChange?: (next: string) => void
   workingDirError?: string | null
   defaultWorkingDir?: string | null
-  worktreePicker?: WorktreePickerOptions
+  worktreePicker?: DirectoryPickerProps['worktrees']
+  /** The picker's "No project" row, for a chat that has not started. */
+  workingDirNoProject?: DirectoryPickerProps['noProject']
+  /** Another number opens the picker (the palette's "Change folder"). */
+  workingDirOpenRequest?: number
+  /** The folder a new chat starts in is still being looked up. */
+  workingDirPending?: boolean
+  /**
+   * False for a chat that only happens to be empty (another's, read-only,
+   * one that failed to load): it says so, and asks nothing.
+   */
+  welcome?: boolean
+  /** Around the `ready` hero, to put another one there. */
+  wrapHero?: (hero: ReactNode) => ReactNode
 }
+
+type HeadlineProps = Pick<
+  EmptyStateProps,
+  | 'workingDir'
+  | 'workingDirPending'
+  | 'onWorkingDirChange'
+  | 'workingDirError'
+  | 'defaultWorkingDir'
+  | 'worktreePicker'
+  | 'workingDirNoProject'
+  | 'workingDirOpenRequest'
+>
 
 const HARNESS_INSTALL_COMMAND = 'iii call compose::add worker=harness'
 const HARNESS_START_COMMAND = 'iii call compose::up container=harness'
@@ -122,7 +151,7 @@ const ACTION_COPY: Record<
   },
 }
 
-// One heading and one body style for every variant, the welcome hero's.
+// One heading and one body style for every variant.
 const HEADING_CLASS =
   'text-balance font-inter text-2xl font-normal tracking-tight text-ink @2xl:text-3xl'
 const BODY_CLASS =
@@ -139,6 +168,16 @@ export function EmptyState({
   onRetryInstall,
   installNote,
   onConfigureProvider,
+  workingDir,
+  onWorkingDirChange,
+  workingDirError,
+  defaultWorkingDir,
+  worktreePicker,
+  workingDirNoProject,
+  workingDirOpenRequest,
+  workingDirPending,
+  welcome = true,
+  wrapHero = (hero) => hero,
 }: EmptyStateProps) {
   const emptyPad =
     density === 'dock' ? 'px-3 @2xl:px-4' : 'px-3 @2xl:px-6 @5xl:px-9'
@@ -154,14 +193,33 @@ export function EmptyState({
     >
       <div
         className={cn(
-          'my-auto flex w-full flex-col py-6',
-          variant === 'ready'
-            ? 'max-w-170 items-center gap-5 text-center'
-            : 'max-w-130 gap-6',
+          'flex w-full flex-col',
+          // The place is set here and not in the stylesheet, so the copy that
+          // fades out on the first send (WelcomeHandoff) stays where it was.
+          variant !== 'ready'
+            ? 'my-auto max-w-130 gap-6 py-6'
+            : welcome
+              ? 'mt-auto max-w-5xl py-4'
+              : 'my-auto py-4',
         )}
       >
         {variant === 'ready' ? (
-          <ReadyBody />
+          welcome ? (
+            wrapHero(
+              <WelcomeHeadline
+                workingDir={workingDir}
+                workingDirPending={workingDirPending}
+                onWorkingDirChange={onWorkingDirChange}
+                workingDirError={workingDirError}
+                defaultWorkingDir={defaultWorkingDir}
+                worktreePicker={worktreePicker}
+                workingDirNoProject={workingDirNoProject}
+                workingDirOpenRequest={workingDirOpenRequest}
+              />,
+            )
+          ) : (
+            <p className={cn(BODY_CLASS, 'mx-auto')}>No messages yet.</p>
+          )
         ) : (
           <div className="font-sans text-base font-medium text-ink-faint sm:text-sm">
             {eyebrow}
@@ -193,20 +251,106 @@ export function EmptyState({
   )
 }
 
-/* ---------------- ready (welcome hero) ---------------- */
+/* ---------------- ready (the headline) ---------------- */
 
-function ReadyBody() {
+/**
+ * One sentence over the composer. A project's name stands in it and opens the
+ * project picker; a name too long for the line goes under it, and a narrow
+ * pane always puts it there. The picker keeps its place in the tree whatever
+ * the sentence is, so it stays open and keeps the focus while that changes.
+ */
+function WelcomeHeadline({
+  workingDir,
+  workingDirPending,
+  onWorkingDirChange,
+  workingDirError,
+  defaultWorkingDir,
+  worktreePicker,
+  workingDirNoProject,
+  workingDirOpenRequest,
+}: HeadlineProps) {
+  const newChatMode = useNewChatMode()
+  const named = Boolean(workingDir)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const picker = onWorkingDirChange ? (
+    <DirectoryPicker
+      value={workingDir ?? null}
+      onChange={onWorkingDirChange}
+      externalError={workingDirError}
+      defaultDir={defaultWorkingDir}
+      worktrees={worktreePicker}
+      noProject={workingDirNoProject}
+      openRequest={workingDirOpenRequest}
+      triggerAppearance="inline"
+      emptyLabel={workingDirPending ? 'Project' : 'Choose a project'}
+    />
+  ) : workingDir ? (
+    // The folder worker is still starting, or missing: the name alone.
+    <span dir="auto" className="min-w-0 truncate font-medium">
+      {basename(workingDir)}
+    </span>
+  ) : null
+  const sentence = (
+    <h1
+      ref={heading}
+      className={cn(
+        HEADING_CLASS,
+        'flex flex-col items-center gap-x-2 gap-y-1 text-center',
+        named &&
+          '@2xl:flex-row @2xl:flex-wrap @2xl:items-baseline @2xl:justify-center',
+      )}
+    >
+      <span className={named ? '@2xl:hidden' : undefined}>
+        {/* Until the draft's folder is known, what is true either way. */}
+        {named || workingDirPending
+          ? 'What should we build?'
+          : 'What should we work on?'}
+      </span>
+      {named ? (
+        <span className="hidden @2xl:inline">What should we build in</span>
+      ) : null}
+      <span
+        key="project"
+        className={cn(
+          'flex min-h-6 max-w-full min-w-0 items-baseline text-base tracking-normal',
+          named && '@2xl:text-3xl @2xl:tracking-tight',
+        )}
+      >
+        {picker}
+        {named ? <span className="hidden @2xl:inline">?</span> : null}
+      </span>
+    </h1>
+  )
   return (
-    <>
-      <Wordmark appearance="inset" className="size-10 fill-ink-faint/60" />
-      <div className="flex max-w-full flex-col items-center gap-3">
-        <h1 className={HEADING_CLASS}>What would you like to build?</h1>
-        {/* Phones drop the subline: the heading and starters say enough. */}
-        <p className={cn(BODY_CLASS, 'hidden sm:block')}>
-          Explore your project, fix an issue, or start something new.
-        </p>
-      </div>
-    </>
+    <div className="flex flex-col items-center gap-2">
+      {sentence}
+      {/* The line is there before the project is, so the sentence stays. */}
+      {picker && workingDirNoProject && (named || workingDirPending) ? (
+        <div className="flex min-h-5 items-center pointer-coarse:min-h-11">
+          {named ? (
+            <Pressable
+              className="rounded-sm text-sm text-ink-faint underline-offset-2 transition-colors hover:text-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:px-2"
+              title={
+                // Where New chat opens the quick dialog, so does the key.
+                newChatMode === 'page'
+                  ? hoverTitle(
+                      'Start without a project',
+                      'chat.newWithoutProject',
+                    )
+                  : undefined
+              }
+              onClick={() => {
+                workingDirNoProject.onSelect()
+                // This button goes; the picker now says "No project".
+                heading.current?.querySelector('button')?.focus()
+              }}
+            >
+              or start without a project
+            </Pressable>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
