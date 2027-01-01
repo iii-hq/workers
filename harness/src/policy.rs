@@ -328,6 +328,12 @@ impl CompiledPolicy {
         self.verdict(namespace, function_id) != Verdict::Refuse
     }
 
+    /// Whether a deny glob names `function_id` in `namespace`, whatever the
+    /// other lists say.
+    pub(crate) fn denies_in(&self, namespace: &str, function_id: &str) -> bool {
+        self.deny.names(namespace, function_id)
+    }
+
     /// Whether a harness-owned tool is offered and answered: the turn may call
     /// something and no deny glob names the tool. The other lists are not
     /// consulted.

@@ -1,9 +1,10 @@
 /* Generate's options, beside the button: a shadcn popover naming the model
-   that writes the message and, when one is picked here, its reasoning effort
-   (each a row that opens its own list, and a pick saves at once into the
+   that writes the message and its reasoning effort (each a row that opens
+   its own list, and a pick saves at once into the
    worker's `commit_messages` settings) and the repository instructions, with
    the full settings a click away. With no pick the router's small model
-   writes, with an effort of its own. */
+   writes, with an effort of its own; the one here counts then only where the
+   chat's model writes, with a router too old for drafts. */
 
 import type { Host } from '@iii-dev/console-ui'
 import {
@@ -208,18 +209,20 @@ export function GenerateOptions({
           </span>
           <ChevronRight aria-hidden className="shui-gen-row-caret" />
         </button>
-        {stored === null ? null : (
-          <button
-            type="button"
-            className="shui-gen-row"
-            aria-label={`Thinking: ${thinkingLabel(config?.thinking)}. Change`}
-            onClick={() => setPage('thinking')}
-          >
-            <span className="shui-gen-row-label">Thinking</span>
-            <span className="shui-gen-row-value">{thinkingLabel(config?.thinking)}</span>
-            <ChevronRight aria-hidden className="shui-gen-row-caret" />
-          </button>
-        )}
+        <button
+          type="button"
+          className="shui-gen-row"
+          disabled={config === null}
+          aria-label={`Thinking: ${thinkingLabel(config?.thinking)}${stored === null ? ', only for the chat’s model' : ''}. Change`}
+          onClick={() => setPage('thinking')}
+        >
+          <span className="shui-gen-row-label">Thinking</span>
+          <span className="shui-gen-row-value">
+            {thinkingLabel(config?.thinking)}
+            {stored === null ? ' · chat’s model only' : null}
+          </span>
+          <ChevronRight aria-hidden className="shui-gen-row-caret" />
+        </button>
       </div>
       <Separator className="shui-gen-sep" />
       <div className="shui-gen-section">
@@ -309,6 +312,9 @@ export function GenerateOptions({
         {back}
         <span className="shui-gen-title">Thinking</span>
       </div>
+      {stored === null ? (
+        <p className="shui-gen-note">Counts only when the chat’s model writes. The router’s small model has a setting of its own.</p>
+      ) : null}
       <List className="shui-gen-list" aria-label="Thinking">
         {THINKING.map((option) =>
           choiceRow(option.value, option.value === (config?.thinking ?? 'low'), option.label, option.detail, () =>

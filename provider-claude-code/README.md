@@ -20,7 +20,8 @@ instead — that provider speaks the same API with `ANTHROPIC_API_KEY`.
 The same worker is also a **Chat harness**, `claude-code`: a Chat
 conversation can run in the interactive Claude Code CLI itself, in Claude
 Code's own background sessions (`claude --bg`), instead of iii's agent loop.
-See [The Chat harness](#the-chat-harness-claude-code).
+See [The Chat harness](#the-chat-harness-claude-code). On a computer without
+the CLI, the worker can [install it](#installing-claude-code).
 
 > ⚠️ **Terms-of-service caveat — local/personal dev only.** This drives a
 > personal Claude Pro/Max subscription outside the official Claude Code CLI: it
@@ -184,6 +185,65 @@ log names the reason. A fast request Anthropic serves at standard
 output and to visible text, total time, output tokens, tokens/s), which is
 the quickest way to compare Standard and Fast.
 
+## Installing Claude Code
+
+The Chat harness and the sign-in of an account need the Claude Code CLI on this
+computer. `provider::claude-code::install` puts it there, with no terminal, no
+Node.js and no `sudo`:
+
+```bash
+iii call provider::claude-code::install          # starts or joins the install, answers at once
+iii call provider::claude-code::install::status  # where it is now, for one read
+```
+
+```json
+{"state": "succeeded", "started_at_ms": null, "path": "/home/me/.local/bin/claude", "version": "2.1.358 (Claude Code)", "error": null, "log": []}
+```
+
+It runs Anthropic's own installer from `https://claude.ai/install.sh`, the same
+as this in a terminal:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+That downloads the binary for this system, compares it with its checksum and
+leaves it at `~/.local/bin/claude`; Claude Code then updates itself. It needs
+Linux or macOS, `HOME` set for the engine, `bash`, and `curl` or `wget`. The
+functions take no input: no caller chooses an address or a version.
+
+To follow an install, observe `provider::claude-code::install::on-changed`
+instead of reading the status in a loop. Only this worker calls it, with that
+same status: when an install starts and when it ends (one that ends at once may
+give only its end). A new observer is also sent the current status, `idle`
+when no install ran since the worker started. Calls arrive in no sure order,
+and a worker that stops calls nothing: read `install::status` once to confirm
+an end, and once more when nothing arrives for a while.
+
+- **Already there:** a `claude` on `PATH` or in the usual folders
+  (`~/.local/bin`, Homebrew's, `/usr/local/bin`) is the answer, `succeeded` at
+  once, and nothing is downloaded. Those are the places the tmux worker looks
+  in to sign in, so a `claude` that is only at a `harness.claude` of your own
+  does not count: the install puts one in `~/.local/bin` beside it. The harness
+  itself runs only the one at `harness.claude` ([Configuration](#configuration)).
+- **A worker that stops:** stopping the worker in the middle of an install
+  stops the download and the installer with it. A worker that is killed
+  outright (`SIGKILL`) leaves the installer running.
+- **`state`:** `idle` (no install ran since the worker started; also a worker
+  that restarted mid-install), `running` since `started_at_ms`, `succeeded` with
+  the `path` and the `version`, or `failed` with one sentence in `error` and the
+  installer's last lines in `log`. A run is stopped after 10 minutes. Calling
+  `install` after a failure starts over, and installs again over a `claude`
+  that does not start. The installer writes to `~/.local/bin` only: a `claude`
+  that does not start and is found first, earlier on `PATH`, is not replaced,
+  and the install fails again, naming that file, until you remove it.
+- **Who calls them:** the ADE. Its setup starts the install when the person
+  chooses Claude Code and this computer has no `claude`, and its Claude Code
+  sign-in does when `tmux::accounts::login_start` answers `not_installed`.
+  Agents call none of them: the harness refuses an agent's call to them whatever
+  its policy allows, and `code-runner` refuses one from the code it runs.
+  `iii-permissions.yaml` declares the same rule.
+
 ## The Chat harness (`claude-code`)
 
 A conversation in the `claude-code` harness is one of Claude Code's own
@@ -245,7 +305,9 @@ What the Chat gets:
   authority in the harness's folder, trusted only by the `claude` processes the
   harness starts) reads the replies as Claude Code receives them; the
   transcript fills in anything it missed. Nothing is logged: no header, body or
-  token.
+  token. What a conversation's commands open through it to other hosts
+  passes unread. When one side has finished, such a connection ends after a
+  minute without a byte.
 - **Cards.** AskUserQuestion becomes a question card, and a permission Claude
   Code would ask for in the terminal a permission card (below). A card can be
   answered on the card or by the next message; a message that names one of the
@@ -372,6 +434,62 @@ What the Chat gets:
 A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
+
+### A session that began in a terminal
+
+The ADE's **Import conversations** continues a Claude Code session in the Chat
+(**Continue in Claude Code**), through `claude-code::harness::adopt`
+(internal). The conversation opens with the session's earlier messages, drawn
+as the Chat draws its own: the replies, the calls with their results, and what
+was typed in the terminal, with the time of each; its sub-agents open as child
+conversations. What `/rewind` took back is left out, and so are pictures.
+
+```json
+{"session_id": "s_…", "agent_session_id": "<Claude Code's session id>", "cwd": "/home/me/projects/app", "history": true}
+{"status": "adopted", "history": "loaded", "messages": 42, "commands": 118, "first_message": "Fix the login"}
+{"status": "refused", "reason": "in_use", "message": "Another chat already continues this Claude Code session."}
+```
+
+The first message from the Chat starts Claude Code on that session with the
+Chat's settings (its model, cards, streaming and permission mode, whatever mode
+the terminal was in). From then on it is as a conversation that began in the
+Chat. Where the session is until then decides how it goes on:
+
+| the session is | until the first message | the first message |
+| --- | --- | --- |
+| closed | | resumes it, the same session |
+| open in a terminal | what happens there shows in the Chat, with a turn for each prompt; Stop has to be pressed there | goes on in a copy, since two Claude Codes on one session lose messages; the terminal keeps the original, which the Chat no longer shows |
+| sent to the background with `/bg`, before the import or after | as above | resumes it, the same conversation |
+
+The Chat says so when it opens a session that a terminal has, and when it goes
+on in a copy. While Claude Code is at work in a background session that the Chat
+has not started yet, no message goes into it: it would run with that process's
+permission mode and without the Chat's cards. One sent while the Chat follows a
+turn there waits for the turn's end; any other fails and says to send it again
+once the work is done. One session continues in one conversation: another import
+of it is refused (`in_use`), also when the Chat began it. The other reasons are
+`invalid_id`, `no_folder` (its folder is gone), `cannot_resume` (no messages of
+it here) and `started` (the conversation ran already). When Claude Code cannot
+say whether the session runs in the background, the import fails and asks to try
+again. Deleting a conversation that sent nothing yet leaves the session as it
+is.
+
+The ADE also asks about a session without the import being opened: "Claude Code
+is open in a terminal", with **Continue here** and **Not now**. The worker finds
+them in Claude Code's own records (`~/.claude/sessions`), every two seconds
+while an ADE is open, through three internal functions:
+
+| function | |
+| --- | --- |
+| `claude-code::terminals::list` | the sessions to ask about, newest first: `{"ask": true, "sessions": [{"agent_session_id": "…", "title": "Fix the login", "cwd": "/home/me/projects/app", "started_at_ms": 1798740000000}]}` |
+| `claude-code::terminals::set` | keeps what the person answered: `dismiss` (sessions not to ask about again) and `ask` (whether to ask at all); answers the list |
+| `claude-code::terminals::on-changed` | the event: the list changed, read it again |
+
+A session is on the list while its terminal is open, once something was said in
+it, and when no conversation continues it. `claude -p`, the SDK and background
+sessions never are. Each is asked about once: an answer is kept in
+`sessions.json`, for every browser and across restarts, and so is a session that
+a conversation took over, which its terminal may still have open.
 
 ### iii functions in a session
 
@@ -600,6 +718,28 @@ Background sessions start in Claude Code's auto mode, whose classifier does
 not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
 Skip permission prompts (below) to be asked nothing.
+
+### Where it compacts by itself
+
+Every turn says where Claude Code compacts the conversation by itself
+(`auto_compact { tokens, default? }`, resolved by the harness from iii's
+Auto-compact setting). It goes into the settings file the conversation has for
+itself; nobody's own files change.
+
+- A size chosen in iii, or the model's limit (`tokens: null`), is
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which goes before the person's settings. Under
+  100,000 Claude Code takes 100,000. A changed one, or one taken back, restarts an
+  idle Claude Code with the next message; a busy one keeps going, and takes it later.
+  So does a session from before each conversation had its own settings file.
+- `default: true` is 400,000 for the models with a 1M window, as `modelSettings`,
+  and only when the person's settings (their own, or the folder's) name no size.
+  Claude Code picks that itself since 2.1.334, but keeps 1M where it can't read
+  its feature flags. It applies from the next start.
+
+The Chat's meter shows that size. Claude Code compacts a little before it, to keep
+room for the summary, and not at all where its auto-compact is switched off
+(`autoCompactEnabled: false`). A turn without the key (an older harness) leaves it
+to Claude Code.
 
 ### Skipping permission prompts
 
@@ -1556,7 +1696,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | catalog shows only the curated fallback models | `GET /v1/models` refused the OAuth bearer (403), or returned nothing | expected — streaming still works, and the live list returns once the endpoint accepts the token |
 | upstream 401 despite a valid token | the request no longer resembles Claude Code | keep the identity system block first and the `anthropic-beta: oauth-2025-04-20` header; a future backend change may require a `user-agent` compat header |
 | model routes ambiguously | a `claude-code/*` id collided with another provider | keep ids namespaced; or pin `provider: "claude-code"` |
-| the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
+| the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | [install](#installing-claude-code) or update Claude Code, or set `harness.claude` |
 | a `claude-code` turn fails with `Claude Code refuses --dangerously-skip-permissions when it runs as root …` (`harness.skip_permissions_refused`) | Skip permission prompts is on for the conversation, and the worker runs as root | turn it off, or set the project's permission prompts to Ask; in a container, run the worker with `IS_SANDBOX=1` |
 | a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, or set the project's permission prompts to Ask |
 | a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
@@ -1571,6 +1711,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a turn fails with `The Claude Code account … is signed out …` or `Claude Code refused the sign-in of the Claude Code account … again …` | Claude Code refused its sign-in, and the account has none where it runs (or refused it again after a restart on it) | sign the account in from Claude Code accounts in the iii app or the ADE, then retry the conversation |
 | a turn fails with `Claude Code refused the sign-in in …, the folder the worker's harness.config_dir names …` | `harness.config_dir` names a folder of its own, where the conversations on the global account run; its sign-in is not one of tmux's accounts, and Claude Code refused it | point `harness.config_dir` at a signed-in Claude Code folder, or remove it so conversations follow Claude Code accounts in the iii app or the ADE, then retry |
 | a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
+| Claude Code asks about every call, in every conversation, even with Skip permission prompts on, for the reason `The rule (the gate's file could not be read) …` | the worker cannot read its permission rules, most often because it has no open files left (`os error 24` in its log) | on Linux, `prlimit --pid <pid> --nofile=65536:` ends it at once with nothing restarted, where the hard limit allows that; restarting the worker does too. `ls /proc/<pid>/fd \| wc -l` counts its open files |
 | a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
 | a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |
 | `claude attach <id>` says there is no such session | the conversation runs in a Claude Code account's folder, whose background service is its own | use the command `claude-code::sessions::list` gives (`env CLAUDE_CONFIG_DIR=… claude attach <id>`) |

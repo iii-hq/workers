@@ -79,6 +79,7 @@ import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { ProjectsFolderRow } from './ProjectsFolderRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { TerminalSessionsRow } from './TerminalSessionsRow'
 import { WorktreeRows } from './WorktreeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -478,6 +479,7 @@ export function ConsoleSettingsTab({
           <SkipPermissionsRow />
           <WorktreeRows />
           <ProjectsFolderRow />
+          <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
