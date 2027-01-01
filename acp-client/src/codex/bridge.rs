@@ -15,6 +15,7 @@ use tokio::io::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
+use uuid::Uuid;
 
 use super::ask::{Ask, misleads};
 use super::children::{Children, Told};
@@ -51,6 +52,8 @@ const TURN_OVER: [&str; 2] = ["no active turn", "expected active turn id"];
 const MAX_PAGES: usize = 20;
 
 const INTERNAL: i64 = -32603;
+/// ACP's "Request cancelled": a prompt that never reached the agent.
+const CANCELLED: i64 = -32800;
 /// No version both sides speak: the worker then starts the agent another way.
 const NO_VERSION: i64 = -32022;
 const INVALID: i64 = -32602;
@@ -145,6 +148,8 @@ async fn run(
         next_ask: 1,
         says: None,
         said: 0,
+        joined: None,
+        unread: HashMap::new(),
     };
     let mut tick = interval(STILL_ASLEEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -180,6 +185,12 @@ struct Bridge {
     says: Option<String>,
     /// How many of those there were: each is a message of its own.
     said: u64,
+    /// The message Codex just took into a turn: the id it was given, and the
+    /// turn's.
+    joined: Option<(String, String)>,
+    /// Those it has not recorded yet, by the same id: their turn, and the
+    /// worker's request, which is answered once they were read.
+    unread: HashMap<String, (String, Value)>,
 }
 
 struct Waits {
@@ -307,20 +318,16 @@ impl Bridge {
         match (frame.remove("method"), frame.remove("id")) {
             (Some(Value::String(method)), Some(id)) => {
                 let answer = self.request(&method, &params).await;
+                if let Some((mark, turn)) = self.joined.take() {
+                    // Codex throws it away when the turn is stopped before it
+                    // was read (tried with 0.156.0 and 0.180.0).
+                    self.unread.insert(mark, (turn, id));
+                    return;
+                }
                 let begun = method == "session/prompt" && answer.is_ok();
                 let opened = matches!(method.as_str(), "session/new" | "session/resume");
                 let opened = opened && answer.is_ok();
-                self.send(match answer {
-                    Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                    Err(refusal) => {
-                        let mut error = json!({"code": refusal.code, "message": refusal.message});
-                        if let Some(data) = refusal.data {
-                            error["data"] = data;
-                        }
-                        json!({"jsonrpc": "2.0", "id": id, "error": error})
-                    }
-                })
-                .await;
+                self.respond(id, answer).await;
                 if begun {
                     self.running().await;
                     self.say().await;
@@ -363,6 +370,20 @@ impl Bridge {
             }
         }
         let _ = self.peer.answer(waits.id, told);
+    }
+
+    async fn respond(&mut self, id: Value, answer: Result<Value, Refusal>) {
+        self.send(match answer {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(refusal) => {
+                let mut error = json!({"code": refusal.code, "message": refusal.message});
+                if let Some(data) = refusal.data {
+                    error["data"] = data;
+                }
+                json!({"jsonrpc": "2.0", "id": id, "error": error})
+            }
+        })
+        .await;
     }
 
     async fn request(&mut self, method: &str, params: &Value) -> Result<Value, Refusal> {
@@ -657,7 +678,9 @@ impl Bridge {
             stop(&peer, &chat.thread, chat.begun.as_ref().unwrap_or(turn)).await?;
         }
         if let Some(turn) = chat.turn.as_ref().filter(|_| !changed) {
+            let mark = Uuid::new_v4().to_string();
             told.insert("expectedTurnId".into(), json!(turn));
+            told.insert("clientUserMessageId".into(), json!(mark));
             let steer = peer.request("turn/steer", Value::Object(told.clone()), SHORT);
             match steer.await {
                 // It ended a moment before, which this bridge has yet to hear.
@@ -665,9 +688,17 @@ impl Bridge {
                     if TURN_OVER.iter().any(|over| message.contains(over)) =>
                 {
                     told.remove("expectedTurnId");
+                    told.remove("clientUserMessageId");
+                }
+                // Codex may read it all the same: its record or the turn's
+                // end tells.
+                Err(PeerError::Unanswered { .. }) => {
+                    self.joined = Some((mark, turn.clone()));
+                    return Ok(json!({}));
                 }
                 taken => {
                     taken?;
+                    self.joined = Some((mark, turn.clone()));
                     return Ok(json!({}));
                 }
             }
@@ -801,6 +832,10 @@ impl Bridge {
                 chat.note_sleep(method, &params["item"]);
                 let updates = chat.items.event(method, params);
                 self.updates(updates).await;
+                let mark = params["item"]["clientId"].as_str();
+                if let Some((_, id)) = mark.and_then(|mark| self.unread.remove(mark)) {
+                    self.respond(id, Ok(json!({}))).await;
+                }
             }
         }
     }
@@ -825,6 +860,17 @@ impl Bridge {
     }
 
     async fn ended(&mut self, turn: &Value) {
+        // Before the idle state, which ends the turn for the worker.
+        let ended = turn["id"].as_str().unwrap_or_default();
+        let unread = self.unread.extract_if(|_, (turn, _)| turn == ended);
+        for (_, (_, id)) in unread.collect::<Vec<_>>() {
+            let code = match turn["status"] == "interrupted" {
+                true => CANCELLED,
+                false => INTERNAL,
+            };
+            let lost = "The turn ended before Codex read the message.";
+            self.respond(id, Err(refusal(code, lost))).await;
+        }
         let Some(chat) = self.chat.as_mut() else {
             return;
         };
@@ -1201,6 +1247,28 @@ mod tests {
             self.ask("session/prompt", params, script).await
         }
 
+        /// Sends a message into the turn that runs; `then` is what Codex tells
+        /// after it took it, from the id the message was given.
+        async fn steer(
+            &mut self,
+            words: &str,
+            then: impl Fn(&str) -> Value,
+        ) -> (Result<Value, RpcError>, Value) {
+            let prompt = json!([{"type": "text", "text": words}]);
+            let params = json!({"sessionId": THREAD, "prompt": prompt});
+            let answer = tokio::time::timeout(SOON, self.rpc.request("session/prompt", params));
+            let codex = &mut self.codex;
+            let codexs = async {
+                let mut told = Lab::answers(codex, &[("turn/steer", json!({}))]).await;
+                let told = told.pop().unwrap();
+                let mark = told["clientUserMessageId"].as_str().unwrap();
+                codex.send(then(mark)).await;
+                told
+            };
+            let (answer, told) = tokio::join!(answer, codexs);
+            (answer.expect("an answer in time"), told)
+        }
+
         async fn next(&mut self) -> Inbound {
             let next = tokio::time::timeout(SOON, self.inbound.recv()).await;
             next.expect("a message in time").expect("a message")
@@ -1255,6 +1323,12 @@ mod tests {
         let events = turn(part);
         let started = events.iter().find(|line| line["method"] == "turn/started");
         json!({"turn": started.unwrap()["params"]["turn"]})
+    }
+
+    /// Codex recorded the message it was given with the id `mark`.
+    fn recorded_as(mark: &str) -> Value {
+        let item = json!({"type": "userMessage", "id": "u", "clientId": mark, "content": []});
+        json!({"method": "item/started", "params": {"threadId": THREAD, "item": item}})
     }
 
     fn updates(seen: &[Inbound]) -> Vec<Value> {
@@ -1541,10 +1615,10 @@ mod tests {
             .await
             .0
             .unwrap();
-        let (taken, told) = lab.prompt("and this", &[("turn/steer", json!({}))]).await;
+        let (taken, told) = lab.steer("and this", recorded_as).await;
         taken.unwrap();
-        assert_eq!(told[0]["expectedTurnId"], begun(part)["turn"]["id"]);
-        assert!(told[0].get("model").is_none());
+        assert_eq!(told["expectedTurnId"], begun(part)["turn"]["id"]);
+        assert!(told.get("model").is_none());
         for over in [
             "no active turn to steer",
             "expected active turn id `a` but found `b`",
@@ -1555,6 +1629,7 @@ mod tests {
             let (taken, told) = lab.prompt("too late", &script).await;
             taken.unwrap();
             assert!(told[1].get("expectedTurnId").is_none());
+            assert!(told[1].get("clientUserMessageId").is_none());
             assert_eq!(told[1]["input"][0]["text"], "too late");
             assert_eq!(told[1]["model"], "big");
         }
@@ -1582,6 +1657,34 @@ mod tests {
                 .send(json!({"method": "turn/completed", "params": params}))
                 .await;
         }
+    }
+
+    /// Prevents: a message Codex threw away at a Stop that counts as read.
+    #[tokio::test]
+    async fn a_message_codex_took_and_never_read_is_refused_before_the_turn_ends() {
+        let (mut lab, _) = Lab::open().await;
+        let turn = |status: &str| json!({"id": "a", "status": status});
+        let start = json!({"turn": turn("inProgress")});
+        lab.prompt("go", &[("turn/start", start)]).await.0.unwrap();
+        let prompt = json!([{"type": "text", "text": "and this"}]);
+        let params = json!({"sessionId": THREAD, "prompt": prompt});
+        let (fence, answer) = lab.rpc.send_fenced("session/prompt", params);
+        Lab::answers(&mut lab.codex, &[("turn/steer", json!({}))]).await;
+        // Another message's record is not this one's.
+        lab.codex.send(recorded_as("another")).await;
+        let stopped = json!({"threadId": THREAD, "turn": turn("interrupted")});
+        let stopped = json!({"method": "turn/completed", "params": stopped});
+        lab.codex.send(stopped).await;
+        let (seen, idle) = lab.until_idle().await;
+        assert_eq!(idle["stopReason"], "cancelled");
+        // Its answer comes first, or the worker would wait for another idle.
+        assert!(seen.contains(&Inbound::Fence(fence)), "{seen:?}");
+        let lost = answer.await.unwrap_err();
+        assert!(
+            matches!(&lost, RpcError::Remote { code: CANCELLED, message, .. }
+                if message.contains("before Codex read")),
+            "{lost}"
+        );
     }
 
     /// Prevents: a chat that seems busy for a quarter of an hour, because the
@@ -1627,9 +1730,9 @@ mod tests {
 
         // With what the last message was told: into it.
         lab.codex_starts("own").await;
-        let (taken, told) = lab.prompt("same", &[("turn/steer", json!({}))]).await;
+        let (taken, told) = lab.steer("same", recorded_as).await;
         taken.unwrap();
-        assert_eq!(told[0]["expectedTurnId"], "own");
+        assert_eq!(told["expectedTurnId"], "own");
 
         let pick =
             json!({"sessionId": THREAD, "configId": "mode", "value": "read-only", "type": "id"});
