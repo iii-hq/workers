@@ -197,6 +197,10 @@ pub struct TurnRequest {
     /// (chat-harnesses Part 9, H47): the end of the iii note.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// The last paragraph of `instructions` says this is a side chat
+    /// (`true`) or that the person kept it (`false`).
+    #[serde(default)]
+    pub side_chat: Option<bool>,
     /// The conversation has limits: `harness::limits::check` says what a
     /// command may do with iii (chat-harnesses Part 9, H56).
     #[serde(default)]
@@ -474,6 +478,8 @@ pub(crate) struct Live {
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,
+    /// This process has read the side chat's notice.
+    pub(crate) told_side_chat: bool,
     /// The note's conditions held when the process started: a prompt that
     /// carries the earlier messages carries the note too.
     pub(crate) iii_note: bool,

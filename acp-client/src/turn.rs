@@ -781,6 +781,7 @@ impl Turn {
                     folder,
                     note_in_system,
                     note_owed,
+                    told_side_chat: false,
                     iii_note,
                     subagents,
                     between,
@@ -801,8 +802,21 @@ impl Turn {
         self.manager.iii_url().is_some() && self.iii_on_path(path.as_deref(), cwd)
     }
 
+    // A running session keeps its system prompt even after the person
+    // keeps the side chat. Only the client's part belongs there.
+    fn instructions(&self) -> (Option<&str>, Option<&str>) {
+        let text = self.req.instructions.as_deref();
+        match (text, self.req.side_chat) {
+            (Some(text), Some(_)) => match text.rsplit_once("\n\n") {
+                Some((client, notice)) => (Some(client), Some(notice)),
+                None => (None, Some(text)),
+            },
+            _ => (text, None),
+        }
+    }
+
     async fn system_note(&self) -> Value {
-        let instructions = self.req.instructions.as_deref();
+        let (instructions, _) = self.instructions();
         iii_cli_system_prompt(self.turn_idle().await, instructions)
     }
 
@@ -1515,7 +1529,14 @@ impl Turn {
         }
         // The agent reads a first text block that starts with `/` as a slash
         // command; a note in front would make it plain text.
-        let said = self.req.instructions.as_deref();
+        let (client, place) = self.instructions();
+        let place =
+            place.filter(|_| !slash && (!live.told_side_chat || self.req.side_chat == Some(false)));
+        let said = if place.is_some() {
+            self.req.instructions.as_deref()
+        } else {
+            client
+        };
         let note = match &earlier {
             // The system prompt's note does not name what was left out.
             Some(r) if live.iii_note && (!live.note_in_system || r.omitted.is_some()) => {
@@ -1523,12 +1544,20 @@ impl Turn {
                 Some(iii_cli_note_before_context(turn_idle, omitted, said))
             }
             _ if live.note_owed && !slash => Some(iii_cli_note(turn_idle, said)),
-            _ => None,
+            _ => place.map(|text| {
+                let tail = if earlier.is_some() {
+                    NOTE_TAIL_BEFORE_CONTEXT
+                } else {
+                    NOTE_TAIL
+                };
+                format!("{NOTE_HEAD}\n{text}\n{tail}")
+            }),
         };
         if let Some(note) = note {
             prompt.insert(0, json!({"type": "text", "text": note}));
             live.note_owed = false;
         }
+        let told_place = place.is_some();
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         self.said_before_prompt = self.mapper.said();
         let rpc = live.process.rpc.clone();
@@ -1815,6 +1844,9 @@ impl Turn {
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
         };
+        if read && told_place {
+            live.told_side_chat = self.req.side_chat == Some(true);
+        }
         // An adopted session is settled once a prompt from here reached it
         // with nothing left to tell it; a slash command keeps the note owed.
         let settled = self.row.adopted && !live.note_owed;

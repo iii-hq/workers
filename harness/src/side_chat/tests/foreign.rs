@@ -21,9 +21,10 @@ impl Fake {
         {
             let mut data = fake.data.lock().unwrap();
             data.state.clear();
+            let last: ExtTurnRecord = serde_json::from_value(last).unwrap();
             data.state.insert(
-                (crate::functions::ext_turn::SCOPE.into(), MAIN.into()),
-                last,
+                (ext_turn::SCOPE.into(), MAIN.into()),
+                serde_json::to_value(last).unwrap(),
             );
             data.sessions.get_mut(MAIN).unwrap()["harness"] = json!("acp-codex");
             data.entries.get_mut(MAIN).unwrap()[4]["entry_id"] = json!(format!("e_{TURN}_0"));
@@ -109,6 +110,8 @@ async fn a_side_chat_opens_in_another_harness_and_runs_as_its_conversation_does(
         ["gpt-5.5", "openai", "high", "/w/web"]
     );
     assert!(turn.get("summary").is_none(), "{turn}");
+    assert!(turn.get("instructions").is_none(), "{turn}");
+    assert!(turn.get("side_chat").is_none(), "{turn}");
     assert_eq!(fake.session(&sid)["title"], "Why 5 attempts?");
 
     let other = fake
@@ -147,12 +150,124 @@ async fn a_side_chat_asks_the_person_as_its_conversation_does() {
         fake.send(&sid, send).await.unwrap();
         let turn = fake.calls_to("acp-codex::harness::turn").pop().unwrap();
         assert_eq!(turn["limited"], true, "{turn}");
-        assert_eq!(turn["instructions"], "You run the person's Home.");
+        assert_eq!(
+            turn["instructions"],
+            format!("You run the person's Home.\n\n{}", place::PLACE_NOTICE)
+        );
+        assert_eq!(
+            fake.state(ext_turn::SCOPE, &sid)["instructions"],
+            "You run the person's Home."
+        );
         assert!(turn.get("parent_session_id").is_none(), "{turn}");
         let turn_id = turn["turn_id"].as_str().unwrap();
         fake.codex_replies(&sid, turn_id, &format!("Reply {at}"))
             .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_side_chat_is_told_and_keep_reaches_the_next_turn() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    fake.data.lock().unwrap().codex["capabilities"]["instructions"] = json!(true);
+    let sid = fake.try_open().await.unwrap().session_id;
+    let turn = || fake.calls_to("acp-codex::harness::turn").pop().unwrap();
+    let ask = json!({ "message": "Why?" });
+    let first = fake.send(&sid, ask.clone()).await.unwrap();
+    assert_eq!(turn()["side_chat"], true);
+    assert_eq!(turn()["instructions"], place::PLACE_NOTICE);
+    assert!(
+        fake.state(ext_turn::SCOPE, &sid)
+            .get("instructions")
+            .is_none()
+    );
+
+    // The message waits in the side chat, but runs in the kept conversation.
+    assert_eq!(
+        fake.send(&sid, ask.clone()).await.unwrap().queued,
+        Some(true)
+    );
+    let req = SideChatRequest {
+        session_id: sid.clone(),
+    };
+    keep(&fake.deps, req).await.unwrap();
+    fake.codex_replies(&sid, &first.turn_id, "Five attempts.")
+        .await;
+    assert_eq!(turn()["side_chat"], false);
+    assert_eq!(turn()["instructions"], place::KEPT_NOTICE);
+    assert!(
+        fake.state(ext_turn::SCOPE, &sid)
+            .get("instructions")
+            .is_none()
+    );
+    fake.codex_replies(&sid, turn()["turn_id"].as_str().unwrap(), "Backoff.")
+        .await;
+
+    for id in [sid.as_str(), MAIN] {
+        fake.send(id, ask.clone()).await.unwrap();
+        assert!(turn().get("instructions").is_none());
+        assert!(turn().get("side_chat").is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn neither_a_steer_nor_a_slash_command_takes_the_kept_notice() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    for capability in ["instructions", "steer"] {
+        fake.data.lock().unwrap().codex["capabilities"][capability] = json!(true);
+    }
+    let sid = fake.try_open().await.unwrap().session_id;
+    let first = fake.send(&sid, json!({ "message": "Why?" })).await.unwrap();
+    let req = SideChatRequest {
+        session_id: sid.clone(),
+    };
+    keep(&fake.deps, req).await.unwrap();
+    let command = fake
+        .send(&sid, json!({ "message": "/review" }))
+        .await
+        .unwrap();
+    assert_eq!(command.queued, Some(true));
+    fake.codex_replies(&sid, &first.turn_id, "Backoff.").await;
+    let turn = || fake.calls_to("acp-codex::harness::turn").pop().unwrap();
+    assert!(turn().get("instructions").is_none());
+    fake.codex_replies(&sid, turn()["turn_id"].as_str().unwrap(), "Done.")
+        .await;
+    fake.send(&sid, json!({ "message": "And?" })).await.unwrap();
+    assert_eq!(turn()["instructions"], place::KEPT_NOTICE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_keeps_the_full_client_prompt_without_the_side_chats_notice() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    fake.data.lock().unwrap().codex["capabilities"]["instructions"] = json!(true);
+    let client = "x".repeat(32 * 1024);
+    let ask = json!({ "message": "Why?", "options": { "system_prompt": client } });
+    let sent = fake.send(MAIN, ask).await.unwrap();
+    fake.codex_replies(MAIN, &sent.turn_id, "Backoff.").await;
+    let sid = fake.try_open().await.unwrap().session_id;
+    let sent = fake
+        .send(&sid, json!({ "message": "How long?" }))
+        .await
+        .unwrap();
+    let turn = || fake.calls_to("acp-codex::harness::turn").pop().unwrap();
+    assert_eq!(
+        turn()["instructions"],
+        format!("{client}\n\n{}", place::PLACE_NOTICE)
+    );
+    let entry = fake.codex_replies(&sid, &sent.turn_id, "A minute.").await;
+    let last = ext_turn::get_record(&fake.deps, &sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.instructions.as_deref(), Some(client.as_str()));
+
+    let session = fake.deps.session().await;
+    let from = json!({ "session_id": sid, "entry_id": entry });
+    let fork = session.call_raw("session::fork", from).await.unwrap();
+    let copy = fork["session_id"].as_str().unwrap();
+    ext_turn::seed_copy(&fake.deps, &last, copy).await.unwrap();
+    fake.send(copy, json!({ "message": "And?" })).await.unwrap();
+    assert_eq!(turn()["instructions"], client);
+    assert!(turn().get("side_chat").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -353,8 +468,21 @@ async fn no_side_chat_stays_when_its_harness_can_not_copy_the_chat() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_that_declares_both_gets_the_side_chat_that_consults() {
     let fake = Fake::with_codex(TurnStatus::Completed).await;
-    fake.data.lock().unwrap().codex["capabilities"]["side_chats"] = json!(true);
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.codex["capabilities"]["side_chats"] = json!(true);
+        data.codex["capabilities"]["instructions"] = json!(true);
+        data.models = vec!["openai/gpt-6-luna".into()];
+    }
     let opened = fake.try_open().await.unwrap();
+    let ask = json!({ "message": "Why?", "options": { "consult": { "agreed": "openai" } } });
+    fake.send(&opened.session_id, ask).await.unwrap();
+    let turn = fake.turn(&opened.session_id).await.unwrap();
+    assert_eq!(
+        turn.options.system_prompt.unwrap(),
+        consult::system_prompt("Codex")
+    );
+    assert!(fake.calls_to("acp-codex::harness::turn").is_empty());
     assert!(!opened.meta["metadata"][consult::SIDE_CHAT_CONSULTS].is_null());
     assert_eq!(fake.calls_to("session::create").len(), 1);
     for copy in ["session::fork", "acp-codex::harness::fork"] {

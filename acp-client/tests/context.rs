@@ -140,6 +140,47 @@ async fn the_context_comes_after_the_note_and_before_the_message() {
 }
 
 #[tokio::test]
+async fn a_copy_hears_where_it_is_and_the_running_agent_hears_when_it_is_kept() {
+    for system in [true, false] {
+        let path = path_folder(true);
+        let entry = json!({"env": {"PATH": path.path()}});
+        let mut script = says("ok");
+        script["system_prompt"] = json!(system);
+        let s = boot_with(script, entry, json!({}), fast_run(), Some(ENGINE)).await;
+        s.host.answer(RENDER, earlier());
+        let client = "First.\n\nSecond.";
+        let side = json!({"instructions": format!("{client}\n\nPLACE"), "side_chat": true});
+        let kept = json!({"instructions": format!("{client}\n\nKEPT"), "side_chat": false});
+        for (id, turn) in [("t1", side.clone()), ("t2", side), ("t3", kept)] {
+            s.turn("s1", id, turn).await.unwrap();
+            assert_eq!(s.completed("s1", id).await["status"], "completed");
+        }
+        let opened = logged(&s, "session/new");
+        assert_eq!(opened.len(), 1);
+        let sent = prompts(&s);
+        let first = sent[0][0]["text"].as_str().unwrap();
+        let note = if system {
+            opened[0]["systemPrompt"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+        } else {
+            first
+        };
+        assert!(note.contains(client), "{note}");
+        assert!(!system || !note.contains("PLACE"));
+        assert!(first.contains("PLACE"), "{first}");
+        assert_eq!(sent[0].as_array().unwrap()[1..], [ctx("EARLIER"), hi()]);
+        assert_eq!(sent[1], json!([hi()]));
+        let change = sent[2][0]["text"].as_str().unwrap();
+        assert!(
+            change.contains("KEPT") && !change.contains(client),
+            "{change}"
+        );
+        assert_eq!(sent[2][1], hi());
+    }
+}
+
+#[tokio::test]
 async fn owed_context_is_sent_on_a_resumed_session_with_the_note() {
     let path = path_folder(true);
     let entry = json!({"env": {"PATH": path.path()}});

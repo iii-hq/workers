@@ -67,6 +67,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `@attachment(id="…")` where the person put the file.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
+  The side chat's own notice goes with the message, so even a running agent hears
+  when the person keeps the side chat as a conversation of its own.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
   block of its own after the person's message, for every agent. The description
   declares `said`.

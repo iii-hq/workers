@@ -2097,9 +2097,16 @@ the side chat is kept (below), one more notice says so. It is a hint to the
 model and changes no permission. This holds for a side chat that iii's own agent
 answers in. Where it consults a conversation another harness runs, it has the same in
 its system prompt instead, and a decision side chat (`side_chat_question`) is told
-what it is for by its first message. A side chat that is a copy in the conversation's
-own harness (an ACP agent such as Codex) isn't told: its agent can still take the
-conversation's task up.
+what it is for by its first message.
+
+For a copy in the conversation's own harness (an ACP agent such as Codex),
+the harness adds the same notice to the turn's `instructions`. The last
+paragraph tells the agent where it is (`side_chat: true`) or, on the next
+turn after the person keeps it, that it is now a conversation of its own
+(`side_chat: false`). A slash command leaves the latter for the next message.
+The notice takes none of the client's 32 KB and stays out of the instructions
+kept for later turns and copies. A harness that does not declare
+`capabilities.instructions` gets neither notice.
 
 **`close`** deletes a side chat in which nothing was sent since the fork
 (through `harness::delete-session-tree`, whose `operation_id` it returns) and
@@ -2833,7 +2840,7 @@ Chat's background tray; tech-specs/2026-12-chat-harnesses H26); the harness
 only passes the flag on. iii's own are the commands its agents leave running
 (see [Background commands](#background-commands)). `instructions` says a send's
 `options.system_prompt` reaches its agent beside the agent's own system prompt, as the
-turn's `instructions` (at most 32 KB, else `instructions_too_long`): the conversation's
+turn's `instructions` (at most 32 KB from the client, else `instructions_too_long`): the conversation's
 later turns keep the text until a send brings another. Where it is not set the option is
 dropped, as every other option of iii's loop is. `limits` says it holds a conversation to
 a policy that asks the person (see [A conversation's limits](#a-conversations-limits)); a

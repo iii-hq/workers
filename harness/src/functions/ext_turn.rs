@@ -29,8 +29,10 @@ use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
+use crate::side_chat::place::{KEPT_NOTICE, PLACE_NOTICE};
 use crate::stack::boxed;
 use crate::state::QueuedMessage;
+use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{FunctionPolicy, IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
@@ -145,8 +147,16 @@ impl TurnOpts {
     }
 
     /// As the worker gets them.
-    fn wire(&self) -> Map<String, Value> {
+    fn wire(&self, side_chat: Option<bool>) -> Map<String, Value> {
         let mut own = self.clone();
+        if let Some(side_chat) = side_chat {
+            let notice = if side_chat { PLACE_NOTICE } else { KEPT_NOTICE };
+            let text = own.instructions.get_or_insert_default();
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(notice);
+        }
         let limits = own.limits.take();
         own.person &= limits.is_some();
         own.summary = false;
@@ -154,6 +164,11 @@ impl TurnOpts {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
         };
+        // A worker with a long-lived system prompt can give the last
+        // paragraph to the agent with this message instead.
+        if let Some(side_chat) = side_chat {
+            wire.insert("side_chat".into(), json!(side_chat));
+        }
         if let Some(limits) = limits {
             wire.insert("limited".into(), json!(true));
             if limits.unheld {
@@ -264,6 +279,10 @@ pub struct ExtTurnRecord {
     /// The turn sums a side chat up: its reply joins `side_chat_summaries`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub summary: bool,
+    /// The last notice: in a side chat (`true`), or kept as a conversation
+    /// of its own (`false`). A slash command leaves the change owed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
     /// [`TurnOpts::instructions`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -292,6 +311,11 @@ impl ExtTurnRecord {
             ts: self.started_at,
             person: false,
         })
+    }
+
+    fn owes_kept(&self) -> bool {
+        self.side_chat == Some(true)
+            || (self.side_chat == Some(false) && self.status != TurnStatus::Completed)
     }
 
     fn opts(&self) -> TurnOpts {
@@ -334,7 +358,8 @@ impl ExtTurnRecord {
             permissions: false,
             delegation: false,
             side_chats: false,
-            instructions: false,
+            // A queued turn may have to tell the agent the side chat was kept.
+            instructions: self.side_chat.is_some(),
             limits: false,
             limits_detail: None,
         }
@@ -687,6 +712,7 @@ pub(crate) async fn seed_copy(
         user_entry_id: None,
         ended_at: Some(AgentMessage::now_ms()),
         summary: false,
+        side_chat: None,
         person: false,
         ..last.clone()
     };
@@ -1027,7 +1053,7 @@ pub async fn send(
     Ok(response)
 }
 
-/// The longest `instructions` a turn carries: they are an argument of the
+/// The longest instructions a client may send: they are an argument of the
 /// agent's command line.
 const INSTRUCTIONS_MAX: usize = 32 * 1024;
 
@@ -1403,6 +1429,16 @@ async fn steer_locked(
     if !record.steer || record.stopping || from_own_worker(target) {
         return Ok(false);
     }
+    // A steer carries no instructions. After keep, give the message a
+    // turn of its own so the agent hears about the change.
+    if record.side_chat == Some(true)
+        && !matches!(
+            crate::side_chat::load_lock(deps, &record.session_id).await,
+            Ok(Some(_))
+        )
+    {
+        return Ok(false);
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let waiting = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
     if !waiting.is_empty() {
@@ -1594,6 +1630,26 @@ async fn launch(
     } else {
         None
     };
+    // Only a side chat has its own lock. A fork may have copied its
+    // metadata, and the person may have kept it while this message waited.
+    let can_tell = target.instructions && opts.parent_session_id.is_none();
+    let owes_kept = can_tell && previous.as_ref().is_some_and(ExtTurnRecord::owes_kept);
+    let slash =
+        || message.is_some_and(|(msg, ..)| ContentBlock::join_text(msg.content()).starts_with('/'));
+    let side_chat = if can_tell {
+        match crate::side_chat::load_lock(deps, session_id).await {
+            Ok(Some(_)) => Some(true),
+            // A slash command takes no note before it.
+            Ok(None) if owes_kept && !slash() => Some(false),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not read the side chat's lock");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let record = ExtTurnRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.clone(),
@@ -1631,6 +1687,7 @@ async fn launch(
         user_entry_id,
         ended_at: None,
         summary: opts.summary,
+        side_chat: side_chat.or(owes_kept.then_some(true)),
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
         person: opts.person,
@@ -1699,7 +1756,7 @@ async fn launch(
         None => payload["retry"] = json!(true),
     }
     if let Some(payload) = payload.as_object_mut() {
-        payload.extend(opts.wire());
+        payload.extend(opts.wire(side_chat));
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());
