@@ -187,40 +187,26 @@ async fn a_message_handed_over_again_has_the_note_it_had() {
 }
 
 // Prevents: a private value a person gave reaching another harness's agent, or
-// the chat, in what a hook adds to a message.
+// the chat, in what a hook adds to a message, also when nobody can check it;
+// and a turn that waits for that.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_note_has_no_private_value_in_it() {
-    use crate::private_form::{Reader, clean_text, tests::KEY};
-    for (fails, note) in [(false, Some("The key is [private].")), (true, None)] {
-        let stack = stack(true, says(&format!("The key is {KEY}."))).await;
-        stack.data.lock().unwrap().private = Some(KEY);
-        // The harness knows from here on that something is stored.
-        let heard = clean_text(&stack.deps, Reader::agent("s1"), KEY.into()).await;
-        assert_eq!(heard, "[private]");
-        stack.data.lock().unwrap().fail_scrub = fails;
-        start(&stack, "which key?").await;
-        let sent = turn(&stack);
-        assert_eq!(sent["note"].as_str().is_some(), note.is_some(), "{sent}");
-        assert!(note.is_none_or(|note| sent["note"].as_str().unwrap().contains(note)));
-        assert!(!sent.to_string().contains(KEY), "{sent}");
-        assert!(!json!(kept(&stack)).to_string().contains(KEY));
-    }
-}
-
-// Prevents: a turn that waits for `secrets` because a hook had something to say.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_note_nobody_checks_in_time_holds_up_no_turn() {
-    use crate::private_form::{Reader, clean_text, tests::KEY};
+async fn a_note_has_no_private_value_in_it_and_holds_up_no_turn() {
+    use crate::private_form::tests::KEY;
     let stack = stack(true, says(&format!("The key is {KEY}."))).await;
-    start(&stack, "bake bread").await;
+    stack.data.lock().unwrap().private = Some(KEY);
+    start(&stack, "which key?").await;
+    let sent = turn(&stack);
+    let note = sent["note"].as_str().unwrap();
+    assert!(note.ends_with("\nThe key is [private]."), "{note}");
+    assert!(!sent.to_string().contains(KEY), "{sent}");
+    assert_eq!(kept(&stack), ["The key is [private]."]);
+
     let message: AgentMessage = serde_json::from_value(json!({
         "role": "user", "content": [{ "type": "text", "text": "which key?" }], "timestamp": 1
     }))
     .unwrap();
     let record = stack.record("s1").await;
     let entry_id = record.user_entry_id.clone().unwrap();
-    stack.data.lock().unwrap().private = Some(KEY);
-    clean_text(&stack.deps, Reader::agent("s1"), KEY.into()).await;
     let asks = || {
         let until = Instant::now() + Duration::from_millis(600);
         prompt_note::ask(&stack.deps, &record, None, &message, &entry_id, until)
@@ -230,5 +216,9 @@ async fn a_note_nobody_checks_in_time_holds_up_no_turn() {
     let started = Instant::now();
     assert!(asks().await.is_none());
     assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(stack.calls(MEMORY).len(), 3);
+    let mut data = stack.data.lock().unwrap();
+    (data.silent_scrub, data.fail_scrub) = (false, true);
+    drop(data);
+    assert!(asks().await.is_none());
+    assert_eq!(stack.calls(MEMORY).len(), 4);
 }
