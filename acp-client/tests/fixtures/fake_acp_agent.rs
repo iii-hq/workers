@@ -179,19 +179,11 @@ struct Agent {
 
 mod opencode_server;
 
-fn main() {
-    if std::env::args().nth(1).as_deref() == Some("serve") {
-        return opencode_server::serve();
-    }
-    let script = match std::env::var("FAKE_ACP_SCRIPT") {
-        Ok(path) => {
-            let text = std::fs::read_to_string(&path).expect("FAKE_ACP_SCRIPT is readable");
-            serde_json::from_str(&text).expect("FAKE_ACP_SCRIPT is JSON")
-        }
-        Err(_) => json!({}),
-    };
+/// Writes down the environment and the working folder it was started with.
+fn record_start() {
     if let Ok(path) = std::env::var("FAKE_ACP_ENV") {
         let env: serde_json::Map<String, Value> = std::env::vars()
+            .filter(|(k, _)| k != "OPENCODE_PASSWORD")
             .map(|(k, v)| (k, Value::String(v)))
             .collect();
         append(&path, &Value::Object(env));
@@ -204,6 +196,21 @@ fn main() {
             &json!(std::env::current_dir().expect("a working folder")),
         );
     }
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        record_start();
+        return opencode_server::serve();
+    }
+    let script = match std::env::var("FAKE_ACP_SCRIPT") {
+        Ok(path) => {
+            let text = std::fs::read_to_string(&path).expect("FAKE_ACP_SCRIPT is readable");
+            serde_json::from_str(&text).expect("FAKE_ACP_SCRIPT is JSON")
+        }
+        Err(_) => json!({}),
+    };
+    record_start();
     for line in script["stderr"].as_array().into_iter().flatten() {
         eprintln!("{}", line.as_str().unwrap_or_default());
     }
