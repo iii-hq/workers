@@ -24,9 +24,9 @@ import {
 import { partKinds } from '@/lib/parts/kinds'
 import { ListTop } from './ListTop'
 import { NeedsYouLine } from './NeedsYouLine'
+import { UnsentChats } from './UnsentChats'
 import { useLoadedList } from './use-loaded-list'
 import { useWaitingForPerson } from './use-waiting-for-person'
-import { UnsentChats } from './UnsentChats'
 import { WorkerList } from './WorkerList'
 
 export type ListProps = ComponentProps<typeof ConversationSidebar>

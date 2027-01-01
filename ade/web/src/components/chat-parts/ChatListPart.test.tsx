@@ -812,7 +812,9 @@ describe('what stands outside the part', () => {
           .find(find)
           ?.click(),
       )
-    await press((b) => b.getAttribute('aria-label') === 'discard draft Buy some tea')
+    await press(
+      (b) => b.getAttribute('aria-label') === 'discard draft Buy some tea',
+    )
     expect(onDiscardDraft).toHaveBeenCalledWith('new', expect.any(Boolean))
     await press((b) => b.textContent === 'Load more')
     expect(onLoadMore).toHaveBeenCalledOnce()
@@ -827,9 +829,7 @@ describe('what stands outside the part', () => {
     expect(pinned()).toBe(true)
     expect(host.textContent).toContain('Chat pinned')
     await act(async () =>
-      host
-        .querySelector<HTMLElement>('[data-undo-notice] button')
-        ?.click(),
+      host.querySelector<HTMLElement>('[data-undo-notice] button')?.click(),
     )
     expect(pinned()).toBe(false)
   })
