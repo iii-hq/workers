@@ -706,7 +706,7 @@ fn projects(board: &Board) -> Vec<&Project> {
 }
 
 /// The live tickets of each project, canceled ones too.
-fn by_project(board: &Board) -> HashMap<&str, Vec<&Ticket>> {
+pub(crate) fn by_project(board: &Board) -> HashMap<&str, Vec<&Ticket>> {
     let mut tickets: HashMap<&str, Vec<&Ticket>> = HashMap::new();
     for ticket in board.tickets.values() {
         if ticket.deleted_at.is_none()

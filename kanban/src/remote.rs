@@ -236,6 +236,11 @@ impl Link {
         }
     }
 
+    /// The team, as the configuration names it.
+    pub(crate) fn team(&self) -> &str {
+        &self.config.server
+    }
+
     pub fn host(&self) -> String {
         let url = self.url.read().unwrap_or_else(|p| p.into_inner());
         match host_of(&url) {
@@ -376,11 +381,17 @@ impl Link {
     /// [`Link::call`] for an answer that can do without the team's part.
     pub async fn call_if_ready(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
         let client = self.connected()?;
-        let session = session_links::caller().map(|caller| caller.session_id);
+        let caller = session_links::caller();
+        if let (Some(caller), Some(ctx)) = (&caller, self.ctx.upgrade())
+            && crate::functions::SAYING.contains(&function_id)
+        {
+            crate::session_project::went_there(&ctx, self.team(), &caller.session_id).await;
+        }
         let door = json!({
             "function_id": function_id,
             "payload": payload,
-            "session_id": session,
+            "session_id": caller.as_ref().map(|caller| &caller.session_id),
+            "session_known": caller.as_ref().is_some_and(|caller| caller.known),
         });
         let mut answer = self.send(&client, CALL_FN, door.clone()).await;
         // The server's kanban restarted: it ran nothing, so say hello again.
@@ -652,16 +663,19 @@ async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Resu
         .wait_until_registered(REGISTER_WAIT)
         .await
         .map_err(|_| format!("cannot reach {host}, or it refused the token"))?;
-    let (local, from) = (ctx.iii.clone(), link.clone());
+    let (local, from, own) = (ctx.iii.clone(), link.clone(), Arc::downgrade(ctx));
     client.register_function(
         team::sink(&link.id).expect("the id is a uuid"),
         RegisterFunction::new_async(move |change: Value| {
-            let (local, from) = (local.clone(), from.clone());
+            let (local, from, own) = (local.clone(), from.clone(), own.clone());
             async move {
                 // People, columns or prefixes may be others: a hello tells,
                 // to a machine that was removed as well.
                 if events::is_config(&change) {
                     from.doubt.notify_one();
+                }
+                if let Some(ctx) = own.upgrade() {
+                    crate::session_project::team_changed(&ctx, &change).await;
                 }
                 events::relay(&local, change, &from.user().unwrap_or_default()).await;
                 Ok::<Value, Error>(json!({ "ok": true }))

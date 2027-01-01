@@ -158,6 +158,29 @@ pub enum PostCallOutcome {
     },
 }
 
+/// What the `pre_call` chain decided about a call with `arguments`; no chain ran
+/// without an `outcome`.
+fn pre_call_outcome(outcome: Option<HookChainOutcome>, arguments: &Value) -> PreCallOutcome {
+    let outcome = outcome.unwrap_or_default();
+    let left = outcome.arguments.unwrap_or_else(|| arguments.clone());
+    match outcome.decision {
+        ChainDecision::Deny => PreCallOutcome::Deny(
+            outcome
+                .reason
+                .unwrap_or_else(|| "denied by hook".to_string()),
+        ),
+        ChainDecision::Hold => PreCallOutcome::Hold {
+            held_by: outcome.held_by.unwrap_or_default(),
+            arguments: left,
+            annotations: outcome.annotations,
+        },
+        ChainDecision::Continue => PreCallOutcome::Continue {
+            arguments: left,
+            annotations: outcome.annotations,
+        },
+    }
+}
+
 /// The `call` of a `pre_call` input: `description` only when the model gave one.
 fn with_description(mut call: Value, description: Option<&str>) -> Value {
     if let Some(description) = description {
@@ -455,28 +478,46 @@ impl HookRegistry {
         }
         let agent = Reader::agent(&record.session_id);
         let chain = self.call_point_with(HookPoint::PreCall, input, observers, None, deps, agent);
-        let Some(outcome) = chain.await else {
-            return PreCallOutcome::Continue {
-                arguments: arguments.clone(),
-                annotations: Map::new(),
-            };
-        };
-        match outcome.decision {
-            ChainDecision::Deny => PreCallOutcome::Deny(
-                outcome
-                    .reason
-                    .unwrap_or_else(|| "denied by hook".to_string()),
-            ),
-            ChainDecision::Hold => PreCallOutcome::Hold {
-                held_by: outcome.held_by.unwrap_or_default(),
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-            },
-            ChainDecision::Continue => PreCallOutcome::Continue {
-                arguments: outcome.arguments.unwrap_or_else(|| arguments.clone()),
-                annotations: outcome.annotations,
-            },
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The `pre_call` hooks but the approval gate's own, for a call that no turn
+    /// holds ([`crate::functions::outside`]): there the gate would keep a card
+    /// that nothing settles, so its caller asks `approval::evaluate` instead.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_pre_call_beside_gate(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+    ) -> PreCallOutcome {
+        let point = HookPoint::PreCall;
+        let mut input = self.call_hook_input(
+            point,
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+        );
+        if (record.options.functions.as_ref()).is_some_and(FunctionPolicy::asks) {
+            input["limited"] = Value::Bool(true);
         }
+        let observers = self.beside_gate(point);
+        let chain = self.call_point_with(point, input, observers, None, deps, reader);
+        pre_call_outcome(chain.await, arguments)
+    }
+
+    /// The observers of `point` that are not the approval gate's.
+    fn beside_gate(&self, point: HookPoint) -> Vec<Observer> {
+        let mut observers = self.iii.observers(point.function_id());
+        observers.retain(|observer| !super::gate::held_by_gate(observer.target()));
+        observers
     }
 
     /// `post_call`: rewrite result content / details / is_error (redaction,
@@ -486,6 +527,66 @@ impl HookRegistry {
     pub async fn run_post_call(
         &self,
         deps: &Deps,
+        record: &TurnRecord,
+        step: u64,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        let observers = self.iii.observers(HookPoint::PostCall.function_id());
+        self.post_call_over(
+            deps,
+            Reader::agent(&record.session_id),
+            observers,
+            record,
+            step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    /// [`Self::run_post_call`] without the approval gate's own watch, which would
+    /// hold the result of a call that no turn holds
+    /// ([`Self::run_pre_call_beside_gate`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_post_call_beside_gate(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        record: &TurnRecord,
+        call_id: &str,
+        function_id: &str,
+        namespace: &str,
+        arguments: &Value,
+        result: crate::call::ResultData,
+    ) -> PostCallOutcome {
+        self.post_call_over(
+            deps,
+            reader,
+            self.beside_gate(HookPoint::PostCall),
+            record,
+            record.step,
+            call_id,
+            function_id,
+            namespace,
+            arguments,
+            result,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_call_over(
+        &self,
+        deps: &Deps,
+        reader: Reader<'_>,
+        observers: Vec<Observer>,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -510,8 +611,7 @@ impl HookRegistry {
             "is_error": result.is_error,
             "details": result.details,
         });
-        let agent = Reader::agent(&record.session_id);
-        let chain = self.call_point(HookPoint::PostCall, input, deps, agent);
+        let chain = self.call_point_with(HookPoint::PostCall, input, observers, None, deps, reader);
         let Some(outcome) = chain.await else {
             return PostCallOutcome::Result {
                 result,

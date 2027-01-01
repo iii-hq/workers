@@ -1591,6 +1591,116 @@
       }
     }
   ],
+  "pips": [
+    {
+      "name": "nothing done",
+      "done": 0,
+      "all": 5,
+      "most": 12,
+      "is": {
+        "squares": 5,
+        "full": 0
+      }
+    },
+    {
+      "name": "one each",
+      "done": 2,
+      "all": 5,
+      "most": 12,
+      "is": {
+        "squares": 5,
+        "full": 2
+      }
+    },
+    {
+      "name": "as many as there may be",
+      "done": 7,
+      "all": 12,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 7
+      }
+    },
+    {
+      "name": "past them, in proportion",
+      "done": 13,
+      "all": 22,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 7
+      }
+    },
+    {
+      "name": "one of many is seen",
+      "done": 1,
+      "all": 400,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 1
+      }
+    },
+    {
+      "name": "none of many",
+      "done": 0,
+      "all": 400,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 0
+      }
+    },
+    {
+      "name": "all but one is not all",
+      "done": 399,
+      "all": 400,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 11
+      }
+    },
+    {
+      "name": "all",
+      "done": 22,
+      "all": 22,
+      "most": 12,
+      "is": {
+        "squares": 12,
+        "full": 12
+      }
+    },
+    {
+      "name": "of nothing",
+      "done": 0,
+      "all": 0,
+      "most": 12,
+      "is": null
+    },
+    {
+      "name": "more than all",
+      "done": 6,
+      "all": 5,
+      "most": 12,
+      "is": null
+    },
+    {
+      "name": "less than none",
+      "done": -1,
+      "all": 5,
+      "most": 12,
+      "is": null
+    },
+    {
+      "name": "a part of one",
+      "done": 1.5,
+      "all": 5,
+      "most": 12,
+      "is": null
+    }
+  ],
   "rules": [
     {
       "name": "by itself a message has only what its declaration reads",
@@ -1602,6 +1712,15 @@
         {
           "id": "run",
           "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
         },
         {
           "id": "bare"
@@ -1661,6 +1780,15 @@
           "id": "bare"
         }
       ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
       "steps": [
         {
           "at": 0,
@@ -1699,6 +1827,15 @@
         {
           "id": "run",
           "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
         },
         {
           "id": "bare"
@@ -1792,6 +1929,15 @@
           "id": "bare"
         }
       ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
       "steps": [
         {
           "at": 0,
@@ -1846,6 +1992,15 @@
           "id": "bare"
         }
       ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
       "steps": [
         {
           "at": 0,
@@ -1893,6 +2048,15 @@
         {
           "id": "run",
           "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
         },
         {
           "id": "bare"
@@ -1961,6 +2125,15 @@
           "id": "bare"
         }
       ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
       "steps": [
         {
           "at": 0,
@@ -2008,6 +2181,15 @@
         {
           "id": "run",
           "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
         },
         {
           "id": "bare"
@@ -2062,6 +2244,15 @@
         {
           "id": "run",
           "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
         },
         {
           "id": "bare"
@@ -2147,6 +2338,15 @@
           "id": "bare"
         }
       ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
       "steps": [
         {
           "at": 0,
@@ -2191,6 +2391,15 @@
           "id": "bare"
         }
       ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
       "steps": [
         {
           "at": 0,
@@ -2222,6 +2431,255 @@
       ]
     },
     {
+      "name": "a widget of the Context has the files of its own reads, not of the message with its id, and the message not of its",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "file",
+          "place": "context"
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::getUsage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::readForMessage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::getUsage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::getUsage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::readForMessage",
+          "is": true
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "alone it is held as a message is, and one with no reads has nothing",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file",
+          "place": "context"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "bare",
+          "place": "context"
+        },
+        {
+          "at": 10,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "copy",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::getUsage",
+          "is": false
+        },
+        {
+          "at": 10,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1000,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 1000,
+          "may": "stream",
+          "message": 1,
+          "is": false
+        }
+      ]
+    },
+    {
+      "name": "a press on a message lets the script call for the widget too, and the other way round: a request says of neither",
+      "declarations": [
+        {
+          "id": "file",
+          "reads": ["storage::readForMessage"]
+        },
+        {
+          "id": "run",
+          "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "message": 1,
+          "id": "file"
+        },
+        {
+          "at": 0,
+          "message": 2,
+          "id": "file",
+          "place": "context"
+        },
+        {
+          "at": 1000,
+          "press": 1
+        },
+        {
+          "at": 1500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 1500,
+          "may": "read",
+          "message": 2,
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 6001,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": false
+        },
+        {
+          "at": 7000,
+          "press": 2
+        },
+        {
+          "at": 7500,
+          "may": "call",
+          "fn": "storage::deleteObject",
+          "is": true
+        },
+        {
+          "at": 7500,
+          "may": "read",
+          "message": 1,
+          "fn": "storage::deleteObject",
+          "is": false
+        }
+      ]
+    },
+    {
       "name": "a worker of which no message was drawn has no such rule",
       "declarations": [
         {
@@ -2231,6 +2689,15 @@
         {
           "id": "run",
           "reads": ["storage::getRun"]
+        },
+        {
+          "id": "bare"
+        }
+      ],
+      "widgets": [
+        {
+          "id": "file",
+          "reads": ["storage::getUsage"]
         },
         {
           "id": "bare"
