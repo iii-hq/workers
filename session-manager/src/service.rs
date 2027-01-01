@@ -3754,6 +3754,7 @@ mod tests {
                 parent_id: None,
                 entry_id: None,
                 origin: None,
+                sender: None,
             };
             let (appended, _) = service.append(request, false).await.expect("append");
             entry_ids.push(appended.entry_id);
