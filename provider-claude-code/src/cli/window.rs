@@ -220,7 +220,7 @@ mod tests {
             json!(null),
         ] {
             let own = json!({ "env": { WINDOW_VAR: odd } });
-            let (settings, window) = applied(default(), &[own.clone()]);
+            let (settings, window) = applied(default(), std::slice::from_ref(&own));
             assert_eq!(window, 400_000, "{own}");
             assert_eq!(settings["env"][WINDOW_VAR], "", "{own}");
             let (settings, window) = applied(default(), &[own.clone(), var("600k")]);
