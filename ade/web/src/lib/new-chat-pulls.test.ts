@@ -5,7 +5,7 @@ import {
   forgetPulls,
   pullRows,
   readPulls,
-  reposOf,
+  readRepos,
 } from './new-chat-pulls'
 
 const card = (number: number, reason: string, more: object = {}) => ({
@@ -141,15 +141,45 @@ it('says nothing without the worker, and does not ask it over and over', async (
   expect(call).toHaveBeenCalledTimes(2)
 })
 
-it("knows a fork's own repository and the one it came from", () => {
-  const config = [
-    'remote.origin.url git@github.com:me/shop.git',
-    'remote.upstream.url https://github.com/Acme/Shop',
-    'remote.origin.url https://gitlab.example/me/shop.git',
-    '',
-  ].join('\n')
-  expect(reposOf(config)).toEqual(['acme/shop', 'me/shop'])
-  expect(reposOf('')).toEqual([])
+const mine = { repository: 'me/shop', host: 'github.com' }
+it.each([
+  [
+    'both of a fork',
+    {
+      ...mine,
+      remotes: [
+        { name: 'origin', ...mine },
+        { name: 'upstream', repository: 'Acme/Shop', host: 'github.com' },
+        { name: 'friend', repository: 'ada/shop', host: 'github.com' },
+      ],
+    },
+    ['acme/shop', 'me/shop'],
+  ],
+  ['its own, from a worker that lists no remotes', mine, ['me/shop']],
+  ['none without a remote', { repository: null, host: null }, []],
+  ['none that is elsewhere', { ...mine, host: 'gitlab.example' }, []],
+  [
+    'none that is elsewhere, with its remotes',
+    {
+      ...mine,
+      host: 'gitlab.example',
+      remotes: [{ name: 'origin', ...mine, host: 'gitlab.example' }],
+    },
+    [],
+  ],
+])('asks the worker for the repositories: %s', async (_, answer, repos) => {
+  const call = vi.fn().mockResolvedValue(answer)
+  expect(await readRepos({ call }, '/w/shop')).toEqual(repos)
+  expect(call).toHaveBeenCalledExactlyOnceWith(
+    'shell::scm::repository',
+    { path: '/w/shop' },
+    { timeoutMs: 5_000 },
+  )
+})
+
+it('fails without the worker, so that it is asked again', async () => {
+  const call = vi.fn().mockRejectedValue(new Error('not found'))
+  await expect(readRepos({ call }, '/w/shop')).rejects.toThrow()
 })
 
 it('finds the chat a pull request is linked to', () => {
