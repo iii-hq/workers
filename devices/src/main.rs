@@ -2,11 +2,12 @@
 //! register the event and the functions, take up what was open before a
 //! restart, then look after it until Ctrl+C / SIGTERM.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use iii_device_control::Chats;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
@@ -15,12 +16,14 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use devices::allowed::{Allowed, What};
 use devices::config::{WorkerConfig, data_root};
 use devices::functions::{self, Desk};
 use devices::leases::Leases;
 use devices::places::Places;
 use devices::service::Devices;
-use devices::{configuration, events, manifest, secrets, ui};
+use devices::wire::IDS;
+use devices::{configuration, events, manifest, receipt, screen, secrets, ui};
 
 const DESCRIPTION: &str = "Simulators and emulators of other computers (devices::*).";
 const LOOK_EVERY: Duration = Duration::from_secs(30);
@@ -35,6 +38,21 @@ struct Cli {
     url: String,
     #[arg(long)]
     manifest: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Say what this computer allows, or change it. No setting and no function
+    /// can. The worker goes by it at once.
+    Allow {
+        /// The worker's data folder: its log says which one when it starts.
+        #[arg(long, value_name = "FOLDER")]
+        folder: Option<PathBuf>,
+        #[command(subcommand)]
+        what: Option<What>,
+    },
 }
 
 async fn wait_for_shutdown_signal() -> Result<()> {
@@ -87,9 +105,14 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    if let Some(Command::Allow { folder, what }) = cli.command {
+        let allowed = Allowed::new(&folder.unwrap_or_else(data_root));
+        println!("{}", allowed.run(what).map_err(anyhow::Error::msg)?);
+        return Ok(());
+    }
     log();
 
-    let cli = Cli::parse();
     if cli.manifest {
         println!(
             "{}",
@@ -124,11 +147,20 @@ async fn run() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading devices configuration")?;
-    // Payloads are off since `main`. The error texts of these go too, now that the
-    // engine answered and the SDK's tracer provider is in place.
-    iii_quiet_traces::install(&functions::PRIVATE);
+    // Payloads are off since `main`. The error texts of every function go too, now
+    // that the engine answered and the SDK's tracer provider is in place: what
+    // somebody types, a phone's serial, an offer. Once, for as long as this runs.
+    let inner = [configuration::CONFIG_FN_ID, secrets::ON_CHANGE_TOLD_FN];
+    let all: Vec<&str> = IDS.iter().copied().chain(inner).collect();
+    iii_quiet_traces::install(all.leak());
     let folder = data_root();
-    tracing::info!(folder = %folder.display(), pools = cfg.pools.len(), "loaded devices configuration");
+    tracing::info!(folder = %folder.display(), sources = cfg.sources().len(), "loaded devices configuration");
+    let program = std::env::current_exe().unwrap_or_else(|_| "devices".into());
+    tracing::info!(
+        "what only somebody at this computer allows: \"{}\" allow --folder \"{}\"",
+        program.display(),
+        folder.display()
+    );
 
     // The observable function before anything that calls it.
     events::register(&iii);
@@ -138,9 +170,13 @@ async fn run() -> Result<()> {
         secrets::from_worker(iii.clone()),
         Places::new(folder.join("places.json")),
     );
+    devices.sources.find_left_behind(&folder.join("machines"));
     let desk = Arc::new(Desk {
         devices: devices.clone(),
         chats: Chats::new(iii.clone()),
+        receipts: receipt::from_gate(iii.clone()),
+        connections: screen::from_engine(iii.clone()),
+        tell_paid: events::teller_of_paid(iii.clone()),
     });
     functions::register_all(&iii, &desk);
     iii_console_ui::register_configuration_identity(&iii, "devices", configuration::config_id());

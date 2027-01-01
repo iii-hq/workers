@@ -1,0 +1,12 @@
+iii: v1
+name: android
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: android
+tags: [android, emulator, avd, mobile, screenshot, automation]
+description: Android emulators on the iii bus - start and watch this machine's virtual devices live, drive them with touch, buttons and typing, and save screenshots and recordings. Real phones are never touched.
+dependencies:
+  configuration: "latest"

@@ -803,9 +803,17 @@ fn forbidden_unprefixed_step(
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
+                | "android::touch"
+                | "android::watch"
+                | "android::frame"
                 | "devices::touch"
                 | "devices::watch"
+                | "devices::webrtc::settings"
+                | "devices::webrtc::offer"
+                | "devices::webrtc::close"
                 | "devices::sources::test"
+                | "devices::expo::account"
+                | "devices::expo::count-again"
                 | "a2ui::action"
                 | "a2ui::binding::apply"
                 | "a2ui::stamp-session"
@@ -833,6 +841,7 @@ fn forbidden_unprefixed_step(
                 | "security-scan::execute"
                 | "sentinel::ingest"
                 | "ios-simulator::tenants::list"
+                | "android::tenants::list"
                 | "worktree::land-step"
                 | "slack::events"
                 | "openwiki::cron::refresh-due"
@@ -847,10 +856,12 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
-                // The same for a simulator.
+                // The same for a simulator and an emulator.
                 | "ios-simulator::control"
+                | "android::control"
                 // Needs approval, which a step would skip.
                 | "devices::close-any"
+                | "devices::open-paid"
         )
     {
         return Some(
@@ -2317,7 +2328,13 @@ pub(crate) mod tests {
             ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
             ("devices::touch", "console UI"),
+            ("devices::webrtc::settings", "console UI"),
+            ("devices::webrtc::offer", "console UI"),
+            ("devices::webrtc::close", "console UI"),
+            ("devices::expo::account", "console UI"),
+            ("devices::expo::count-again", "console UI"),
             ("devices::close-any", "policy denies"),
+            ("devices::open-paid", "policy denies"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
@@ -2333,6 +2350,7 @@ pub(crate) mod tests {
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
             ("ios-simulator::control", "policy denies"),
+            ("android::control", "policy denies"),
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),

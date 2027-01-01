@@ -5,11 +5,9 @@
 pub mod bridge;
 pub mod config;
 pub mod configuration;
-pub mod control;
 pub mod events;
 pub mod functions;
 pub mod manifest;
-pub mod room;
 pub mod sim;
 pub mod simctl;
 pub mod tenant;

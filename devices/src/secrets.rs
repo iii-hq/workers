@@ -1,21 +1,22 @@
-//! A pool's token, read from the `secrets` worker when it is needed. It is kept
+//! A source's token, read from the `secrets` worker when it is needed. It is kept
 //! in memory only, never in the configuration or an answer.
 
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::pool::Token;
 use crate::service::Devices;
+use crate::source::Token;
 
 /// Called after every change of a secret, whoever may read it.
 const ON_CHANGED_FN: &str = "secrets::on-changed";
-const ON_CHANGE_TOLD_FN: &str = "devices::on-secret-change";
+pub const ON_CHANGE_TOLD_FN: &str = "devices::on-secret-change";
 /// The name a secret has to list among its `consumers`.
 const CONSUMER: &str = "devices";
 const RESOLVE_FN: &str = "secrets::resolve";
@@ -99,7 +100,7 @@ fn read(answer: Result<&Value, &Error>, reference: &str) -> Result<Token, Missin
             Err(if says("SECRET_NOT_FOUND") {
                 missing(
                     true,
-                    format!("there is no secret {name}; store the pool's token there"),
+                    format!("there is no secret {name}; store the source's token there"),
                 )
             } else if says("SECRET_FORBIDDEN") {
                 missing(
@@ -115,7 +116,7 @@ fn read(answer: Result<&Value, &Error>, reference: &str) -> Result<Token, Missin
         }
         Err(_) => Err(missing(
             false,
-            format!("the secrets worker doesn't answer; it has the pool's token ({name})"),
+            format!("the secrets worker doesn't answer; it has the source's token ({name})"),
         )),
     }
 }
@@ -128,14 +129,14 @@ struct Changed {}
 pub fn observe_changes(iii: &IIIClient, devices: Arc<Devices>) {
     iii.register_function(
         ON_CHANGE_TOLD_FN,
-        RegisterFunction::new_async(move |_: Changed| {
+        RegisterFunction::new_async(move |Quiet(_): Quiet<Changed>| {
             let devices = devices.clone();
             async move {
                 devices.settle_in().await;
                 Ok::<_, Error>(json!({ "ok": true }))
             }
         })
-        .description("Internal: read the pools' tokens again after a secret changed.")
+        .description("Internal: read the sources' tokens again after a secret changed.")
         .metadata(json!({ "internal": true })),
     );
     iii.observe(

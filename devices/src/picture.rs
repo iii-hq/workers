@@ -4,7 +4,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use image::codecs::jpeg::JpegEncoder;
-use image::{ImageFormat, RgbImage, imageops};
+use image::{RgbImage, imageops};
 
 /// The longest side of what is shown to a model.
 const EDGE: u32 = 1_280;
@@ -21,8 +21,8 @@ pub struct Shot {
 }
 
 /// Takes a while: not for an async task.
-pub fn shot(png: &[u8]) -> Result<Shot, String> {
-    let picture = image::load_from_memory_with_format(png, ImageFormat::Png)
+pub fn shot(picture: &[u8]) -> Result<Shot, String> {
+    let picture = image::load_from_memory(picture)
         .map_err(|_| "the device sent no picture; try again")?
         .into_rgb8();
     let (width, height) = picture.dimensions();
@@ -50,8 +50,11 @@ pub fn shot(png: &[u8]) -> Result<Shot, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::io::Cursor;
+
+    use image::ImageFormat;
+
+    use super::*;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());

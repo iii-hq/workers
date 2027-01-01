@@ -1,0 +1,51 @@
+[workspace]
+
+[package]
+name = "android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "android"
+path = "src/main.rs"
+
+[lib]
+name = "android"
+path = "src/lib.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-worker-paths = { path = "../crates/worker-paths" }
+iii-console-ui = { path = "../crates/console-ui" }
+iii-device-control = { path = "../crates/device-control", features = ["picture"] }
+# Keeps what is typed on an emulator out of the errors and off the traces.
+iii-quiet-traces = { path = "../crates/quiet-traces" }
+arc-swap = "1"
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
+tempfile = "3"
+iii-function-titles = { path = "../crates/function-titles" }
+# A scripted engine for tests/control.rs; both are already in the graph through iii-sdk.
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

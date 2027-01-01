@@ -16,8 +16,8 @@ pub fn build_manifest() -> ModuleManifest {
         name: env!("CARGO_PKG_NAME").to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         description: "Simulators and emulators of other computers on the iii bus: open one \
-                      from a Simlock pool, watch it live, touch it, type, start apps, and \
-                      give it back."
+                      from a Simlock pool or a machine over SSH, watch it live, touch it, \
+                      type, start apps, and give it back."
             .to_string(),
         default_config: WorkerConfig::default().to_json(),
         supported_targets: vec![env!("TARGET").to_string()],

@@ -1,212 +1,7 @@
-/* The devices worker's stylesheet. Every rule is scoped under
-   [data-iii-ui="devices"]; page chrome, lists, toolbars and dialogs come from
-   @iii-dev/console-ui. */
+/* The devices worker's own rules: its settings and its card in the chat. The
+   page is @iii-workers/device-ui's. */
 
-/* ── page ── */
-
-[data-iii-ui="devices"] .devices-ui-shell {
-  min-height: 360px;
-}
-
-[data-iii-ui="devices"] .devices-ui-body {
-  min-height: 0;
-}
-
-[data-iii-ui="devices"] .devices-ui-rail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-}
-
-[data-iii-ui="devices"] .devices-ui-rail {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 4px 8px 12px;
-}
-
-[data-iii-ui="devices"] .devices-ui-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-}
-
-[data-iii-ui="devices"] .devices-ui-row {
-  display: block;
-  height: 44px;
-}
-
-[data-iii-ui="devices"] .devices-ui-coming {
-  display: flex;
-  align-items: center;
-  gap: 19px;
-  padding: 6px 4px 6px 15px;
-}
-
-[data-iii-ui="devices"] .devices-ui-coming-text {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-[data-iii-ui="devices"] .devices-ui-why {
-  font-size: 12px;
-  color: var(--color-ink-faint);
-  overflow-wrap: anywhere;
-}
-
-[data-iii-ui="devices"] .devices-ui-main,
-[data-iii-ui="devices"] .devices-ui-stage {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-/* ── one device ── */
-
-[data-iii-ui="devices"] .devices-ui-toolbar,
-[data-iii-ui="devices"] .devices-ui-status {
-  flex-shrink: 0;
-  min-width: 0;
-}
-
-[data-iii-ui="devices"] .devices-ui-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-ink);
-}
-
-[data-iii-ui="devices"] .devices-ui-crumb {
-  /* A narrow pane gives up the version before the name. */
-  flex-shrink: 1000;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-ink-ghost);
-}
-
-[data-iii-ui="devices"] .devices-ui-problem {
-  flex-shrink: 0;
-  margin: 8px 12px 0;
-}
-
-[data-iii-ui="devices"] .devices-ui-user {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--color-rule);
-  color: var(--color-ink);
-  font-size: var(--text-sm);
-}
-
-[data-iii-ui="devices"] .devices-ui-fact {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-/* The screen takes the largest size that keeps its shape. */
-
-[data-iii-ui="devices"] .devices-ui-fit {
-  flex: 1;
-  min-height: 0;
-  container-type: size;
-  display: grid;
-  place-items: center;
-  padding: 20px 24px;
-}
-
-[data-iii-ui="devices"] .devices-ui-screen {
-  aspect-ratio: var(--devices-ui-ratio);
-  height: min(100cqh, calc(100cqw / var(--devices-ui-ratio)));
-  max-height: 100%;
-}
-
-[data-iii-ui="devices"] .devices-ui-glass {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--color-panel);
-  border: 1px solid var(--color-edge);
-  border-radius: var(--radius-md);
-  touch-action: none;
-  user-select: none;
-  outline: none;
-}
-
-[data-iii-ui="devices"] .devices-ui-glass[data-live] {
-  cursor: pointer;
-}
-
-[data-iii-ui="devices"] .devices-ui-glass:focus-visible {
-  outline: 2px solid var(--color-rule-focus);
-  outline-offset: 3px;
-}
-
-[data-iii-ui="devices"] .devices-ui-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  visibility: hidden;
-}
-
-[data-iii-ui="devices"] .devices-ui-canvas[data-shown] {
-  visibility: visible;
-}
-
-[data-iii-ui="devices"] .devices-ui-note {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 16px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--color-ink-faint);
-}
-
-/* ── opening one ── */
-
-[data-iii-ui="devices"] .devices-ui-open {
-  width: min(92vw, 480px);
-}
-
-[data-iii-ui="devices"] .devices-ui-models {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 50vh;
-  margin-top: 12px;
-  overflow-y: auto;
-}
-
-[data-iii-ui="devices"] .devices-ui-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 12px;
-}
+@import "@iii-workers/device-ui/styles.css";
 
 /* ── settings ── */
 
@@ -220,21 +15,206 @@
   font-family: var(--font-mono);
 }
 
-[data-iii-ui="devices"] .devices-ui-secret {
-  padding: 12px 0;
+[data-iii-ui="devices"] .devices-ui-sources {
+  container-type: inline-size;
+  overflow: hidden;
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
 }
 
-[data-iii-ui="devices"] .devices-ui-test {
+[data-iii-ui="devices"] .devices-ui-source {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+[data-iii-ui="devices"] .devices-ui-source + .devices-ui-source {
+  border-top: 1px solid var(--color-rule);
+}
+
+[data-iii-ui="devices"] .devices-ui-source-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-iii-ui="devices"] .devices-ui-source-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Nothing to touch: it stays smaller than the name on a phone, too. */
+[data-iii-ui="devices"] .devices-ui-kind {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+[data-iii-ui="devices"] .devices-ui-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="devices"] .devices-ui-source-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--color-warn);
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="devices"] .devices-ui-source-problem[data-tone="error"] {
+  color: var(--color-alert);
+}
+
+[data-iii-ui="devices"] .devices-ui-source-pending {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui="devices"] .devices-ui-offers {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+[data-iii-ui="devices"] .devices-ui-offer {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-ink-ghost);
+  cursor: default;
+}
+
+[data-iii-ui="devices"] .devices-ui-offer[data-there] {
+  color: var(--color-ink);
+}
+
+[data-iii-ui="devices"] .devices-ui-offer:hover {
+  background: var(--color-panel);
+}
+
+[data-iii-ui="devices"] .devices-ui-offer:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
+
+[data-iii-ui="devices"] .devices-ui-source-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+[data-iii-ui="devices"] .devices-ui-remove {
+  color: var(--color-alert);
+}
+
+/* ── adding or editing one ── */
+
+[data-iii-ui="devices"] .devices-ui-editor {
+  width: min(92vw, 520px);
+  max-height: 86dvh;
+  overflow-y: auto;
+}
+
+[data-iii-ui="devices"] .devices-ui-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+[data-iii-ui="devices"] .devices-ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+[data-iii-ui="devices"] .devices-ui-options > summary {
+  font-size: 13px;
+  color: var(--color-ink-faint);
+  cursor: pointer;
+}
+
+[data-iii-ui="devices"] .devices-ui-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+[data-iii-ui="devices"] .devices-ui-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 12px;
+}
+
+[data-iii-ui="devices"] .devices-ui-check {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  margin-top: 8px;
 }
 
-[data-iii-ui="devices"] .devices-ui-add {
+[data-iii-ui="devices"] .devices-ui-found {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui="devices"] .devices-ui-found > [data-there] {
+  color: var(--color-ink);
+}
+
+[data-iii-ui="devices"] .devices-ui-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+[data-iii-ui="devices"] .devices-ui-actions > .devices-ui-hint {
+  flex: 1;
+  min-width: 10rem;
+}
+
+/* A phone: what a source has stands under its name. */
+@container (max-width: 34rem) {
+  [data-iii-ui="devices"] .devices-ui-source {
+    flex-wrap: wrap;
+  }
+  [data-iii-ui="devices"] .devices-ui-source-text {
+    flex-basis: 100%;
+  }
 }
 
 /* ── a screenshot in the chat ── */
@@ -256,9 +236,24 @@
   object-fit: contain;
 }
 
-/* A narrow pane, such as on a phone, has no keyboard to leave with. */
-@container (max-width: 30rem) {
-  [data-iii-ui="devices"] .devices-ui-status > :last-child {
-    display: none;
-  }
+/* ── on every page: something that costs money was started ── */
+
+[data-iii-ui="devices"].devices-ui-paid {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(22rem, calc(100vw - 32px));
+  /* The layer it is on lets everything through to the page below. */
+  pointer-events: auto;
+}
+
+[data-iii-ui="devices"] .devices-ui-paid-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
 }

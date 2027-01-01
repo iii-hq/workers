@@ -230,6 +230,7 @@ def test_a_console_ui_change_rebuilds_the_workers_whose_ui_bundles_it(
         ("packages/editor-prefs/src/index.ts", {"ade", "ide"}),
         ("packages/terminal-font/src/index.ts", {"ade", "ide", "tmux"}),
         ("packages/agent-terminal-ui/src/index.tsx", {"claude-code", "pi"}),
+        ("packages/device-ui/src/index.tsx", {"android", "devices", "ios-simulator"}),
     ],
 )
 def test_a_bundled_prefs_package_change_rebuilds_the_workers_whose_ui_bundles_it(

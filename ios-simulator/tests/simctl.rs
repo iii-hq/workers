@@ -9,12 +9,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use iii_device_control::Chats;
+use iii_device_control::{Caller, Chats, Doing};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
 use ios_simulator::bridge::Bridges;
 use ios_simulator::config::WorkerConfig;
-use ios_simulator::control::{Caller, Doing};
 use ios_simulator::events::{Events, ON_DEVICE_CHANGED_FN};
 use ios_simulator::functions::register_all;
 use ios_simulator::sim::Sim;

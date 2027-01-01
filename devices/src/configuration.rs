@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
@@ -28,7 +29,7 @@ pub fn config_id() -> &'static str {
     })
     .as_str()
 }
-const CONFIG_FN_ID: &str = "devices::on-config-change";
+pub const CONFIG_FN_ID: &str = "devices::on-config-change";
 /// The configuration worker's event source.
 const ON_UPDATED_FN: &str = "configuration::on-updated";
 const CONFIG_TIMEOUT_MS: u64 = 5_000;
@@ -39,7 +40,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     let mut payload = json!({
         "id": config_id(),
         "name": "devices",
-        "description": "The Simlock pools whose simulators and emulators this server may open.",
+        "description": "The machines over SSH, Expo accounts and Simlock pools whose simulators and emulators this server may open.",
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });
@@ -99,7 +100,7 @@ pub fn observe_config_changes(iii: &IIIClient, devices: Arc<Devices>) {
     let engine = iii.clone();
     iii.register_function(
         CONFIG_FN_ID,
-        RegisterFunction::new_async(move |_req: OnConfigChangeRequest| {
+        RegisterFunction::new_async(move |Quiet(_req): Quiet<OnConfigChangeRequest>| {
             let devices = devices.clone();
             let engine = engine.clone();
             async move {

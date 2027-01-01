@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use iii_device_control::{Gesture, calling_session, keys};
+use iii_device_control::room::Storage;
+use iii_device_control::{
+    Act, ControlTold, Doing, Gesture, UseTold, called_by_a_chat, calling_session, keys, now_ms,
+};
 use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
@@ -12,9 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bridge::{Bridge, WATCH_LEASE_MS, now_ms};
-use crate::control::{Act, ControlTold, Doing, UseTold, called_by_a_chat};
-use crate::room::Storage;
+use crate::bridge::{Bridge, WATCH_LEASE_MS};
 use crate::sim::{MAX_READ_CHUNK, MediaInfo, Sim, content_blocks};
 use crate::simctl::{Device, Runtime};
 use crate::tenant::{self, Tenant};
@@ -45,7 +46,7 @@ pub struct BootInput {
     pub tenant: Option<String>,
     pub udid: String,
     /// Show the console's live preview for this boot. Default true; the
-    /// Simulators page passes false because it already shows the phone.
+    /// Devices page passes false because it already shows the phone.
     #[serde(default)]
     pub preview: Option<bool>,
     /// Start it although memory or disk are short. For a person who was told:

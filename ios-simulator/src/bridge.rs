@@ -17,14 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use iii_device_control::{Pressed, Step, run_steps};
+use iii_device_control::{Act, Pressed, Step, now_ms, run_steps};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::config::WorkerConfig;
-use crate::control::Act;
 use crate::events::{Events, FrameEvent};
 use crate::tenant::Tenant;
 
@@ -33,13 +32,6 @@ const SOURCE: &str = include_str!("../bridge/simbridge.swift");
 pub const WATCH_LEASE_MS: i64 = 15_000;
 /// An idle bridge (no watcher, no input) exits after this long.
 const IDLE_EXIT_MS: i64 = 60_000;
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 #[derive(Debug, Clone)]
 pub struct Frame {

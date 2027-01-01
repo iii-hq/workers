@@ -4,7 +4,8 @@ mod support;
 
 use devices::commands::Do;
 use devices::models::{Model, Platform};
-use devices::pool::{Failure, Pool, Progress, Token};
+use devices::pool::Pool;
+use devices::source::{Failure, Progress, Token};
 use serde_json::json;
 use support::{Asked, StandIn};
 
@@ -19,6 +20,10 @@ fn iphone() -> Model {
         platform: Platform::Ios,
         name: "iPhone 17 Pro".into(),
         version: "27.0".into(),
+        id: None,
+        running: false,
+        phone: false,
+        closed_to_us: None,
     }
 }
 

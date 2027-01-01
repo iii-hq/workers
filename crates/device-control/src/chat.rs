@@ -11,15 +11,15 @@ use std::time::Duration;
 
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Chat {
     pub id: String,
     /// What the person calls it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// It is known which chat this is. A session that couldn't be looked up may
     /// be part of any: it keeps nobody waiting, and waits for whoever uses a
@@ -77,6 +77,14 @@ fn is_named(worker: &str, pattern: &str) -> bool {
         })
 }
 
+/// Whether what [`calling_session`] told is no session, but a worker that calls
+/// for others or an observer.
+pub fn is_for_others(session: &str) -> bool {
+    session == OBSERVER || RELAYS.iter().any(|relay| is_named(session, relay))
+}
+
+const OBSERVER: &str = "an observer";
+
 /// The session that makes this call: the harness names it on the call itself,
 /// or in the baggage of its turn. A call by a worker that calls for others, or
 /// through an observer, is taken for a session of that name: whoever asked can
@@ -113,11 +121,8 @@ fn session_of(
     }
     (marked.and_then(named))
         .or_else(|| turn.and_then(named))
-        .or_else(|| {
-            let relay = RELAYS.iter().any(|relay| is_named(worker, relay));
-            relay.then(|| worker.to_string())
-        })
-        .or_else(|| observed.then(|| "an observer".to_string()))
+        .or_else(|| is_for_others(worker).then(|| worker.to_string()))
+        .or_else(|| observed.then(|| OBSERVER.to_string()))
 }
 
 /// How long a call waits, over all the parents asked, to learn whose it is.

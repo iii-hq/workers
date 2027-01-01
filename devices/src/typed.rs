@@ -1,38 +1,7 @@
 //! What is typed on a device, passwords included, stays in the call that
-//! carries it: no trace and no error of this worker holds it.
+//! carries it: the same as for the other workers that drive a screen.
 
-use serde::de::{DeserializeOwned, Error as _};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
-
-/// Turns off the payloads iii-sdk records on every handler's span. Always,
-/// whatever the environment says.
-///
-/// # Safety
-/// The entire process must be single-threaded.
-pub unsafe fn disable_trace_payloads() {
-    // SAFETY: the caller guarantees the process is single-threaded.
-    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
-}
-
-/// `T`, or an error that says what was expected and not what came: serde's own
-/// repeats it (`invalid type: integer 4821`), which here is a PIN.
-fn quietly<'de, D, T>(deserializer: D, expected: &str) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = Value::deserialize(deserializer)?;
-    serde_json::from_value(value).map_err(|_| D::Error::custom(expected))
-}
-
-pub fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    quietly(deserializer, "`text` must be a string")
-}
-
-pub fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
-    quietly(deserializer, "`keys` must be an array of strings")
-}
+pub use iii_device_control::typed::{disable_trace_payloads, keys, text};
 
 #[cfg(test)]
 mod tests {

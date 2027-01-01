@@ -1,0 +1,134 @@
+# android
+
+Android emulators on the iii bus. Start this machine's virtual devices without a
+window, watch them live, and drive them with touch, buttons and typing. Agents
+use the same functions as for [`ios-simulator`](https://github.com/iii-hq/workers/tree/main/ios-simulator).
+
+**Real phones are never listed or touched.** The worker runs an adb server of
+its own, told to look for no phone, neither on a cable nor on the network, and
+talks only to emulators it started. An adb too old to do as it is told is
+refused. Android Studio's adb server and emulators stay as they are.
+
+## Install
+
+```bash
+iii call compose::add worker=android
+```
+
+It needs, on macOS or Linux:
+
+- the Android SDK with **Platform-Tools** (31 or newer) and **Emulator**, as Android Studio
+  installs them. The worker finds it by `ANDROID_HOME` or where Android Studio
+  puts it, and downloads nothing itself.
+- a virtual device with Android 10 or newer, made in Android Studio's **Device
+  Manager**. Key chords such as `ctrl`+`a` need Android 12.
+- on Linux, the right to use KVM: `sudo usermod -aG kvm $USER`, then sign in
+  again.
+
+A running emulator takes about 4 GB of memory.
+
+## Quickstart
+
+```bash
+iii call android::devices::list
+# -> { "devices": [{ "udid": "Pixel_7", "name": "Pixel 7", "state": "Shutdown", … }] }
+iii call android::devices::boot udid=Pixel_7 --timeout-ms 180000
+
+# Look, then act in the screenshot's pixels
+iii call android::screenshot udid=Pixel_7
+iii call android::gesture --json '{"udid":"Pixel_7","kind":"tap","x":540,"y":1200}'
+iii call android::type --json '{"udid":"Pixel_7","text":"hello"}'
+iii call android::button udid=Pixel_7 button=back
+
+iii call android::open-url udid=Pixel_7 url=http://10.0.2.2:3000
+iii call android::apps::launch udid=Pixel_7 bundle_id=com.android.settings
+iii call android::devices::shutdown udid=Pixel_7
+```
+
+`udid` is the virtual device's name in Android Studio's files. On the device,
+`localhost` is the device itself; the machine it runs on is `10.0.2.2`.
+
+- **Starting** waits up to 150 seconds. A device that takes longer comes back as
+  `Booting` and goes on starting: that is no error.
+- **Emulators outlive the worker.** After a restart it finds them again.
+- **A recording** is a `.webm` the emulator writes itself
+  (`android::recording::start`, `stop`). It ends by itself after
+  `max_recording_seconds`, when the device is shut down, and, if an agent started
+  it, when a person takes control. It also ends
+  when the disk gets fuller than `min_free_disk_gb` allows. The emulator can't
+  write into a folder with a space in its path.
+- **Every start is a cold one.** The worker neither loads nor saves a snapshot,
+  which would bring old data back and take gigabytes. Apps and data on the
+  device stay.
+
+## What it can't do yet
+
+| | |
+|---|---|
+| Letters that keys can't type (`日`, `ł`, an emoji) | the text is refused as a whole, before anything is typed. `ü`, `é`, `ñ`, `ç` and `ß` work from Android 12 on |
+| A screen that forbids pictures (a PIN, a payment) | no picture, and the live view stands still while it is shown: Android keeps it from this worker, too |
+| Creating, erasing and deleting devices | not there; use Android Studio |
+| Tenants | one, `default` |
+
+The live view takes whole pictures, a few a second, and sends one only when the
+screen changed.
+
+## In the console
+
+**Android emulators** lists the devices and shows one live: click to touch, drag
+to swipe, type while the screen is focused, and use Back, Home, Recent apps and
+Lock above it. While an `ios-simulator` runs whose page shows Android's devices
+too, this one adds none of its own.
+
+## Who has control
+
+A person at a console can take control of a device (`android::control`). Until
+they give it back, everybody else's gestures, typing, apps, starts, shutdowns
+and screenshots are refused with `busy: a person has control of this device`.
+What is under way ends first, and lifts its finger. Control ends by itself after
+60 seconds unless it is renewed, and no chat can take it.
+
+Between chats, the first one uses the device: agents of other chats are refused
+with `in use`, until that chat did nothing there for
+`chat_hold_minutes` or the device is shut down. They may still take screenshots. The rules are those of
+`ios-simulator`.
+
+## Memory and disk
+
+A device an agent started is shut down when nobody used, recorded, controlled or
+watched it on the page for `idle_shutdown_minutes`; the small preview doesn't count as
+watching. One a person started never is. A start is refused
+with the numbers when memory or disk are short, and nothing is shut down to make
+room; a person can start it all the same (`anyway`). `android::storage` tells
+what each device takes.
+
+## Configuration
+
+Stored in the `configuration` worker under `android`. Every field applies to the
+next operation; an emulator that runs keeps the adb server it was started with.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `data_dir` | `data/android` | Screenshots, recordings, emulator logs, and which emulators run |
+| `sdk_dir` | `""` | Android SDK; empty means `ANDROID_HOME`, or where Android Studio puts it |
+| `adb_port` | `5137` | Port of the worker's own adb server. 5037 is refused: that server knows this machine's phones |
+| `max_booted` | `1` | Emulators running at once |
+| `stream_fps` / `stream_max_dimension` / `stream_quality` | `10` / `1000` / `70` | Live view: pictures a second at most, longest edge, JPEG quality |
+| `max_recording_seconds` | `600` | Recordings stop by themselves after this |
+| `chat_hold_minutes` | `10` | Other chats' agents wait until the chat that uses a device did nothing there for so long; `0` lets all of them act |
+| `idle_shutdown_minutes` | `30` | Shut down what an agent started and nobody used for so long; `0` never |
+| `memory_per_device_mb` | `3000` | Memory that has to be free before a start; `0` doesn't look |
+| `min_free_disk_gb` | `5` | Room that stays free on the disk: below it nothing is started or recorded; `0` doesn't look |
+| `max_media_gb` | `5` | Screenshots and recordings together: beyond it no new recording starts; `0` has no limit |
+
+## Observable functions
+
+Each event is a call of a private function whose handler returns the event: only
+this worker calls them. Nothing is built for a function nobody observes.
+
+| Function | Args | Event |
+|---|---|---|
+| `android::on-device-changed` | none; filter on `input.udid` | `{ tenant, udid, name, state, previous_state, change, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`), or a recording begins or ends (`change: "recording"`) |
+| `android::on-media-changed` | none; filter on `input.udid` | `{ tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted |
+| `android::on-frame-event` | `{ tenant?, udid? }` | `{ tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG of the live view, while someone renews `android::watch` every few seconds (the lease lasts 15s) |
+| `android::on-activity` | none; filter on `input.udid` | `{ tenant, udid, function, by_a_chat, timestamp }` after a caller drove a device |

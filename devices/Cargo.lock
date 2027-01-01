@@ -309,6 +309,7 @@ dependencies = [
  "iii-sdk",
  "iii-worker-paths",
  "image",
+ "libc",
  "reqwest",
  "schemars",
  "serde",
@@ -761,6 +762,7 @@ name = "iii-device-control"
 version = "0.1.0"
 dependencies = [
  "iii-sdk",
+ "libc",
  "opentelemetry",
  "schemars",
  "serde",

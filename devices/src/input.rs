@@ -1,5 +1,6 @@
-//! Touch, buttons and keys on their way to a leased device, over the pool's
-//! input line: one tag and JSON for each, positions as parts of the screen.
+//! Touch, buttons and keys on their way to a leased device, over its
+//! source's input line, positions as parts of the screen. Simlock and serve-sim take
+//! a tag and JSON for each; what serve-emu takes is in [`crate::hub::emu`].
 //!
 //! The commands are those of `iii-device-control`, in the device's own pixels.
 
@@ -13,7 +14,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::pool::{Failure, Pool, Socket};
+use crate::hub::emu;
+use crate::source::{Failure, Input, Socket, Source, Speaks};
 
 const TOUCH: u8 = 0x03;
 const BUTTON: u8 = 0x04;
@@ -28,7 +30,7 @@ const READY_WITHIN: Duration = Duration::from_secs(15);
 const RESTS_FOR: Duration = Duration::from_secs(10);
 const GONE: &str = "the line to the device broke; try again";
 
-/// What the pool says of a device's screen.
+/// What its source says of a device's screen.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Screen {
@@ -50,9 +52,12 @@ enum State {
 
 pub struct Line {
     out: mpsc::Sender<Message>,
+    speaks: Speaks,
     state: watch::Receiver<State>,
     /// What is down, so that it can be lifted.
     pressed: Mutex<Pressed>,
+    /// Which of Shift, Ctrl and Alt are down, for Android.
+    held: Mutex<u32>,
     /// When something was last sent.
     sent: Mutex<Instant>,
     /// Two calls at once would mix their fingers and letters.
@@ -61,18 +66,22 @@ pub struct Line {
 
 impl Line {
     /// Open the line and wait until the device takes input.
-    pub async fn open(pool: &Pool, lease: &str) -> Result<Arc<Self>, Failure> {
+    pub async fn open(source: &Source, lease: &str) -> Result<Arc<Self>, Failure> {
         let broke = || Failure::Other(GONE.into());
-        let socket = pool.input(lease).await?;
+        let Input {
+            socket,
+            speaks,
+            screen,
+        } = source.input(lease).await?;
         let (tell, mut state) = watch::channel(State::Opening);
         let (out, orders) = mpsc::channel(64);
-        tokio::spawn(carry(socket, orders, tell));
+        tokio::spawn(carry(socket, orders, tell, screen));
         let ready = state.wait_for(|s| *s != State::Opening);
         match tokio::time::timeout(READY_WITHIN, ready).await {
             Ok(Ok(now)) => match *now {
                 State::Ready(screen) if screen.input_unavailable => {
                     return Err(Failure::Other(
-                        "this device takes no touch and no keys through a pool".into(),
+                        "this device takes no touch and no keys from here".into(),
                     ));
                 }
                 State::Ready(_) => {}
@@ -83,8 +92,10 @@ impl Line {
         }
         Ok(Arc::new(Self {
             out,
+            speaks,
             state,
             pressed: Mutex::default(),
+            held: Mutex::default(),
             sent: Mutex::new(Instant::now()),
             playing: AsyncMutex::default(),
         }))
@@ -113,10 +124,24 @@ impl Line {
         let State::Ready(screen) = *self.state.borrow() else {
             return Err(GONE.into());
         };
-        let message = message(&cmd, screen)?;
+        let message = match self.speaks {
+            Speaks::ServeSim => Some(message(&cmd, screen)?),
+            Speaks::ServeEmu => {
+                let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+                emu::message(&cmd, screen, &mut held)?.map(|m| Message::text(m.to_string()))
+            }
+        };
         self.pressed().note(&cmd);
+        let Some(message) = message else {
+            return Ok(());
+        };
         *self.sent() = Instant::now();
         self.out.send(message).await.map_err(|_| GONE.to_string())
+    }
+
+    /// Whether it takes a text as such, and not key by key.
+    pub fn takes_text(&self) -> bool {
+        self.speaks == Speaks::ServeEmu
     }
 
     fn pressed(&self) -> std::sync::MutexGuard<'_, Pressed> {
@@ -175,9 +200,19 @@ impl Line {
     }
 }
 
-/// Carry orders to the pool, and what it says back, until either ends.
-async fn carry(socket: Socket, mut orders: mpsc::Receiver<Message>, tell: watch::Sender<State>) {
+/// Carry orders to the device, and what comes back, until either ends. A line
+/// that doesn't tell the screen's size itself comes with it, and is ready at
+/// once.
+async fn carry(
+    socket: Socket,
+    mut orders: mpsc::Receiver<Message>,
+    tell: watch::Sender<State>,
+    mut size: Option<watch::Receiver<Screen>>,
+) {
     let (mut to, mut from) = socket.split();
+    if let Some(size) = &mut size {
+        tell.send_replace(State::Ready(*size.borrow_and_update()));
+    }
     let mut accepted = false;
     let mut lease_ended = false;
     loop {
@@ -187,6 +222,9 @@ async fn carry(socket: Socket, mut orders: mpsc::Receiver<Message>, tell: watch:
                 if to.send(order).await.is_err() {
                     break;
                 }
+            }
+            screen = changed(&mut size) => {
+                tell.send_replace(State::Ready(screen));
             }
             heard = from.next() => match heard {
                 Some(Ok(Message::Binary(bytes))) => match bytes.split_first() {
@@ -216,24 +254,38 @@ async fn carry(socket: Socket, mut orders: mpsc::Receiver<Message>, tell: watch:
     let _ = to.close().await;
 }
 
-/// A command as the pool reads it.
+/// The next size, if it is told beside the line.
+async fn changed(size: &mut Option<watch::Receiver<Screen>>) -> Screen {
+    if let Some(size) = size
+        && size.changed().await.is_ok()
+    {
+        return *size.borrow_and_update();
+    }
+    std::future::pending().await
+}
+
+/// Where a finger is, as a part of the screen. One that leaves it stays at its
+/// edge.
+pub(crate) fn position(cmd: &Value, screen: Screen) -> Result<(f64, f64), String> {
+    if cmd.get("x2").is_some() {
+        return Err("these devices take one finger only".into());
+    }
+    let part = |axis: &str, whole: f64| (cmd[axis].as_f64().unwrap_or(0.0) / whole).clamp(0.0, 1.0);
+    Ok((part("x", screen.width), part("y", screen.height)))
+}
+
+/// A command as Simlock and serve-sim read it.
 fn message(cmd: &Value, screen: Screen) -> Result<Message, String> {
     let phase = cmd["phase"].as_str().unwrap_or_default();
     let (tag, body) = match cmd["op"].as_str() {
         Some("touch") => {
-            if cmd.get("x2").is_some() {
-                return Err("a pool's devices take one finger only".into());
-            }
+            let (x, y) = position(cmd, screen)?;
             let kind = match phase {
                 "down" => "begin",
                 "move" => "move",
                 "up" => "end",
                 _ => return Err("phase must be down, move or up".into()),
             };
-            let part = |axis: &str, whole: f64| {
-                (cmd[axis].as_f64().unwrap_or(0.0) / whole).clamp(0.0, 1.0)
-            };
-            let (x, y) = (part("x", screen.width), part("y", screen.height));
             (TOUCH, json!({ "type": kind, "x": x, "y": y }))
         }
         Some("button") => {

@@ -41,16 +41,24 @@ export const screenshotRenderer: FunctionCallRenderer = {
   metadata: { display: true },
 }
 
+const CLOSING: Record<string, string> = {
+  deleted: 'deletes everything on it',
+  shut_down: 'shuts it down',
+  left_running: 'leaves it running',
+  given_back: 'gives the phone back to its pool',
+}
+
 /** The question before `devices::close-any`. The worker refuses when it isn't true of the device. */
 function question(message: FunctionCallMessage) {
   const input = obj(message.input)
   const model = str(input?.model)
   const by = str(input?.opened_by)
+  const closing = str(input?.closing)
   if (!model || !by) return null
   return (
     <div className="devices-ui-shot">
       <MetaRow>
-        <Badge variant="warn">deletes everything on it</Badge>
+        <Badge variant="warn">{CLOSING[closing ?? ''] ?? 'can delete everything on it'}</Badge>
       </MetaRow>
       <ActionLine icon={<Smartphone size={16} aria-hidden />} tone="ink">
         Close {model}, opened by {by === 'a person' || by === 'another chat' ? by : `“${by}”`}

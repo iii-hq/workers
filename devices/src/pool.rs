@@ -6,7 +6,6 @@
 //! pool's address and nowhere else: no redirect is followed, plain HTTP is for
 //! this machine only, and no error repeats what the pool wrote.
 
-use std::fmt;
 use std::time::Duration;
 
 use reqwest::header::{self, HeaderValue};
@@ -14,14 +13,14 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::{Host, Url};
 
-use crate::commands::{Do, complaint, exec};
-use crate::models::{Catalog, Model, Platform, models};
+use crate::commands::{Do, complaint, exec, failed};
+use crate::models::{Catalog, Model, Phones, Platform, Status, models, phones};
 use crate::output::{End, Output};
+use crate::source::{Failure, Lease, Progress, Socket, Token, other};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -31,83 +30,6 @@ const LONGEST_WAIT: u64 = 50;
 
 /// A lease lasts so long after it was renewed.
 const LEASE_MS: u64 = 15 * 60 * 1_000;
-
-/// A lease's input line.
-pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-/// A secret that shows itself to nobody by accident.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Token(String);
-
-impl Token {
-    pub fn new(secret: String) -> Self {
-        Self(secret.trim().to_string())
-    }
-}
-
-impl fmt::Debug for Token {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Token(…)")
-    }
-}
-
-/// Why something didn't work, in words for a person or an agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failure {
-    /// The lease is over.
-    LeaseEnded,
-    /// The pool knows no such lease of ours: it is over, or a gateway that
-    /// just started hasn't heard of it from its computer yet.
-    Unknown,
-    /// The pool doesn't know the token any more: nothing of ours is there.
-    NoToken(String),
-    /// It didn't answer. It may have done as it was asked all the same.
-    Unreachable(String),
-    Other(String),
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::LeaseEnded => f.write_str("the pool ended this lease; open the device again"),
-            Self::Unknown => f.write_str(
-                "the pool doesn't know this device now; try again in a minute, or open another",
-            ),
-            Self::NoToken(why) | Self::Unreachable(why) | Self::Other(why) => f.write_str(why),
-        }
-    }
-}
-
-fn other(why: impl Into<String>) -> Failure {
-    Failure::Other(why.into())
-}
-
-/// A lease as the pool tells it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Lease {
-    pub id: String,
-    pub platform: String,
-    pub device: String,
-    #[serde(default)]
-    pub os: String,
-    #[serde(default)]
-    pub udid: Option<String>,
-    /// What we called it: which chat it is for.
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-/// How far a wish for a device is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Progress {
-    /// Waiting for a free device; the place in line, if the pool says so.
-    Queued(Option<u32>),
-    /// It is being made or started.
-    Preparing,
-    Granted(Lease),
-    Failed(Failure),
-    Cancelled,
-}
 
 pub struct Pool {
     http: Client,
@@ -178,7 +100,7 @@ impl Pool {
 
     /// The only place the token leaves this worker from.
     async fn send(&self, request: RequestBuilder) -> Result<Response, Failure> {
-        let request = request.bearer_auth(&self.token.0);
+        let request = request.bearer_auth(self.token.expose());
         request.send().await.map_err(|_| self.unreachable())
     }
 
@@ -228,14 +150,7 @@ impl Pool {
                 None => Ok(output.stdout),
             },
             Some(End::Stopped(code)) if code == "EXEC_LEASE_ENDED" => Err(Failure::LeaseEnded),
-            // What it wrote can hold paths of the pool's computer.
-            _ => Err(other(match what {
-                Do::Launch(_) | Do::Terminate(_) => {
-                    "no such app on this device, or it did not start"
-                }
-                Do::OpenUrl(_) => "no app on this device opens that address",
-                Do::Screenshot | Do::Copy(_) => "the device did not answer; try again",
-            })),
+            _ => Err(other(failed(what))),
         }
     }
 
@@ -261,7 +176,7 @@ impl Pool {
             .as_str()
             .into_client_request()
             .map_err(|_| self.unreachable())?;
-        let bearer = HeaderValue::try_from(format!("Bearer {}", self.token.0))
+        let bearer = HeaderValue::try_from(format!("Bearer {}", self.token.expose()))
             .map_err(|_| other("the token has characters no token has"))?;
         request.headers_mut().insert(header::AUTHORIZATION, bearer);
         let opened = tokio::time::timeout(TIMEOUT, connect_async(request)).await;
@@ -368,6 +283,15 @@ impl Pool {
         Ok(models(self.get::<Catalog>(&["catalog"]).await?))
     }
 
+    /// Its real phones.
+    pub async fn phones(&self) -> Result<Phones, Failure> {
+        Ok(phones(self.get::<Status>(&["status"]).await?))
+    }
+
+    pub fn address(&self) -> &Url {
+        &self.address
+    }
+
     /// Whether this is the token it works with.
     pub fn has(&self, token: &Token) -> bool {
         self.token == *token
@@ -376,7 +300,7 @@ impl Pool {
     /// Ask for a device. `name` is what its lease is to be called; asked twice
     /// with the same one, it is one wish.
     pub async fn ask(&self, model: &Model, name: &str) -> Result<String, Failure> {
-        let wish = json!({
+        let mut wish = json!({
             "platform": model.platform.as_str(),
             "device": model.name,
             // Never the chat's name: whoever runs the pool would read it.
@@ -384,6 +308,10 @@ impl Pool {
             "leaseId": name,
             "ttlMs": LEASE_MS,
         });
+        if model.phone {
+            wish["physical"] = json!(true);
+            wish["os"] = json!(model.version);
+        }
         let request = self
             .http
             .post(self.route(&["lease-requests"]))
@@ -539,12 +467,5 @@ mod tests {
         let url = pool.route(&["leases", "../tokens?role=operator#"]);
         assert_eq!(url.query(), None);
         assert_eq!(url.path(), "/pool/v1/leases/..%2Ftokens%3Frole=operator%23");
-    }
-
-    #[test]
-    fn a_token_is_not_printed() {
-        let token = Token::new(" slk_secret\n".into());
-        assert_eq!(token.0, "slk_secret");
-        assert!(!format!("{token:?}").contains("slk"));
     }
 }

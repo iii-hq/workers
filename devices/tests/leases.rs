@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use devices::leases::{Leases, Limits, Owner, Stage, Who};
 use devices::models::{Model, Platform};
-use devices::pool::{Pool, Token};
+use devices::pool::Pool;
+use devices::source::{Source, Token};
 use serde_json::{Value, json};
 use support::{Asked, StandIn};
 
@@ -112,7 +113,7 @@ fn answer(pretend: &Shared, asked: &Asked) -> (u16, String) {
 
 struct Server {
     pretend: Shared,
-    pool: Arc<Pool>,
+    source: Arc<Source>,
     leases: Arc<Leases>,
     notes: PathBuf,
     _stand_in: StandIn,
@@ -128,7 +129,7 @@ impl Server {
         let notes = std::env::temp_dir().join(folder).join("leases.json");
         Self {
             pretend,
-            pool: Arc::new(pool),
+            source: Arc::new(Source::Pool(pool)),
             leases: Leases::new(notes.clone(), Box::new(|_| {})),
             notes,
             _stand_in: stand_in,
@@ -148,9 +149,13 @@ impl Server {
             platform: Platform::Ios,
             name: "iPhone 17 Pro".into(),
             version: "27.0".into(),
+            id: None,
+            running: false,
+            phone: false,
+            closed_to_us: None,
         };
         self.leases
-            .open("mac", self.pool.clone(), LIMITS, model, owner)
+            .open("mac", self.source.clone(), LIMITS, model, owner)
     }
 
     /// What a new start of the worker knows.
@@ -265,7 +270,7 @@ async fn a_device_called_off_too_late_goes_back() {
         )
         .await;
     assert_eq!(
-        server.leases.close_any(&id, MODEL, "a person").await,
+        server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(true)
     );
     server.set(|p| p.line = Line::Granted);
@@ -290,7 +295,7 @@ async fn why_a_device_did_not_come_is_told_until_it_is_put_away() {
     };
     assert!(why.contains("couldn't start") && !why.contains("tok_9"));
     assert_eq!(
-        server.leases.close_any(&id, MODEL, "a person").await,
+        server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(true)
     );
     assert!(server.leases.coming().is_empty());
@@ -316,10 +321,10 @@ async fn a_restart_finds_its_devices_again_and_no_others() {
 
     let again = server.restarted();
     server.set(|p| p.down = true);
-    assert!(again.find_again("mac", &server.pool).await.is_err());
+    assert!(again.find_again("mac", &server.source).await.is_err());
     assert!(again.may_find("mac"), "the pool didn't say: asked again");
     server.set(|p| p.down = false);
-    again.find_again("mac", &server.pool).await.unwrap();
+    again.find_again("mac", &server.source).await.unwrap();
     assert_eq!(again.held().len(), 1, "the other lease is somebody else's");
     assert!(again.device(&id, &chat("1")).is_ok());
     assert!(again.device(&id, &chat("2")).is_err());
@@ -329,10 +334,10 @@ async fn a_restart_finds_its_devices_again_and_no_others() {
     // looked for again for a while.
     server.set(|p| p.over = true);
     let later = server.restarted();
-    later.find_again("mac", &server.pool).await.unwrap();
+    later.find_again("mac", &server.source).await.unwrap();
     assert!(later.held().is_empty() && later.may_find("mac"));
     server.set(|p| p.over = false);
-    later.find_again("mac", &server.pool).await.unwrap();
+    later.find_again("mac", &server.source).await.unwrap();
     assert_eq!(later.held().len(), 1);
 }
 
@@ -347,7 +352,7 @@ async fn a_restart_goes_on_waiting_for_a_device() {
         )
         .await;
     let again = server.restarted();
-    again.find_again("mac", &server.pool).await.unwrap();
+    again.find_again("mac", &server.source).await.unwrap();
     assert_eq!(again.coming()[0].0, id);
     server.set(|p| p.line = Line::Granted);
     server.until_there(&again).await;
@@ -355,7 +360,7 @@ async fn a_restart_goes_on_waiting_for_a_device() {
 
     // One that came while the worker was away is simply there, too.
     let later = server.restarted();
-    later.find_again("mac", &server.pool).await.unwrap();
+    later.find_again("mac", &server.source).await.unwrap();
     assert!(later.device(&id, &chat("1")).is_ok());
 }
 
@@ -389,7 +394,7 @@ async fn a_pool_that_forgets_a_lease_for_a_moment_does_not_lose_it() {
     // A gateway just started. The device is given back once it knows it again.
     server.set(|p| p.over = true);
     assert_eq!(
-        server.leases.close_any(&id, MODEL, "a person").await,
+        server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(true)
     );
     server.leases.look_after(&limits()).await;
@@ -411,12 +416,12 @@ async fn a_restart_gives_back_what_nobody_wanted_any_more() {
         )
         .await;
     assert_eq!(
-        server.leases.close_any(&id, MODEL, "a person").await,
+        server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(true)
     );
     let again = server.restarted();
     assert!(again.may_find("mac"));
-    again.find_again("mac", &server.pool).await.unwrap();
+    again.find_again("mac", &server.source).await.unwrap();
     assert!(again.coming().is_empty() && again.held().is_empty());
     let before = server.released();
     again.look_after(&limits()).await;
@@ -437,16 +442,16 @@ async fn what_a_person_opened_is_closed_only_by_the_call_that_asks() {
     }
     // What the person was shown has to be this device.
     for (model, by) in [("iPhone 16", "a person"), (MODEL, "Chat 1")] {
-        assert!(server.leases.close_any(&id, model, by).await.is_err());
+        assert!(server.leases.close_any(&id, model, by, None).await.is_err());
     }
     assert_eq!(server.released(), 0);
     assert_eq!(
-        server.leases.close_any(&id, MODEL, "a person").await,
+        server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(true)
     );
     assert_eq!(server.released(), 1);
     assert_eq!(
-        server.leases.close_any(&id, MODEL, "a person").await,
+        server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(false)
     );
 }

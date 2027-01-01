@@ -21,17 +21,16 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine;
-use iii_device_control::{Chats, keys};
+use iii_device_control::room::{self, DeviceStorage, GB, MB, Needs, Storage, gb};
+use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, keys, now_ms};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{Mutex, Notify};
 
-use crate::bridge::{Bridge, Bridges, now_ms};
+use crate::bridge::{Bridge, Bridges};
 use crate::config::SharedConfig;
-use crate::control::{Act, Asked, Controls, called_by_a_chat};
 use crate::events::{ActivityEvent, DeviceChangedEvent, Events, MediaChangedEvent};
-use crate::room::{self, DeviceStorage, GB, MB, Needs, Storage, gb};
 use crate::simctl::{Device, Runtime, is_udid};
 use crate::tenant::{self, Tenant};
 
@@ -100,7 +99,10 @@ impl Sim {
         chats: Chats,
     ) -> Arc<Self> {
         Arc::new(Self {
-            controls: Controls::new(config.clone()),
+            controls: Controls::new({
+                let config = config.clone();
+                move || Duration::from_secs(u64::from(config.load().chat_hold_minutes) * 60)
+            }),
             config,
             developer_dir,
             bridges,

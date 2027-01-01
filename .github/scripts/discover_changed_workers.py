@@ -155,6 +155,8 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # android's catalog test compares its shapes with ios-simulator's.
+    "ios-simulator/src/functions.rs": ("android",),
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
     # chat-client's run those, identity and chat-server.
     "rbac-proxy/": ("identity", "chat-client"),
@@ -176,7 +178,8 @@ SHARED_TEST_SUPPORT = {
 # shared builder, → <worker>/ui/dist/page.js; its root module stays external,
 # served by the console; packages/editor-prefs and packages/terminal-font →
 # the ade, ide and tmux ui/dist bundles; packages/agent-terminal-ui → the
-# claude-code and pi ui/dist bundles). A source change there fans out, like a
+# claude-code and pi ui/dist bundles; packages/device-ui → the ios-simulator,
+# android and devices ones). A source change there fans out, like a
 # crate's, to every worker with a sub-project whose package.json depends on the
 # package (found by name, so a new worker needs no edit here).
 PACKAGES_DIR = "packages"
@@ -187,6 +190,7 @@ BUNDLED_PACKAGES = (
     "editor-prefs",
     "terminal-font",
     "agent-terminal-ui",
+    "device-ui",
 )
 
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every

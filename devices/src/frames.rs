@@ -1,8 +1,9 @@
-//! Simlock's picture stream, cut into frames: a length (4 bytes, big-endian,
+//! Simlock's picture stream, which every source's is brought into, cut into frames: a length (4 bytes, big-endian,
 //! counting the tag), a tag, and what belongs to it. The first frame says what
 //! kind of picture follows.
 
 use serde::Deserialize;
+use serde_json::json;
 
 /// A frame larger than this is none (Simlock's own limit).
 const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -37,7 +38,44 @@ pub struct Meta {
     pub fps: u32,
 }
 
-const NO_PICTURE: &str = "the pool sent something that is no picture";
+const NO_PICTURE: &str = "the source sent something that is no picture";
+
+pub(crate) const META: u8 = 0x05;
+pub(crate) const DESCRIPTION: u8 = 0x01;
+pub(crate) const KEY: u8 = 0x02;
+pub(crate) const DELTA: u8 = 0x03;
+pub(crate) const ALIVE: u8 = 0x06;
+
+/// One frame, for a source that doesn't send Simlock's.
+pub(crate) fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEAD + payload.len());
+    out.extend((payload.len() as u32 + 1).to_be_bytes());
+    out.push(tag);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// The first frame: H.264 pictures of this size follow.
+pub(crate) fn meta(width: u32, height: u32) -> Vec<u8> {
+    let meta = json!({ "codec": "h264", "width": width, "height": height });
+    frame(META, meta.to_string().as_bytes())
+}
+
+/// Take out of `held` what is whole, so that something can follow it.
+pub(crate) fn whole(held: &mut Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut at = 0;
+    while let Some(head) = held[at..].first_chunk::<4>() {
+        let length = u32::from_be_bytes(*head) as usize;
+        if length == 0 || length > MAX_FRAME {
+            return Err(NO_PICTURE.into());
+        }
+        if held.len() < at + 4 + length {
+            break;
+        }
+        at += 4 + length;
+    }
+    Ok(held.drain(..at).collect())
+}
 
 /// Puts the pieces the network delivers together again.
 #[derive(Debug, Default)]
@@ -113,21 +151,27 @@ fn read(tag: u8, payload: &[u8]) -> Result<Option<Frame>, String> {
 mod tests {
     use super::*;
 
-    fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
-        let mut out = (payload.len() as u32 + 1).to_be_bytes().to_vec();
-        out.push(tag);
-        out.extend_from_slice(payload);
-        out
-    }
-
-    fn meta(width: u32) -> Vec<u8> {
+    fn turned(width: u32) -> Vec<u8> {
         let json = format!(r#"{{"codec":"h264","width":{width},"height":2622,"fps":30}}"#);
         frame(0x05, json.as_bytes())
     }
 
     #[test]
+    fn what_is_whole_goes_on_and_the_rest_waits() {
+        let (one, two) = (frame(KEY, b"picture"), frame(DELTA, b"change"));
+        let mut held = [one.clone(), two.clone()].concat();
+        let rest = held.split_off(one.len() + 3);
+        assert_eq!(whole(&mut held).unwrap(), one);
+        assert_eq!(whole(&mut held).unwrap(), b"");
+        held.extend(rest);
+        assert_eq!(whole(&mut held).unwrap(), two);
+        assert!(held.is_empty());
+        assert!(whole(&mut b"<html>".to_vec()).is_err());
+    }
+
+    #[test]
     fn frames_come_out_whole_however_they_were_cut() {
-        let mut stream = meta(1206);
+        let mut stream = turned(1206);
         stream.extend(frame(0x01, b"sets"));
         stream.extend(frame(0x02, &[7; 1_000]));
         stream.extend(frame(0x06, b""));
@@ -163,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_tag_of_a_later_version_is_passed_over() {
-        let mut stream = meta(10);
+        let mut stream = turned(10);
         stream.extend(frame(0x44, b"?"));
         stream.extend(frame(0x06, b""));
         let frames = Splitter::default().push(&stream).unwrap();

@@ -18,15 +18,15 @@ const DEFAULTS = {
   max_booted: 3,
   max_booted_per_tenant: 2,
   max_devices_per_tenant: 10,
+  stream_fps: 30,
+  stream_max_dimension: 1000,
+  stream_quality: 70,
+  max_recording_seconds: 600,
   idle_shutdown_minutes: 30,
   chat_hold_minutes: 10,
   memory_per_device_mb: 1500,
   min_free_disk_gb: 5,
   max_media_gb: 5,
-  stream_fps: 30,
-  stream_max_dimension: 1000,
-  stream_quality: 70,
-  max_recording_seconds: 600,
 } as const
 
 function draftOf(value: JsonValue): Draft {
@@ -128,17 +128,9 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
 
   return (
     <div className="ios-ui-config" ref={rootRef}>
-      <SettingsSection
-        title="Storage"
-        description="Where simulators and media live."
-      >
+      <SettingsSection title="Storage" description="Where simulators and media live.">
         <SettingsList>
-          {text(
-            'data_dir',
-            'Data folder',
-            'Relative to the project folder.',
-            DEFAULTS.data_dir,
-          )}
+          {text('data_dir', 'Data folder', 'Relative to the project folder.', DEFAULTS.data_dir)}
           {text(
             'developer_dir',
             'Xcode developer directory',
@@ -148,10 +140,7 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Tenancy"
-        description="Each tenant sees only its own simulators."
-      >
+      <SettingsSection title="Tenancy" description="Each tenant sees only its own simulators.">
         <SettingsList>
           {toggle(
             'share_system_devices',
@@ -171,43 +160,48 @@ export function IosSimulatorConfigForm({ value, onChange, errors, focusField }: 
       <SettingsSection title="Capacity" description="Each booted simulator uses memory.">
         <SettingsList>
           {number('max_booted', 'Booted at once, whole Mac', 'Across every tenant.', [1, 64])}
-          {number('max_booted_per_tenant', 'Booted at once, per tenant', 'Keeps one tenant from taking every slot.', [
-            1, 64,
-          ])}
+          {number(
+            'max_booted_per_tenant',
+            'Booted at once, per tenant',
+            'Keeps one tenant from taking every slot.',
+            [1, 64],
+          )}
           {number('max_devices_per_tenant', 'Simulators per tenant', 'Created through this worker.', [1, 500])}
-          {number('idle_shutdown_minutes', 'Shut down unused ones after', 'Minutes, and only what an agent booted. 0 never.', [
-            0, 10080,
-          ])}
-          {number('chat_hold_minutes', 'A chat keeps a simulator for', 'Minutes after its agent last did something. 0 lets every chat act at any time.', [
-            0, 1440,
-          ])}
+          {number(
+            'idle_shutdown_minutes',
+            'Shut down unused ones after',
+            'Minutes, and only what an agent booted. 0 never.',
+            [0, 10080],
+          )}
+          {number(
+            'chat_hold_minutes',
+            'A chat keeps a simulator for',
+            'Minutes after its agent last did something. 0 lets every chat act at any time.',
+            [0, 1440],
+          )}
           {number('memory_per_device_mb', 'Free memory to boot', 'MB. 0 doesn’t look.', [0, 65536])}
           {number('min_free_disk_gb', 'Room to keep on the disk', 'GB. 0 doesn’t look.', [0, 1024])}
           {number('max_media_gb', 'Screenshots and recordings', 'GB together. 0 has no limit.', [0, 1024])}
         </SettingsList>
       </SettingsSection>
 
-      <SettingsSection
-        title="Live view"
-        description="Applies the next time a live view starts."
-      >
+      <SettingsSection title="Live view" description="Applies the next time a live view starts.">
         <SettingsList>
           {number('stream_fps', 'Frame rate', 'Frames per second at most.', [1, 60])}
-          {number('stream_max_dimension', 'Frame size', 'Longest edge in pixels. Touch keeps full resolution.', [
-            240, 4096,
-          ])}
+          {number(
+            'stream_max_dimension',
+            'Frame size',
+            'Longest edge in pixels. Touch keeps full resolution.',
+            [240, 4096],
+          )}
           {number('stream_quality', 'JPEG quality', '1–100.', [1, 100])}
         </SettingsList>
       </SettingsSection>
 
       <SettingsSection title="Recording">
         <SettingsList>
-          {number(
-            'max_recording_seconds',
-            'Longest recording',
-            'Recordings stop by themselves after',
-            [5, 7200],
-            (s) => formatDuration(s * 1000),
+          {number('max_recording_seconds', 'Longest recording', 'Recordings stop by themselves after', [5, 7200], (s) =>
+            formatDuration(s * 1000),
           )}
         </SettingsList>
       </SettingsSection>

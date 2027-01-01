@@ -1197,7 +1197,7 @@ jobs:
 
       - name: Build the console UI
         working-directory: ios-simulator/ui
-        run: pnpm install --frozen-lockfile && pnpm build
+        run: pnpm install --frozen-lockfile && pnpm build && pnpm --filter @iii-workers/device-ui test
 
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings

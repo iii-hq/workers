@@ -2,15 +2,15 @@
 //! it is time to do something about either.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::models::Model;
-use crate::pool::{Lease, Pool};
+use crate::source::{Lease, Source};
 
 /// A lease is kept while somebody did or watched something in this time. After
-/// that it runs out at the pool by itself.
+/// that it runs out at the source by itself.
 const IN_USE: Duration = Duration::from_secs(15 * 60);
 /// Between two times it is renewed, or looked after.
 const LOOK_EVERY: Duration = Duration::from_secs(2 * 60);
@@ -26,7 +26,10 @@ pub struct Owner {
 /// Who wants something of a device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Who {
-    /// A person, or an agent whose chat nobody could tell: kept from nothing.
+    /// A person at one of their screens, as far as its name says.
+    Person,
+    /// A script, or an agent whose chat nobody could tell: kept from nothing but
+    /// real phones.
     Anybody,
     /// A chat's agent, and the session it speaks in. A device can be noted
     /// under the session, when its chat wasn't known yet.
@@ -69,10 +72,10 @@ pub(crate) fn opened_by(owner: Option<&Owner>) -> &str {
 /// A device this server holds.
 #[derive(Clone)]
 pub struct Held {
-    /// The pool's id in the settings.
-    pub pool: String,
-    /// The pool it came from, and stays with when the settings change.
-    pub client: Arc<Pool>,
+    /// The source's id in the settings.
+    pub source: String,
+    /// Where it came from, and stays with when the settings change.
+    pub client: Arc<Source>,
     pub lease: Lease,
     /// `None`: a person opened it, for whoever works here.
     pub owner: Option<Owner>,
@@ -80,20 +83,22 @@ pub struct Held {
     pub(crate) opened: SystemTime,
     pub(crate) used: Instant,
     pub(crate) looked: Instant,
-    /// Since when the pool says it knows no such lease.
+    /// Since when the source says it knows no such lease.
     pub(crate) unknown: Option<Instant>,
 }
 
 /// One that is on its way, or didn't come.
 #[derive(Clone)]
 pub struct Coming {
-    pub pool: String,
-    pub client: Arc<Pool>,
+    pub source: String,
+    pub client: Arc<Source>,
     pub model: Model,
     pub owner: Option<Owner>,
     pub stage: Stage,
-    /// The pool's id of the request, once it answered.
+    /// The source's id of the request, once it answered.
     pub(crate) request: Option<String>,
+    /// It was asked for before a restart.
+    pub(crate) again: bool,
     /// Nobody waits any more: given back as soon as it is there.
     pub(crate) unwanted: bool,
     pub(crate) asked: SystemTime,
@@ -105,12 +110,12 @@ pub enum Stage {
     Asking,
     /// The place in line.
     Queued(Option<u32>),
-    /// The pool is making or starting it.
+    /// The source is making or starting it.
     Preparing,
     Failed(String),
 }
 
-/// What a pool may be asked for by this server.
+/// What a source may be asked for by this server.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub at_once: usize,
@@ -147,6 +152,13 @@ impl Held {
             Due::Nothing if self.unknown.is_some() => Due::Check,
             due => due,
         }
+    }
+
+    /// When its source ends it by itself, by the clock on the wall.
+    pub(crate) fn ends_ms(&self) -> Option<u64> {
+        let ends = self.opened + self.client.longest(&self.lease.id)?;
+        let since = ends.duration_since(UNIX_EPOCH).ok()?;
+        Some(since.as_millis() as u64)
     }
 
     /// Whether it wasn't kept any more: it can run out at any moment.

@@ -7,43 +7,60 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_device_control::{Chat, Chats, Gesture, calling_session, keys};
+use iii_device_control::{Chat, Chats, Gesture, calling_session, is_for_others, keys};
 use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, InputStream, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::json;
+use url::{Host, Url};
 
 use crate::commands::Do;
-use crate::leases::{Owner, Stage, Who};
+use crate::config::try_machine;
+use crate::events::PaidEvent;
+use crate::expo::preview::Preview;
+use crate::leases::{Held, Owner, Stage, Who};
+use crate::models::{Model, is_a_phone, means_a_phone};
 use crate::picture;
-use crate::service::Devices;
+use crate::receipt::{self, Receipts};
+use crate::screen::{self, Connections};
+use crate::service::{Devices, PHONE, Pay};
+use crate::source::Checked;
 use crate::wire::*;
 
 /// `devices::open` waits this long at most for the device to be there.
 const LONGEST_WAIT: u64 = 25;
+/// What an address of `localhost` leads to on a device of another computer.
+const ITS_OWN: &str = "opened, but localhost there is the device's own computer, not this server; \
+                       for something that runs here, use an address that computer reaches";
+/// Minutes a person can allow a chat at once: a working day.
+const LONGEST_SUM: u32 = 480;
 /// How often a finger that is drawn over the screen moves.
 const MOVE_MS: u64 = 17;
 
 // ── registration ────────────────────────────────────────────────────────
 
-/// What carries typed text, passwords included (the text itself, single keys,
-/// and touches and taps, which land on the on-screen keyboard), and the live
-/// picture. Nobody may observe these calls (`NOT_OBSERVABLE`), and `main` keeps
-/// their error texts out of the traces.
-pub const PRIVATE: [&str; 5] = [TYPE.0, KEY.0, TOUCH.0, GESTURE.0, WATCH.0];
-
 /// What every function gets: the devices, and whose chats call.
 pub struct Desk {
     pub devices: Arc<Devices>,
     pub chats: Chats,
+    /// Whether a person said yes to a call.
+    pub receipts: Receipts,
+    /// What a connection is.
+    pub connections: Connections,
+    /// Tells every open screen that something that costs money was started.
+    pub tell_paid: Box<dyn Fn(PaidEvent) + Send + Sync>,
 }
 
 /// Who calls: a chat's agent, or a person.
 struct Caller {
     session: Option<String>,
     chat: Option<Chat>,
+    /// One of the person's screens, by its connection's name.
+    screen: bool,
+    /// Its connection's name, and what the engine calls it.
+    connection: Option<(String, String)>,
 }
 
 impl Caller {
@@ -53,6 +70,7 @@ impl Caller {
                 id: chat.id.clone(),
                 session: session.clone(),
             },
+            (_, None) if self.screen => Who::Person,
             // A session nobody could look up may be part of any chat.
             _ => Who::Anybody,
         }
@@ -70,6 +88,49 @@ impl Caller {
         }
     }
 
+    /// Whether this call may open what costs money: only a person's, who said
+    /// yes to it on a screen.
+    fn pay(&self, said: bool) -> Pay {
+        match (&self.session, self.screen, said) {
+            (None, true, true) => Pay::Yes,
+            (None, true, false) => Pay::No,
+            (Some(session), ..) if self.is_a_chats(session) => Pay::Chat,
+            _ => Pay::Agent,
+        }
+    }
+
+    /// An agent's of a chat that could be looked up, or a script's it runs.
+    fn is_a_chats(&self, session: &str) -> bool {
+        !is_for_others(session) && self.chat.as_ref().is_some_and(|chat| chat.certain)
+    }
+
+    /// Who it is, for the person.
+    fn called(&self) -> String {
+        let name = self.chat.as_ref().and_then(|chat| chat.name.as_deref());
+        match name.map(plain).filter(|name| !name.is_empty()) {
+            Some(name) => format!("the agent of “{name}”"),
+            None => "an agent".to_string(),
+        }
+    }
+
+    /// Which of the person's screens it is, as far as its connection can show
+    /// that it is one.
+    async fn on_a_screen(&self, desk: &Desk) -> Result<&'static str, String> {
+        let (name, id) = (self.connection.as_ref()).ok_or("it can't be told who asks")?;
+        screen::check(&desk.connections, name, Some(id)).await?;
+        Ok(screen::place(name).unwrap_or("a screen"))
+    }
+
+    /// For the settings: nobody but a person at a screen asks there. A shell of
+    /// an agent has no session either.
+    fn is_a_person(&self) -> Result<(), String> {
+        if self.session.is_none() && self.screen {
+            Ok(())
+        } else {
+            Err("this is for the person in the settings".into())
+        }
+    }
+
     /// Whose a new device is. An agent's is never everybody's: when its chat
     /// can't be told now, it is noted under the session.
     fn owner(self) -> Option<Owner> {
@@ -78,6 +139,34 @@ impl Caller {
             name: chat.name,
         })
     }
+}
+
+/// A chat's name for a sentence of ours: short, without quotation marks, so that
+/// it can't go on as one, and with what nobody sees written out. An agent can
+/// have chosen it.
+fn plain(name: &str) -> String {
+    const LONGEST: usize = 40;
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(u32::from(c),
+                0xad | 0x34f | 0x61c | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x180b..=0x180f
+                | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0x3164
+                | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb | 0xe0000..=0xe0fff)
+    };
+    let quote = |c: char| "\"'`´«»‹›‘’‚‛“”„‟″‶＂「」『』".contains(c);
+    let mut short = String::new();
+    for c in name.trim().chars().filter(|c| !quote(*c)) {
+        if short.chars().count() >= LONGEST {
+            short.push('…');
+            break;
+        }
+        match c {
+            c if hidden(c) => short.push_str(&format!("[U+{:04X}]", u32::from(c))),
+            c if c.is_whitespace() => short.push(' '),
+            c => short.push(c),
+        }
+    }
+    short
 }
 
 /// Register one async function. Whose call it is, is read before anything else.
@@ -95,33 +184,151 @@ where
             let desk = desk.clone();
             async move {
                 let session = calling_session();
+                let screen = screen::is_calling();
+                let connection = screen::calling();
                 let chat = match session.clone() {
                     Some(session) => Some(desk.chats.of(session).await),
                     None => None,
                 };
-                let caller = Caller { session, chat };
+                let caller = Caller {
+                    session,
+                    chat,
+                    screen,
+                    connection,
+                };
                 body(desk, caller, req).await.map_err(Error::Handler)
             }
         })
         .description(desc)
-        .observable(!PRIVATE.contains(&id)),
+        // Whoever observes a call can have its input and its answer: what
+        // somebody types, their screen, and which real phones there are.
+        // `events` has what may be observed.
+        .observable(false),
     );
 }
 
 async fn open(desk: Arc<Desk>, caller: Caller, req: OpenInput) -> Result<OpenOutput, String> {
-    let leases = &desk.devices.leases;
+    let pay = caller.pay(req.pay);
+    let sources = &desk.devices.sources;
+    let paid = req
+        .source
+        .as_deref()
+        .and_then(|source| sources.paid(source));
+    let by = match (&paid, pay) {
+        (None, _) => String::new(),
+        // Its name alone says little where it is about money.
+        (Some(_), Pay::Yes) => {
+            let place = caller.on_a_screen(&desk).await;
+            let place = place.map_err(|why| format!("this one costs money, and {why}"))?;
+            format!("on {place}")
+        }
+        (Some(_), _) => format!("by {}, which may spend it", caller.called()),
+    };
+    if means_a_phone(&req.model) {
+        let sure = caller.on_a_screen(&desk).await;
+        sure.map_err(|why| format!("{PHONE}. Nothing was opened: {why}"))?;
+    }
+    let owner = caller.owner();
     let id = desk
         .devices
-        .open(req.source.as_deref(), &req.model, caller.owner())
+        .open_paying(req.source.as_deref(), &req.model, owner, pay)
         .await?;
-    let until = req.wait.unwrap_or(LONGEST_WAIT).min(LONGEST_WAIT);
+    if let Some(paid) = paid {
+        (desk.tell_paid)(PaidEvent::new(&id, &req.model, &paid, by));
+    }
+    until_there(&desk, &id, req.wait).await
+}
+
+/// An agent asks for one that costs money, and a person said yes to it.
+async fn open_paid(
+    desk: Arc<Desk>,
+    caller: Caller,
+    req: Whole<OpenPaidInput>,
+) -> Result<OpenOutput, String> {
+    let Whole { all, input: req } = req;
+    let Some(session) = caller.session.clone().filter(|s| !is_for_others(s)) else {
+        return Err(
+            "devices::open-paid is for an agent, which the person is asked about: a person \
+                    opens it on the Devices page"
+                .into(),
+        );
+    };
+    let paid = desk.devices.sources.paid(&req.source);
+    let paid = paid.ok_or("no such source costs money: use devices::open")?;
+    // Before the receipt is taken, which counts once. What the person read has
+    // to be true.
+    let untrue = |field: &str, is: String| {
+        Err(format!(
+            "nothing was started: `{field}` isn't what it costs. Ask again with exactly this: {is}"
+        ))
+    };
+    if req.cost != paid.cost() {
+        return untrue("cost", paid.cost());
+    }
+    if req.chat_cost.is_some() && req.chat_minutes.is_none() {
+        return Err("nothing was started: chat_cost goes with chat_minutes".into());
+    }
+    if let Some(minutes) = req.chat_minutes {
+        if !caller.is_a_chats(&session) {
+            return Err("it can't be told which chat this is; ask for this one alone".into());
+        }
+        if !(paid.max_minutes..=LONGEST_SUM).contains(&minutes) {
+            return Err(format!(
+                "chat_minutes has to be {} to {LONGEST_SUM}",
+                paid.max_minutes
+            ));
+        }
+        if req.chat_cost.as_deref() != Some(paid.cost_of(minutes).as_str()) {
+            return untrue("chat_cost", paid.cost_of(minutes));
+        }
+    }
+    let called = caller.called();
+    let owner = caller.owner().ok_or("it can't be told whose this is")?;
+    let yes = receipt::take(
+        &desk.receipts,
+        &desk.connections,
+        &session,
+        OPEN_PAID.0,
+        &all,
+    );
+    let (id, by) = desk
+        .devices
+        .open_agreed(&paid, &req.model, owner, req.chat_minutes, yes)
+        .await?;
+    let place = screen::place(&by).unwrap_or("a screen");
+    let by = format!("by {called}, allowed on {place}");
+    (desk.tell_paid)(PaidEvent::new(&id, &req.model, &paid, by));
+    until_there(&desk, &id, req.wait).await
+}
+
+/// Of a real phone only a person hears, also while they have it open.
+fn hears_of(who: &Who, id: &str) -> bool {
+    *who == Who::Person || !is_a_phone(id)
+}
+
+/// An open device, and of a real phone how long it is allowed.
+fn told(desk: &Desk, device: (String, Held)) -> DeviceInfo {
+    let serial = device.1.lease.udid.clone();
+    let mut info = device_info(device);
+    if let Some(serial) = serial.filter(|_| is_a_phone(&info.id))
+        && let Some(phone) = desk.devices.allowed(&info.source, &serial)
+    {
+        info.ends_ms = phone.ends_ms();
+        info.allowed_since_ms = Some(phone.since_ms);
+    }
+    info
+}
+
+async fn until_there(desk: &Desk, id: &str, wait: Option<u64>) -> Result<OpenOutput, String> {
+    let leases = &desk.devices.leases;
+    let until = wait.unwrap_or(LONGEST_WAIT).min(LONGEST_WAIT);
     let until = tokio::time::Instant::now() + Duration::from_secs(until);
     loop {
         // In this order: what arrives in between is found among the held.
-        let coming = leases.coming().into_iter().find(|(c, _)| *c == id);
-        if let Some(device) = leases.held().into_iter().find(|(h, _)| *h == id) {
+        let coming = leases.coming().into_iter().find(|(c, _)| c == id);
+        if let Some(device) = leases.held().into_iter().find(|(h, _)| h == id) {
             return Ok(OpenOutput {
-                device: Some(device_info(device)),
+                device: Some(told(desk, device)),
                 coming: None,
             });
         }
@@ -179,42 +386,79 @@ async fn command(desk: &Desk, caller: &Caller, id: &str, what: Do<'_>) -> Result
     Ok(Ack { ok: true })
 }
 
+/// Whether an address leads back to the device or the computer it is on.
+fn is_localhost(address: &str) -> bool {
+    let Ok(address) = Url::parse(address.trim()) else {
+        return false;
+    };
+    match address.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
-    register(iii, desk, LIST, |desk, _, _: NoInput| async move {
+    register(iii, desk, LIST, |desk, caller, _: NoInput| async move {
         let devices = &desk.devices;
-        let pools = devices.config.load();
+        let who = caller.who();
+        let sources = devices.config.load().sources();
         Ok(ListOutput {
-            sources: pools
-                .pools()
+            sources: sources
                 .into_iter()
-                .map(|(p, fine)| SourceInfo {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    kind: "simlock".to_string(),
-                    max_devices: p.max_devices,
-                    problem: fine.err(),
+                .map(|source| {
+                    let id = source.0.id();
+                    let may_still_cost = devices.may_still_cost(id);
+                    let reconnecting = devices.sources.is_reconnecting(id);
+                    let count_lost = devices.sources.count_is_lost(id);
+                    let minutes = devices.sources.allowed().expo_minutes().ok();
+                    source_info(source, may_still_cost, count_lost, reconnecting, minutes)
                 })
                 .collect(),
-            devices: devices.leases.held().into_iter().map(device_info).collect(),
+            devices: (devices.leases.held().into_iter())
+                .filter(|(id, _)| hears_of(&who, id))
+                .map(|device| told(&desk, device))
+                .collect(),
             coming: devices
                 .leases
                 .coming()
                 .into_iter()
+                .filter(|(id, _)| hears_of(&who, id))
                 .map(coming_info)
                 .collect(),
         })
     });
-    register(iii, desk, MODELS, |desk, _, req: ModelsInput| async move {
-        let (mut models, mut problems) = (Vec::new(), Vec::new());
-        for (source, answer) in desk.devices.models(req.source.as_deref()).await {
-            match answer {
-                Ok(found) => models.extend(found.into_iter().map(|m| model_info(&source, m))),
-                Err(why) => problems.push(SourceProblem { source, why }),
+    register(
+        iii,
+        desk,
+        MODELS,
+        |desk, caller, req: ModelsInput| async move {
+            let (mut models, mut problems) = (Vec::new(), Vec::new());
+            // An agent isn't offered what it can't have.
+            let phones = caller.who() == Who::Person;
+            let answers = desk.devices.models(req.source.as_deref(), phones).await;
+            for (source, answer) in answers {
+                let cost = desk.devices.sources.paid(&source).map(|paid| paid.cost());
+                let info = |model: Model| {
+                    let serial = model.serial();
+                    let since = serial.and_then(|serial| desk.devices.allowed(&source, serial));
+                    let how = serial.and_then(|serial| desk.devices.to_allow(&source, serial));
+                    model_info(&source, model, cost.clone(), since, how)
+                };
+                match answer {
+                    Ok(found) => models.extend(found.into_iter().map(info)),
+                    Err(why) => problems.push(SourceProblem { source, why }),
+                }
             }
-        }
-        Ok(ModelsOutput { models, problems })
-    });
+            Ok(ModelsOutput { models, problems })
+        },
+    );
     register(iii, desk, OPEN, open);
+    register(iii, desk, OPEN_PAID, open_paid);
     register(
         iii,
         desk,
@@ -229,10 +473,17 @@ pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
         iii,
         desk,
         CLOSE_ANY,
-        |desk, _, req: CloseAnyInput| async move {
+        |desk, caller, req: CloseAnyInput| async move {
+            // Nobody was asked about this device, whatever they said to a script.
+            if caller.session.as_deref().is_some_and(is_for_others) {
+                return Err("a script can't close somebody else's device: use devices::close-any itself, which asks the person".into());
+            }
+            if is_a_phone(&req.device) && caller.who() != Who::Person {
+                return Err(PHONE.into());
+            }
             let leases = &desk.devices.leases;
             let ok = leases
-                .close_any(&req.device, &req.model, &req.opened_by)
+                .close_any(&req.device, &req.model, &req.opened_by, req.closing)
                 .await?;
             Ok(Ack { ok })
         },
@@ -304,7 +555,9 @@ pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
         desk,
         OPEN_URL,
         |desk, caller, req: UrlInput| async move {
-            command(&desk, &caller, &req.device, Do::OpenUrl(&req.url)).await
+            command(&desk, &caller, &req.device, Do::OpenUrl(&req.url)).await?;
+            let note = is_localhost(&req.url).then(|| ITS_OWN.to_string());
+            Ok(UrlOutput { ok: true, note })
         },
     );
     register(
@@ -332,23 +585,188 @@ pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
     register(
         iii,
         desk,
-        SOURCE_TEST,
-        |desk, _, req: SourceInput| async move {
-            desk.devices.read_tokens_again();
-            let mut answers = desk.devices.models(Some(&req.source)).await;
-            let (_, answer) = answers.pop().ok_or("unknown source: save it first")?;
-            Ok(match answer {
-                Ok(models) => SourceTestOutput {
-                    ok: true,
-                    models: models.len(),
-                    why: None,
-                },
-                Err(why) => SourceTestOutput {
-                    ok: false,
-                    models: 0,
-                    why: Some(why),
-                },
+        WEBRTC_SETTINGS,
+        |desk, caller, req: DeviceInput| async move {
+            let using = desk.devices.begin(&req.device, &caller.who()).await?;
+            let ask = |it: Arc<Preview>| async move { it.settings().await };
+            desk.devices.at_expo(&using, ask).await
+        },
+    );
+    register(
+        iii,
+        desk,
+        WEBRTC_OFFER,
+        |desk, caller, req: OfferInput| async move {
+            let using = desk.devices.begin(&req.device, &caller.who()).await?;
+            let ask = |it: Arc<Preview>| async move { it.offer(&req.session, &req.sdp).await };
+            let sdp = desk.devices.at_expo(&using, ask).await?;
+            Ok(OfferOutput { sdp })
+        },
+    );
+    register(
+        iii,
+        desk,
+        WEBRTC_CLOSE,
+        |desk, caller, req: ViewerInput| async move {
+            let using = desk.devices.begin(&req.device, &caller.who()).await?;
+            let ask = |it: Arc<Preview>| async move { it.close(&req.session).await };
+            desk.devices.at_expo(&using, ask).await?;
+            Ok(Ack { ok: true })
+        },
+    );
+    register(
+        iii,
+        desk,
+        EXPO_ACCOUNT,
+        |desk, caller, req: AccountInput| async move {
+            caller.is_a_person()?;
+            let sources = &desk.devices.sources;
+            let viewer = match (&req.source, &req.token) {
+                (Some(source), None) => sources.account(source).await?,
+                (None, Some(token)) => sources.account_of(token).await?,
+                _ => return Err("name either a saved source or a token's place".into()),
+            };
+            let accounts = viewer.accounts.into_iter().map(|account| AccountInfo {
+                name: account.name,
+                projects: (account.projects.into_iter())
+                    .map(|(id, name)| ProjectInfo { id, name })
+                    .collect(),
+            });
+            Ok(AccountOutput {
+                signed_in_as: viewer.name,
+                accounts: accounts.collect(),
             })
         },
     );
+    register(
+        iii,
+        desk,
+        EXPO_COUNT_AGAIN,
+        |desk, caller, req: SourceInput| async move {
+            caller.is_a_person()?;
+            caller.on_a_screen(&desk).await?;
+            let sources = &desk.devices.sources;
+            let paid = sources.paid(&req.source);
+            sources.count_again(&paid.ok_or("no such source costs money")?)?;
+            desk.devices.leases.changed(&req.source);
+            Ok(Ack { ok: true })
+        },
+    );
+    register(
+        iii,
+        desk,
+        SOURCE_TEST,
+        |desk, caller, req: SourceTestInput| async move {
+            caller.is_a_person()?;
+            desk.devices.sources.read_tokens_again();
+            let source = match (req.source, req.ssh) {
+                (Some(source), None) => source,
+                (None, Some(machine)) => {
+                    let found = try_machine(&machine).await;
+                    return Ok(SourceTestOutput {
+                        ok: found.is_ok(),
+                        why: found.as_ref().err().cloned(),
+                        platforms: found.unwrap_or_default(),
+                        models: 0,
+                        signed_in_as: None,
+                    });
+                }
+                _ => return Err("name either a saved source or a machine to try".into()),
+            };
+            if !desk.devices.sources.ids().contains(&source) {
+                return Err("unknown source: save it first".into());
+            }
+            let mut signed_in_as = None;
+            let checked = match desk.devices.check(&source).await {
+                // What Expo has is known without asking it. Its account isn't.
+                Ok(found) if desk.devices.sources.costs(&source) => {
+                    let viewer = desk.devices.sources.account(&source).await;
+                    viewer.map(|viewer| {
+                        signed_in_as = Some(viewer.name);
+                        found
+                    })
+                }
+                checked => checked,
+            };
+            let (found, why) = match checked {
+                Ok(found) => (found, None),
+                Err(why) => (Checked::default(), Some(why)),
+            };
+            Ok(SourceTestOutput {
+                ok: why.is_none(),
+                models: found.models,
+                platforms: found.platforms,
+                signed_in_as,
+                why,
+            })
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_of_the_other_computers_own_is_known() {
+        for own in [
+            "http://localhost:3000",
+            "https://LOCALHOST/x",
+            "http://app.localhost:5173/",
+            "http://localhost./",
+            "http://127.0.0.1",
+            "http://127.1.2.3:80",
+            "http://0.0.0.0:8080",
+            "http://[::1]:3000",
+        ] {
+            assert!(is_localhost(own), "{own}");
+        }
+        for other in [
+            "https://example.com",
+            "https://localhost.example.com",
+            "https://notlocalhost",
+            "http://192.168.1.4",
+            "myapp://open?url=http://localhost",
+            "mailto:me@localhost",
+            "nothing",
+        ] {
+            assert!(!is_localhost(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_chats_name_can_not_go_on_as_our_own_sentence() {
+        assert_eq!(plain(" Fix the login screen "), "Fix the login screen");
+        assert_eq!(plain("x”, allowed by you. “y"), "x, allowed by you. y");
+        assert_eq!(
+            plain("a\u{202e}b\nc\u{200b}"),
+            "a[U+202E]b[U+000A]c[U+200B]"
+        );
+        assert_eq!(plain(&"é".repeat(60)), format!("{}…", "é".repeat(40)));
+        assert_eq!(plain("“”"), "");
+    }
+
+    #[test]
+    fn an_agent_never_pays_whatever_it_says() {
+        let caller = |session: Option<&str>, screen| Caller {
+            session: session.map(String::from),
+            chat: None,
+            screen,
+            connection: None,
+        };
+        for screen in [true, false] {
+            assert_eq!(caller(Some("s"), screen).pay(true), Pay::Agent);
+            assert_eq!(caller(Some("code-runner"), screen).pay(true), Pay::Agent);
+            assert!(caller(Some("s"), screen).is_a_person().is_err());
+        }
+        // A script, or `iii call` in an agent's shell.
+        assert_eq!(caller(None, false).pay(true), Pay::Agent);
+        assert!(caller(None, false).is_a_person().is_err());
+        assert!(caller(None, true).is_a_person().is_ok());
+        assert_eq!(caller(None, true).pay(false), Pay::No);
+        assert_eq!(caller(None, true).pay(true), Pay::Yes);
+        let request = json!({ "model": "iPhone (Expo Simulator)", "source": "expo" });
+        let request: OpenInput = serde_json::from_value(request).unwrap();
+        assert!(!request.pay, "nobody pays by leaving it out");
+    }
 }

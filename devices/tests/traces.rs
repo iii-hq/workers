@@ -154,6 +154,17 @@ async fn no_payload_goes_to_the_traces() {
         ("type", json!(TYPED)),
         ("key", json!(TYPED)),
         ("key", json!({ "device": "D1", "keys": [TYPED] })),
+        // Of every function, and not only of those that type: a phone's serial,
+        // and what a browser says of itself.
+        (
+            "open",
+            json!({ "model": format!("phone:{TYPED}"), "wait": 0 }),
+        ),
+        (
+            "webrtc::offer",
+            json!({ "device": "D1", "session": TYPED, "sdp": TYPED }),
+        ),
+        ("webrtc::offer", json!(TYPED)),
     ]
     .into_iter()
     .enumerate()
@@ -174,8 +185,13 @@ async fn no_payload_goes_to_the_traces() {
         .await;
         refused.push(answer["error"]["message"].as_str().unwrap().to_string());
     }
-    let spans = ["execute devices::type", "execute devices::key"];
-    let all_ended = || spans.iter().all(|span| ended(&wire, span) >= 2);
+    let spans = [("type", 2), ("key", 2), ("open", 1), ("webrtc::offer", 2)];
+    let all_ended = || {
+        let came = |(name, times): &(&str, usize)| {
+            ended(&wire, &format!("execute devices::{name}")) >= *times
+        };
+        spans.iter().all(came)
+    };
     for _ in 0..1200 {
         if all_ended() {
             break;
@@ -188,6 +204,8 @@ async fn no_payload_goes_to_the_traces() {
     // Both got as far as they could.
     assert!(refused[0].contains("unknown device"), "{refused:?}");
     assert!(refused[3].contains("unknown key"), "{refused:?}");
+    assert!(refused[4].contains("real phone"), "{refused:?}");
+    assert!(refused[5].contains("unknown device"), "{refused:?}");
     assert!(
         !refused.iter().any(|error| error.contains(TYPED)),
         "{refused:?}"
@@ -195,7 +213,7 @@ async fn no_payload_goes_to_the_traces() {
     let wire = wire.lock().unwrap();
     assert!(!wire.iter().any(|(_, bytes)| holds(bytes, TYPED)));
     // Nor is any other error of these in the traces.
-    for told in ["unknown device", "unknown key"] {
+    for told in ["unknown device", "unknown key", "real phone"] {
         let mut traces = wire.iter().filter(|(path, _)| path != "/");
         assert!(!traces.any(|(_, bytes)| holds(bytes, told)), "{told}");
     }

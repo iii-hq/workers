@@ -18,7 +18,7 @@ iii call compose::add worker=ios-simulator
 ```
 
 Requires macOS with Xcode and at least one iOS runtime installed
-(Xcode › Settings › Components). Open the **Simulators** page in the console.
+(Xcode › Settings › Components). Open the **Devices** page in the console.
 
 ## Quickstart
 
@@ -56,6 +56,9 @@ carries a JPEG preview of at most 96 KB base64 (the harness caps a result at
 256 KB and counts the image twice) and says how to scale from it to touch
 coordinates.
 
+The console page also lists the devices of the [`android`](https://github.com/iii-hq/workers/tree/main/android)
+worker, where it runs.
+
 In the console page: drag to touch, **Option-drag** to pinch (a second finger
 mirrored around the center, like Simulator.app), **Option-Shift-drag** for two
 fingers together, trackpad pinch and scroll work as themselves, two fingers on
@@ -67,10 +70,10 @@ When an agent boots a simulator, opens it (`ios-simulator::open`) or drives it
 (gesture, button, typing, apps, URLs, screenshot, recording), and when Xcode or
 a terminal boots one, a live preview of it floats in a corner of the console,
 like the browser worker's: drag it, pinch or double-click to resize, tap to fan
-several out, expand to open the Simulators page. Hiding a card keeps it hidden
+several out, expand to open the Devices page. Hiding a card keeps it hidden
 while the agent keeps working, until two quiet minutes pass or
 `ios-simulator::open` asks for it again. Nothing pops for a simulator the
-Simulators page already shows in that window, or for a boot started from the
+Devices page already shows in that window, or for a boot started from the
 page.
 
 ## Who has control
@@ -79,7 +82,7 @@ A person at a console can take control of a simulator
 (`ios-simulator::control`), and touching the live screen takes it while nobody
 else has it. Until it ends, **only they act there**: everybody else's gestures,
 typing, buttons, apps, URLs, `open`, boots, shutdowns, erases and deletes are
-refused at once with `busy: a person has control of this simulator`, be it an
+refused at once with `busy: a person has control of this device`, be it an
 agent, a script or another console. `screenshot`, `recording::start` and
 `recording::stop` are refused alike, since a password can be on the screen, and
 a recording an agent started ends there and is saved. Another person may go on
@@ -89,7 +92,7 @@ watching.
   long text stops at its next step, and every finger, button and key that is
   down is lifted.
 - **Control ends by itself:** it lasts at most 60 seconds. The page renews it
-  while its tab is visible after **Take control**, and with each touch otherwise.
+  while it is open after **Take control**, and with each touch otherwise.
 - **Who it is** they say with `holder`, a word of the console's own making, in
   every call. It tells one window from another and is no password.
 - **No chat can take control,** whatever word it says. A call that no chat makes
@@ -102,7 +105,7 @@ agent can read it.
 
 **Between chats, the first one uses the simulator.** When an agent of one chat
 does something there, agents of other chats are refused with `in use: the chat
-'…' works on this simulator`, until that chat did nothing there for
+'…' works on this device`, until that chat did nothing there for
 `chat_hold_minutes` or the simulator is shut down. They may still take screenshots. A sub-agent counts
 as its chat, one whose chat can't be looked up waits too and reads why, and a
 person never waits for an agent. `used_by` in
@@ -193,7 +196,7 @@ without the error text for these five. An error does not repeat what was typed.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
-| `ios-simulator::on-device-changed` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, name, state, previous_state, change, preview, timestamp }` whenever a simulator is added, removed, booted or shut down, whoever did it (this worker, Xcode, a terminal), or a person takes control of it or gives it back (`change: "control"`), or a chat begins to use it (`change: "use"`). `preview: false` marks a boot started from a surface that already shows the simulator. |
+| `ios-simulator::on-device-changed` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, name, state, previous_state, change, preview, timestamp }` whenever a simulator is added, removed, booted or shut down, whoever did it (this worker, Xcode, a terminal), or a person takes control of it or gives it back (`change: "control"`). `preview: false` marks a boot started from a surface that already shows the simulator. |
 | `ios-simulator::on-media-changed` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted. |
 | `ios-simulator::on-frame-event` | `{ tenant?, udid? }` | by key: an observer gets the frames of the tenant and simulator it names (every tenant or simulator for one it omits); a frame is built only when some observer wants it | `{ tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG frame of the live view, sent while someone renews `ios-simulator::watch` (every few seconds; the lease lasts 15s). |
 | `ios-simulator::on-activity` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, function, by_a_chat, timestamp }` after a caller drove a simulator (gesture, button, type, key, apps, open-url, screenshot, recording::start, open); live previews surface it. |
