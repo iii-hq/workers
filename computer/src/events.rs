@@ -177,6 +177,9 @@ pub struct PointerEvent {
 /// title: traces and observers get none of it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SnapShotEvent {
+    /// The SnapShot's `id`: it is told once, and keeps this when it is delivered
+    /// again.
+    pub event_id: String,
     pub id: String,
     pub timestamp: i64,
 }

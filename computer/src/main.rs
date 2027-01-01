@@ -172,6 +172,7 @@ async fn run() -> Result<()> {
         let emitter = emitter.clone();
         runtime.spawn(async move {
             let event = SnapShotEvent {
+                event_id: id.clone(),
                 id,
                 timestamp: computer::clock::now_ms(),
             };
