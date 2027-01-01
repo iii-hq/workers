@@ -20,12 +20,13 @@ const COUNTS: [(&str, &str); 6] = [
 pub struct Spent {
     /// The thread's total as last told.
     total: Option<Value>,
-    /// A turn has begun since the thread was opened.
+    /// The model has been at work since the thread was opened.
     begun: bool,
 }
 
 impl Spent {
-    pub fn turn_began(&mut self) {
+    /// What Codex counts from now on is a call of this process.
+    pub fn began(&mut self) {
         self.begun = true;
     }
 
@@ -85,7 +86,7 @@ mod tests {
     /// Of a thread whose turn has begun.
     fn at_work() -> Spent {
         let mut spent = Spent::default();
-        spent.turn_began();
+        spent.began();
         spent
     }
 
@@ -136,7 +137,7 @@ mod tests {
         ] {
             let mut spent = Spent::default();
             assert_eq!(spent.call(&old), None);
-            spent.turn_began();
+            spent.began();
             assert_eq!(spent.call(&old), None);
             assert_eq!(inputs(&mut spent, &[next]), [Some(50)]);
         }

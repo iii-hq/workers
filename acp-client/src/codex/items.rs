@@ -22,12 +22,20 @@ pub struct Items {
     /// Calls shown and not ended, by the order of their ids; Codex leaves
     /// some open when a turn ends.
     open: BTreeMap<String, bool>,
+    /// Each open call to an MCP server: which, and with what.
+    servers: HashMap<String, (String, Value)>,
     /// The files of a change, for the question about it.
     changes: HashMap<String, Value>,
+    /// Codex reviews: what the reviewer says is a form for Codex, which then
+    /// says it in words.
+    reviews: bool,
     /// Calls that were closed with their turn: a command among them that ends
     /// later is no new one.
     closed: HashSet<String>,
     spent: Spent,
+    /// The thread worked before this process, and Codex didn't say what it
+    /// used: its next count can be its last call told again.
+    older: bool,
 }
 
 fn text(text: &str) -> Value {
@@ -66,16 +74,33 @@ const SAID: &str = "agent_message_chunk";
 /// answer to it, and goes below it.
 const TAKEN_IN: &str = "user_message_chunk";
 const THOUGHT: &str = "agent_thought_chunk";
+/// Items no call of the model's made.
+const NO_CALL: [&str; 3] = ["userMessage", "contextCompaction", "subAgentActivity"];
 
 impl Items {
-    /// The updates for one notification of this chat's own thread; none for
+    /// Of a sub-agent from before this process.
+    pub fn older() -> Self {
+        Items {
+            older: true,
+            ..Items::default()
+        }
+    }
+
+    /// The updates for one notification of its thread; none for
     /// one that shows nothing.
     pub fn event(&mut self, method: &str, params: &Value) -> Vec<Value> {
         let id = params["itemId"].as_str().unwrap_or_default();
         let delta = params["delta"].as_str().unwrap_or_default();
         match method {
-            "item/started" => self.started(&params["item"]),
+            "item/started" => {
+                let kind = params["item"]["type"].as_str().unwrap_or_default();
+                if self.older && !NO_CALL.contains(&kind) {
+                    self.spent.began();
+                }
+                self.started(&params["item"])
+            }
             "item/completed" => self.completed(&params["item"]),
+            "item/agentMessage/delta" if self.reviews => vec![],
             "item/agentMessage/delta" => {
                 self.streamed.insert(id.into());
                 vec![chunk(SAID, id, delta)]
@@ -99,8 +124,8 @@ impl Items {
                 vec![self.changed(id, &params["changes"])]
             }
             "turn/plan/updated" => vec![plan(&params["plan"])],
-            "turn/started" => {
-                self.spent.turn_began();
+            "turn/started" if !self.older => {
+                self.spent.began();
                 vec![]
             }
             "thread/tokenUsage/updated" => {
@@ -117,6 +142,14 @@ impl Items {
     /// The tool call `id` as it was shown, for the question about it.
     pub fn call(&self, id: &str) -> Option<Value> {
         self.changes.get(id).cloned()
+    }
+
+    /// Whether the chat shows an open call of the MCP server `server` with
+    /// the arguments `given`.
+    pub fn calls(&self, server: &str, given: &Value) -> bool {
+        let mut calls = self.servers.iter();
+        calls
+            .any(|(id, (name, with))| name == server && with == given && self.open.contains_key(id))
     }
 
     /// The turn ended: closes what Codex left open. A command that still runs
@@ -140,6 +173,7 @@ impl Items {
         *self = Items {
             closed: std::mem::take(&mut self.closed),
             spent: std::mem::take(&mut self.spent),
+            older: self.older,
             ..Items::default()
         };
         out
@@ -152,9 +186,14 @@ impl Items {
             let texts: Vec<&str> = texts.filter_map(|part| part["text"].as_str()).collect();
             return vec![chunk(TAKEN_IN, id, &texts.join("\n"))];
         }
+        self.reviews |= item["type"] == "enteredReviewMode";
         let Some((id, shown)) = self.shown(item) else {
             return vec![];
         };
+        if let Some(server) = item["server"].as_str() {
+            let call = (server.to_string(), item["arguments"].clone());
+            self.servers.insert(id.clone(), call);
+        }
         self.open.insert(id, item["type"] == "commandExecution");
         vec![shown]
     }
@@ -194,6 +233,10 @@ impl Items {
                     Value::Null,
                 )
             }
+            // It has a chat of its own, and a card there with it.
+            "collabAgentToolCall" if item["tool"] == "spawnAgent" && item["status"] != "failed" => {
+                return None;
+            }
             "collabAgentToolCall" => {
                 let title = match item["tool"].as_str() {
                     Some("spawnAgent") => "Start a sub-agent".to_string(),
@@ -216,6 +259,8 @@ impl Items {
         };
         let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
         match item["type"].as_str() {
+            Some("exitedReviewMode") => self.reviews = false,
+            Some("agentMessage") if self.reviews => return vec![],
             Some("agentMessage" | "plan") => {
                 let said = item["text"].as_str().filter(|text| !text.is_empty());
                 let whole = said.filter(|_| !self.streamed.remove(&id));
@@ -244,6 +289,7 @@ impl Items {
             return vec![];
         }
         let known = self.open.remove(&id).is_some();
+        self.servers.remove(&id);
         let Some((_, mut shown)) = self.shown(item) else {
             return vec![];
         };

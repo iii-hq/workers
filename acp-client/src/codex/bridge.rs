@@ -16,13 +16,17 @@ use tokio::io::{
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 
-use super::ask::Ask;
+use super::ask::{Ask, misleads};
+use super::children::{Children, Told};
+use super::commands::{self, Command};
 use super::items::Items;
 use super::models::{self, Model};
 use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
+use super::question::{self, Question};
 use super::server::{self, OpenError};
+use crate::elicitation;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
@@ -33,6 +37,9 @@ const SHORT: Duration = Duration::from_secs(30);
 const STILL_ASLEEP: Duration = Duration::from_secs(60);
 /// Codex may wake a little late.
 const WAKES_LATE: Duration = Duration::from_secs(120);
+
+/// What a permission card's question holds; the rest is cut.
+const MAX_CARD_QUESTION: usize = 300;
 
 const PIPE_BYTES: usize = 64 * 1024;
 const STOP_TRIES: usize = 4;
@@ -136,6 +143,8 @@ async fn run(
         chat: None,
         asks: HashMap::new(),
         next_ask: 1,
+        says: None,
+        said: 0,
     };
     let mut tick = interval(STILL_ASLEEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -163,10 +172,49 @@ struct Bridge {
     modes: Modes,
     models: Vec<Model>,
     chat: Option<Chat>,
-    /// What Codex waits for, by the id of the request to the worker: Codex's
-    /// own id of its question beside it.
-    asks: HashMap<u64, (Value, Ask)>,
+    /// What Codex waits for, by the id of the request to the worker.
+    asks: HashMap<u64, Waits>,
     next_ask: u64,
+    /// What a command answered without a turn of Codex's: it goes out once
+    /// the message was taken.
+    says: Option<String>,
+    /// How many of those there were: each is a message of its own.
+    said: u64,
+}
+
+struct Waits {
+    /// Codex's own id of its question.
+    id: Value,
+    /// The thread that asks: the chat's or a sub-agent's.
+    thread: String,
+    asked: Asked,
+    /// While the chat's turn ran, so with a card.
+    in_turn: bool,
+}
+
+/// What Codex waits for the person's word on.
+enum Asked {
+    /// Whether it may do something, which `auto_allow` can answer too.
+    Approval(Ask),
+    /// Something only the person can say.
+    Question(Question),
+}
+
+impl Asked {
+    /// The request to the worker, all but its session.
+    fn request(&self) -> (&'static str, Value) {
+        match self {
+            Asked::Approval(ask) => ("session/request_permission", ask.request.clone()),
+            Asked::Question(question) => (elicitation::METHOD, question.request.clone()),
+        }
+    }
+
+    fn answer(&self, answer: Option<&Value>) -> Value {
+        match self {
+            Asked::Approval(ask) => ask.answer(answer),
+            Asked::Question(question) => question.answer(answer),
+        }
+    }
 }
 
 /// The thread this connection opened.
@@ -176,14 +224,26 @@ struct Chat {
     picks: Picks,
     /// What iii tells the agent about itself; goes with the first message.
     note: Option<String>,
-    /// The turn that runs.
+    /// The turn that runs, by the id its end has.
     turn: Option<String>,
+    /// The same by the id that stops it: a review begins under another one
+    /// (tried with 0.156.0 and 0.180.0).
+    begun: Option<String>,
+    /// The error of a turn that failed before it began. An older Codex gives
+    /// the next one the same, which then only seems to fail (0.156.0).
+    leaked: Option<Value>,
+    /// Plan mode, once it was on: Codex keeps it until it is told otherwise.
+    plans: Option<bool>,
     /// What the last turn started here was told to run with. Codex keeps it
     /// for a turn it starts by itself.
     told: Option<Map<String, Value>>,
     items: Items,
     /// The sleep Codex announced, by its item, and when it is over.
     sleep: Option<(String, Instant)>,
+    children: Children,
+    /// Stopped by the person, until their next message: a sub-agent that
+    /// starts only now is stopped too.
+    stopped: bool,
 }
 
 impl Bridge {
@@ -219,6 +279,25 @@ impl Bridge {
         .await;
     }
 
+    /// A command's answer. It ends the turn it is all of, but not one it was
+    /// sent into.
+    async fn say(&mut self) {
+        let Some(says) = self.says.take() else {
+            return;
+        };
+        self.said += 1;
+        let id = format!("command_{}", self.said);
+        let said = json!({"type": "text", "text": says});
+        let mut updates =
+            vec![json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": said})];
+        if self.chat.as_ref().is_some_and(|chat| chat.turn.is_none()) {
+            updates.push(
+                json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}),
+            );
+        }
+        self.updates(updates).await;
+    }
+
     /// One line from the worker.
     async fn heard(&mut self, line: &str) {
         let Ok(Value::Object(mut frame)) = serde_json::from_str(line) else {
@@ -229,6 +308,8 @@ impl Bridge {
             (Some(Value::String(method)), Some(id)) => {
                 let answer = self.request(&method, &params).await;
                 let begun = method == "session/prompt" && answer.is_ok();
+                let opened = matches!(method.as_str(), "session/new" | "session/resume");
+                let opened = opened && answer.is_ok();
                 self.send(match answer {
                     Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                     Err(refusal) => {
@@ -242,6 +323,10 @@ impl Bridge {
                 .await;
                 if begun {
                     self.running().await;
+                    self.say().await;
+                }
+                if opened {
+                    self.updates(vec![commands::listed()]).await;
                 }
             }
             (Some(Value::String(method)), None) if method == "session/cancel" => {
@@ -250,13 +335,34 @@ impl Bridge {
             // The person's answer to a question of Codex's.
             (None, Some(id)) => {
                 let asked = id.as_u64().and_then(|id| self.asks.remove(&id));
-                if let Some((id, ask)) = asked {
-                    let answer = ask.answer(frame.get("result"));
-                    let _ = self.peer.answer(id, answer);
+                if let Some(waits) = asked {
+                    self.answered(waits, frame.get("result")).await;
                 }
             }
             _ => {}
         }
+    }
+
+    /// Hands the answer on to whoever asked in Codex.
+    async fn answered(&mut self, waits: Waits, answer: Option<&Value>) {
+        let chat = self.chat.as_ref();
+        let goes_on = chat.is_some_and(|chat| !chat.stopped && chat.thread != waits.thread);
+        let unseen = answer.is_some_and(|answer| answer["outcome"]["outcome"] == "cancelled");
+        let mut told = waits.asked.answer(answer);
+        if goes_on && unseen && matches!(waits.asked, Asked::Approval(_)) {
+            // The chat's turn ended, not the sub-agent's: it hears a no and
+            // goes on, where a cancel would stop it.
+            if told["decision"] == "cancel" {
+                told["decision"] = json!("decline");
+            }
+            if waits.in_turn {
+                self.notice(
+                    "The conversation's turn ended with a sub-agent's request open, so it was told no.",
+                )
+                .await;
+            }
+        }
+        let _ = self.peer.answer(waits.id, told);
     }
 
     async fn request(&mut self, method: &str, params: &Value) -> Result<Value, Refusal> {
@@ -309,7 +415,8 @@ impl Bridge {
         }
         let config = ask("config/read", json!({"cwd": cwd, "includeLayers": false})).await?;
         // Older ones have neither.
-        let profiles = self.profiles(cwd).await;
+        let profiles = self.pages("permissionProfile/list", json!({ "cwd": cwd }));
+        let profiles = profiles.await.unwrap_or_default();
         let requirements = ask("configRequirements/read", Value::Null).await;
         self.modes = Modes::read(
             &config,
@@ -340,24 +447,18 @@ impl Bridge {
         json!({"cwd": params["cwd"], "sandbox": "read-only", "config": config})
     }
 
-    /// The permission profiles Codex lists for a folder, all pages of them.
-    async fn profiles(&self, cwd: &Value) -> Vec<Value> {
-        let mut profiles = Vec::new();
-        let mut params = json!({ "cwd": cwd });
+    /// The rows of a list of Codex's, all pages of them.
+    async fn pages(&self, method: &str, mut params: Value) -> Result<Vec<Value>, PeerError> {
+        let mut rows = Vec::new();
         for _ in 0..MAX_PAGES {
-            let page = self
-                .peer
-                .request("permissionProfile/list", params.clone(), SHORT);
-            let Ok(page) = page.await else {
-                break;
-            };
-            profiles.extend(page["data"].as_array().into_iter().flatten().cloned());
+            let page = self.peer.request(method, params.clone(), SHORT).await?;
+            rows.extend(page["data"].as_array().into_iter().flatten().cloned());
             if page["nextCursor"].is_null() || page["nextCursor"] == params["cursor"] {
                 break;
             }
             params["cursor"] = page["nextCursor"].clone();
         }
-        profiles
+        Ok(rows)
     }
 
     async fn start(&mut self, params: &Value) -> Result<Value, Refusal> {
@@ -414,9 +515,14 @@ impl Bridge {
             picks,
             note: (!note.is_empty()).then(|| note.join("\n\n")),
             turn: None,
+            begun: None,
+            leaked: None,
+            plans: (opened["collaborationMode"]["mode"] == "plan").then_some(true),
             told: None,
             items: Items::default(),
             sleep: None,
+            children: Children::new(thread),
+            stopped: false,
         });
         Ok(json!({"sessionId": thread, "configOptions": options}))
     }
@@ -438,22 +544,117 @@ impl Bridge {
         Ok(json!({"configOptions": picks.options(&modes, &models)}))
     }
 
-    /// Sends a message: into the turn that runs, else as a new one.
+    /// A message: a command, or one for Codex itself.
     async fn prompt(&mut self, params: &Value) -> Result<Value, Refusal> {
+        let chat = self.chat(params)?;
+        chat.stopped = false;
+        let works = chat.turn.is_some();
+        let Some(command) = commands::parse(&params["prompt"]) else {
+            return self.message(params, &params["prompt"]).await;
+        };
+        let says = match command {
+            // Codex would drop what it works on for it (tried with 0.180.0).
+            Command::Compact | Command::Review(_) if works => {
+                "Codex is still at work. Send this again when it is done.".to_string()
+            }
+            Command::Compact => {
+                let peer = self.peer.clone();
+                let chat = self.chat(params)?;
+                let thread = json!({"threadId": chat.thread});
+                // Its turn is the next to begin.
+                peer.request("thread/compact/start", thread, START).await?;
+                return Ok(json!({}));
+            }
+            Command::Review(target) => return self.review(params, target).await,
+            Command::Plan(given) => {
+                let peer = self.peer.clone();
+                let (modes, models) = (self.modes.clone(), self.models.clone());
+                let chat = self.chat(params)?;
+                let on = given.is_some() || chat.plans != Some(true);
+                let mut settings = Map::new();
+                settings.insert("threadId".into(), json!(chat.thread));
+                let mode = chat.collaboration(on, &chat.picks.turn(&modes, &models));
+                settings.insert("collaborationMode".into(), mode);
+                // At once, so that it holds when this process ends before the
+                // next message.
+                peer.request("thread/settings/update", Value::Object(settings), SHORT)
+                    .await?;
+                chat.plans = Some(on);
+                if let Some(given) = given {
+                    let mut prompt = params["prompt"].clone();
+                    prompt[0]["text"] = json!(given);
+                    return self.message(params, &prompt).await;
+                }
+                match on {
+                    true => "Plan mode is on: Codex plans with you before it changes anything. Send `/plan` once more to turn it off.",
+                    false => "Plan mode is off.",
+                }
+                .to_string()
+            }
+            Command::Status => {
+                let (modes, models) = (self.modes.clone(), self.models.clone());
+                let chat = self.chat(params)?;
+                let options = chat.picks.options(&modes, &models);
+                let plans = chat.plans == Some(true);
+                commands::status(&options, plans, &chat.folder, &chat.thread)
+            }
+            Command::Skills => {
+                let folders = json!({"cwds": [self.chat(params)?.folder]});
+                let skills = self.peer.request("skills/list", folders, SHORT);
+                commands::skills(&skills.await?)
+            }
+            Command::Mcp => {
+                let asks = json!({"threadId": self.chat(params)?.thread,
+                    "detail": "toolsAndAuthOnly"});
+                commands::servers(&self.pages("mcpServerStatus/list", asks).await?)
+            }
+            Command::Rename(name) => {
+                let named = json!({"threadId": self.chat(params)?.thread, "name": name});
+                self.peer.request("thread/name/set", named, SHORT).await?;
+                format!("This conversation is now called “{name}”.")
+            }
+            Command::Say(says) => says,
+        };
+        self.says = Some(says);
+        Ok(json!({}))
+    }
+
+    /// Codex reviews in a turn of its own, which takes no settings along: they
+    /// are told before, so that it never runs looser than the chat.
+    async fn review(&mut self, params: &Value, target: Value) -> Result<Value, Refusal> {
         let peer = self.peer.clone();
         let (modes, models) = (self.modes.clone(), self.models.clone());
         let chat = self.chat(params)?;
-        let picked = chat.picks.turn(&modes, &models);
+        let picked = chat.runs_with(&modes, &models);
+        let mut settings = picked.clone();
+        settings.insert("threadId".into(), json!(chat.thread));
+        chat.told = None;
+        peer.request("thread/settings/update", Value::Object(settings), SHORT)
+            .await?;
+        let review = json!({"threadId": chat.thread, "target": target, "delivery": "inline"});
+        let begun = peer.request("review/start", review, START).await?;
+        chat.told = Some(picked);
+        chat.turn = begun["turn"]["id"].as_str().map(str::to_string);
+        chat.begun = None;
+        Ok(json!({}))
+    }
+
+    /// Sends a message: into the turn that runs, else as a new one.
+    async fn message(&mut self, params: &Value, prompt: &Value) -> Result<Value, Refusal> {
+        let peer = self.peer.clone();
+        let (modes, models) = (self.modes.clone(), self.models.clone());
+        let chat = self.chat(params)?;
+        let picked = chat.runs_with(&modes, &models);
         let mut told = Map::new();
         told.insert("threadId".into(), json!(chat.thread));
-        told.insert("input".into(), input(&params["prompt"]));
+        told.insert("input".into(), input(prompt));
         // `chat.turn` stays until another one has begun: when none does, its
         // end is still to be told.
         let changed = chat.told.as_ref() != Some(&picked);
         if let Some(turn) = chat.turn.as_ref().filter(|_| changed) {
             // One Codex started by itself, with what an earlier message was
             // told: a mode picked since counts from this message on.
-            stop(&peer, &chat.thread, turn).await?;
+            stop(&peer, &chat.thread, chat.begun.as_ref().unwrap_or(turn)).await?;
         }
         if let Some(turn) = chat.turn.as_ref().filter(|_| !changed) {
             told.insert("expectedTurnId".into(), json!(turn));
@@ -488,33 +689,72 @@ impl Bridge {
         Ok(json!({}))
     }
 
-    /// Stop: ends the turn, and with it each command it left running.
+    /// Stop: ends the turn, each sub-agent's, and every command they left
+    /// running.
     async fn interrupt(&mut self) {
-        let Some(chat) = &self.chat else {
+        let Some(chat) = &mut self.chat else {
             return;
         };
-        let Some(turn) = &chat.turn else {
-            return;
-        };
-        let clean = json!({"threadId": chat.thread});
-        let stopped = stop(&self.peer, &chat.thread, turn).await;
-        let cleaned = self
-            .peer
-            .request("thread/backgroundTerminals/clean", clean, SHORT);
-        // The worker ends its process then.
-        if let Err(error) = stopped.and(cleaned.await.map(drop)) {
-            tracing::debug!(%error, "Codex did not take the stop");
+        chat.stopped = true;
+        // The chat's first, so that it starts no other meanwhile.
+        let turn = chat
+            .turn
+            .as_ref()
+            .map(|turn| chat.begun.as_ref().unwrap_or(turn));
+        let own = (chat.thread.clone(), turn.cloned());
+        for (thread, turn) in std::iter::once(own).chain(chat.children.threads()) {
+            halt(&self.peer, &thread, turn.as_deref()).await;
         }
     }
 
     async fn event(&mut self, event: Event) {
         match event {
             Event::Notification { method, params } => {
-                if self.is_own(&params) {
-                    self.told(&method, &params).await;
+                // By its id, whoever asked.
+                if method == "serverRequest/resolved" {
+                    self.taken_back(&params["requestId"]).await;
+                    return;
+                }
+                let own = self.is_own(&params);
+                if let Some(chat) = &mut self.chat {
+                    let thread = params["threadId"].as_str().unwrap_or(&chat.thread);
+                    let told: Told = match own {
+                        true => chat.children.named(thread, &method, &params["item"]),
+                        false => chat.children.event(thread, &method, &params),
+                    };
+                    let names = own && !told.is_empty();
+                    self.pass_on(told).await;
+                    if names {
+                        self.halt_late().await;
+                    }
+                }
+                let thread = params["threadId"].as_str().unwrap_or_default();
+                match method.as_str() {
+                    _ if own => self.told(&method, &params).await,
+                    "turn/started" => self.halt_late().await,
+                    "turn/completed" => self.withdraw_of(thread).await,
+                    _ => {}
                 }
             }
             Event::Request { id, method, params } => self.asked(id, &method, &params).await,
+        }
+    }
+
+    /// Updates of the chat's and of its sub-agents'.
+    async fn pass_on(&mut self, told: Told) {
+        for (session, update) in told {
+            self.update(&session, update).await;
+        }
+    }
+
+    /// A sub-agent that began to work after a Stop is stopped too.
+    async fn halt_late(&mut self) {
+        let chat = self.chat.as_ref().filter(|chat| chat.stopped);
+        let threads = chat.map(|chat| chat.children.threads());
+        for (thread, turn) in threads.unwrap_or_default() {
+            if turn.is_some() {
+                halt(&self.peer, &thread, turn.as_deref()).await;
+            }
         }
     }
 
@@ -530,14 +770,30 @@ impl Bridge {
         match method {
             "turn/started" => {
                 let id = params["turn"]["id"].as_str().map(str::to_string);
-                if let Some(chat) = self.chat.as_mut() {
-                    chat.items.event(method, params);
-                    chat.turn = chat.turn.take().or(id);
+                let Some(chat) = self.chat.as_mut() else {
+                    return;
+                };
+                chat.items.event(method, params);
+                chat.begun = id.clone();
+                if chat.turn.is_none() {
+                    chat.turn = id.clone();
+                }
+                // A command's turn is known only now: Stop may have come first.
+                if chat.stopped {
+                    let thread = chat.thread.clone();
+                    halt(&self.peer, &thread, id.as_deref()).await;
                 }
                 self.running().await;
             }
+            "thread/name/updated" => {
+                let name = &params["threadName"];
+                self.updates(vec![
+                    json!({"sessionUpdate": "session_info_update", "title": name}),
+                ])
+                .await;
+            }
             "turn/completed" => self.ended(&params["turn"]).await,
-            "serverRequest/resolved" => self.taken_back(&params["requestId"]).await,
+            "error" => self.failed(params).await,
             _ => {
                 let Some(chat) = self.chat.as_mut() else {
                     return;
@@ -549,6 +805,25 @@ impl Bridge {
         }
     }
 
+    /// A turn can fail before it begins, as a review of a branch does where
+    /// there is no Git repository. Codex tells of no end then.
+    async fn failed(&mut self, params: &Value) {
+        let Some(chat) = self.chat.as_mut() else {
+            return;
+        };
+        chat.leaked = None;
+        let turn = &params["turnId"];
+        let is_over = params["willRetry"] != true && chat.begun.is_none();
+        if is_over && chat.turn.is_some() && chat.turn.as_deref() == turn.as_str() {
+            let error = &params["error"];
+            self.ended(&json!({"id": turn, "status": "failed", "error": error}))
+                .await;
+            if let Some(chat) = self.chat.as_mut() {
+                chat.leaked = Some(error["message"].clone());
+            }
+        }
+    }
+
     async fn ended(&mut self, turn: &Value) {
         let Some(chat) = self.chat.as_mut() else {
             return;
@@ -556,36 +831,42 @@ impl Bridge {
         if chat.turn.as_deref() != turn["id"].as_str() {
             return;
         }
+        let mut turn = turn.clone();
+        let leaked = chat.leaked.take();
+        if turn["status"] == "failed" && leaked.is_some_and(|m| m == turn["error"]["message"]) {
+            turn["status"] = json!("completed");
+        }
         chat.turn = None;
+        chat.begun = None;
         chat.sleep = None;
         let cut = turn["status"] != "completed";
         let mut updates = chat.items.finish(cut);
-        let mut state = json!({"sessionUpdate": "state_update", "state": "idle"});
-        state["stopReason"] = json!(match turn["status"].as_str() {
-            Some("completed") => "end_turn",
-            Some("interrupted") => "cancelled",
-            _ => "error",
-        });
-        if state["stopReason"] == "error" {
-            state["error"] = error(&turn["error"]);
-        }
+        let mut state = end_of(&turn);
+        state["sessionUpdate"] = json!("state_update");
+        state["state"] = json!("idle");
         updates.push(state);
-        // Codex waits for none of them any more.
-        let open: Vec<u64> = self.asks.keys().copied().collect();
-        for id in open {
-            self.withdraw(id).await;
-        }
+        let thread = chat.thread.clone();
+        self.withdraw_of(&thread).await;
         self.updates(updates).await;
     }
 
     /// Codex asks something, and its turn stands still until it is answered.
     async fn asked(&mut self, id: Value, method: &str, params: &Value) {
         let own = self.is_own(params);
-        let chat = self.chat.as_ref().filter(|_| own);
-        let ask = chat.and_then(|chat| {
-            let call = params["itemId"].as_str().and_then(|id| chat.items.call(id));
-            let ask = Ask::new(method, params, call, &chat.folder)?;
-            Some((chat.thread.clone(), ask))
+        let ask = self.chat.as_ref().and_then(|chat| {
+            let thread = params["threadId"].as_str().filter(|_| !own);
+            // One nobody named may be anybody's.
+            let (thread, items) = match thread {
+                Some(thread) => (thread, chat.children.items(thread)?),
+                None => (chat.thread.as_str(), &chat.items),
+            };
+            let call = params["itemId"].as_str().and_then(|id| items.call(id));
+            let ask = Ask::new(method, params, call, &chat.folder).map(Asked::Approval);
+            let ask = ask.or_else(|| {
+                let calls = |server: &str, given: &Value| items.calls(server, given);
+                Question::new(method, params, calls).map(Asked::Question)
+            })?;
+            Some((thread.to_string(), ask))
         });
         let Some((thread, ask)) = ask else {
             match no(method) {
@@ -596,31 +877,58 @@ impl Bridge {
                     let _ = self.peer.refuse(id, method);
                 }
             }
-            let who = if own {
-                "Codex"
-            } else {
-                "A sub-agent of Codex's"
+            let server = params["serverName"].as_str().filter(|_| own);
+            let who = match server {
+                Some(server) => format!("The MCP server {server}"),
+                None if own => "Codex".into(),
+                None => "A sub-agent of Codex's".into(),
             };
-            self.notice(&format!(
-                "{who} asked something this way to run it can't show yet, so it was told no."
-            ))
-            .await;
+            let what = match question::is_secret(method, params) {
+                true => "something secret, which a card would keep in the chat",
+                false => "something the chat can't show",
+            };
+            let told = match method == question::OWN {
+                true => "it got no answer",
+                false => "it was told no",
+            };
+            self.notice(&format!("{who} asked for {what}, so {told}."))
+                .await;
             return;
         };
-        let mut request = ask.request.clone();
+        let (asks, mut request) = ask.request();
         request["sessionId"] = json!(thread);
+        let who = self.chat.as_ref().filter(|_| !own);
+        if let Some(who) = who.and_then(|chat| chat.children.name(&thread)) {
+            by(who, &mut request);
+        }
         let number = self.next_ask;
         self.next_ask += 1;
-        self.asks.insert(number, (id, ask));
+        let waits = Waits {
+            id,
+            thread,
+            asked: ask,
+            in_turn: self.chat.as_ref().is_some_and(|chat| chat.turn.is_some()),
+        };
+        self.asks.insert(number, waits);
         self.send(json!({"jsonrpc": "2.0", "id": number,
-            "method": "session/request_permission", "params": request}))
+            "method": asks, "params": request}))
             .await;
+    }
+
+    /// The turn of `thread` is over, so it waits for no answer any more. What
+    /// another one asked stays: a sub-agent can work on after the chat's turn.
+    async fn withdraw_of(&mut self, thread: &str) {
+        let asks = self.asks.iter().filter(|(_, waits)| waits.thread == thread);
+        let numbers: Vec<u64> = asks.map(|(number, _)| *number).collect();
+        for number in numbers {
+            self.withdraw(number).await;
+        }
     }
 
     /// Codex no longer waits for its question `id`: answered, or gone.
     async fn taken_back(&mut self, id: &Value) {
         let mut asks = self.asks.iter();
-        let asked = asks.find(|(_, (asked, _))| asked == id);
+        let asked = asks.find(|(_, waits)| waits.id == *id);
         if let Some(number) = asked.map(|(number, _)| *number) {
             self.withdraw(number).await;
         }
@@ -643,6 +951,26 @@ impl Bridge {
 }
 
 impl Chat {
+    /// What Codex is told to run with.
+    fn runs_with(&self, modes: &Modes, models: &[Model]) -> Map<String, Value> {
+        let mut told = self.picks.turn(modes, models);
+        if let Some(plans) = self.plans {
+            let mode = self.collaboration(plans, &told);
+            told.insert("collaborationMode".into(), mode);
+        }
+        told
+    }
+
+    /// Plan mode on or off, with the model and the effort of `picked`.
+    fn collaboration(&self, plans: bool, picked: &Map<String, Value>) -> Value {
+        let settings = json!({
+            "model": picked.get("model"),
+            "reasoning_effort": picked.get("effort"),
+            "developer_instructions": null,
+        });
+        json!({"mode": if plans { "plan" } else { "default" }, "settings": settings})
+    }
+
     fn note_sleep(&mut self, method: &str, item: &Value) {
         let id = item["id"].as_str().unwrap_or_default();
         match method {
@@ -656,6 +984,45 @@ impl Chat {
             }
             _ => {}
         }
+    }
+}
+
+/// Says on a card which sub-agent asks.
+fn by(who: &str, request: &mut Value) {
+    let nameless = "A sub-agent".to_string();
+    let named = match misleads(who) {
+        true => nameless.clone(),
+        false => format!("Sub-agent “{who}”"),
+    };
+    let Some(title) = request["title"].as_str() else {
+        if request["message"] == "" {
+            request["message"] = json!(format!("{named} asks."));
+        }
+        return;
+    };
+    // An approval's question is its title and its call's, in so much room.
+    let call = request["subject"]["toolCall"]["title"].as_str();
+    let call = call.unwrap_or_default().chars().count();
+    let titled = format!("{named}: {title}");
+    let titled = match titled.chars().count() + 1 + call > MAX_CARD_QUESTION {
+        true => format!("{nameless}: {title}"),
+        false => titled,
+    };
+    request["title"] = json!(titled);
+}
+
+/// Ends the turn that runs, and the commands this one and earlier ones left
+/// running.
+async fn halt(peer: &Peer, thread: &str, turn: Option<&str>) {
+    let stopped = match turn {
+        Some(turn) => stop(peer, thread, turn).await,
+        None => Ok(()),
+    };
+    let clean = json!({"threadId": thread});
+    let cleaned = peer.request("thread/backgroundTerminals/clean", clean, SHORT);
+    // The worker ends its process then.
+    if let Err(error) = stopped.and(cleaned.await.map(drop)) {
+        tracing::debug!(%error, "Codex did not take the stop");
     }
 }
 
@@ -698,11 +1065,18 @@ fn no(method: &str) -> Option<Value> {
             Some(json!({"decision": "decline"}))
         }
         "item/permissions/requestApproval" => Some(json!({"permissions": {}, "scope": "turn"})),
-        "mcpServer/elicitation/request" => {
-            Some(json!({"action": "decline", "content": null, "_meta": null}))
-        }
-        _ => None,
+        _ => question::unshown(method),
     }
+}
+
+/// How a turn ended, as ACP's `stopReason` and `error`.
+pub(super) fn end_of(turn: &Value) -> Value {
+    let reason = match turn["status"].as_str() {
+        Some("completed") => "end_turn",
+        Some("interrupted") => "cancelled",
+        _ => return json!({"stopReason": "error", "error": error(&turn["error"])}),
+    };
+    json!({ "stopReason": reason })
 }
 
 /// Why a turn failed, in Codex's words.
@@ -774,6 +1148,13 @@ mod tests {
             params
         }
 
+        /// A notification of Codex's about `thread`.
+        async fn tell(&mut self, method: &str, thread: &str, mut params: Value) {
+            params["threadId"] = json!(thread);
+            let told = json!({"method": method, "params": params});
+            self.codex.send(told).await;
+        }
+
         /// Asks the bridge `method` while Codex answers by `script`.
         async fn ask(
             &mut self,
@@ -802,6 +1183,11 @@ mod tests {
             script.push(("thread/start", opened()));
             let (session, mut told) = lab.ask("session/new", new, &script).await;
             assert_eq!(session.unwrap()["sessionId"], THREAD);
+            let Inbound::Notification { params, .. } = lab.next().await else {
+                panic!("the `/` menu gets its list");
+            };
+            let listed = &params["update"]["availableCommands"];
+            assert!(listed.to_string().contains("\"compact\""));
             (lab, told.pop().unwrap())
         }
 
@@ -1053,6 +1439,61 @@ mod tests {
         assert!(!seen.iter().any(is_withdrawal));
     }
 
+    #[tokio::test]
+    async fn a_question_goes_to_the_person_and_the_answer_back() {
+        let (mut lab, _) = Lab::open().await;
+        let own = json!({"threadId": THREAD, "turnId": "u", "itemId": "i", "questions": [
+            {"id": "store", "header": "Store", "question": "Which one?", "isOther": true, "isSecret": false,
+             "options": [{"label": "SQLite", "description": ""}, {"label": "Postgres", "description": ""}]},
+        ]});
+        let servers = json!({"threadId": THREAD, "turnId": null, "serverName": "docs", "mode": "form",
+            "_meta": null, "message": "Go on?", "requestedSchema": {"type": "object", "properties": {}}});
+        for (method, params, content, told) in [
+            (
+                question::OWN,
+                own,
+                json!({"q0": "Postgres"}),
+                json!({"answers": {"store": {"answers": ["Postgres"]}}}),
+            ),
+            (
+                question::SERVERS,
+                servers,
+                json!({"answer": "yes"}),
+                json!({"action": "accept", "content": null, "_meta": null}),
+            ),
+        ] {
+            lab.codex
+                .send(json!({"id": 9, "method": method, "params": params}))
+                .await;
+            let Inbound::Request { id, method, params } = lab.next().await else {
+                panic!("the person is asked");
+            };
+            // Not as a permission, which `auto_allow` could answer.
+            assert_eq!(method, elicitation::METHOD);
+            assert_eq!(params["sessionId"], THREAD);
+            let answer = json!({"action": "accept", "content": content});
+            lab.rpc.respond(id, Ok(answer)).unwrap();
+            assert_eq!(lab.codex.next().await["result"], told);
+        }
+    }
+
+    #[tokio::test]
+    async fn something_secret_is_not_asked_on_a_card() {
+        let (mut lab, _) = Lab::open().await;
+        let params = json!({"threadId": THREAD, "itemId": "i", "questions": [
+            {"id": "key", "header": "Key", "question": "Your key?", "isSecret": true, "options": null},
+        ]});
+        lab.codex
+            .send(json!({"id": 9, "method": question::OWN, "params": params}))
+            .await;
+        assert_eq!(lab.codex.next().await["result"], json!({"answers": {}}));
+        let Inbound::Notification { params, .. } = lab.next().await else {
+            panic!("the chat hears of it");
+        };
+        let title = params["update"]["title"].as_str().unwrap();
+        assert!(title.contains("secret"), "{title}");
+    }
+
     fn is_withdrawal(message: &Inbound) -> bool {
         matches!(message, Inbound::Notification { method, .. } if method == "$/cancel_request")
     }
@@ -1268,7 +1709,11 @@ mod tests {
                 THREAD,
                 Some(json!({"action": "decline", "content": null, "_meta": null})),
             ),
-            ("item/tool/requestUserInput", THREAD, None),
+            (
+                "item/tool/requestUserInput",
+                THREAD,
+                Some(json!({"answers": {}})),
+            ),
             ("made/up", THREAD, None),
         ] {
             let params = json!({"threadId": thread, "itemId": "i", "command": "ls"});
@@ -1302,6 +1747,413 @@ mod tests {
         let (seen, _) = lab.until_idle().await;
         let thought = |u: &Value| u["sessionUpdate"] == "agent_thought_chunk";
         assert!(!updates(&seen).iter().any(thought));
+    }
+
+    fn said(seen: &[Inbound]) -> String {
+        let seen = updates(seen);
+        let said = seen
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk");
+        said.filter_map(|u| u["content"]["text"].as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_command_without_a_turn_answers_and_ends() {
+        let (mut lab, _) = Lab::open().await;
+        let named = [("thread/name/set", json!({}))];
+        let (taken, told) = lab.prompt("/rename Herons", &named).await;
+        taken.unwrap();
+        assert_eq!(told[0], json!({"threadId": THREAD, "name": "Herons"}));
+        let (seen, idle) = lab.until_idle().await;
+        assert_eq!(idle["stopReason"], "end_turn");
+        assert!(said(&seen).contains("Herons"));
+        // Codex tells of the name, and the conversation takes it.
+        lab.tell(
+            "thread/name/updated",
+            THREAD,
+            json!({"threadName": "Herons"}),
+        )
+        .await;
+        let Inbound::Notification { params, .. } = lab.next().await else {
+            panic!("the name goes on");
+        };
+        assert_eq!(params["update"]["title"], "Herons");
+
+        lab.prompt("/status", &[]).await.0.unwrap();
+        let status = said(&lab.until_idle().await.0);
+        assert!(
+            status.contains("Model") && status.contains(THREAD),
+            "{status}"
+        );
+        let refused = json!({"error": {"code": -32600, "message": "no"}});
+        let (failed, _) = lab.prompt("/skills", &[("skills/list", refused)]).await;
+        assert!(failed.is_err());
+    }
+
+    #[tokio::test]
+    async fn plan_mode_goes_with_each_turn_until_it_is_off() {
+        let (mut lab, _) = Lab::open().await;
+        let turn = |id: &str| json!({"turn": {"id": id, "status": "inProgress"}});
+        let done = |id: &str| json!({"turn": {"id": id, "status": "completed"}});
+        let mut last = Value::Null;
+        for (words, id, input, mode) in [
+            ("go", "a", "go", None),
+            ("/plan the move", "b", "the move", Some("plan")),
+            ("and more", "c", "and more", Some("plan")),
+        ] {
+            let start = ("turn/start", turn(id));
+            let script = match words.starts_with('/') {
+                true => vec![("thread/settings/update", json!({})), start],
+                false => vec![start],
+            };
+            let (_, told) = lab.prompt(words, &script).await;
+            let told = told.last().unwrap();
+            assert_eq!(told["input"][0]["text"], input);
+            assert_eq!(told["collaborationMode"]["mode"].as_str(), mode);
+            lab.tell("turn/completed", THREAD, done(id)).await;
+            lab.until_idle().await;
+            last = told["collaborationMode"].clone();
+        }
+        assert_eq!(last["settings"]["model"], "big");
+        // Codex hears of it at once: this process may end before a message.
+        let update = [("thread/settings/update", json!({}))];
+        let (_, told) = lab.prompt("/plan", &update).await;
+        assert_eq!(told[0]["collaborationMode"]["mode"], "default");
+        assert!(said(&lab.until_idle().await.0).contains("off"));
+        // Told so once more: Codex would keep it.
+        let (_, told) = lab.prompt("do it", &[("turn/start", turn("d"))]).await;
+        assert_eq!(told[0]["collaborationMode"]["mode"], "default");
+    }
+
+    /// Prevents: a review that runs with looser settings than the chat, one
+    /// Stop doesn't reach, and the reviewer's form in the chat.
+    #[tokio::test]
+    async fn a_review_runs_as_the_chat_does_and_can_be_stopped() {
+        let (mut lab, _) = Lab::open().await;
+        let begun = json!({"turn": {"id": "answered", "status": "inProgress"}});
+        let script = [
+            ("thread/settings/update", json!({})),
+            ("review/start", begun),
+        ];
+        let (taken, told) = lab.prompt("/review", &script).await;
+        taken.unwrap();
+        assert_eq!(told[0]["approvalPolicy"], "on-request");
+        assert_eq!(told[0]["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(told[1]["target"], json!({"type": "uncommittedChanges"}));
+        let item = |kind: &str, text: &str| json!({"item": {"type": kind, "id": format!("{kind}{text}"), "text": text, "review": "current changes"}});
+        lab.tell("item/started", THREAD, item("enteredReviewMode", ""))
+            .await;
+        lab.tell("turn/started", THREAD, json!({"turn": {"id": "started"}}))
+            .await;
+        lab.tell(
+            "item/agentMessage/delta",
+            THREAD,
+            json!({"itemId": "r", "delta": "{\"findings"}),
+        )
+        .await;
+        lab.tell(
+            "item/completed",
+            THREAD,
+            item("agentMessage", "{\"findings\": []}"),
+        )
+        .await;
+        lab.tell("item/completed", THREAD, item("exitedReviewMode", ""))
+            .await;
+        lab.tell(
+            "item/completed",
+            THREAD,
+            item("agentMessage", "One problem."),
+        )
+        .await;
+        // Read before the stop, which goes another way.
+        let mut seen = Vec::new();
+        while said(&seen).is_empty() {
+            seen.push(lab.next().await);
+        }
+        lab.rpc
+            .notify("session/cancel", json!({"sessionId": THREAD}))
+            .unwrap();
+        let ends = [
+            ("turn/interrupt", json!({})),
+            ("thread/backgroundTerminals/clean", json!({})),
+        ];
+        let told = Lab::answers(&mut lab.codex, &ends).await;
+        assert_eq!(told[0]["turnId"], "started");
+        let over = json!({"turn": {"id": "answered", "status": "interrupted"}});
+        lab.tell("turn/completed", THREAD, over).await;
+        let (rest, idle) = lab.until_idle().await;
+        assert_eq!(idle["stopReason"], "cancelled");
+        seen.extend(rest);
+        assert_eq!(said(&seen), "One problem.");
+    }
+
+    /// Prevents: a turn that never ends, and the next one that seems to fail.
+    #[tokio::test]
+    async fn a_review_that_never_begins_ends_with_codexs_words() {
+        let (mut lab, _) = Lab::open().await;
+        let turn = |id: &str| json!({"turn": {"id": id, "status": "inProgress"}});
+        let script = [
+            ("thread/settings/update", json!({})),
+            ("review/start", turn("a")),
+        ];
+        let (taken, told) = lab.prompt("/review-branch main", &script).await;
+        taken.unwrap();
+        assert_eq!(told[1]["target"]["branch"], "main");
+        let why = json!({"message": "not a git repository"});
+        let failed = json!({"turnId": "a", "willRetry": false, "error": why});
+        lab.tell("error", THREAD, failed.clone()).await;
+        let (_, idle) = lab.until_idle().await;
+        assert_eq!(idle["stopReason"], "error");
+        assert_eq!(idle["error"]["message"], "not a git repository");
+
+        for (own, reason) in [(false, "end_turn"), (true, "error")] {
+            lab.prompt("go", &[("turn/start", turn("b"))])
+                .await
+                .0
+                .unwrap();
+            lab.tell("turn/started", THREAD, turn("b")).await;
+            if own {
+                let mut failed = failed.clone();
+                failed["turnId"] = json!("b");
+                lab.tell("error", THREAD, failed).await;
+            }
+            let over = json!({"turn": {"id": "b", "status": "failed", "error": why}});
+            lab.tell("turn/completed", THREAD, over).await;
+            assert_eq!(lab.until_idle().await.1["stopReason"], reason);
+        }
+    }
+
+    /// Prevents: a command that ends the turn it was sent into, for the chat
+    /// or for Codex.
+    #[tokio::test]
+    async fn a_command_leaves_the_work_that_runs_alone() {
+        let (mut lab, _) = Lab::open().await;
+        let turn = |id: &str, status: &str| json!({"turn": {"id": id, "status": status}});
+        let start = [("turn/start", turn("a", "inProgress"))];
+        lab.prompt("go", &start).await.0.unwrap();
+        lab.tell("turn/started", THREAD, turn("a", "inProgress"))
+            .await;
+        for command in ["/status", "/compact", "/review"] {
+            // Codex hears of none of them.
+            lab.prompt(command, &[]).await.0.unwrap();
+        }
+        lab.tell(
+            "item/completed",
+            THREAD,
+            json!({"item":
+            {"type": "agentMessage", "id": "m", "text": "Still here."}}),
+        )
+        .await;
+        lab.tell("turn/completed", THREAD, turn("a", "completed"))
+            .await;
+        // Its end is the first the chat hears of.
+        let (seen, _) = lab.until_idle().await;
+        let words = said(&seen);
+        assert_eq!(words.matches("still at work").count(), 2, "{words}");
+        assert!(words.ends_with("Still here."), "{words}");
+        let ids = updates(&seen);
+        let ids = ids.iter().filter_map(|u| u["messageId"].as_str());
+        let ids: std::collections::HashSet<&str> = ids.collect();
+        assert_eq!(ids.len(), 4);
+
+        lab.prompt("/compact", &[("thread/compact/start", json!({}))])
+            .await
+            .0
+            .unwrap();
+        for (method, status) in [
+            ("turn/started", "inProgress"),
+            ("turn/completed", "completed"),
+        ] {
+            lab.tell(method, THREAD, turn("b", status)).await;
+        }
+        assert_eq!(lab.until_idle().await.1["stopReason"], "end_turn");
+    }
+
+    #[tokio::test]
+    async fn a_stop_reaches_a_compaction_whose_turn_begins_after_it() {
+        let (mut lab, _) = Lab::open().await;
+        let compact = [("thread/compact/start", json!({}))];
+        lab.prompt("/compact", &compact).await.0.unwrap();
+        lab.rpc
+            .notify("session/cancel", json!({"sessionId": THREAD}))
+            .unwrap();
+        let clean = ("thread/backgroundTerminals/clean", json!({}));
+        Lab::answers(&mut lab.codex, std::slice::from_ref(&clean)).await;
+        lab.tell("turn/started", THREAD, json!({"turn": {"id": "late"}}))
+            .await;
+        let ends = [("turn/interrupt", json!({})), clean];
+        let told = Lab::answers(&mut lab.codex, &ends).await;
+        assert_eq!(told[0]["turnId"], "late");
+        let over = json!({"turn": {"id": "late", "status": "interrupted"}});
+        lab.tell("turn/completed", THREAD, over).await;
+        assert_eq!(lab.until_idle().await.1["stopReason"], "cancelled");
+    }
+
+    /// The chat's turn runs and has a sub-agent at work.
+    async fn with_a_sub_agent() -> (Lab, String) {
+        let (mut lab, _) = Lab::open().await;
+        let begun = begun("a command");
+        let turn = begun["turn"]["id"].as_str().unwrap().to_string();
+        lab.prompt("go", &[("turn/start", begun)]).await.0.unwrap();
+        let item = json!({"type": "subAgentActivity", "id": "s", "kind": "started",
+            "agentThreadId": "child", "agentPath": "/root/file_writer"});
+        lab.tell("item/started", THREAD, json!({ "item": item }))
+            .await;
+        let working = json!({"turn": {"id": "c", "status": "inProgress"}});
+        lab.tell("turn/started", "child", working).await;
+        (lab, turn)
+    }
+
+    /// Waits until the bridge has heard that the sub-agent is `state`: a Stop
+    /// comes another way than what Codex says, so it could be read first.
+    async fn child_is(lab: &mut Lab, state: &str) {
+        loop {
+            if let Inbound::Notification { params, .. } = lab.next().await
+                && params["update"]["sessionUpdate"] == "subagent_update"
+                && params["update"]["state"]["state"] == state
+            {
+                return;
+            }
+        }
+    }
+
+    fn child_asks() -> Value {
+        json!({"id": 9, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": "child", "turnId": "c", "itemId": "i", "kind": "command", "command": "ls",
+            "cwd": "/work/project", "availableDecisions": ["accept", "decline"]}})
+    }
+
+    /// The next request to the worker.
+    async fn request(lab: &mut Lab) -> (Value, Value) {
+        loop {
+            if let Inbound::Request { id, params, .. } = lab.next().await {
+                return (id, params);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_has_a_chat_of_its_own_and_asks_by_its_name() {
+        let (mut lab, _) = with_a_sub_agent().await;
+        for _ in 0..2 {
+            // Announced, and at work.
+            loop {
+                if let Inbound::Notification { params, .. } = lab.next().await
+                    && params["update"]["sessionUpdate"] == "subagent_update"
+                {
+                    assert_eq!(params["sessionId"], THREAD);
+                    assert_eq!(params["update"]["sessionId"], "child");
+                    assert_eq!(params["update"]["title"], "file writer");
+                    break;
+                }
+            }
+        }
+        let said = json!({"itemId": "m", "delta": "Looking"});
+        lab.tell("item/agentMessage/delta", "child", said).await;
+        let Inbound::Notification { params, .. } = lab.next().await else {
+            panic!("its text goes to its chat");
+        };
+        assert_eq!(params["sessionId"], "child");
+        assert_eq!(params["update"]["content"]["text"], "Looking");
+
+        lab.codex.send(child_asks()).await;
+        let (id, params) = request(&mut lab).await;
+        assert_eq!(params["sessionId"], "child");
+        let title = params[wire::V2_TITLE].as_str().unwrap();
+        assert!(title.starts_with("Sub-agent “file writer”: "), "{title}");
+        let outcome = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+        lab.rpc.respond(id, Ok(outcome)).unwrap();
+        let told = lab.codex.next().await;
+        assert_eq!(told["result"], json!({"decision": "accept"}));
+    }
+
+    /// Prevents: a sub-agent that waits for good, because the chat's turn
+    /// ended with its question open.
+    #[tokio::test]
+    async fn a_sub_agents_question_outlives_the_chats_turn_and_not_its_own() {
+        for (thread, turn, withdrawn) in [(THREAD, None, false), ("child", Some("c"), true)] {
+            let (mut lab, own) = with_a_sub_agent().await;
+            lab.codex.send(child_asks()).await;
+            let (id, _) = request(&mut lab).await;
+            let turn = turn.unwrap_or(&own);
+            let ended = json!({"turn": {"id": turn, "status": "completed"}});
+            lab.tell("turn/completed", thread, ended).await;
+            // Nothing else comes after this one.
+            lab.tell("warning", THREAD, json!({"message": "the last"}))
+                .await;
+            let mut taken = false;
+            loop {
+                let next = lab.next().await;
+                taken |= is_withdrawal(&next);
+                if let Inbound::Notification { params, .. } = next
+                    && params["update"]["sessionUpdate"] == "notice"
+                {
+                    break;
+                }
+            }
+            assert_eq!(taken, withdrawn, "{thread}");
+            if !withdrawn {
+                let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+                lab.rpc.respond(id, Ok(cancelled)).unwrap();
+                let told = lab.codex.next().await;
+                assert_eq!(told["id"], 9);
+                // Not "cancel", which would stop it.
+                assert_eq!(told["result"]["decision"], "decline");
+                let Inbound::Notification { params, .. } = lab.next().await else {
+                    panic!("the chat hears of it");
+                };
+                assert_eq!(params["update"]["sessionUpdate"], "notice");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_name_never_takes_a_cards_room() {
+        let ask = |call: usize| {
+            let mut request = json!({"title": "Make edits?",
+                "subject": {"type": "tool_call", "toolCall": {"title": "x".repeat(call)}}});
+            by(&"n".repeat(40), &mut request);
+            request["title"].as_str().unwrap().to_string()
+        };
+        assert!(ask(200).starts_with("Sub-agent “nnn"));
+        assert_eq!(ask(260), "A sub-agent: Make edits?");
+        let mut question = json!({"mode": "form", "message": ""});
+        by("a\u{202e}b", &mut question);
+        assert_eq!(question["message"], "A sub-agent asks.");
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_sub_agents_too_and_one_that_starts_late() {
+        let (mut lab, turn) = with_a_sub_agent().await;
+        // Announced, and at work.
+        child_is(&mut lab, "running").await;
+        child_is(&mut lab, "running").await;
+        lab.rpc
+            .notify("session/cancel", json!({"sessionId": THREAD}))
+            .unwrap();
+        let ends = [
+            ("turn/interrupt", json!({})),
+            ("thread/backgroundTerminals/clean", json!({})),
+        ];
+        let told = Lab::answers(&mut lab.codex, &[&ends[..], &ends[..]].concat()).await;
+        assert_eq!(told[0], json!({"threadId": THREAD, "turnId": turn}));
+        assert_eq!(told[2], json!({"threadId": "child", "turnId": "c"}));
+        assert_eq!(told[3]["threadId"], "child");
+        let over = json!({"turn": {"id": "c", "status": "interrupted"}});
+        lab.tell("turn/completed", "child", over).await;
+        child_is(&mut lab, "idle").await;
+        // At rest, only what it left running is ended.
+        lab.rpc
+            .notify("session/cancel", json!({"sessionId": THREAD}))
+            .unwrap();
+        let clean = ends[1].clone();
+        let again = [ends[0].clone(), clean.clone(), clean];
+        let told = Lab::answers(&mut lab.codex, &again).await;
+        assert_eq!(told[2], json!({"threadId": "child"}));
+        let late = json!({"turn": {"id": "d", "status": "inProgress"}});
+        lab.tell("turn/started", "child", late).await;
+        let told = Lab::answers(&mut lab.codex, &ends).await;
+        assert_eq!(told[0], json!({"threadId": "child", "turnId": "d"}));
     }
 
     #[tokio::test]

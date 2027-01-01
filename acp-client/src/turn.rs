@@ -211,8 +211,8 @@ struct Turn {
     unshown_questions: u32,
     /// The card waiting for the person; one at a time.
     question: Option<OpenQuestion>,
-    /// Permission requests that needed a card while one was open, in order:
-    /// each is judged again and shown once no card is open.
+    /// Requests that needed a card while one was open, in order: each is
+    /// judged again and shown once no card is open.
     waiting: VecDeque<Waiting>,
     /// What gave the agent its mode, where the chat's permission mode may.
     mode_rule: Option<ModeRule>,
@@ -257,12 +257,25 @@ struct OpenQuestion {
     rpc: RpcClient,
 }
 
-/// A permission request that waits behind an open card, not answered yet.
+/// A request that waits behind an open card, not answered yet.
 struct Waiting {
     /// The agent's request id.
     id: Value,
     params: Value,
     rpc: RpcClient,
+    /// A question, else a request for permission.
+    question: bool,
+}
+
+impl Waiting {
+    /// The person will not see it any more.
+    fn drop_unseen(self) {
+        let answer = match self.question {
+            true => elicitation::cancel(),
+            false => permission::cancelled(),
+        };
+        let _ = self.rpc.respond(self.id, Ok(answer));
+    }
 }
 
 enum Asked {
@@ -2115,8 +2128,7 @@ impl Turn {
                     self.withdraw().await;
                     self.save().await;
                 } else if let Some(at) = self.waiting.iter().position(|w| Some(&w.id) == id) {
-                    let taken = self.waiting.remove(at).expect("just found");
-                    let _ = taken.rpc.respond(taken.id, Ok(permission::cancelled()));
+                    self.waiting.remove(at).expect("just found").drop_unseen();
                 }
                 return None;
             }
@@ -2326,8 +2338,8 @@ impl Turn {
             None => permission::card(&params, name),
         };
         if let Some(card) = card {
-            if self.question.is_some() {
-                self.wait(rpc, id, params);
+            if self.question.is_some() || !self.waiting.is_empty() {
+                self.wait(rpc, id, params, false);
                 return;
             }
             let asked = Asked::Permission {
@@ -2372,17 +2384,32 @@ impl Turn {
         rule.moved(options::setting_mode(now, setting, self.row.mode_by_chat))
     }
 
-    fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {
+    fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value, question: bool) {
         let rpc = rpc.clone();
-        self.waiting.push_back(Waiting { id, params, rpc });
+        self.waiting.push_back(Waiting {
+            id,
+            params,
+            rpc,
+            question,
+        });
     }
 
     /// The next request that waited, judged now: the chat's mode may have changed.
     async fn show_waiting(&mut self, live: &mut Live) {
-        if let Some(Waiting { id, params, rpc }) = self.waiting.pop_front() {
-            self.permission(&rpc, live.folder.as_ref(), &mut live.named, id, params)
-                .await;
+        let Some(next) = self.waiting.pop_front() else {
+            return;
+        };
+        // Else it would wait behind those that came after it.
+        let later = std::mem::take(&mut self.waiting);
+        let (rpc, folder) = (&next.rpc, live.folder.as_ref());
+        match next.question {
+            true => self.question(rpc, next.id, next.params).await,
+            false => {
+                self.permission(rpc, folder, &mut live.named, next.id, next.params)
+                    .await
+            }
         }
+        self.waiting.extend(later);
     }
 
     /// The agent asks the person a question (a form); `auto_allow` never
@@ -2396,9 +2423,11 @@ impl Turn {
             let _ = rpc.respond(id, Ok(elicitation::cancel()));
             return;
         }
-        if self.question.is_none()
-            && let Some(form) = elicitation::form(&params)
-        {
+        if let Some(form) = elicitation::form(&params) {
+            if self.question.is_some() || !self.waiting.is_empty() {
+                self.wait(rpc, id, params, true);
+                return;
+            }
             match self.show(rpc, id, n, Asked::Form(form)).await {
                 Ok(()) => return,
                 Err(back) => id = back,
@@ -2542,11 +2571,11 @@ impl Turn {
         true
     }
 
-    /// The turn ends or is stopped: the open card goes, and the agent is told
-    /// `cancelled` for each request that waited behind it.
+    /// The turn ends or is stopped: the open card goes, and with it each
+    /// request that waited behind it.
     async fn withdraw_all(&mut self) {
-        for Waiting { id, rpc, .. } in std::mem::take(&mut self.waiting) {
-            let _ = rpc.respond(id, Ok(permission::cancelled()));
+        for waiting in std::mem::take(&mut self.waiting) {
+            waiting.drop_unseen();
         }
         self.withdraw().await;
     }

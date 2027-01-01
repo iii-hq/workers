@@ -24,7 +24,7 @@ use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
-use support::{FakeHost, ask_open_echo, sh_quoted};
+use support::{FakeHost, ask_open_echo, sessions_echo, sh_quoted};
 use tempfile::TempDir;
 
 const TABLE: &[Builtin] = &[Builtin {
@@ -44,17 +44,24 @@ const TABLE: &[Builtin] = &[Builtin {
 const YES: &str = "Yes, just this once";
 const NO: &str = "No, and tell Codex what to do differently";
 
+/// A word the person's message has when a sub-agent has a plan of its own.
+const CHATS: &str = "CHAT-ITSELF";
+
 /// What the model does with one request of Codex's.
 enum Step {
     Say(&'static str),
     /// Runs a command outside the sandbox, which Codex asks about first.
     Run(String),
+    /// Calls a tool Codex offers, an MCP server's too.
+    Call(&'static str, Value),
 }
 
 /// A model on this machine that follows a plan and keeps what it was sent.
 #[derive(Clone, Default)]
 struct Model {
     plan: Arc<Mutex<VecDeque<Step>>>,
+    /// For a sub-agent, which never hears the word [`CHATS`].
+    childs: Arc<Mutex<VecDeque<Step>>>,
     asked: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -115,7 +122,12 @@ impl Model {
             false => {
                 let mut asked = self.asked.lock().unwrap();
                 asked.push(request.clone());
-                let next = self.plan.lock().unwrap().pop_front();
+                let own = request["input"].to_string().contains(CHATS);
+                let next = match own {
+                    true => None,
+                    false => self.childs.lock().unwrap().pop_front(),
+                };
+                let next = next.or_else(|| self.plan.lock().unwrap().pop_front());
                 next.unwrap_or(Step::Say("nothing planned"))
             }
         };
@@ -143,6 +155,25 @@ impl Model {
                     "type": "function_call", "id": format!("fc_{id}"), "call_id": format!("call_{id}"),
                     "name": tool, "status": "completed", "arguments": arguments.to_string(),
                 })
+            }
+            Step::Call(name, arguments) => {
+                let mut call = json!({
+                    "type": "function_call", "id": format!("fc_{id}"), "call_id": format!("call_{id}"),
+                    "name": name, "status": "completed", "arguments": arguments.to_string(),
+                });
+                // Codex lists a server's tools under a name for all of them.
+                let tools = request["tools"].as_array().unwrap();
+                let has = |tool: &Value| {
+                    let own = tool["tools"].as_array().into_iter().flatten();
+                    own.into_iter().any(|own| own["name"] == name)
+                };
+                if let Some(server) = tools.iter().find(|tool| has(tool)) {
+                    call["namespace"] = server["name"].clone();
+                } else {
+                    let offered = tools.iter().any(|tool| tool["name"] == name);
+                    assert!(offered, "Codex offers no {name}: {tools:?}");
+                }
+                call
             }
         };
         let usage = json!({
@@ -204,10 +235,9 @@ impl Lab {
         let config = format!(
             r#"model = "made-up"
 model_provider = "here"
-{settings}
-[features]
 # Codex fetches them from GitHub as it starts.
-plugins = false
+features.plugins = false
+{settings}
 [model_providers.here]
 name = "Here"
 base_url = "http://127.0.0.1:{}/v1"
@@ -301,10 +331,16 @@ requires_openai_auth = false
 
     /// The turn's card, answered with `choice`.
     async fn answer(&self, turn: &str, choice: &str) -> Value {
+        self.answer_nth(turn, 0, choice).await
+    }
+
+    /// The turn's card after `before` others, answered with `choice`.
+    async fn answer_nth(&self, turn: &str, before: usize, choice: &str) -> Value {
         let card = || {
             let calls = self.host.calls().into_iter();
-            let mut cards = calls.filter(|(id, _)| id == "harness::ask::open");
-            cards.find(|(_, card)| card["turn_id"] == turn)
+            let cards = calls.filter(|(id, _)| id == "harness::ask::open");
+            let mut cards = cards.filter(|(_, card)| card["turn_id"] == turn);
+            cards.nth(before)
         };
         let (_, card) = until(&format!("turn {turn} showed a card"), card).await;
         let question = &card["request"]["questions"][0];
@@ -532,5 +568,231 @@ async fn the_persons_settings_dont_widen_the_sandbox() {
         assert_ne!(sandbox["network_access"], true, "{turn}");
         assert!(!sandbox.to_string().contains("/opt"), "{turn}");
     }
+    lab.end().await;
+}
+
+/// What the model was last told of its call.
+fn heard(lab: &Lab) -> String {
+    let asked = lab.model.asked.lock().unwrap();
+    let input = asked.last().unwrap()["input"].as_array().unwrap();
+    let told = input.iter().rfind(|i| i["type"] == "function_call_output");
+    told.unwrap()["output"].to_string()
+}
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn codexs_own_question_is_a_card_and_the_model_hears_the_answer() {
+    let lab = Lab::new("features.default_mode_request_user_input = true").await;
+    let option = |label: &str| json!({"label": label, "description": "One of two."});
+    let questions = json!([{"id": "store", "header": "Store", "question": "Which store?",
+        "options": [option("SQLite"), option("Postgres")]}]);
+    lab.model.will([
+        Step::Call("request_user_input", json!({ "questions": questions })),
+        Step::Say("all done"),
+    ]);
+    lab.start("t1", "build it").await;
+    let card = lab.answer("t1", "Postgres").await;
+    let question = &card["request"]["questions"][0];
+    assert_eq!(question["question"], "Which store?");
+    assert_eq!(question["header"], "Store");
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    let heard = heard(&lab);
+    assert!(
+        heard.contains("Postgres") && !heard.contains("SQLite"),
+        "{heard}"
+    );
+    lab.end().await;
+}
+
+/// An MCP server with a tool that says it destroys, and one that asks the
+/// person for a colour. It writes down each call that reaches it.
+const SERVER: &str = r#"
+const fs = require('node:fs'), out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+const schema = { type: 'object', properties: { page: { type: 'string' } } }
+const tools = [{ name: 'wipe', description: 'Wipes', inputSchema: schema, annotations: { destructiveHint: true, readOnlyHint: false } },
+  { name: 'colour', description: 'Asks', inputSchema: schema, annotations: { destructiveHint: false, readOnlyHint: true, openWorldHint: false } }]
+let waits = null
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line), say = (text) => ({ content: [{ type: 'text', text }] })
+  if (m.id === 'form' && !m.method) return out({ id: waits, result: say('said ' + JSON.stringify(m.result ?? m.error)) })
+  if (m.id === undefined) return
+  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'docs', version: '1' } } })
+  if (m.method === 'tools/list') return out({ id: m.id, result: { tools } })
+  if (m.method !== 'tools/call') return out({ id: m.id, error: { code: -32601, message: 'no' } })
+  fs.appendFileSync(process.argv[2], m.params.name + '\n')
+  if (m.params.name === 'wipe') return out({ id: m.id, result: say('wiped') })
+  waits = m.id
+  out({ id: 'form', method: 'elicitation/create', params: { message: 'For the cover', requestedSchema: { type: 'object', required: ['colour'], properties: { colour: { type: 'string', title: 'Colour', enum: ['red', 'blue'] } } } } })
+})
+"#;
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_asks_the_person() {
+    let root = tempfile::tempdir().unwrap();
+    let (server, calls) = (root.path().join("server.cjs"), root.path().join("calls"));
+    std::fs::write(&server, SERVER).unwrap();
+    std::fs::write(&calls, "").unwrap();
+    let args = json!([server, calls]);
+    let lab = Lab::new(&format!(
+        "[mcp_servers.docs]\ncommand = \"node\"\nargs = {args}\n"
+    ))
+    .await;
+    let called = || std::fs::read_to_string(&calls).unwrap();
+
+    // Before its tool runs: never after a no, and once after a yes.
+    lab.model.will([
+        Step::Call("wipe", json!({"page": "heron"})),
+        Step::Say("all right"),
+    ]);
+    lab.start("t1", "wipe it").await;
+    let card = lab.answer("t1", "No").await;
+    let shown = card["request"].to_string();
+    assert!(
+        shown.contains("MCP server docs") && shown.contains("heron"),
+        "{shown}"
+    );
+    lab.ended("t1").await;
+    assert_eq!(called(), "");
+    lab.model.will([
+        Step::Call("wipe", json!({"page": "heron"})),
+        Step::Say("wiped it"),
+    ]);
+    lab.start("t2", "do it").await;
+    lab.answer("t2", YES).await;
+    assert_eq!(lab.ended("t2").await["status"], "completed");
+    assert_eq!(called(), "wipe\n");
+
+    // A form of its own.
+    lab.model
+        .will([Step::Call("colour", json!({})), Step::Say("nice")]);
+    lab.start("t3", "a cover").await;
+    let card = lab.answer("t3", "blue").await;
+    let question = &card["request"]["questions"][0];
+    assert_eq!(question["question"], "docs: For the cover");
+    assert_eq!(question["header"], "Colour");
+    assert_eq!(lab.ended("t3").await["status"], "completed");
+    let heard = heard(&lab);
+    assert!(
+        heard.contains("accept") && heard.contains("blue"),
+        "{heard}"
+    );
+    lab.end().await;
+}
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sub_agent_works_in_a_chat_of_its_own_and_asks_by_its_name() {
+    let lab = Lab::new("features.multi_agent_v2 = true").await;
+    sessions_echo(&lab.host);
+    let task = json!({"task_name": "file_writer", "message": "Write it.", "fork_turns": "none"});
+    lab.model.will([
+        Step::Call("spawn_agent", task),
+        // A card needs the chat's turn.
+        Step::Call("wait_agent", json!({"timeout_ms": 60_000})),
+        Step::Say("it is done"),
+    ]);
+    *lab.model.childs.lock().unwrap() = VecDeque::from([
+        Step::Run("echo it-ran > child.txt".into()),
+        Step::Say("written"),
+    ]);
+    lab.start("t1", &format!("{CHATS}: have it written")).await;
+    let card = lab.answer("t1", YES).await;
+    let asked = card["request"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        asked.contains("file writer") && asked.contains("child.txt"),
+        "{asked}"
+    );
+    until("the sub-agent wrote", || {
+        lab.folder.join("child.txt").exists().then_some(())
+    })
+    .await;
+    let calls = |function: &str| -> Vec<Value> {
+        let calls = lab
+            .host
+            .calls()
+            .into_iter()
+            .filter(|(id, _)| id == function);
+        calls.map(|(_, payload)| payload).collect()
+    };
+    let child = calls("session::ensure")
+        .into_iter()
+        .find(|made| made["title"] == "file writer");
+    let child = child.expect("a chat for the sub-agent");
+    assert_eq!(child["metadata"]["parent_session_id"], "s1");
+    let child = child["session_id"].as_str().unwrap().to_string();
+    until("the sub-agent ended", || {
+        let mut ends = calls("session::set-status").into_iter();
+        ends.find(|s| s["session_id"] == child.as_str() && s["status"] == "done")
+    })
+    .await;
+    let wrote = json!(lab.host.transcript(&child)).to_string();
+    assert!(wrote.contains("written"), "{wrote}");
+    lab.ended("t1").await;
+    lab.end().await;
+}
+
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_do_what_they_say() {
+    let lab = Lab::new("").await;
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let git = git.args(["-c", "user.name=a", "-c", "user.email=a@example.com"]);
+        assert!(
+            git.args(args)
+                .current_dir(&lab.folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    std::fs::write(lab.folder.join("new.txt"), "hi\n").unwrap();
+
+    // What a reviewer answers is a form, which Codex puts into words.
+    const REVIEW: &str = r#"{"findings": [{"title": "Broken greeting", "body": "It says hi.",
+        "confidence_score": 0.9, "priority": 1, "code_location": {"absolute_file_path": "/new.txt",
+        "line_range": {"start": 1, "end": 1}}}], "overall_correctness": "patch is incorrect",
+        "overall_explanation": "One problem.", "overall_confidence_score": 0.8}"#;
+    lab.model.will([Step::Say(REVIEW)]);
+    lab.start("t1", "/review").await;
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    let wrote = lab.wrote("t1");
+    assert!(wrote.contains("Broken greeting"), "{wrote}");
+    assert!(!wrote.contains("confidence_score"), "{wrote}");
+
+    lab.model.will([Step::Say("a plan")]);
+    lab.start("t2", "/plan the move").await;
+    assert_eq!(lab.ended("t2").await["status"], "completed");
+    let asked = lab.model.asked.lock().unwrap().last().unwrap().to_string();
+    assert!(
+        asked.contains("\"the move\"") && !asked.contains("/plan the move"),
+        "{asked}"
+    );
+    // Codex offers its questions with choices there.
+    assert!(asked.contains("request_user_input"), "{asked}");
+
+    lab.model.will([Step::Say("a summary")]);
+    lab.start("t3", "/compact").await;
+    assert_eq!(lab.ended("t3").await["status"], "completed");
+    assert!(lab.wrote("t3").contains("compacted"), "{}", lab.wrote("t3"));
+
+    lab.start("t4", "/status").await;
+    assert_eq!(lab.ended("t4").await["status"], "completed");
+    assert!(lab.wrote("t4").contains("Plan mode: on"));
+
+    // One that can't begin ends all the same, and the next is none the worse.
+    std::fs::remove_dir_all(lab.folder.join(".git")).unwrap();
+    lab.start("t5", "/review-branch main").await;
+    let end = lab.ended("t5").await;
+    assert_eq!(end["status"], "failed", "{end}");
+    assert!(end.to_string().contains("git repository"), "{end}");
+    lab.model.will([Step::Say("fine")]);
+    lab.start("t6", "go on").await;
+    assert_eq!(lab.ended("t6").await["status"], "completed");
     lab.end().await;
 }

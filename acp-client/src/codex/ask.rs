@@ -396,7 +396,7 @@ fn reason(gives: Vec<String>, context: Vec<String>) -> Option<Option<String>> {
 }
 
 /// Characters that make a text read in another order than it runs in.
-fn misleads(text: &str) -> bool {
+pub(super) fn misleads(text: &str) -> bool {
     text.contains(|c: char| {
         matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
             | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

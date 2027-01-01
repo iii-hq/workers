@@ -28,7 +28,7 @@ use crate::subagents::Subagents;
 use crate::transcript::{End, Mapper, StopReason};
 use crate::writer::TranscriptWriter;
 
-/// How many cancelled permission requests one stretch between turns tells.
+/// How many cancelled requests one stretch between turns tells.
 const MAX_DECLINED_NOTICES: u32 = 3;
 
 /// The process with no turn, read by its task, which hands it to the turn
@@ -116,7 +116,7 @@ pub(crate) struct Between {
     message_id: Option<String>,
     /// When the agent last said something here.
     last: Instant,
-    /// Cancelled permission requests told in the chat here; past the cap none is.
+    /// Cancelled requests told in the chat here; past the cap none is.
     declined: u32,
 }
 
@@ -415,7 +415,7 @@ pub(crate) async fn handle(
 /// A request while no turn runs, a background sub-agent's say: the chat's
 /// `auto_allow` level allows a permission request as in a turn; anything
 /// that needs the person is answered as unseen, as during a replay, since no
-/// card can open. A permission request answered so is told in the chat.
+/// card can open. The chat is told of it.
 async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, params: &Value) {
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
@@ -438,7 +438,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     }
     tracing::debug!(%method, ?session, "a request came while no turn runs, so nobody can answer it; it is answered as unseen");
     let _ = rpc.respond(id, Ok(elicitation::unshown(method)));
-    if !permission || live.between.declined == MAX_DECLINED_NOTICES {
+    if live.between.declined == MAX_DECLINED_NOTICES {
         return;
     }
     live.between.declined += 1;
@@ -447,9 +447,19 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let what = permission::title(params)
         .map(|title| format!(" to “{title}”"))
         .unwrap_or_default();
-    let message =
-        format!("{name} asked for permission{what} while no turn ran, so it was cancelled.");
-    let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
+    let (reason, message) = match permission {
+        true => (
+            "permission_declined",
+            format!("{name} asked for permission{what} while no turn ran, so it was cancelled."),
+        ),
+        false => (
+            "question_not_shown",
+            format!(
+                "{name} asked a question while no turn ran, so the agent was told it went unanswered."
+            ),
+        ),
+    };
+    let data = json!({"reason": reason, "message": message, "tone": "warn"});
     let suffix = format!("declined_{}", live.between.declined);
     let writes = live.between.mapper.notice(&suffix, data);
     live.between.writer.apply(writes).await;
