@@ -19,6 +19,7 @@ pub mod envstore;
 pub mod envwatch;
 pub mod error;
 pub mod events;
+pub mod form;
 pub mod fsutil;
 pub mod functions;
 pub mod keys;

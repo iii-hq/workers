@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::Deps;
 use crate::error::SessionError;
 use crate::events::EventKind;
+use crate::sender::MessageSender;
 use crate::types::{AgentMessage, CustomPayload, JsonMap};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -30,6 +31,11 @@ pub struct AppendRequest {
     pub entry_id: Option<String>,
     /// Opaque correlation (e.g. `{ "turn_id": ... }`), echoed on events.
     pub origin: Option<JsonMap>,
+    /// Who sent `message`, when it is not a person at this chat: the harness
+    /// names the chat whose agent sent it. Stored as given and never read as
+    /// `origin` is, so the message still counts as one sent to the chat. A
+    /// `custom` entry has no sender.
+    pub sender: Option<MessageSender>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

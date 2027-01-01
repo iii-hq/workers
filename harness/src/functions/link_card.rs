@@ -146,6 +146,9 @@ mod tests {
                             json!({"session_id": data["session_id"], "ticket": data["ticket"]})
                         }
                         "engine::workers::list" => json!({"workers": []}),
+                        "secrets::form::scrub" => {
+                            json!({"value": data["value"], "cut": 0, "any": false})
+                        }
                         other => panic!("unexpected function {other}"),
                     }
                 };

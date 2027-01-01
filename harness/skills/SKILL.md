@@ -110,6 +110,15 @@ Consumer-facing:
   call that names `harness` is refused (`delegation_outside_turn`). The task is
   typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a
   control character.
+- `harness::tell` — write to the agent of another chat, in any harness and
+  account, to coordinate work done side by side. Give `to` (a chat's id, or up to
+  8) and `message`; iii fills in which chat writes.
+  The answer says what happened to each: `started`, `read_next`, `queued`,
+  `waiting_for_person` or `refused`. A reply comes as a message, so never poll.
+  Chats of one project write freely; between two projects, and to a chat that
+  runs without asking, the user is asked the first time.
+- `harness::peers` — the chats `harness::tell` can reach, those of your project
+  first of all; `all: true` lists the others too.
 - `harness::observe` / `harness::unobserve` — the agent's observe functions,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
@@ -167,7 +176,9 @@ Console and app control-plane (internal, list them with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
-chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
+chats of a conversation, newest first), `harness::context-widgets` (what the
+workers know of a conversation, each in a widget of its own beside it; nothing
+is asked of an agent for it), `harness::chat-settings::get` / `set`,
 and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options

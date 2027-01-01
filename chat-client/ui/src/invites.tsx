@@ -9,6 +9,7 @@ import {
   ListItem,
   SettingsSection,
   StatusPanel,
+  uiClasses,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { TriangleAlert, X } from '@iii-workers/icons'
@@ -23,7 +24,7 @@ import { at, isAddress, type TeamList, teamLink } from './team'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <SettingsSection action={action} className="tc-group" title={title}>
+    <SettingsSection action={action} className="tc-group" title={<span className={uiClasses.eyebrow}>{title}</span>}>
       {children}
     </SettingsSection>
   )

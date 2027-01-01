@@ -1,17 +1,11 @@
 /** The day over the messages: a press goes to another one. */
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  Input,
-} from '@iii-dev/console-ui'
+import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input } from '@iii-dev/console-ui'
 import { Calendar } from '@iii-workers/icons'
 import { useState } from 'react'
 import { useWhen } from './bits'
 import { Field, Foot, FormDialog } from './form'
+import { Menu } from './menu'
 import { daysAgo } from './order'
 import { useScreen } from './screen'
 
@@ -29,7 +23,7 @@ export function DayLine({ at, conversation }: { at: number; conversation: string
     <div className="tc-day">
       <DropdownMenu>
         <DropdownMenuTrigger aria-label={`${when.day(at)}. Go to another day`}>{when.day(at)}</DropdownMenuTrigger>
-        <DropdownMenuContent align="center" className="tc-menu">
+        <Menu align="center">
           <DropdownMenuItem onSelect={() => go(daysAgo(0))}>Today</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => go(daysAgo(1))}>Yesterday</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => go(daysAgo(7))}>Last week</DropdownMenuItem>
@@ -44,7 +38,7 @@ export function DayLine({ at, conversation }: { at: number; conversation: string
           >
             Pick a day…
           </DropdownMenuItem>
-        </DropdownMenuContent>
+        </Menu>
       </DropdownMenu>
       {picking ? (
         <FormDialog
