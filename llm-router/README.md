@@ -195,12 +195,16 @@ for each provider:
   address listed under `relay_urls` included, or a provider that declares
   `locality: "remote"` because it always uses an account service (Claude Code,
   Codex, Copilot, Antigravity).
-- `unknown`: neither says. Treat it as remote.
+- `unknown`: neither says, or its `api_url` is a loopback address and an
+  entry of `relay_urls` is not an address. Treat it as remote.
 
 `relay_urls` in a provider's slice lists addresses that pass requests on to
 the vendor unchanged, such as a gateway on this machine. `resolve` hands the
 list to the provider, which can then send such an address what the vendor
-documents for its own. `provider-openai` does, for audio.
+documents for its own. `provider-openai` does, for audio. Write each address
+whole, with `http://` or `https://`: `configuration::set` refuses one without.
+Where one is stored anyway, a `local_only` call to a loopback address of that
+provider is refused, and the error says which entry is wrong.
 
 An embed-only worker says it in the metadata of `provider::<id>::embed`
 (`"locality": "local"`), as `minilm` does. A `router::embed` call with

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::provider_scaffold::cache::RESOLVE_TTL;
-use crate::provider_scaffold::http::is_relay;
+use crate::provider_scaffold::http::{is_relay, relay_problem};
 use crate::provider_scaffold::router_client::CALL_TIMEOUT;
 use crate::settings::{RouterSettings, parse_settings};
 
@@ -25,7 +25,8 @@ const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(CALL_TIMEOUT);
 struct ReplacedUrl {
     provider: String,
     api_url: Option<String>,
-    /// `relay_urls` lists it, before the edit or after.
+    /// `relay_urls` lists it, or has an entry that could mean it, before the
+    /// edit or after.
     relay: bool,
     at: Instant,
 }
@@ -41,12 +42,18 @@ pub struct ConfigSnapshot {
 impl ConfigSnapshot {
     pub fn from_value(value: Value) -> Self {
         let settings = parse_settings(&value);
-        Self {
+        let snapshot = Self {
             revision: 0,
             value,
             settings,
             replaced_urls: Vec::new(),
+        };
+        for provider in snapshot.provider_ids() {
+            if let Some(problem) = snapshot.relay_problem(provider) {
+                tracing::warn!(%provider, %problem, "invalid setting; the provider is not local until it is right");
+            }
         }
+        snapshot
     }
 
     pub fn revision(&self) -> u64 {
@@ -74,19 +81,41 @@ impl ConfigSnapshot {
         self.provider_slice(provider)?.get("api_url")?.as_str()
     }
 
-    /// The addresses `provider`'s slice lists under `relay_urls`. An entry
-    /// that is not text is left out.
+    /// The addresses `provider`'s slice lists under `relay_urls`. What is not
+    /// text, or not a list, is an entry in its JSON form, which is no address:
+    /// [`relay_problem`] finds it.
     pub fn relay_urls(&self, provider: &str) -> Vec<String> {
-        self.provider_slice(provider)
-            .and_then(|slice| slice.get("relay_urls")?.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|url| url.as_str().map(String::from))
-            .collect()
+        let listed = self
+            .provider_slice(provider)
+            .and_then(|slice| slice.get("relay_urls"));
+        match listed {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(entries)) => entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .as_str()
+                        .map_or_else(|| entry.to_string(), String::from)
+                })
+                .collect(),
+            Some(other) => vec![other.to_string()],
+        }
+    }
+
+    /// What is wrong with `provider`'s `relay_urls`; see [`relay_problem`].
+    pub fn relay_problem(&self, provider: &str) -> Option<String> {
+        relay_problem(&self.relay_urls(provider))
+    }
+
+    /// Whether `relay_urls` lists `api_url` for `provider`, or has an entry
+    /// that could mean it.
+    fn may_be_relay(&self, provider: &str, api_url: &str) -> bool {
+        is_relay(api_url, &self.relay_urls(provider)) || self.relay_problem(provider).is_some()
     }
 
     /// The stored `api_url`s `provider` may still be calling after an edit, each
-    /// with whether `relay_urls` lists it, before the edit or after.
+    /// with whether `relay_urls` lists it or has an entry that could mean it,
+    /// before the edit or after.
     pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = (Option<&str>, bool)> {
         self.replaced_urls
             .iter()
@@ -133,9 +162,9 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
         .map(|id| ReplacedUrl {
             provider: id.clone(),
             api_url: current.api_url(id).map(String::from),
-            relay: current.api_url(id).is_some_and(|url| {
-                is_relay(url, &current.relay_urls(id)) || is_relay(url, &next.relay_urls(id))
-            }),
+            relay: current
+                .api_url(id)
+                .is_some_and(|url| current.may_be_relay(id, url) || next.may_be_relay(id, url)),
             at,
         });
     next.replaced_urls = current
