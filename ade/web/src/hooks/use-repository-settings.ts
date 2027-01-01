@@ -112,11 +112,9 @@ async function placesIn(client: IiiClient, folder: string): Promise<Below> {
   // a submodule, isn't the project's.
   if (found.includes('./.git'))
     return { places: [], isPart: false, isCrowded: false }
-  const checkouts = found
-    .map(
-      (path) =>
-        `${folder}/${path.replace(/^\.\//, '').replace(/\/?\.git$/, '')}`,
-    )
+  const checkouts = found.map(
+    (path) => `${folder}/${path.replace(/^\.\//, '').replace(/\/?\.git$/, '')}`,
+  )
   const isCrowded = checkouts.length > MOST_BELOW
   const each = await Promise.allSettled(
     checkouts.slice(0, MOST_BELOW).map((path) => remotesIn(client, path)),

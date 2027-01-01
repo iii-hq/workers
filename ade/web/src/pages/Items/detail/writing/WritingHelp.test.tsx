@@ -180,6 +180,8 @@ it.each([
   'See [the plan][1].\n\n[1]: https://code.example/plan',
   'It reads.\n\n[^1]: Nothing refers to it',
   '```ts title="plan"\nread()\n```',
+  '| Tide |\n| --- |\n| high | and a bell |',
+  '![Map](https://pictures.example/map.png "Of the harbour")',
 ])('writes nothing anew that would lose what nobody sees', async (value) => {
   const edit = act('edit', {
     needs: [{ field: 'body', name: 'Text', required: true, of: 'text' }],

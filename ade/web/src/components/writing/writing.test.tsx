@@ -317,6 +317,28 @@ it('names nobody until the project is known, and keeps the focus', async () => {
   expect(document.activeElement).toBe(generate)
 })
 
+it('stays, and keeps the focus, when a project’s settings can’t be read', async () => {
+  kinds(['openai::gpt-6-luna'])
+  scope = null
+  await reopen()
+  const generate = button('Generate')
+  generate.focus()
+
+  call.mockRejectedValue(new Error('timed out'))
+  scope = SCOPE
+  vi.useFakeTimers()
+  try {
+    await act(async () => set.value('mine'))
+    // Past the tries a read has.
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(call.mock.calls.length).toBeGreaterThan(2)
+  expect(page()).toContain('Goes to the model your Writing settings lead to')
+  expect(document.activeElement).toBe(generate)
+})
+
 it.each([
   [null, 'Goes to the model your Writing settings lead to'],
   [[], 'No model can write right now'],

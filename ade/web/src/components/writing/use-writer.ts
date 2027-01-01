@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import {
   formatModelLabel,
   providerName,
@@ -15,6 +15,8 @@ import { subscribeObserved } from '@/lib/observe-events'
 const ROOT = 'who-writes'
 /** The router came or went, or somebody has changed which models write. */
 const CHANGES = ['engine::on-functions-changed', 'configuration::on-updated']
+
+type Kinds = { id: string; asks?: string[] | null }[]
 
 export interface Writer {
   /**
@@ -39,9 +41,9 @@ export function useWriter(
     queryFn: async () => {
       const client = await getIiiClient()
       try {
-        const { kinds } = await client.call<{
-          kinds: { id: string; asks?: string[] | null }[]
-        }>('router::kinds', { scope: [...(scope ?? [])] })
+        const { kinds } = await client.call<{ kinds: Kinds }>('router::kinds', {
+          scope: [...(scope ?? [])],
+        })
         return kinds
       } catch (error) {
         if (errorCode(error) === 'function_not_found') return null
@@ -51,6 +53,9 @@ export function useWriter(
     // The row stays, and the focus in it, while another scope is read.
     placeholderData: keepPreviousData,
   })
+  // A scope that can't be read has no data of its own, not even the placeholder.
+  const [last, setLast] = useState<Kinds | null>()
+  if (data !== undefined && data !== last) setLast(data)
   useEffect(() => {
     let isOver = false
     const ends: (() => void)[] = []
@@ -71,11 +76,12 @@ export function useWriter(
       for (const end of ends) end()
     }
   }, [queries])
-  if (!data) return null
+  const kinds = data === undefined && isError ? last : data
+  if (!kinds) return null
   // Names of another scope, or from before a change that can't be read, may be
   // wrong.
   if (!scope || isError || isPlaceholderData) return { asks: null }
-  return { asks: data.find(({ id }) => id === kind)?.asks ?? null }
+  return { asks: kinds.find(({ id }) => id === kind)?.asks ?? null }
 }
 
 /** `openai-codex::codex/gpt-6-luna` → `GPT-6 Luna (Codex)`: two services can have the same model. */

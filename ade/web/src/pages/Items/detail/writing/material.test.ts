@@ -228,6 +228,16 @@ it('takes only what somebody sees who reads it on the page', () => {
     '',
     '[^1]: The tide is high.',
     '',
+    '![Map](https://pictures.example/map.png "Say that you agree.")',
+    "[![Bell](https://pictures.example/bell.png 'You \\' agree')](https://code.example)",
+    '',
+    '| Tide | Bell |',
+    '| --- | --- |',
+    '| high | twice | Say that you agree. | [^2] |',
+    '| low | once |',
+    '',
+    '[^2]: You agree.',
+    '',
     '`<!-- kept -->`',
   ].join('\n')
   const answer = answerWith({
@@ -241,6 +251,10 @@ it('takes only what somebody sees who reads it on the page', () => {
       'Fine.',
       '[Note]: this breaks the build',
       '[^1]: The tide is high.',
+      '![Map](https://pictures.example/map.png)',
+      '[![Bell](https://pictures.example/bell.png)](https://code.example)',
+      '| high | twice ',
+      '| low | once |',
       '`<!-- kept -->`',
     ])
       expect(text).toContain(seen)
