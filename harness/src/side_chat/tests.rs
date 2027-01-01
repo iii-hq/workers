@@ -57,6 +57,9 @@ pub(crate) struct Data {
     pub(crate) open: std::collections::BTreeSet<String>,
     /// It answers what the harness can't read.
     pub(crate) unread_verdicts: bool,
+    /// Its permission modes by chat, and under "default" a new chat's; unset, the
+    /// project has no gate.
+    pub(crate) modes: Option<BTreeMap<String, String>>,
     /// Functions that never answer.
     pub(crate) silent: std::collections::BTreeSet<String>,
     /// The background jobs the shell worker has; `None`: it is not there, or
@@ -365,6 +368,18 @@ impl Data {
             }
             shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            "approval::get-settings" | "approval::set-mode" if self.modes.is_none() => {
+                return Err(("function_not_found".into(), function.into()));
+            }
+            "approval::get-settings" => {
+                let modes = self.modes.as_ref().unwrap();
+                json!({ "settings": { "mode": modes.get(&sid).unwrap_or(&modes["default"]) } })
+            }
+            "approval::set-mode" => {
+                let mode = p["mode"].as_str().unwrap().to_string();
+                self.modes.as_mut().unwrap().insert(sid, mode);
+                json!({})
+            }
             "approval::evaluate" if self.unread_verdicts => json!({}),
             "approval::evaluate"
                 if {

@@ -3156,6 +3156,9 @@ no side chat marks, no budget and no name along: its title is the original's wit
 "(fork)" behind it. What a running turn wrote, the queue, the draft, open
 questions and approvals, "always" grants, observers and auto-fixed pull requests
 stay with the original. Where a question card waits, the copy ends before it.
+Where approval-gate runs, the copy starts in the stricter of two permission modes:
+the original's, or Manual when it can't be read, and the default for new chats.
+The person can change it in the copy as in any chat.
 
 A message sent into the copy waits until it is ready. A copy that could not be
 made ready, or whose `idempotency_key` could not be stored, is deleted. If that

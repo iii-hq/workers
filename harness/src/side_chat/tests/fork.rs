@@ -203,6 +203,52 @@ async fn a_fork_ends_with_the_last_of_many_results() {
     assert_eq!(fake.cut_at(), "e_r45");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_has_the_stricter_of_the_originals_mode_and_the_default() {
+    for (original, default, copy) in [
+        ("manual", "full", "manual"),
+        ("auto", "full", "auto"),
+        ("full", "manual", "manual"),
+        ("full", "auto", "auto"),
+        ("full", "full", "full"),
+        // One the harness doesn't know.
+        ("something", "full", "manual"),
+    ] {
+        let fake = Fake::with_conversation().await;
+        let modes = [(MAIN, original), ("default", default)];
+        let modes = modes.map(|(chat, mode)| (chat.to_string(), mode.to_string()));
+        fake.data.lock().unwrap().modes = Some(modes.into());
+        let made = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+        let now = fake.data.lock().unwrap().modes.clone().unwrap();
+        let of_copy = now.get(&made.session_id).unwrap_or(&now["default"]);
+        assert_eq!(of_copy, copy, "{original}, by default {default}");
+        assert_eq!(now[MAIN], original, "the original keeps its own");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_asks_about_everything_when_no_mode_can_be_read() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.modes = Some([("default".to_string(), "full".to_string())].into());
+        data.broken = vec!["approval::get-settings".into()];
+    }
+    let made = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    let now = fake.data.lock().unwrap().modes.clone().unwrap();
+    assert_eq!(now[&made.session_id], "manual");
+
+    // And there is none when it can't be set either.
+    fake.data
+        .lock()
+        .unwrap()
+        .broken
+        .push("approval::set-mode".into());
+    let before = fake.sessions();
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap_err();
+    assert_eq!(fake.sessions(), before);
+}
+
 // Prevents: one question in two chats, and an answer given in the copy that
 // goes to the original.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

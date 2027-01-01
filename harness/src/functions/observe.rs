@@ -2319,7 +2319,7 @@ fn approval_probe_payload(
 /// Distinguish "no approval worker registered" from a real failure. The engine
 /// reports an unregistered id rather than a transport problem, and only that
 /// case is safe to treat as open.
-fn is_function_absent(error: &str) -> bool {
+pub(crate) fn is_function_absent(error: &str) -> bool {
     let e = error.to_ascii_lowercase();
     e.contains("function_not_found")
         || e.contains("not found")

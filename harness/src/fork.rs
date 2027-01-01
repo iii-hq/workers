@@ -13,6 +13,8 @@
 //! draft, open questions and approvals, observers, budgets. Files stay as
 //! they are; both chats work in the same folder.
 
+mod mode;
+
 use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
@@ -27,6 +29,7 @@ use crate::functions::ext_turn;
 use crate::functions::harnesses::{III, Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
+use crate::stack::boxed;
 use crate::titles;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
@@ -212,6 +215,7 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
             .await?;
     let made = async {
         let meta = ready(deps, &session, &original, base, &copy, &end, provisional).await?;
+        boxed(|| mode::keep(deps, from, &copy)).await?;
         // A copy its key doesn't lead to would be made twice.
         if let Some(key) = &key {
             let made = IdemRecord {
