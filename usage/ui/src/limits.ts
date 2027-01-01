@@ -123,6 +123,20 @@ export function withReadings(known: readonly Family[], answer: unknown): Family[
   })
 }
 
+/** A newer list, `next`. Whom a reading left out stays marked until there are other figures. */
+export function keepMissed(known: readonly Family[], next: readonly Family[]): Family[] {
+  return next.map((family) => {
+    const before = known.find(({ id }) => id === family.id)?.accounts ?? []
+    return {
+      ...family,
+      accounts: family.accounts.map((account) => {
+        const same = before.find(({ id }) => id === account.id)
+        return { ...account, missed: same?.missed === true && same.reading?.asOfMs === account.reading?.asOfMs }
+      }),
+    }
+  })
+}
+
 /** Null: its reset has passed, and nobody has read it since. */
 export function usedNow(window: Window, now: number): number | null {
   const passed = window.over || (window.resetsAtMs !== null && window.resetsAtMs <= now)

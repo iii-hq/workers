@@ -1,75 +1,43 @@
 import { Button, type Host } from '@iii-dev/console-ui'
-import { errorCode } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
-import { type CSSProperties, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import {
-  type Account,
-  evenUse,
-  type Family,
-  familiesOf,
-  levelOf,
-  noteOf,
-  resets,
-  usedNow,
-  type Window,
-  withReadings,
-} from './limits'
+import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react'
+import { followLimits, NOTHING_YET } from './follow'
+import { type Account, evenUse, levelOf, noteOf, resets, usedNow, type Window } from './limits'
 
 /**
  * How much of each account's plan is used and when it is back. What the harness knows
- * already is shown by itself; the providers are asked only when somebody presses.
+ * is shown by itself, and so is what changes; the providers are asked only when somebody presses.
  */
 export function PlanLimits({ host }: { host: Host }) {
   // The times are written as the console's settings say.
   useDateTimeFormat()
-  const [families, setFamilies] = useState<Family[] | null>(null)
-  const [failed, setFailed] = useState(false)
-  const [reading, setReading] = useState(false)
+  const [limits, setLimits] = useState(NOTHING_YET)
   const [now, setNow] = useState(Date.now)
-  const busy = useRef(false)
-
-  const look = useCallback(async () => {
-    const known = familiesOf(await host.iii.call('harness::accounts::list', {}))
-    setNow(Date.now())
-    setFamilies(known)
-    return known
-  }, [host])
+  const readNow = useRef(() => {})
 
   useEffect(() => {
-    look().catch((why) => {
-      // Without a harness there are no accounts, and so nothing to say about them.
-      if (errorCode(why)?.toLowerCase() !== 'function_not_found') setFailed(true)
+    const following = followLimits(host.iii, (next) => {
+      setNow(Date.now())
+      setLimits(next)
     })
+    readNow.current = following.readNow
     // Only the words move on; nobody is asked.
     const clock = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(clock)
-  }, [look])
-
-  const read = async () => {
-    if (busy.current) return
-    busy.current = true
-    setReading(true)
-    try {
-      const known = await look()
-      const answer = await host.iii.call('harness::accounts::usage::read', { refresh: true })
-      setFamilies(withReadings(known, answer))
-      setFailed(false)
-    } catch {
-      setFailed(true)
-    } finally {
-      busy.current = false
-      setNow(Date.now())
-      setReading(false)
+    return () => {
+      clearInterval(clock)
+      following.stop()
     }
-  }
+  }, [host])
 
+  const { families, reading } = limits
+  const failed = limits.unlisted || limits.unread
   const accounts = (families ?? []).flatMap((family) => family.accounts.map((account) => ({ family, account })))
   if (accounts.length === 0 && !failed) return null
   return (
     <section className="usage-ui-limits" aria-label="Plan limits" aria-busy={reading}>
       <header>
         <h2>Plan limits</h2>
-        <Button size="sm" variant="secondary" aria-disabled={reading} onClick={() => void read()}>
+        <Button size="sm" variant="secondary" aria-disabled={reading} onClick={() => readNow.current()}>
           {reading ? 'Reading…' : 'Read now'}
         </Button>
       </header>

@@ -53,8 +53,8 @@ model, by agent or by day; calls by group and function, or by day. It is the pla
 that says how many. The browser keeps nothing of it but what you chose: view, period, and the switch below.
 
 Above them are the plan limits of each account the harness knows: how much of the five hours and the week is used, a
-line where even use would be, and when it is back. Those are the figures the harness has; **Read now** asks the
-providers.
+line where even use would be, and when it is back. Those are the figures the harness has, and they follow it while the
+page is open: an account somebody signs in comes by itself. **Read now** asks the providers.
 
 A click on a model shows it alone: day by day, what a million of its tokens cost, and how much of its input came from the
 cache. A click on an agent's name below the chart leaves it out of all numbers, until you click it again or close
