@@ -226,7 +226,7 @@ describe('a command', () => {
     const w = world()
     w.ran.say = 'This conversation is muted.'
     const { host, did } = await said(w, '/mute')
-    expect(did('command::run')).toEqual([{ conversation: 'general', text: '/mute', ...clock }])
+    expect(did('command::run')).toEqual([{ conversation: 'general', text: '/mute', ...clock, id: expect.any(String) }])
     expect(did('message::send')).toEqual([])
     expect(field(host)).toBe('')
     expect(host.prop('over', 'text')).toBe('This conversation is muted.')
@@ -386,7 +386,7 @@ describe('drafts and sent', () => {
     w.drafts = [draft('**one**')]
     w.scheduled = [later('s', 'two')]
     await say({ type: 'personal', keys: [] })
-    expect(host.prop('view-drafts', 'text')).toBe('Drafts & sent 2')
+    expect(host.prop('view-drafts', 'a11yLabel')).toBe('Drafts and sent, 2 begun')
     await press(host, 'view-drafts')
     expect(host.prop('tabs', 'options')).toEqual(['Drafts 1', 'Scheduled 1', 'Sent'])
     expect(seen(host)).toEqual(['one | #general'])

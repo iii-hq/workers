@@ -9,11 +9,11 @@ use std::time::Duration;
 use iii_chat_client::session::{Fut, Note, Remote, Session, Stage, offline, text};
 use iii_chat_client::store::Item;
 use iii_chat_client::view;
-use iii_chat_protocol::api::STATE;
+use iii_chat_protocol::api::{FILE_DROP, STATE};
 use iii_chat_protocol::conversation::{Kind, Op};
 use iii_chat_protocol::entry::Content;
 use iii_chat_protocol::keys::MachineKeys;
-use iii_chat_protocol::{Res, codes};
+use iii_chat_protocol::{ChatError, Res, codes};
 use serde_json::Value;
 use support::{Device, Hub, Line, pair, people};
 
@@ -836,4 +836,97 @@ async fn without_the_server_a_restarted_machine_still_knows_everybody() {
     ana.connect();
     ana.session.enter().await.unwrap();
     assert_eq!(ana.said(&direct), ["ana: oi", "ana: certo"]);
+}
+
+/// A connection to a server that does not know how to take a file away.
+struct Older(Arc<Line>);
+
+impl Remote for Older {
+    fn call<'a>(&'a self, function_id: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
+        Box::pin(async move {
+            if function_id == FILE_DROP {
+                let what = format!("{function_id} is not a function for members.");
+                return Err(ChatError::new("NOT_ALLOWED", what));
+            }
+            self.0.call(function_id, payload).await
+        })
+    }
+
+    fn prove<'a>(&'a self, keys: &'a MachineKeys) -> Fut<'a, Res<()>> {
+        self.0.prove(keys)
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_sent_is_nowhere_any_more() {
+    let hub = Hub::new();
+    let (ana, _) = hub.person("ana").await;
+    let (_bia, _) = hub.person("bia").await;
+    ana.hear().await;
+    let direct = ana.session.open_direct(&people(&["bia"])).await.unwrap();
+    let general = ana.general();
+    let put = async |place: &str| {
+        let put = ana.session.put_file(place, "a", "a/b", None, b"abc", 10);
+        put.await.unwrap()
+    };
+    let there = || hub.service.counts().unwrap().3;
+    let here = || std::fs::read_dir(ana.folder.join("files")).unwrap().count() as u64;
+    let known = || ana.count("SELECT count(*) FROM uploads");
+    for place in [&general, &direct] {
+        let file = put(place).await;
+        assert_eq!((there(), here(), known()), (1, 1, 1));
+        // Again, as when the answer was lost.
+        for _ in 0..2 {
+            ana.session.drop_file(&file.id).await.unwrap();
+        }
+        assert_eq!((there(), here(), known()), (0, 0, 0));
+    }
+
+    // One that a message has, or that waits to go out with one.
+    let refused = async |id: &str| ana.session.drop_file(id).await.unwrap_err().code;
+    let file = put(&direct).await;
+    let sent = file.id.clone();
+    ana.send(&direct, text("", None, vec![file], vec![], false))
+        .await;
+    assert_eq!(refused(&sent).await, "FILE_IN_USE");
+    let file = put(&direct).await;
+    let waits = file.id.clone();
+    let content = text("", None, vec![file], vec![], false);
+    ana.session
+        .queue(&direct, Item::Content { content })
+        .unwrap();
+    assert_eq!(refused(&waits).await, "FILE_IN_USE");
+    ana.session.send_waiting().await.unwrap();
+    assert_eq!((there(), here()), (2, 2));
+
+    // The server is away: it goes from there later. So does what was forgotten a week ago, and nothing else.
+    let (away, old, new) = (
+        put(&direct).await.id,
+        put(&direct).await.id,
+        put(&direct).await.id,
+    );
+    ana.disconnect();
+    ana.session.drop_file(&away).await.unwrap();
+    assert_eq!((there(), here()), (5, 4));
+    ana.connect();
+    ana.session.enter().await.unwrap();
+    let db = rusqlite::Connection::open(ana.folder.join("chat.db")).unwrap();
+    let week = 7 * 24 * 60 * 60 * 1000 + 1;
+    db.execute(
+        "UPDATE uploads SET at = at - ?1 WHERE id <> ?2",
+        (week, &new),
+    )
+    .unwrap();
+    ana.session.sweep().await.unwrap();
+    assert_eq!((there(), here(), known()), (3, 3, 1));
+    for (file, kept) in [(&sent, true), (&waits, true), (&old, false), (&new, true)] {
+        let is_there = ana.folder.join("files").join(file).exists();
+        assert_eq!(is_there, kept);
+    }
+
+    // An older server keeps its copy.
+    ana.session
+        .set_remote(Some(Arc::new(Older(ana.line.clone()))));
+    ana.session.drop_file(&new).await.unwrap();
+    assert_eq!((there(), here(), known()), (3, 2, 0));
 }

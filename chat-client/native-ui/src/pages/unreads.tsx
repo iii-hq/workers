@@ -1,13 +1,10 @@
 /** What the person did not read, of all their conversations, one below the other. */
 import {
-  Avatar,
-  Badge,
   Button,
   createEffect,
   createList,
   createSignal,
   EmptyState,
-  type IconName,
   iii,
   List,
   ListRow,
@@ -16,7 +13,6 @@ import {
   Page,
   Row,
   Show,
-  Spinner,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
@@ -26,15 +22,29 @@ import type { Unreads as Answer, Mark, Message } from '../api'
 import { act, call, hear, say } from '../api'
 import { openConversation, showAt } from '../links'
 import { lineOf } from '../names'
-import { LEAD } from '../parts'
+import {
+  Count,
+  type Counted,
+  counted,
+  Lead,
+  Loading,
+  type Look,
+  lookOf,
+  lookOfPerson,
+  NO_LOOK,
+  NotRead,
+} from '../parts'
 import { happened } from '../rows'
-import { conversations, me, people } from '../state'
+import { conversations, people } from '../state'
+
+/** The faces here: there are many rows under each name. */
+const SMALL = 28
 
 /** Messages of a conversation before and after "Show all". */
 const FIRST = 10
 const ALL = 200
 
-interface Line {
+interface Line extends Look, Counted {
   key: string
   /** 0: a conversation, 1: a message in it, 2: "Show all". */
   kind: 0 | 1 | 2
@@ -42,55 +52,46 @@ interface Line {
   of: string
   title: string
   subtitle: string
-  who: string
-  icon: IconName | null
-  shape: 'circle' | 'rounded'
   at: number
   expanded: boolean
-  count: string
   unread: boolean
 }
 
 const EMPTY: Line = {
+  ...NO_LOOK,
+  ...counted(0),
   key: '',
   kind: 0,
   of: '',
   title: '',
   subtitle: '',
-  who: '',
-  icon: null,
-  shape: 'rounded',
   at: 0,
   expanded: false,
-  count: '',
   unread: false,
 }
 
 function head({ conversation: c, read }: Unread, expanded: boolean): Line {
-  const alone = c.kind === 'direct' && c.people.filter((p) => p.name !== me()?.name).length <= 1
   return {
     ...EMPTY,
+    ...lookOf(c, SMALL),
+    ...counted(read ? 0 : c.unread),
     key: c.id,
     of: c.id,
     title: c.title,
     subtitle: read ? 'Marked as read' : '',
-    who: alone ? c.title : '',
-    icon: alone ? null : c.kind === 'direct' ? 'users' : c.kind === 'private' ? 'lock' : 'hash',
-    shape: c.kind === 'direct' ? 'circle' : 'rounded',
     expanded,
-    count: String(c.unread),
     unread: !read,
   }
 }
 
 const said = (m: Message): Line => ({
   ...EMPTY,
+  ...lookOfPerson(m.person, SMALL),
   key: `${m.conversation} ${m.id}`,
   kind: 1,
   of: m.conversation,
   title: m.deleted ? 'This message was deleted' : lineOf(m),
   subtitle: m.happened ? happened(m, people()) : `${m.person.display_name}${m.thread ? ' · answered in a thread' : ''}`,
-  who: m.person.display_name,
   at: m.at,
 })
 
@@ -215,12 +216,11 @@ export function UnreadsPage() {
               subtitle={row.subtitle}
               expandable
               expanded={row.expanded}
-              leading={<Avatar name={row.who} icon={row.icon} shape={row.shape} size={28} />}
+              leading={<Lead row={row} size={SMALL} />}
               onPress={press}
               onLongPress={(item: Line) => openConversation(item.of)}
               trailing={
                 <Row visible={row.unread} gap={4} align="center">
-                  <Badge text={row.count} />
                   <Button
                     small
                     kind="ghost"
@@ -230,6 +230,7 @@ export function UnreadsPage() {
                       if (it) void mark([it])
                     }}
                   />
+                  <Count row={row} />
                 </Row>
               }
             />
@@ -240,9 +241,9 @@ export function UnreadsPage() {
               title={row.title}
               titleLines={3}
               subtitle={row.subtitle}
-              leading={<Avatar name={row.who} size={LEAD - 8} />}
+              leading={<Lead row={row} size={SMALL} />}
               onPress={press}
-              trailing={<Timestamp at={row.at} style="short" role="small" tone="faint" />}
+              trailing={<Timestamp at={row.at} style="short" role="codeSmall" tone="faint" />}
             />
           ),
           (row) => <ListRow depth={1} title={row.title} tone="muted" onPress={press} />,
@@ -263,18 +264,8 @@ export function UnreadsPage() {
           <Show
             when={all() !== null}
             fallback={
-              <Show when={error() !== null} fallback={<Spinner padding={32} />}>
-                <EmptyState
-                  testTag="not-read"
-                  icon="circle-alert"
-                  title="This could not be read"
-                  description={error() ?? ''}
-                  actions={
-                    <Button testTag="again" onPress={() => void read()}>
-                      Try again
-                    </Button>
-                  }
-                />
+              <Show when={error() !== null} fallback={<Loading />}>
+                <NotRead testTag="not-read" why={error()} onAgain={() => void read()} />
               </Show>
             }
           >

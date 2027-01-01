@@ -514,11 +514,15 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                     assert "iii/v0.27.0" in engines, (
                         path.name, job_name, step.get("name"), engines
                     )
+                elif step.get("name") == "Install pinned iii engine (Voice)":
+                    # Voice's tests of the speech settings need an iii 0.28 engine.
+                    assert step["if"] == "matrix.worker == 'voice'"
+                    assert tag == "iii/v0.28.0", (path.name, job_name, tag)
                 elif "'harness'" in str(tag):
-                    # Harness and Voice test against iii 0.28.
-                    # iii-cloud keeps the observe.v2 release.
+                    # The harness's tests need an iii 0.28 engine
+                    # (isolated_engine_028); iii-cloud keeps the release.
                     assert tag == (
-                        "${{ (matrix.worker == 'harness' || matrix.worker == 'voice') && 'iii/v0.28.0'"
+                        "${{ matrix.worker == 'harness' && 'iii/v0.28.0'"
                         " || env.III_RELEASE_TAG }}"
                     ), (path.name, job_name, step.get("name"), tag)
                     assert doc["env"]["III_RELEASE_TAG"] == "iii/v0.27.0"

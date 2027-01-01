@@ -1,6 +1,6 @@
 /** A chat-client worker with two people, for the pages to talk to. */
 import { createTestHost, HostError } from '@iii-dev/native-ui/testing'
-import { inject } from 'vitest'
+import { expect, inject, onTestFinished } from 'vitest'
 import type {
   AboutPerson,
   Ask,
@@ -11,6 +11,7 @@ import type {
   Day,
   DraftItem,
   Found,
+  Held,
   Linked,
   Machine,
   Message,
@@ -21,6 +22,7 @@ import type {
   Section,
   Status,
   TeamEmoji,
+  ThingKind,
   ThreadItem,
 } from '../../ui/src/api'
 
@@ -36,6 +38,10 @@ export function message(id: string, seq: number, text: string, more: Partial<Mes
     mine: more.person?.name === 'ana',
     at: 1_798_000_000_000 + seq * 1000,
     text,
+    said: text,
+    ask: null,
+    things: [],
+    voice: null,
     thread: null,
     files: [],
     mentions_me: false,
@@ -115,6 +121,7 @@ export const person = (of: { name: string; display_name: string }, more: Partial
   avatar_url: null,
   me: of.name === 'ana',
   admin: false,
+  joined_at: null,
   active: true,
   in_chat: true,
   key_changed: false,
@@ -166,7 +173,7 @@ export function world() {
     max_file_bytes: 1000,
     code_not_kept: false,
     locked: null,
-    can: { pins: true, bookmarks: true, emoji: true, people: true },
+    can: { pins: true, bookmarks: true, emoji: true, people: true, things: false, voice: false, agents: false },
   }
   return {
     status,
@@ -235,6 +242,12 @@ export function world() {
     links: {} as Record<string, Partial<Linked>>,
     /** Where a message that is passed on does not get to. */
     unsent: [] as { to: string; error: string }[],
+    /** What agents wrote for this person to send. */
+    held: [] as Held[],
+    /** What of the other workers a message can show. */
+    kinds: [] as ThingKind[],
+    /** The person lets the app hear them. */
+    mayHear: true,
     /** Functions that fail, with what they say. */
     failing: {} as Record<string, string>,
     code_of_failing: 'SOME_CODE',
@@ -275,6 +288,7 @@ export async function open(
     now: 1_798_000_100_000,
     ui: ui as never,
     storage: storage as never,
+    micAllowed: w.mayHear,
     ...(catalog ? { catalog } : {}),
     calls: Object.fromEntries([
       reads('status', () => {
@@ -381,6 +395,10 @@ export async function open(
         return { link: linkOf(id), conversation: 'general', title: '#general', kind: 'open', message: null, ...to }
       }),
       reads('message::quote', (p) => ({ text: `> ${p.message}\n${linkOf(p.message)}\n\n` })),
+      reads('held::list', (p) => ({
+        held: w.held.filter((h) => h.conversation === p.conversation && h.thread === (p.thread ?? null)),
+      })),
+      reads('thing::kinds', () => ({ kinds: w.kinds })),
       reads('conversation::pins', (p) => {
         if (w.failing['conversation::pins']) throw new HostError('SOME_CODE', w.failing['conversation::pins'])
         return { messages: w.messages.filter((m) => m.conversation === p.conversation && m.pinned) }
@@ -453,6 +471,8 @@ export async function open(
       ...Object.entries(more).map(([name, answer]) => does(name, answer)),
     ]) as never,
   })
+  // What the app says went wrong in the page itself: it draws on, with what it had.
+  onTestFinished(() => expect(host.logs.filter((l) => l.level === 'error')).toEqual([]))
   await host.mount('root')
   await host.tick(20)
   // The rows that only the app counts, to know that the end is in view.

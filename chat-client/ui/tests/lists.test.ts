@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Conversation, Section } from '../src/api'
 import { readKept } from '../src/list-options'
-import { isNew, type ListPart, listed, notWrittenTo, rowsOf, staying } from '../src/lists'
+import { countOf, isNew, type ListPart, listed, notWrittenTo, rowsOf, staying } from '../src/lists'
 
 const talk = (title: string, more: Partial<Conversation> = {}) =>
   ({
@@ -93,6 +93,12 @@ describe('unread only', () => {
     expect(isNew(talk('a', { unread: 1, muted: true }))).toBe(false)
     expect(isNew(talk('a', { unread: 1, mentions: 1, muted: true }))).toBe(true)
     expect(isNew(direct('Bia', { unread: 1, mentions: 1, muted: true }))).toBe(false)
+  })
+  it('the number of a row is all that is unread, of a muted one only what calls the person, of an archived one none', () => {
+    expect(countOf(talk('launch', { unread: 4, mentions: 1 }))).toBe(4)
+    expect(countOf(talk('launch', { unread: 4, mentions: 1, muted: true }))).toBe(1)
+    expect(countOf(direct('Bia', { unread: 4, mentions: 4, muted: true }))).toBe(0)
+    expect(countOf(talk('launch', { unread: 4, archived: true }))).toBe(0)
   })
   it('a row that was read stays until one goes elsewhere', () => {
     const before = [talk('a', { unread: 1 }), talk('b', { unread: 1 }), talk('c')]

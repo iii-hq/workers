@@ -3,7 +3,6 @@
 import {
   Button,
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -33,6 +32,7 @@ import { Tile } from './bits'
 import { Field, Foot, FormDialog, useSubmit } from './form'
 import { Group } from './invites'
 import { asLink, hostOfLink, MOST_BOOKMARKS, readLink, storedAt, withBookmark } from './links'
+import { Menu } from './menu'
 import { useMenuPress } from './press'
 import { type Screen, useScreen } from './screen'
 
@@ -79,7 +79,7 @@ function BookmarkMenu({
   const screen = useScreen()
   const open = useOpen()
   return (
-    <DropdownMenuContent align={align} className="tc-menu">
+    <Menu align={align}>
       <DropdownMenuItem onSelect={() => open(b.url)}>
         <ExternalLink size={16} /> Open
       </DropdownMenuItem>
@@ -102,7 +102,7 @@ function BookmarkMenu({
           </DropdownMenuItem>
         </>
       ) : null}
-    </DropdownMenuContent>
+    </Menu>
   )
 }
 
@@ -191,13 +191,13 @@ export function BookmarksBar({ conversation: c }: { conversation: Conversation }
             <span>{rest.length} more</span>
             <ChevronDown size={16} />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="tc-menu">
+          <Menu align="end">
             {rest.map((b, i) => (
               <DropdownMenuItem key={`${i} ${b.url}`} onSelect={() => open(b.url)}>
                 <Glyph url={b.url} /> <span className="tc-menu__name">{b.title}</span>
               </DropdownMenuItem>
             ))}
-          </DropdownMenuContent>
+          </Menu>
         </DropdownMenu>
       ) : null}
       {canBookmark(screen, c) && count < MOST_BOOKMARKS ? (

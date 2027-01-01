@@ -387,6 +387,23 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # Its tests of the speech settings (tests/speech_configuration.rs) start
+      # an iii 0.28 engine and fail without it under CI=true.
+      - name: Install pinned iii engine (Voice)
+        if: matrix.worker == 'voice'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_RELEASE_TAG: iii/v0.28.0
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
       # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
       - name: Provision libjpeg-turbo build tools (image-resize)
         if: matrix.worker == 'image-resize'
@@ -415,14 +432,14 @@ jobs:
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
       # (tests/support/engine.rs). provider-claude-code: so does its test of
-      # who receives an install's status (src/register.rs). Under CI=true they
-      # fail without it. Voice uses the same engine for its offline
-      # integration tests.
-      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, voice)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'voice'
+      # who receives an install's status (src/register.rs). widgets: a widget
+      # from the agent that writes it to the finger that touches it
+      # (tests/whole.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, widgets)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'widgets'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          III_RELEASE_TAG: ${{ (matrix.worker == 'harness' || matrix.worker == 'voice') && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
+          III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
