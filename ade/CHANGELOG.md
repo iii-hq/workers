@@ -131,7 +131,8 @@
   The pages show whatever a worker
   offers as `<worker>::items::list`; without such a worker they say so. Filters come from a menu or
   are typed (`label:bug author:me -label:later`), and a set of them can be saved under a name, the
-  same in every browser. What a service can't filter by is grey and says so.
+  same in every browser; an agent can ask to read them (`ade::saved-views::list`). What a service
+  can't filter by is grey and says so.
 - **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
   ends changed. A screen reader hears "Added" and "Removed" with each changed line.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first

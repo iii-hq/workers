@@ -104,8 +104,11 @@ export function readDrafts(key: string): ReviewDrafts {
   return store.read()[key] ?? NO_DRAFTS
 }
 
+// React Compiler knows a hook by its name; `store.use()` would stand still.
+const useStored = store.use
+
 export function useDrafts(key: string): ReviewDrafts {
-  return store.use()[0][key] ?? NO_DRAFTS
+  return useStored()[0][key] ?? NO_DRAFTS
 }
 
 /** Reads afresh, so that what another tab or a running send did stays. */
