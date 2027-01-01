@@ -348,12 +348,15 @@ export function ChatPanel({
     [ownKey],
   )
   // Somebody uses the chat a waiting pane shows meanwhile: they stay in it.
-  // A file can arrive after the pane has its own chat back: the composer it was
+  // A file can arrive once the pane shows another chat: the composer it was
   // pasted in is gone then, and the pane stays where it is.
   const waitingRef = useRef(waiting)
   waitingRef.current = waiting
+  const displayedIdRef = useRef(displayedId)
+  displayedIdRef.current = displayedId
   const keepStandIn = useCallback(() => {
-    if (waitingRef.current && displayedId) showInPane(displayedId)
+    if (!waitingRef.current || displayedIdRef.current !== displayedId) return
+    if (displayedId) showInPane(displayedId)
   }, [displayedId, showInPane])
 
   // With the engine's side chats, every ending below goes through
@@ -476,8 +479,6 @@ export function ChatPanel({
   // Header-level actions can create/select a conversation outside this
   // component. On phones, follow that new active id into the chat page.
   const stayOnListRef = useRef(false)
-  const displayedIdRef = useRef(displayedId)
-  displayedIdRef.current = displayedId
   useEffect(() => {
     const byItself = broughtBackRef.current === displayedId
     broughtBackRef.current = null
@@ -505,8 +506,9 @@ export function ChatPanel({
           const isBack =
             replacement !== null && displayedIdRef.current === replacement
           stayOnListRef.current = isBack
-          if (isBack && waitingRef.current) givenIdRef.current = id
           discarded.undo()
+          // After it: until then the blank chat is the active one.
+          if (isBack && waitingRef.current) givenIdRef.current = id
         },
         commit: discarded.commit,
         focus: keyboard,

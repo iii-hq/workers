@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
@@ -279,7 +280,9 @@ function Booting({ children }: { children: () => React.ReactNode }) {
       return {
         replacement: 'blank',
         undo: () => {
-          setList((now) => [...now.filter((c) => c.id !== 'blank'), draft])
+          // As the store does it: listed and drawn first, active after that.
+          setList((now) => [draft, ...now])
+          flushSync(() => {})
           select('draft')
         },
         commit: () => {},
@@ -524,6 +527,18 @@ describe('a reload', () => {
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
     expect(loadPaneChat(chatPaneKey('tab-a', 'pane-1'))).toBe('chat-c')
+  })
+
+  it('so too while the pane waits on and another chat stands in by now', async () => {
+    await reload({ 'pane-2': 'chat-b', 'pane-1': 'chat-c' })
+    const late = mocks.used
+    await press('pane-2')
+    await arrive([conversations[1]])
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    await act(async () => late?.())
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
   })
 
   it('leaves the caret with somebody who is writing elsewhere', async () => {
