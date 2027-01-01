@@ -43,7 +43,7 @@ describe('file-bytes', () => {
     expect(progress.at(-1)).toBe(10)
     expect(call).toHaveBeenCalledTimes(3)
     await expect(readFileBytes(host, '/r/x.png', 'image/png', { chunkBytes: 4, maxBytes: 5 })).rejects.toThrow(
-      'preview limit',
+      'only files up to 5 B are shown here',
     )
   })
 })

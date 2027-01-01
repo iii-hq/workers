@@ -420,6 +420,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `CodeEditor` | `value`, `language`, `readOnly`, `fill`, `lineNumbers`, `wordWrap`, `selectionActions` | `fill` in a pane |
 | `FileDiff` | Diff of two `FileDiffSide`s | Every file change |
 | `Markdown` / `MarkdownPreview` | Rendered markdown (`children` / `markdown`) | No `dangerouslySetInnerHTML` |
+| `InertMarkdown` | Markdown from a file nobody vouches for: no mentions, no pictures but its own, links only on a click | Text the person has not asked for; `Markdown` is for chats |
 | `CodeHighlight` / `JsonHighlight` | Static highlighted block, `wrap` | Read-only snippets |
 | `TerminalCommandLine` | Prompt + `command`, optional `copy`, `chips` | Keep it in `--font-code` |
 | `TerminalStream` / `AnsiText` | Streamed `text`, `tone` out/err, `ansi`, `clampLines` | Clamp long output |

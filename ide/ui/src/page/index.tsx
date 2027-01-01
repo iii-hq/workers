@@ -78,23 +78,23 @@ import {
   withMissing,
   withMissingPaths,
 } from './missing-files'
-import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceValidate } from './coder'
+import { type CoderInfo, coderInfo, coderStatFiles, joinPath, workspaceValidate } from './coder'
 import { createTurnCache, loadDiffContents, sameDiffContents } from './diff-load'
 import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
 import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { EditorTabs } from './EditorTabs'
 import { type EditorCache, EditorPane, type ReferenceDelivery, RevisionPane } from './EditorPane'
-import { keepUnsavedEdits, refreshCleanEditorCacheEntry, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
+import { keepUnsavedEdits, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
 import { copyText } from '@iii-dev/console-ui/format'
 import { createEntry, deleteEntry, duplicateFile, duplicateName, renameEntry } from './file-actions'
 import { createObjectUrlRegistry } from './file-bytes'
+import { createFileRefresher } from './file-refresh'
 import { type ExplorerActions, FilesTab } from './FilesTab'
 import { NewWorkerDialog } from './NewWorkerDialog'
 import { entryFile, type ScaffoldResult } from './new-worker'
 import { type GitChange, type GitState, gitChanges } from './git'
 import type { CommitDetails, CommitFile } from './git-log-window'
 import { gitDiscard } from './git-actions'
-import { EDITOR_FULL_READ_BUDGET } from './large-file'
 import { watchGit } from './git-watch'
 import { useWorkspaceChanges } from './live'
 import {
@@ -112,6 +112,7 @@ import { paneScopeToken, paneStateKey } from './pane-scope'
 import { parseShellPanelContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
+import { isMarkdownPath } from './file-kinds'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
@@ -841,7 +842,7 @@ export function ShellExplorerPage({
   const pinTabId = useCallback((id: string) => setTabs((s) => pinTab(s, id)), [])
 
   const dropFileCache = useCallback((path: string) => {
-    objectUrlsRef.current.release(cacheRef.current.get(path)?.image)
+    objectUrlsRef.current.release(cacheRef.current.get(path)?.file?.url)
     cacheRef.current.delete(path)
     setRevealLineRequest((pending) => pending?.path === path ? null : pending)
     setPreviewFileRequest((pending) => pending?.path === path ? null : pending)
@@ -1019,7 +1020,8 @@ export function ShellExplorerPage({
         if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
         applyTreeChanges([{ rel, kind: 'created', dir: kind === 'folder' }])
         afterDiskChange()
-        if (kind === 'file') openFileTab(rel, { pin: true })
+        // At its first line: to be written, so in its source.
+        if (kind === 'file') openFileTab(rel, { pin: true, line: 1 })
       },
       rename: async (from, to, isDir) => {
         const currentRoot = rootRef.current
@@ -1293,30 +1295,42 @@ export function ShellExplorerPage({
   // reads those files again, and keeps every other row's totals.
   const summaryWritesRef = useRef(new Set<string>())
 
-  const reloadActiveFile = useCallback(() => {
+  const pageHereRef = useRef(true)
+  useEffect(() => {
+    pageHereRef.current = true
+    return () => {
+      pageHereRef.current = false
+    }
+  }, [])
+  const refreshFile = useMemo(
+    () =>
+      createFileRefresher({
+        host,
+        cache: cacheRef.current,
+        createObjectUrl: objectUrlsRef.current.create,
+        releaseUrl: objectUrlsRef.current.release,
+      }),
+    [host],
+  )
+  const refreshPath = useCallback((path: string) => {
     const currentRoot = rootRef.current
     const generation = rootGenerationRef.current
+    if (!currentRoot) return
+    const isHere = () => pageHereRef.current && rootGenerationRef.current === generation && rootRef.current === currentRoot
+    void refreshFile(path, joinPath(currentRoot, path), isHere, () => {
+      if (isHere()) setFileBump((n) => n + 1)
+    })
+  }, [refreshFile])
+  const reloadActiveFile = useCallback(() => {
+    const currentRoot = rootRef.current
     const active = activeTabOf(tabsRef.current)
     if (!currentRoot || !active || active.target.kind !== 'file') return
     const path = active.target.path
-    const cached = cacheRef.current.get(path)
-    // An image preview follows the disk through its own render path; a
-    // windowed read has no whole body to refresh.
-    if (cached?.image || cached?.window) return
-    const absPath = joinPath(currentRoot, path)
-    if (!changedAbsRef.current.has(absPath)) return
-    coderReadFile(host, absPath, { maxOutputBytes: EDITOR_FULL_READ_BUDGET })
-      .then((out) => {
-        if (rootGenerationRef.current !== generation || rootRef.current !== currentRoot) return
-        const entry = cacheRef.current.get(path)
-        if (!entry) return
-        if (!refreshCleanEditorCacheEntry(entry, out.content ?? '', out.revision ?? undefined)) return
-        setFileBump((n) => n + 1)
-      })
-      .catch(() => {
-        // A deleted-then-read race resolves through the next tree refresh.
-      })
-  }, [host])
+    const change = changedAbsRef.current.get(joinPath(currentRoot, path))
+    // A file that went keeps its view.
+    if (change === undefined || change === 'deleted') return
+    refreshPath(path)
+  }, [refreshPath])
 
   useWorkspaceChanges(host, root, (event) => {
     if (rootTransitionRef.current) return
@@ -1354,7 +1368,7 @@ export function ShellExplorerPage({
         const entry = cacheRef.current.get(change.rel)
         if (entry === undefined || change.kind === 'deleted' || entry.draft !== entry.savedContent) continue
         if (active?.target.kind === 'file' && active.target.path === change.rel) continue
-        objectUrlsRef.current.release(entry.image)
+        objectUrlsRef.current.release(entry.file?.url)
         cacheRef.current.delete(change.rel)
       }
       // Recorded ahead of the early return below: a turn file under an
@@ -1406,7 +1420,7 @@ export function ShellExplorerPage({
     // never went through closeTabIds: what they held goes here.
     for (const [path, entry] of cacheRef.current) {
       if (openFiles.has(path)) continue
-      objectUrlsRef.current.release(entry.image)
+      objectUrlsRef.current.release(entry.file?.url)
       cacheRef.current.delete(path)
     }
     const openIds = new Set(tabs.tabs.map((tab) => tab.id))
@@ -2944,7 +2958,10 @@ export function ShellExplorerPage({
                 relPath={activeFilePath}
                 cache={cacheRef.current}
                 cacheEpoch={fileBump}
+                onOutdated={refreshPath}
                 createObjectUrl={objectUrlsRef.current.create}
+                releaseUrl={objectUrlsRef.current.release}
+                richPreview={editorPrefs.renderMarkdown && isMarkdownPath(activeFilePath)}
                 wordWrap={diffOptions.wordWrap}
                 reveal={revealLineRequest?.path === activeFilePath ? revealLineRequest : null}
                 onRevealHandled={onRevealHandled}
