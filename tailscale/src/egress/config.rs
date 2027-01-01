@@ -211,6 +211,13 @@ impl EgressConfig {
             if route.exit_nodes.is_empty() || route.exit_nodes.iter().any(|n| n.trim().is_empty()) {
                 return Err(format!("{at}.exit_nodes must name at least one exit node"));
             }
+            // Every observer gets the first with the route's state, the tailnet sees the second.
+            let mut names = route.exit_nodes.iter().chain([&route.hostname]);
+            if names.any(|name| name.contains("tskey-")) {
+                return Err(format!(
+                    "{at}: exit_nodes and hostname take names, never a key"
+                ));
+            }
             if route.socks5_port == 0 {
                 return Err(format!("{at}.socks5_port must be set"));
             }
@@ -411,6 +418,11 @@ mod tests {
         assert!(config.validate().unwrap_err().contains("never the key"));
         config.routes.get_mut("home").unwrap().auth_key = "secret://HOME_EGRESS_KEY".into();
         config.validate().unwrap();
+        let mut pasted = config.clone();
+        let route = pasted.routes.get_mut("home").unwrap();
+        route.exit_nodes.push("tskey-auth-SECRET".into());
+        let error = pasted.validate().unwrap_err();
+        assert!(error.contains("never a key") && !error.contains("SECRET"), "{error}");
 
         config.routes.get_mut("home").unwrap().exit_nodes.clear();
         assert!(config.validate().is_err());

@@ -829,7 +829,11 @@ impl Egress {
                 let reason = started.filter(|_| !status.needs_logs);
                 let reason = reason.unwrap_or_else(|| NEEDS_LOGS.to_string());
                 let held = self.last_exit(name);
-                return self.publish(name, &route, held, false, Some(reason), Hint::default());
+                let hint = Hint {
+                    status: running.then_some(&status),
+                    ..Hint::default()
+                };
+                return self.publish(name, &route, held, false, Some(reason), hint);
             }
         }
         if status.backend_state != "Running" {

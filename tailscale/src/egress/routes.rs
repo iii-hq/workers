@@ -122,6 +122,14 @@ pub struct RemoveOutput {
 
 fn summary(egress: &Egress, name: &str, route: &RouteConfig) -> RouteSummary {
     let settings = egress.settings();
+    let mut state = egress.state(name);
+    // Just saved, the names may be ahead of the ones the worker has looked for.
+    if let Some(state) = &mut state {
+        let seen = state.exit_nodes.iter().map(|node| &node.name);
+        if seen.ne(&route.exit_nodes) {
+            state.exit_nodes = super::listed_exit_nodes(route, None);
+        }
+    }
     RouteSummary {
         route: name.to_string(),
         exit_nodes: route.exit_nodes.clone(),
@@ -138,7 +146,7 @@ fn summary(egress: &Egress, name: &str, route: &RouteConfig) -> RouteSummary {
             .join(name)
             .join(super::JOINED)
             .exists(),
-        state: egress.state(name),
+        state,
     }
 }
 

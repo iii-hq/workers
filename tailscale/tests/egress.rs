@@ -500,6 +500,7 @@ async fn a_confined_route_says_when_the_tailnet_requires_logs_and_comes_back_aft
     asked["Self"]["CapMap"] = json!({"https://tailscale.com/cap/data-plane-audit-logs": null});
     write_state(&rig.dir, asked.clone());
     let state = tick_until(&rig, 50, |state| !state.up).await;
+    assert_eq!(state.exit_nodes[0].online, Some(true), "the node still sees it");
     let reason = state.reason.unwrap();
     assert!(reason.contains("network flow logs"), "{reason}");
     assert!(!gate_forwards(rig.port).await);
