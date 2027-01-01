@@ -6,7 +6,15 @@ import { browser, type Conversation, type Moment, type Recording, type Step } fr
 import { addressOf, long, quoted, readable, short, stamp } from './format'
 
 /** The most of a video that one message to the iii app holds: 8 MiB of it is text, and base64 a third longer. */
-export const SHARE_MOST = 6_000_000
+export const MESSAGE_MOST = 6_000_000
+/** The most of one that the iii app fetches by itself (limits.maxFileBytes), to play it or, from catalogue 7, to give on. */
+export const FETCH_MOST = 100 * 1024 * 1024
+
+/** Too large for a message: only the iii app can take it, out of the worker. */
+export const isLarge = (rec: Recording): boolean => rec.bytes > MESSAGE_MOST
+
+/** Where the iii app reads its video. */
+export const videoOf = (rec: Recording) => ({ fn: 'browser::recording::read', payload: { recording_id: rec.id } })
 
 const MOST_MOMENTS = 40
 
@@ -46,8 +54,13 @@ export const madeIn = (rec: Recording): Conversation | undefined => rec.by?.conv
 const fileName = (rec: Recording) =>
   `recording-${hostOf(rec.url ?? '').replace(/[^a-z0-9.-]+/g, '-') || 'page'}-${stamp(rec.started)}.${rec.format}`
 
-/** Its bytes, read in parts, for the iii app to give on. Null once nobody `wants` them any more. */
+/**
+ * What the iii app gives on: its bytes, read in parts, or, of a large one, where they are. Null once nobody `wants` it
+ * any more.
+ */
 export async function fileOf(rec: Recording, wants: () => boolean) {
+  const named = { mime: rec.format === 'webm' ? 'video/webm' : 'video/mp4', filename: fileName(rec) }
+  if (isLarge(rec)) return { file: videoOf(rec), ...named }
   const parts: string[] = []
   let read = 0
   do {
@@ -59,7 +72,7 @@ export async function fileOf(rec: Recording, wants: () => boolean) {
       throw new Error("The video couldn't be read whole")
     parts.push(data)
   } while (read < rec.bytes)
-  return { data: parts.join(''), mime: rec.format === 'webm' ? 'video/webm' : 'video/mp4', filename: fileName(rec) }
+  return { data: parts.join(''), ...named }
 }
 
 const bytesOf = (base64: string) => (base64.length / 4) * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
