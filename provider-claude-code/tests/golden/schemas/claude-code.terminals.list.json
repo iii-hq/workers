@@ -1,0 +1,62 @@
+{
+  "description": "Internal: the Claude Code sessions open in a terminal of this computer that no conversation continues and the person was not asked about, newest first. claude-code::harness::adopt, through the ADE's import, continues one.",
+  "function_id": "claude-code::terminals::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "No input.",
+    "title": "NoInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TerminalSession": {
+        "description": "A Claude Code session open in a terminal.",
+        "properties": {
+          "agent_session_id": {
+            "description": "Claude Code's own session id.",
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "title": {
+            "description": "Claude Code's name for it, else the start of the person's first prompt.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_session_id",
+          "cwd",
+          "started_at_ms",
+          "title"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "The sessions in terminals to ask the person about.",
+    "properties": {
+      "ask": {
+        "description": "Whether the person is asked about new sessions; off, none is listed.",
+        "type": "boolean"
+      },
+      "sessions": {
+        "items": {
+          "$ref": "#/definitions/TerminalSession"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "ask",
+      "sessions"
+    ],
+    "title": "TerminalSessions",
+    "type": "object"
+  }
+}

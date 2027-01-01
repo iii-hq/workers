@@ -365,6 +365,7 @@ async fn a_file_cut_in_half_is_refused_and_left_as_it_is() {
     let store = store(dir.path());
     assert!(store.read().await.unwrap_err().contains("not valid JSON"));
     let error = store.update(|_, _| Ok(())).await.unwrap_err();
+    let error = error.0.to_string();
     assert!(error.contains("not valid JSON"), "{error}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), half);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -468,7 +469,8 @@ async fn no_write_loses_a_field_this_worker_does_not_know() {
                 description: Some("Again after a while".into()),
                 ..MilestoneFields::default()
             };
-            milestones::update(board, "m1", None, &fields, None, "2026-12-01T00:00:00.000Z")
+            let at = "2026-12-01T00:00:00.000Z";
+            Ok(milestones::update(board, "m1", None, &fields, None, at)?)
         })
         .await
         .unwrap();
@@ -487,7 +489,7 @@ async fn a_refused_write_changes_nothing_in_memory_and_two_at_once_both_land() {
     let store = Arc::new(store(dir.path()));
     store
         .update(|board, _| {
-            create_ticket(
+            Ok(create_ticket(
                 board,
                 &CreateTicketInput {
                     title: "One".into(),
@@ -495,14 +497,14 @@ async fn a_refused_write_changes_nothing_in_memory_and_two_at_once_both_land() {
                 },
                 &context(),
                 "2026-12-01T00:00:00.000Z",
-            )
+            )?)
         })
         .await
         .unwrap();
     store
         .update(|board, _| {
             board.tickets.values_mut().next().unwrap().title = "Lost".into();
-            Err::<(), _>("refused after a change".to_string())
+            Err::<(), _>("refused after a change".to_string().into())
         })
         .await
         .unwrap_err();
@@ -753,6 +755,7 @@ fn a_ticket_that_changes_project_leaves_its_milestones() {
         replace: true,
         remove_label: false,
         mark_released_if_done: false,
+        actor: None,
     };
     let at = env.at();
     let planned = plan::plan_convert(&env.board, &convert).unwrap();
@@ -778,6 +781,7 @@ fn into_milestone(label: &str, name: Option<&str>, project: Option<&str>) -> Con
         replace: false,
         remove_label: false,
         mark_released_if_done: false,
+        actor: None,
     }
 }
 
@@ -1424,7 +1428,8 @@ fn the_permissions_leave_completing_to_a_person() {
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("iii-permissions.yaml"))
             .unwrap();
     for id in iii_kanban::functions::FUNCTION_IDS {
-        assert!(yaml.contains(id), "{id} has a rule");
+        let group = id.starts_with("kanban::team::") && yaml.contains("- '!kanban::team::*'");
+        assert!(group || yaml.contains(id), "{id} has a rule");
     }
     for person in ["complete", "reopen", "delete"] {
         assert!(yaml.contains(&format!("- '!kanban::milestone::{person}'")));

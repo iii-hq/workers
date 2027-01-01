@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9
+
+- **A card shows on the board what it waits for.** The run already wrote `Depends on` on a card that needs another one's result, and went by it to start the card. The board didn't know: it now gets the same keys in the ticket's `after`, so in the iii app the card reads `After` and the ones still open, and the ticket's page lists all it waits for and all that waits for it. The keys follow the bullet when a plan changes or a card is split. A ticket you ask for outside a run says it too.
+- **It only informs.** The run still starts a card by its `Depends on` bullet: changing `After` on the board, by hand, holds nothing back and starts nothing.
+- **Requires kanban 0.3.1, and accepts any later one.** The kit asked for `^0.2.7`, which no 0.3 release meets: on a board already on 0.3, installing or updating the kit planned to take it back to 0.2.
+- **A node can't write a ticket's plan, its criteria or a milestone.** The functions kanban 0.3 added for them are on the list every node is denied, beside the other board writes: the Workflow agent alone writes the board.
+
 ## 0.2.8
 
 - **The agents speak of observers, not wakes.** Every profile and data file now says observe, observer, observing and notify, the words iii uses, where it said arm a wake, an armed wake, re-arm or wakes you. Every rule keeps its conditions. The run protocol's resume guard reads `observing` from `harness::status` (`"observing":true`), and every rule that matched `wake expired unfired` or `wake removed` matches the renamed notices `[notification] observer expired without firing:` and `[notification] observer removed:`.

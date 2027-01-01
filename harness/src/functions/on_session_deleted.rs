@@ -74,7 +74,9 @@ pub async fn handle(
     crate::usage_report::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::file_ledger::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
     deps.context_items.forget(&event.session_id);
+    deps.context_widgets.forget(&event.session_id);
     crate::hooks::recall::purge(deps, &event.session_id).await;
+    crate::background::forget(deps, &event.session_id).await;
     // Last, so a failed purge above keeps the record for the handler's retry.
     // Under the step guards, as delete-session-tree's erase: a running step
     // writes back the record it holds when it ends, so delete after that write
@@ -95,6 +97,7 @@ pub async fn handle(
         .await?;
     }
     crate::ask_store::purge(deps, &event.session_id).await?;
+    crate::chat_key::end(deps, &event.session_id).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // After the turn: while one can run, what judges its calls is there.

@@ -4,7 +4,8 @@
 //! - **On the member's machine**, [`TOKEN_ID`] asks iii cloud, as the person signed in here, for a token made for the
 //!   one computer at `audience` (`POST /identity-tokens`). The session itself never leaves for a computer. The
 //!   computer's door takes the same token, so it opens the connection too. It is kept until shortly before it runs
-//!   out: who asks for it does so at every hello.
+//!   out: who asks for it does so at every hello. [`SERVERS_ID`] says which computers that person may open, so that
+//!   they find a team there without knowing its address.
 //! - **On the server**, [`VERIFY_ID`] reads the token with the keys iii cloud publishes. It needs no sign-in, and asks
 //!   iii cloud for nothing but the keys.
 //!
@@ -36,6 +37,7 @@ use crate::types::Method;
 
 pub const TOKEN_ID: &str = "identity-iii-cloud::token";
 pub const VERIFY_ID: &str = "identity-iii-cloud::verify";
+pub const SERVERS_ID: &str = "identity-iii-cloud::servers";
 
 /// The one worker that calls these.
 const IDENTITY: &str = "identity";
@@ -61,6 +63,8 @@ const KEYS_LAST_SECS: u64 = 3600;
 const KEYS_REST_SECS: u64 = 30;
 /// The identity worker waits 15 seconds for an answer.
 const KEYS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one team has to say its computers, so that it keeps nobody from the others.
+const TEAM_WAIT: Duration = Duration::from_secs(5);
 /// More than iii cloud ever puts in one.
 const MAX_TOKEN: usize = 8 << 10;
 
@@ -76,6 +80,22 @@ pub struct Token {
     pub token: String,
     /// RFC 3339.
     pub expires_at: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ServersRequest {}
+
+/// A computer the person may open and that runs now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Server {
+    /// Of its engine.
+    pub url: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Servers {
+    pub servers: Vec<Server>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -146,6 +166,34 @@ fn refused(message: impl Into<String>) -> CloudError {
     CloudError::new(REFUSED, message)
 }
 
+fn sign_in(why: &str) -> CloudError {
+    CloudError::new(
+        SIGN_IN_REQUIRED,
+        format!("{why} Sign in on the iii cloud screen of this machine."),
+    )
+}
+
+fn signed_out(error: CloudError) -> CloudError {
+    match error.code.as_str() {
+        "NOT_CONNECTED" => sign_in("This machine is not signed in to iii cloud."),
+        _ => error,
+    }
+}
+
+/// Those of a team's computers that the person may open and that run now: the others do not answer.
+fn open_ones(list: &Value) -> Vec<Server> {
+    let row = |computer: &Value| {
+        let text = |field: &str| computer[field].as_str().map(str::to_string);
+        (computer["state"] == "running" && computer["can"]["open"] == true).then_some(())?;
+        Some(Server {
+            url: text("engine_url")?,
+            name: text("name")?,
+        })
+    };
+    let rows = list["computers"].as_array().into_iter().flatten();
+    rows.filter_map(row).collect()
+}
+
 fn rfc3339(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
@@ -159,27 +207,50 @@ impl Provider {
         }
     }
 
+    /// The sign-in of this machine's person.
+    async fn session(&self) -> Res<String> {
+        match self.ctx.credential().await.map_err(signed_out)? {
+            credential if credential.method == Method::Browser => Ok(credential.token),
+            _ => Err(sign_in(
+                "This machine uses an API key of iii cloud, which is of an environment and says nobody's name.",
+            )),
+        }
+    }
+
+    /// The computers this person may open, of all their teams. One team that does not say hides no other.
+    pub async fn servers(&self) -> Res<Servers> {
+        self.session().await?;
+        let me = self.ctx.call(&Req::get("/me")).await.map_err(signed_out)?;
+        let teams = me["teams"].as_array().into_iter().flatten();
+        let asks = teams.filter_map(|team| team["id"].as_str()).map(|team| {
+            let ask = Req::get(format!("/teams/{team}/computers"));
+            async move {
+                let late = || CloudError::new("CLOUD_ERROR", "iii cloud took too long to answer.");
+                let answer = tokio::time::timeout(TEAM_WAIT, self.ctx.call(&ask)).await;
+                answer.unwrap_or_else(|_| Err(late()))
+            }
+        });
+        let mut servers = Vec::new();
+        let mut failed = None;
+        for answer in futures_util::future::join_all(asks).await {
+            match answer {
+                Ok(list) => servers.extend(open_ones(&list)),
+                Err(error) => {
+                    tracing::warn!(code = error.code, "a team did not say its computers");
+                    failed = Some(error);
+                }
+            }
+        }
+        match failed {
+            Some(error) if servers.is_empty() => Err(signed_out(error)),
+            _ => Ok(Servers { servers }),
+        }
+    }
+
     /// Who this person is, for the computer at `audience` and nobody else.
     pub async fn token(&self, request: TokenRequest) -> Res<Token> {
-        let sign_in = |why: &str| {
-            CloudError::new(
-                SIGN_IN_REQUIRED,
-                format!("{why} Sign in on the iii cloud screen of this machine."),
-            )
-        };
-        let signed_out = |error: CloudError| match error.code.as_str() {
-            "NOT_CONNECTED" => sign_in("This machine is not signed in to iii cloud."),
-            _ => error,
-        };
         let audience = request.audience.to_ascii_lowercase();
-        let credential = match self.ctx.credential().await.map_err(signed_out)? {
-            credential if credential.method == Method::Browser => credential.token,
-            _ => {
-                return Err(sign_in(
-                    "This machine uses an API key of iii cloud, which is of an environment and says nobody's name.",
-                ));
-            }
-        };
+        let credential = self.session().await?;
         let cloud_url = self.ctx.config().await.cloud_url.clone();
         if let Some(kept) = self.tokens.lock().unwrap().get(&audience)
             && kept.credential == credential
@@ -393,6 +464,7 @@ fn add<Request, Answer, F, Fut>(
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
     let provider = Arc::new(Provider::new(ctx.clone()));
     let of = provider.clone();
+    let whose = provider.clone();
     add(
         iii,
         ctx,
@@ -401,6 +473,16 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         move |request: TokenRequest| {
             let provider = of.clone();
             async move { provider.token(request).await }
+        },
+    );
+    add(
+        iii,
+        ctx,
+        SERVERS_ID,
+        "Internal, for the identity worker: the computers that run now and that the person signed in to iii cloud on this machine may open, as {servers: [{url, name}]}. SIGN_IN_REQUIRED: nobody is signed in with a session.",
+        move |_: ServersRequest| {
+            let provider = whose.clone();
+            async move { provider.servers().await }
         },
     );
     add(

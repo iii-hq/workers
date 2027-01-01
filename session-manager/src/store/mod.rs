@@ -23,7 +23,7 @@ mod fs;
 mod uploads;
 
 pub use bridge::{BridgeStore, request_scope};
-pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
+pub use fs::{Connected, DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
 #[cfg(test)]
 pub(crate) use uploads::{MAX_OPEN, MAX_OPEN_IN_SESSION};
 

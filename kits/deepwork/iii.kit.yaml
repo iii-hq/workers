@@ -1,6 +1,6 @@
 iii: v1
 name: iii/deepwork
-version: 0.10.3
+version: 0.10.4
 iii_engine_version: ">=0.26.0"
 description: "Multi-agent workflows on iii with the kanban board as the task list: parallel implementation tickets, tests and independent verification/review once per integrated wave, and bounded rounds. Code goals get a dev flow: autonomous reversible decisions with optional design/plan approval, tickets in isolated git worktrees, batch validation, a branch review and a kept branch unless you explicitly choose another finish."
 license: Apache-2.0
@@ -24,7 +24,9 @@ workers:
   # 0.2.6: mirrored durable questions, derived open_questions and question::record.
   # 0.2.0 was its observe v2 port: on a 0.26 engine, 0.1.x registers its board page and config
   # watch as triggers, which the engine drops, so the Kanban page never appears.
-  kanban: ^0.2.6
+  # 0.3.1: `after`, `add_after` and `remove_after`, with which a card says what it waits for (an older worker drops them).
+  # No caret: ^0.2.6 refused 0.3, so installing or updating the kit took a newer board back to 0.2.
+  kanban: ">=0.3.1"
   # shell::exec and coder::* preloaded by the work and verify tiers. 0.12.19, the first synced
   # manifest after #1150, carries the job-finished event that long runs wait on instead of polling
   # (`shell::on-job-finished` in its observe v2 release).

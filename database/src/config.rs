@@ -571,7 +571,13 @@ const SSH_KEYS: &[&str] = &[
     "host_key",
 ];
 const DISPLAY_KEYS: &[&str] = &["icon", "color"];
-const POOL_KEYS: &[&str] = &["max", "idle_timeout_ms", "acquire_timeout_ms"];
+const POOL_KEYS: &[&str] = &[
+    "max",
+    "idle_timeout_ms",
+    "acquire_timeout_ms",
+    "reset_on_return",
+    "statement_cache",
+];
 
 /// The keys of an entry (as JSON) that are not fields, as dotted paths.
 pub fn unknown_entry_keys(entry: &Value) -> Vec<String> {
@@ -901,6 +907,20 @@ pub struct PoolConfig {
     #[serde(default = "default_acquire_timeout_ms")]
     #[schemars(range(min = 1, max = 600_000))]
     pub acquire_timeout_ms: u64,
+    /// Postgres: reset a connection's session (settings, role, locks,
+    /// temporary tables) right after a write or a transaction, while nobody
+    /// waits. `false`, the default, resets it when the next call draws it, and
+    /// that call waits. Either way no call sees what another one left.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_on_return: bool,
+    /// Postgres: how many statements each connection keeps prepared, so that
+    /// the server does not parse and plan them for every call (at most 1000).
+    /// `0`, the default, keeps none. Leave it at `0` behind a pooler in
+    /// transaction mode (PgBouncer, Supavisor): it may run a statement of
+    /// another client instead.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schemars(range(min = 0, max = 1000))]
+    pub statement_cache: u32,
 }
 
 /// Bounds on pool settings. A pool sized from an unchecked number can ask
@@ -909,6 +929,7 @@ pub struct PoolConfig {
 pub const POOL_MAX_LIMIT: u32 = 500;
 pub const IDLE_TIMEOUT_LIMIT_MS: u64 = 86_400_000;
 pub const ACQUIRE_TIMEOUT_LIMIT_MS: u64 = 600_000;
+pub const STATEMENT_CACHE_LIMIT: u32 = 1000;
 
 impl PoolConfig {
     fn validate(&self, name: &str) -> Result<(), String> {
@@ -927,6 +948,11 @@ impl PoolConfig {
                 "db `{name}`: `pool.acquire_timeout_ms` must be 1-{ACQUIRE_TIMEOUT_LIMIT_MS} (10 min)"
             ));
         }
+        if self.statement_cache > STATEMENT_CACHE_LIMIT {
+            return Err(format!(
+                "db `{name}`: `pool.statement_cache` must be at most {STATEMENT_CACHE_LIMIT}"
+            ));
+        }
         Ok(())
     }
 }
@@ -937,6 +963,8 @@ impl Default for PoolConfig {
             max: default_pool_max(),
             idle_timeout_ms: default_idle_timeout_ms(),
             acquire_timeout_ms: default_acquire_timeout_ms(),
+            reset_on_return: false,
+            statement_cache: 0,
         }
     }
 }
@@ -949,6 +977,9 @@ fn default_idle_timeout_ms() -> u64 {
 }
 fn default_acquire_timeout_ms() -> u64 {
     5_000
+}
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 // History is off unless asked for: recording costs a `state::get` and a
 // `state::set` (plus engine hops) on every query.
@@ -1365,7 +1396,7 @@ mod tests {
         assert!(url.get("description").is_some());
 
         let pool_schema = schema["definitions"]["PoolConfig"].as_object().unwrap();
-        for field in ["max", "idle_timeout_ms", "acquire_timeout_ms"] {
+        for field in POOL_KEYS {
             assert!(
                 pool_schema["properties"][field]
                     .get("description")
@@ -1474,6 +1505,23 @@ databases:
         let err =
             WorkerConfig::from_yaml("databases:\n  x:\n    url: oracle://h/db\n").unwrap_err();
         assert!(err.contains("unknown url scheme"), "got: {err}");
+    }
+
+    #[test]
+    fn pool_session_settings_have_safe_defaults_and_are_stored_only_when_changed() {
+        let db = entry_ok("    url: postgres://u@h/db\n");
+        assert!(!db.pool.reset_on_return);
+        assert_eq!(db.pool.statement_cache, 0);
+        let stored = serde_json::to_value(&db.pool).unwrap();
+        assert!(stored.get("reset_on_return").is_none() && stored.get("statement_cache").is_none());
+
+        let db = entry_ok(
+            "    url: postgres://u@h/db\n    pool: { reset_on_return: true, statement_cache: 128 }\n",
+        );
+        let stored = serde_json::to_value(&db.pool).unwrap();
+        assert_eq!(stored["reset_on_return"], true);
+        assert_eq!(stored["statement_cache"], 128);
+        assert!(unknown_entry_keys(&serde_json::json!({ "pool": stored })).is_empty());
     }
 
     #[test]
@@ -1930,6 +1978,10 @@ databases:
                 "{base}    pool: {{ idle_timeout_ms: 999999999999 }}\n"
             ))
             .contains("idle_timeout_ms")
+        );
+        assert!(
+            entry_err(&format!("{base}    pool: {{ statement_cache: 1001 }}\n"))
+                .contains("`pool.statement_cache` must be at most 1000")
         );
         entry_ok(&format!(
             "{base}    pool: {{ max: 500, idle_timeout_ms: 0, acquire_timeout_ms: 600000 }}\n"

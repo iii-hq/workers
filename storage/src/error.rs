@@ -6,7 +6,7 @@ use crate::backend::BackendError;
 use serde::Serialize;
 use thiserror::Error;
 
-#[derive(Debug, Error, Serialize)]
+#[derive(Debug, Clone, Error, Serialize)]
 #[serde(tag = "code")]
 pub enum StorageError {
     #[serde(rename = "CONFIG_ERROR")]
@@ -155,8 +155,9 @@ pub enum StorageError {
         retry_after_seconds: u64,
     },
 
-    /// A copy or move's source (`bucket`, `key`) was replaced while it was
-    /// being copied: nothing was written. Retry to copy the new object.
+    /// A copy or move's source (`bucket`, `key`), or a thumbnail's, was
+    /// replaced while it was being read: nothing was written. Retry with the
+    /// new object.
     #[serde(rename = "SOURCE_CHANGED")]
     #[error("the source {bucket}/{key} changed during the copy; retry")]
     SourceChanged { bucket: String, key: String },
@@ -166,6 +167,37 @@ pub enum StorageError {
     #[serde(rename = "UPLOAD_ABORTED")]
     #[error("upload {upload_id} was aborted: {reason}")]
     UploadAborted { upload_id: String, reason: String },
+
+    /// `storage::latestObjects` with `latest_max_files: 0` in the
+    /// configuration.
+    #[serde(rename = "LATEST_OFF")]
+    #[error("the newest files are turned off (`latest_max_files: 0` in the storage configuration)")]
+    LatestOff {},
+
+    /// `storage::thumbnail` cannot make one of this version of the object,
+    /// and asking again changes nothing.
+    #[serde(rename = "THUMBNAIL_UNSUPPORTED")]
+    #[error("no thumbnail of {bucket}/{key}: {reason}")]
+    ThumbnailUnsupported {
+        bucket: String,
+        key: String,
+        reason: String,
+    },
+
+    /// Reading the object and making its thumbnail took too long.
+    #[serde(rename = "THUMBNAIL_TIMEOUT")]
+    #[error("the thumbnail of {bucket}/{key} was not ready in {seconds} s")]
+    ThumbnailTimeout {
+        bucket: String,
+        key: String,
+        seconds: u64,
+    },
+
+    /// Too many thumbnails are being made: retry after
+    /// `retry_after_seconds`.
+    #[serde(rename = "THUMBNAIL_BUSY")]
+    #[error("other thumbnails are being made; retry in {retry_after_seconds} s")]
+    ThumbnailBusy { retry_after_seconds: u64 },
 }
 
 impl StorageError {
