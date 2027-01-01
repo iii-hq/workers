@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::config::entry::{EntryWriteLock, read_entry_value, write_entry_value};
 use crate::config::state::{ConfigCell, ConfigSnapshot, apply_config, snapshot};
-use crate::provider_scaffold::http::{is_loopback, is_relay};
+use crate::provider_scaffold::http::{is_loopback, reaches_relay, relay_problem};
 use crate::registry::store::RegistryStore;
 use crate::secrets::{SecretCache, SecretError, parse_ref};
 
@@ -167,28 +167,31 @@ fn or_default<'a>(
 
 /// Where `declaration`'s provider runs requests under `config`. After an edit
 /// it is local only once the provider has stopped using an earlier endpoint
-/// that was not: it caches what it resolves. A loopback address listed under
-/// `relay_urls` passes requests on to the vendor, so it is remote; while an
-/// entry there is no address, any loopback address may be the one meant, so it
-/// is unknown.
+/// that was not: it caches what it resolves. A loopback address at the port of
+/// one listed under `relay_urls` passes requests on to the vendor, so it is
+/// remote; while an entry there is no address, any loopback address may be the
+/// one meant, so it is unknown.
 pub fn provider_locality(
     config: &ConfigSnapshot,
     declaration: &ProviderDeclaration,
 ) -> ProviderLocality {
-    let of = |(stored, relay): (Option<&str>, bool)| {
-        if relay {
+    let of = |(stored, relay_urls): (Option<&str>, &[String])| {
+        let api_url = or_default(stored, declaration);
+        if api_url.is_some_and(|url| reaches_relay(url, relay_urls)) {
             return ProviderLocality::Remote;
         }
-        locality_of(or_default(stored, declaration), declaration.locality)
+        match locality_of(api_url, declaration.locality) {
+            ProviderLocality::Local if relay_problem(relay_urls).is_some() => {
+                ProviderLocality::Unknown
+            }
+            locality => locality,
+        }
     };
     let stored = config.api_url(&declaration.id);
     let relay_urls = config.relay_urls(&declaration.id);
-    let now = of((stored, stored.is_some_and(|url| is_relay(url, &relay_urls))));
+    let now = of((stored, relay_urls.as_slice()));
     if now != ProviderLocality::Local {
         return now;
-    }
-    if config.relay_problem(&declaration.id).is_some() {
-        return ProviderLocality::Unknown;
     }
     config
         .replaced_api_urls(&declaration.id)
@@ -535,7 +538,12 @@ mod tests {
         for (before, after, want) in [
             (&[relay][..], &[][..], ProviderLocality::Remote),
             (&[][..], &[relay][..], ProviderLocality::Remote),
-            (&["127.0.0.1:8317"][..], &[][..], ProviderLocality::Remote),
+            (
+                &["http://localhost:8317"][..],
+                &[][..],
+                ProviderLocality::Remote,
+            ),
+            (&["127.0.0.1:8317"][..], &[][..], ProviderLocality::Unknown),
             (&[][..], &[][..], ProviderLocality::Local),
         ] {
             let cell = new_config_cell(entry(relay, before));
@@ -561,6 +569,11 @@ mod tests {
                 json!(["http://127.0.0.1:1"]),
                 vec!["http://127.0.0.1:1"],
                 ProviderLocality::Local,
+            ),
+            (
+                json!(["http://localhost:8317/v1/chat/completions"]),
+                vec!["http://localhost:8317/v1/chat/completions"],
+                ProviderLocality::Remote,
             ),
             (
                 json!(relay),
@@ -598,6 +611,28 @@ mod tests {
                 "{wire}"
             );
         }
+    }
+
+    #[test]
+    fn a_declared_default_on_this_machine_can_be_a_listed_relay() {
+        use crate::config::state::{apply_config, new_config_cell, snapshot};
+        let mut provider = declaration(None);
+        provider.defaults =
+            Some(serde_json::from_value(json!({ "api_url": "http://127.0.0.1:8317/v1" })).unwrap());
+        let listed = json!({ "relay_urls": ["http://localhost:8317/v1"] });
+        for (slice, want) in [
+            (listed.clone(), ProviderLocality::Remote),
+            (json!({}), ProviderLocality::Local),
+        ] {
+            assert_eq!(provider_locality(&config(slice), &provider), want);
+        }
+        let cell = new_config_cell(json!({ "providers": { "anthropic": listed } }));
+        let elsewhere = json!({ "api_url": "http://127.0.0.1:8080/v1" });
+        apply_config(&cell, json!({ "providers": { "anthropic": elsewhere } }));
+        assert_eq!(
+            provider_locality(&snapshot(&cell), &provider),
+            ProviderLocality::Remote
+        );
     }
 
     fn config(slice: Value) -> ConfigSnapshot {

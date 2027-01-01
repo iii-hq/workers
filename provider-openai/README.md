@@ -38,7 +38,8 @@ and costs nothing).
   passes requests on to OpenAI unchanged, list the same address under
   `relay_urls` in this provider's settings, and it is sent audio too. The
   list is empty by default, is read again for every request with audio, and
-  makes a listed address on this machine `remote` for `local_only` calls.
+  makes any address on this machine at a listed port `remote` for
+  `local_only` calls.
   A redirect is not followed. When such a request fails, the error says what
   went wrong in this provider's words, with OpenAI's error code when a refused
   request names one, and none of its text, which could quote the recording.
