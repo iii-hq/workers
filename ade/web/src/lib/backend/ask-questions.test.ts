@@ -98,14 +98,39 @@ describe('the store', () => {
       .mockResolvedValueOnce({
         entries: [row(), row({ session_id: 'other', question_id: 'q0' })],
       })
-    const entries = await backendWith(call).list('s')
-    expect(entries.map((entry) => entry.questionId)).toEqual(['q1', 'late'])
+    const { questions } = await backendWith(call).list('s')
+    expect(questions.map((entry) => entry.questionId)).toEqual(['q1', 'late'])
     expect(call.mock.calls[1][1]).toEqual({
       session_id: 's',
       limit: 200,
       cursor: 'c',
     })
   })
+
+  // Prevents: a message typed on that answers a permission request.
+  it.each([
+    [true, { deliver_to: 'claude-code', permission: { v: 2 } }],
+    [true, { deliver_to: 'claude-code', trust: { v: 2 } }],
+    [false, { deliver_to: 'claude-code', terminal: { v: 2 } }],
+    [false, { deliver_to: 'claude-code' }],
+    [false, { deliver_to: 'acp-client', permission: { v: 2 } }],
+    [
+      false,
+      {
+        deliver_to: 'claude-code',
+        permission: { v: 2 },
+        state: 'answered',
+        outcome: 'answered',
+      },
+    ],
+  ])(
+    'says %s whether a card takes a message as its answer: %j',
+    async (takes, over) => {
+      const call = vi.fn().mockResolvedValue({ entries: [row(over)] })
+      const { cardTakesMessages } = await backendWith(call).list('s')
+      expect(cardTakesMessages).toBe(takes)
+    },
+  )
 
   it('refuses a reply that is not a list', async () => {
     const call = vi.fn().mockResolvedValue({})

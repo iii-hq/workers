@@ -31,6 +31,7 @@ import {
   appended,
   arrives,
   ask,
+  cardWaits,
   click,
   enter,
   field,
@@ -367,6 +368,35 @@ describe('a question that arrives while the person types', () => {
     expect(answer).not.toHaveBeenCalled()
     expect(panels()).toHaveLength(1)
     expect(state.draft).toBe('half a thought')
+  })
+
+  it('keeps it back while Claude Code asks for a permission, and says why', async () => {
+    await show()
+    await strike('t')
+    await cardWaits(true)
+    await enter()
+    expect(appended).not.toHaveBeenCalled()
+    expect(state.draft).toBe('half a thought')
+    expect(footer()).toContain('Claude Code waits for your answer in the chat.')
+    await cardWaits(false)
+    expect(footer()).not.toContain('Claude Code waits')
+    expect(appended).not.toHaveBeenCalled()
+    await enter()
+    expect(appended.mock.calls[0][1].content).toBe('half a thought')
+  })
+
+  it('lets a page’s own message go once the card is answered', async () => {
+    await show()
+    await cardWaits(true)
+    await act(async () =>
+      insertIntoComposer('Start the tour', { submit: true }),
+    )
+    await settled()
+    expect(appended).not.toHaveBeenCalled()
+    await cardWaits(false)
+    expect(appended.mock.calls.map((call) => call[1].content)).toContain(
+      'Start the tour',
+    )
   })
 
   it('of an agent that works on lets the message go', async () => {

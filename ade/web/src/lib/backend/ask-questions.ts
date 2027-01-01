@@ -7,9 +7,17 @@
 import type { FileBlock } from '@/lib/attachments/store'
 import type { HarnessImageBlock } from './harness-send'
 
+/** A session's questions as the harness stores them. */
+export interface AskList {
+  /** The plain ones, open and settled, the oldest first. */
+  questions: AskEntry[]
+  /** A card in the transcript waits whose answer any message would be. */
+  cardTakesMessages: boolean
+}
+
 /** Read a session's plain questions, answer one and close one. */
 export interface AskBackend {
-  list(sessionId: string): Promise<AskEntry[]>
+  list(sessionId: string): Promise<AskList>
   answer(
     sessionId: string,
     entry: AskEntry,
@@ -234,16 +242,28 @@ export async function listAskRows(
   return rows
 }
 
-/** The session's plain questions, open and settled, the oldest first. */
-async function listAskEntries(
+/** Claude Code's worker takes a message for the answer to its open card, also
+ *  when it asks for a permission or a folder's trust. Other agents don't. */
+function isCardTakingMessages(row: Row): boolean {
+  return (
+    row.deliver_to === 'claude-code' &&
+    (isRow(row.permission) || isRow(row.trust)) &&
+    askPhase(row) === 'waiting'
+  )
+}
+
+async function listAsks(
   client: AskClient,
   sessionId: string,
-): Promise<AskEntry[]> {
+): Promise<AskList> {
   const rows = await listAskRows(client, sessionId)
-  return rows
-    .map(parseAskEntry)
-    .filter((entry) => entry !== null)
-    .sort((a, b) => a.askedAt - b.askedAt)
+  return {
+    questions: rows
+      .map(parseAskEntry)
+      .filter((entry) => entry !== null)
+      .sort((a, b) => a.askedAt - b.askedAt),
+    cardTakesMessages: rows.some(isCardTakingMessages),
+  }
 }
 
 function settledEntry(row: unknown): AskEntry {
@@ -327,7 +347,7 @@ export async function dismissAsk(
 
 export function askBackend(client: () => Promise<AskClient>): AskBackend {
   return {
-    list: async (sessionId) => listAskEntries(await client(), sessionId),
+    list: async (sessionId) => listAsks(await client(), sessionId),
     answer: async (sessionId, entry, answers) =>
       answerAsk(await client(), sessionId, entry, answers),
     close: async (sessionId, entry) =>

@@ -54,6 +54,12 @@ export const ask = (over: Partial<AskEntry> = {}): AskEntry => ({
 
 /** The harness's store, as the chat's backend sees it. */
 let store: AskEntry[]
+/** Claude Code asks for a permission in the transcript. */
+let card = false
+export const cardWaits = async (waits: boolean) => {
+  card = waits
+  await rings()
+}
 let ring: () => void
 export const rings = async () => {
   await act(async () => ring())
@@ -117,7 +123,7 @@ const backend = {
   questions: {
     list: async () => {
       await held
-      return store
+      return { questions: store, cardTakesMessages: card }
     },
     answer,
     close,
@@ -147,6 +153,7 @@ export function setUpTestChat(mocks: Mocks) {
       delete extras[name as keyof ChatBackend]
     }
     store = []
+    card = false
     ring = () => {}
     held = null
     answer

@@ -95,6 +95,8 @@ const filesStamp = (files: readonly Attachment[] = []) =>
   files.map((file) => file.id).join()
 
 const CHOOSE = 'Choose an option above'
+const CARD_FIRST =
+  'Claude Code waits for your answer in the chat. A message sent now would count as it, so yours is kept.'
 const ASIDE = 'The agent asks. Press Tab to answer.'
 
 function placeholderFor(question: AskQuestion, sending: boolean): string {
@@ -138,7 +140,7 @@ export function useComposerQuestions(
   const guard = useComposerTypingGuard(chatRef)
   const { notice, forgetNotice, onEntries, deliver, closedHere } =
     useAnswerDelivery({ sessionId, giveBack, notify })
-  const { entries, failed, refresh } = useQuestionEntries({
+  const { entries, cardTakesMessages, failed, refresh } = useQuestionEntries({
     backend,
     sessionId,
     enabled,
@@ -192,18 +194,26 @@ export function useComposerQuestions(
   const takesMessages = useStableCallback(
     () =>
       enabled &&
-      (entries ?? []).some(
-        (each) =>
-          each.phase === 'waiting' &&
-          !each.waitsOnAgent &&
-          !each.keepWorking &&
-          !isClosed(draftKey(sessionId, each.questionId)),
-      ),
+      (cardTakesMessages ||
+        (entries ?? []).some(
+          (each) =>
+            each.phase === 'waiting' &&
+            !each.waitsOnAgent &&
+            !each.keepWorking &&
+            !isClosed(draftKey(sessionId, each.questionId)),
+        )),
   )
+  // The card stands in the chat already: what's missing is why nothing went.
+  const [cardHint, setCardHint] = useState(false)
+  if (cardHint && !cardTakesMessages) setCardHint(false)
   const { onSend } = guard
+  const show = useStableCallback(() => {
+    onSend()
+    setCardHint(cardTakesMessages)
+  })
   useLayoutEffect(
-    () => gateMessages(sessionId, { takesMessages, show: onSend }),
-    [sessionId, takesMessages, onSend],
+    () => gateMessages(sessionId, { takesMessages, show }),
+    [sessionId, takesMessages, show],
   )
 
   useInsertsIntoMessage({
@@ -373,21 +383,22 @@ export function useComposerQuestions(
       asking: false,
       takes,
       panel:
-        (landed && hint) || notice ? (
+        (landed && hint) || notice || cardHint ? (
           <ClosedQuestionNotice
             onDismiss={() => {
               forgetHint()
               forgetNotice()
+              setCardHint(false)
             }}
           >
-            {(landed && hint) || notice || ''}
+            {(landed && hint) || notice || CARD_FIRST}
           </ClosedQuestionNotice>
         ) : null,
       composerKey: `message:${generation}`,
       host: messageHost(host, {
         draft: { ...host.draft, onAttachmentsChange: onMessageFiles },
         focus: shown.generation === generation ? shown.focus : undefined,
-        noSends: waiting ? noSends : null,
+        noSends: waiting || cardTakesMessages ? noSends : null,
         unread,
         landed,
       }),

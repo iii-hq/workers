@@ -84,14 +84,15 @@
   with Option while you type) and the next question follows; the last one sends. What you type in
   the box answers the question on screen instead. The X closes a question without an answer, and the
   row folds away. A message you were writing is set aside and comes back afterwards, with anything
-  you typed as an answer and didn't send. While an agent waits for an answer, no message goes
-  out by itself: it would be taken for one. A question that arrives while you type waits until you
-  pause or press send. One that comes over a message you had begun leaves the caret out of its box
-  until you click it or press Tab, so what you type on doesn't become the answer.
-  What a page hands to the chat meanwhile (a picked element, a file) joins your message, not the
-  answer. Files and pictures can go with an answer where the agent takes them. Questions from Claude
-  Code and other agents show there too; a sub-agent's only once the agent above it has passed it on.
-  The card in the chat stays as a record.
+  you typed as an answer and didn't send. While an agent waits for an answer, no message goes out by
+  itself: it would be taken for one. The same holds while Claude Code asks for a permission or
+  whether to trust a folder: the box says so and keeps your words. A question that arrives while you
+  type waits until you pause or press send. One that comes over a message you had begun leaves the
+  caret out of its box until you click it or press Tab, so what you type on doesn't become the
+  answer. What a page hands to the chat meanwhile (a picked element, a file) joins your message, not
+  the answer. Files and pictures can go with an answer where the agent takes them. Questions from
+  Claude Code and other agents show there too; a sub-agent's only once the agent above it has passed
+  it on. The card in the chat stays as a record.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads

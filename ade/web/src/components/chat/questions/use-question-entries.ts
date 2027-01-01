@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AskEntry } from '@/lib/backend/ask-questions'
+import type { AskEntry, AskList } from '@/lib/backend/ask-questions'
 import type { ChatBackend } from '@/lib/backend/types'
 import { isFunctionNotFound } from '@/lib/errors'
 
@@ -27,12 +27,14 @@ export function useQuestionEntries({
   onRead: (entries: readonly AskEntry[]) => void
 }): {
   entries: readonly AskEntry[] | null
+  /** A card in the transcript takes any message for its answer. */
+  cardTakesMessages: boolean
   /** The questions could not be read: nobody here can answer them. */
   failed: boolean
   refresh: () => void
 } {
   const { questions, onAskChanged } = backend
-  const [entries, setEntries] = useState<readonly AskEntry[] | null>(null)
+  const [asks, setAsks] = useState<AskList | null>(null)
   const [failed, setFailed] = useState(false)
   const onReadRef = useRef(onRead)
   onReadRef.current = onRead
@@ -52,9 +54,9 @@ export function useQuestionEntries({
         (next) => {
           if (!live || mine !== request) return
           failures = 0
-          onReadRef.current(next)
+          onReadRef.current(next.questions)
           setFailed(false)
-          setEntries(next)
+          setAsks(next)
         },
         (error) => {
           if (!live || mine !== request) return
@@ -83,7 +85,8 @@ export function useQuestionEntries({
   }, [questions, onAskChanged, sessionId, enabled, refreshKey])
 
   return {
-    entries,
+    entries: asks?.questions ?? null,
+    cardTakesMessages: asks?.cardTakesMessages ?? false,
     failed,
     refresh: useCallback(() => refreshRef.current(), []),
   }
