@@ -7,6 +7,7 @@ on:
     paths:
       - 'ide/**'
       - 'ade/web/src/lib/find-chat-file*'
+      - 'ade/web/src/lib/ide-setup*'
       - '.github/workflows/ide-e2e.yml'
 
 concurrency:
@@ -83,14 +84,15 @@ jobs:
           III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
         run: III_BIN="$(command -v iii)" cargo test --locked --test turn_retention -- --ignored --nocapture
 
-      # The console finds the file a link means with this worker's answers.
+      # The console finds the file a link means with this worker's answers, and
+      # brings the worker with a real Compose when it isn't there.
       - name: File links with the real IDE worker
         env:
           III_IDE_BIN: ${{ github.workspace }}/ide/target/release/ide
           III_E2E_REQUIRE: '1'
         run: |
           pnpm --filter 'chat-app...' install --frozen-lockfile
-          III_BIN="$(command -v iii)" pnpm --dir ade/web exec vitest run src/lib/find-chat-file.real.test.ts
+          III_BIN="$(command -v iii)" pnpm --dir ade/web exec vitest run src/lib/find-chat-file.real.test.ts src/lib/ide-setup.real.test.ts
 
       # Without an engine these tests skip themselves, so no other job runs them.
       # Outgoing connections never take a port this low.
