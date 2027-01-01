@@ -214,7 +214,7 @@ describe('useHead', () => {
     let repo = false
     const fatal = { exit_code: 128, stdout: '' }
     const { host } = engine((args) =>
-      !repo ? fatal : args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args[0] === 'rev-parse' ? MAIN : CLEAN,
+      !repo ? fatal : args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args.includes('rev-parse') ? MAIN : CLEAN,
     )
     const before = mount(() => useHead(host, '/late', 'idle'), null)
     await settle()
