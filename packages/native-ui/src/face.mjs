@@ -31,6 +31,24 @@ export function kindOf(name, mime) {
   return KIND_OF.get(endingOf(name)) ?? (said.startsWith('text/') ? 'text' : 'other')
 }
 
+/** Whether a name says that its file may hold keys or passwords (`face.secretNames`): by its last part, in any case. */
+export function isSecretName(name) {
+  const last = name.split(/[/\\]/).pop().toLowerCase()
+  return face.secretNames.some((p) => {
+    if (p.startsWith('*')) return last.endsWith(p.slice(1))
+    return p.endsWith('*') ? last.startsWith(p.slice(0, -1)) : last === p
+  })
+}
+
+/**
+ * Whether nothing of a file may be read for its face (`face.secret`): its name says so, or what its payload calls it,
+ * which a page can't hide by giving it another name.
+ */
+export function isSecret(name, payload) {
+  const said = ['key', 'path', 'name'].map((k) => payload?.[k])
+  return [name, ...said].some((s) => typeof s === 'string' && isSecretName(s))
+}
+
 const plain = (s) =>
   s
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')

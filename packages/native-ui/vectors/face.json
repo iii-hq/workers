@@ -85,6 +85,216 @@
       "kind": "other"
     }
   ],
+  "secrets": [
+    {
+      "name": "only an ending",
+      "file": ".env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "in capitals",
+      "file": ".ENV",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "one of its kind",
+      "file": ".env.local",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a name before it",
+      "file": "prod.env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a key of SSH",
+      "file": "id_rsa",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "called a text",
+      "file": "id_rsa.txt",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "called a picture, in capitals",
+      "file": "ID_ED25519.PNG",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "the half that is public too",
+      "file": "id_rsa.pub",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a certificate",
+      "file": "server.pem",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a key",
+      "file": "tls.KEY",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a talk of Keynote, which ends as a key does",
+      "file": "keynote.key",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a name, whole",
+      "file": "credentials",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a JSON",
+      "file": "credentials.json",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a JSON in capitals",
+      "file": "CREDENTIALS.JSON",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "one that starts so",
+      "file": "kubeconfig.yaml",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "a copy of a database",
+      "file": "prod.dump",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "in a folder",
+      "file": "acme/site/.env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "in a folder of another system",
+      "file": "acme\\site\\.env",
+      "payload": null,
+      "secret": true
+    },
+    {
+      "name": "the payload has the key",
+      "file": "Notes.txt",
+      "payload": {
+        "bucket": "acme-media",
+        "key": "acme/id_rsa.txt"
+      },
+      "secret": true
+    },
+    {
+      "name": "the payload has the path",
+      "file": "Notes.txt",
+      "payload": {
+        "path": "C:\\acme\\server.pem"
+      },
+      "secret": true
+    },
+    {
+      "name": "the payload has the name",
+      "file": "Notes.txt",
+      "payload": {
+        "id": 7,
+        "name": ".env.local"
+      },
+      "secret": true
+    },
+    {
+      "name": "a word that starts so",
+      "file": "environment.md",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "without its dot",
+      "file": "env",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "another tool",
+      "file": ".envrc",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a note about it",
+      "file": "prod.env.md",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a key, and an ending after it",
+      "file": "keynote.key.txt",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "another ending",
+      "file": "credentials.yaml",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a name that only has it in the middle",
+      "file": "service-accounts.pdf",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "the folder is called so, the file is not",
+      "file": "credentials/week.txt",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "a folder that ends so",
+      "file": "acme.env/week.txt",
+      "payload": null,
+      "secret": false
+    },
+    {
+      "name": "the payload says other things",
+      "file": "week.txt",
+      "payload": {
+        "bucket": "credentials",
+        "key": "acme/week.txt",
+        "note": ".env"
+      },
+      "secret": false
+    },
+    {
+      "name": "the payload says no words",
+      "file": "week.txt",
+      "payload": {
+        "key": 7,
+        "path": null,
+        "name": [".env"]
+      },
+      "secret": false
+    }
+  ],
   "faces": [
     {
       "name": "a page: its first heading, then its words without their marks",

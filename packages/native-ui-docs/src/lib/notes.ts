@@ -218,6 +218,7 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - Its colours are the kind's, the same in both themes. Words over it go on a \`Band\` with \`ground="black"\`.
 - \`pictures\` are lighter copies of a picture, or a frame of a film: without one a film shows its ending and a play sign.
 - It says nothing when it can't read: the ending and the name stand there, as they do until it has.
+- **What may hold keys is never read**: \`.env\`, \`id_rsa\`, \`server.pem\`, \`credentials.json\` and the other names of \`face.secretNames\` are their ending and their name, also when the page calls the file something else and its \`payload\` has such a \`key\`, \`path\` or \`name\`.
 `,
   FileView: `
 - \`key\` in \`file\` says which version it is: the etag, or the size and the time it was last written, together. By a name alone the app would show yesterday's file. Give the version in \`payload\` too where the function takes one.

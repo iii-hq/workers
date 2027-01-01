@@ -2,7 +2,7 @@
  * vectors/face.json and vectors/mosaic.json (gen-vectors.mjs says what each list holds): what a FileFace makes of a file and
  * where a Mosaic puts its pieces, worked out by src/face.mjs and src/mosaic.mjs, and the cases.
  */
-import { faceOf, kindOf, lengthOf, READS, waveOf } from '../src/face.mjs'
+import { faceOf, isSecret, kindOf, lengthOf, READS, waveOf } from '../src/face.mjs'
 import * as mosaic from '../src/mosaic.mjs'
 
 const KINDS = [
@@ -20,6 +20,44 @@ const KINDS = [
   ['a name that ends with its dot', 'week 52.', null],
   ['two endings', 'week-52.tar.gz', null],
   ['nothing known', 'quay', null],
+]
+
+/** Each case: what it is, the name prop, and the payload of `file` or of a picture. `SECRET` all are, `READ` none is. */
+const SECRET = [
+  ['only an ending', '.env'],
+  ['in capitals', '.ENV'],
+  ['one of its kind', '.env.local'],
+  ['a name before it', 'prod.env'],
+  ['a key of SSH', 'id_rsa'],
+  ['called a text', 'id_rsa.txt'],
+  ['called a picture, in capitals', 'ID_ED25519.PNG'],
+  ['the half that is public too', 'id_rsa.pub'],
+  ['a certificate', 'server.pem'],
+  ['a key', 'tls.KEY'],
+  ['a talk of Keynote, which ends as a key does', 'keynote.key'],
+  ['a name, whole', 'credentials'],
+  ['a JSON', 'credentials.json'],
+  ['a JSON in capitals', 'CREDENTIALS.JSON'],
+  ['one that starts so', 'kubeconfig.yaml'],
+  ['a copy of a database', 'prod.dump'],
+  ['in a folder', 'acme/site/.env'],
+  ['in a folder of another system', 'acme\\site\\.env'],
+  ['the payload has the key', 'Notes.txt', { bucket: 'acme-media', key: 'acme/id_rsa.txt' }],
+  ['the payload has the path', 'Notes.txt', { path: 'C:\\acme\\server.pem' }],
+  ['the payload has the name', 'Notes.txt', { id: 7, name: '.env.local' }],
+]
+const READ = [
+  ['a word that starts so', 'environment.md'],
+  ['without its dot', 'env'],
+  ['another tool', '.envrc'],
+  ['a note about it', 'prod.env.md'],
+  ['a key, and an ending after it', 'keynote.key.txt'],
+  ['another ending', 'credentials.yaml'],
+  ['a name that only has it in the middle', 'service-accounts.pdf'],
+  ['the folder is called so, the file is not', 'credentials/week.txt'],
+  ['a folder that ends so', 'acme.env/week.txt'],
+  ['the payload says other things', 'week.txt', { bucket: 'credentials', key: 'acme/week.txt', note: '.env' }],
+  ['the payload says no words', 'week.txt', { key: 7, path: null, name: ['.env'] }],
 ]
 
 const log = (n) =>
@@ -232,6 +270,12 @@ const HELD = [
 export function faceVectors({ unique }) {
   return {
     kinds: unique(KINDS).map(([name, file, mime]) => ({ name, file, mime, kind: kindOf(file, mime) })),
+    secrets: unique([...SECRET, ...READ]).map(([name, file, payload = null]) => ({
+      name,
+      file,
+      payload,
+      secret: isSecret(file, payload),
+    })),
     faces: unique(FACES).map(([name, file, text, { start = true, end = true } = {}]) => ({
       name,
       file,

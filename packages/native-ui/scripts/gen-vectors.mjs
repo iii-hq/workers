@@ -259,6 +259,9 @@
  *     it was all of the file, and the answer has the function's too.
  * face.json, `face` (FileFace): an object, a list of cases for each rule.
  *   kinds: [{name, file, mime, kind}].
+ *   secrets: [{name, file, payload, secret}], face.secret. file: the name
+ *     prop; payload: of its file, or of one of its pictures, or null. With
+ *     secret the worker is asked for nothing of it, and nothing is kept.
  *   faces: [{name, file, text, start, end, says}]. text: what was read of
  *     the file, start and end whether that is its beginning and its end.
  *     says: {head, text}, {text}, {code: [line]}, {strips: [#RRGGBB]},

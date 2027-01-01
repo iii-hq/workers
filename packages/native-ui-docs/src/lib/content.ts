@@ -320,6 +320,8 @@ for (const file of files) {
 - After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` to the same \`fn\` and \`args\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
 - \`file.drop()\` lets one go, also while it is sent (\`cancelled\`). The app keeps ${catalog.limits.maxFilesKept} files or ${catalog.limits.maxFilesKeptBytes / 1024 / 1024 / 1024} GiB for a worker at most, then \`pick\` is \`quota\`.
 
+**Files dropped on a page** are another thing. \`filesTo\` (catalogue 12), on any node, says where they go, and the iii app sends them with its own upload for Storage: whole folders, files over 100 MB, a question for each name that is there, and it goes on after the page is closed. So the address is one of Storage's, \`iii://storage/<bucket>/<folder>/\`, and \`iii.env.sendsFiles\` says whether this worker has it here. Every other worker uses \`iii.files\`.
+
 ## Storage
 
 \`iii.storage\` keeps JSON on the device, per environment and worker: \`get\`, \`set\`, \`remove\`, \`keys\`. Keys up to ${catalog.limits.maxStorageKeyChars} characters, values up to ${catalog.limits.maxStorageValueBytes / 1024} KiB, ${catalog.limits.maxStorageBytesPerWorker / 1024} KiB in all (\`quota\`). In the previews it lives in memory.

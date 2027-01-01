@@ -214,7 +214,7 @@
     { "tag": 7, "name": "height", "type": "dp", "default": null, "doc": "null = the node's own size; -1 = fill the parent." },
     { "tag": 8, "name": "padding", "type": "padding", "default": 0 },
     { "tag": 9, "name": "alignSelf", "type": "enum", "enum": "crossAlign", "default": null, "doc": "Overrides the parent's cross-axis alignment for this child; null = the parent's." },
-    { "tag": 10, "name": "filesTo", "type": "string", "default": null, "doc": "Catalogue 12. Where files of the person's that are dropped on this node go: an address of the worker's own, iii://<ns>/…, that the app itself can send files to (env.sendsFiles; today iii://storage/<bucket>/<folder>/, a bucket's root iii://storage/<bucket>/, and iii://storage/, where the app asks which bucket). The innermost node under the pointer that has one takes them, outlined, and the app says in its own words where they go. The app does all of it, questions, progress and failures included, and goes on when the page closes. The script is never told that files are held over the page, nor what they are: it says where a place leads as it draws the place. They go where the app's words said as the pointer last moved, or nowhere: when what is under it changed since, the app takes none and says so. null, an address of another worker's or one the app can't send to: the node takes none, and the one around it does. Not in a Sheet, a widget or a message." }
+    { "tag": 10, "name": "filesTo", "type": "string", "default": null, "doc": "Catalogue 12. Where files of the person's that are dropped on this node go: an address of the worker's own, iii://<ns>/…, that the app itself can send files to (env.sendsFiles; today iii://storage/<bucket>/<folder>/, a bucket's root iii://storage/<bucket>/, and iii://storage/, where the app asks which bucket: the README says why Storage's alone, and what another worker has). The innermost node under the pointer that has one takes them, outlined, and the app says in its own words where they go. The app does all of it, questions, progress and failures included, and goes on when the page closes. The script is never told that files are held over the page, nor what they are: it says where a place leads as it draws the place. They go where the app's words said as the pointer last moved, or nowhere: when what is under it changed since, the app takes none and says so. null, an address of another worker's or one the app can't send to: the node takes none, and the one around it does. Not in a Sheet, a widget or a message." }
   ],
   "reservedCommonPropTags": [11, 12, 13, 14, 15],
   "firstTypePropTag": 16,
@@ -1518,7 +1518,36 @@
         "ink": "#0A0A0A"
       }
     },
-    "secret": "Of a file whose name says that it may hold keys or passwords nothing is read, and nothing kept, whatever its kind: it is its title face. The names are the host's own list, the one its upload asks about (.env, *.pem, *.key, id_rsa*, credentials.json and such, whatever case). The name is the name prop's, and what file's or a picture's payload calls key, path or name, its last part.",
+    "secret": "Of a file whose name says that it may hold keys or passwords nothing is read, and nothing kept, whatever its kind: it is its title face. The names are secretNames, the ones an upload of the iii app asks about: the same on every host, whatever the case of the letters; a * at one end is any run of characters, none too. The name is the name prop's, and what file's or a picture's payload calls key, path or name: each by its last part, after a / or a \\.",
+    "secretNames": [
+      "*.env",
+      ".env.*",
+      "*.pem",
+      "*.key",
+      "*.p12",
+      "*.pfx",
+      "*.jks",
+      "*.keystore",
+      "*.kdbx",
+      "*.ovpn",
+      "id_rsa*",
+      "id_dsa*",
+      "id_ecdsa*",
+      "id_ed25519*",
+      ".netrc",
+      ".npmrc",
+      ".pypirc",
+      ".pgpass",
+      ".git-credentials",
+      "credentials",
+      "credentials.json",
+      "secrets.yaml",
+      "secrets.yml",
+      "service-account.json",
+      "kubeconfig",
+      "kubeconfig.*",
+      "*.dump"
+    ],
     "ink": "The colours are the same in both themes, and every word of a face is read on its own ground at 4.5 to 1 or more, the small and the muted ones too: nothing on a face takes a colour of the theme's.",
     "reads": {
       "picture": 8388608,
