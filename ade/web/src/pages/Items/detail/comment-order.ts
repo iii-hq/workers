@@ -9,8 +9,11 @@ const store = createPrefStore<{ order: Order }>({
   parse: ({ order }) => ({ order: order === 'newest' ? 'newest' : 'oldest' }),
 })
 
+// React Compiler knows a hook by its name; `store.use()` would stand still.
+const useStored = store.use
+
 /** Which comments come first: one choice for all items, kept on this device. */
 export function useCommentOrder(): [Order, (order: Order) => void] {
-  const [{ order }, write] = store.use()
+  const [{ order }, write] = useStored()
   return [order, (next) => write({ order: next })]
 }
