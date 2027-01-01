@@ -75,6 +75,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "clap",
+ "iii-renamed-functions",
  "iii-sdk",
  "opentelemetry",
  "regex",
@@ -342,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "fp"
-version = "0.4.23"
+version = "0.4.24"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -740,6 +741,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-renamed-functions"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

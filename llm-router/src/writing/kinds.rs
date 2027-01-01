@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::writing::ask::Named;
 use crate::writing::config::{KindSettings, WritingConfig};
+use crate::writing::everyday;
 use crate::writing::router::{FUNCTIONS_ID, Router, reason};
 use crate::writing::title_prompt;
 
@@ -53,6 +55,13 @@ pub struct Running {
     pub function: String,
 }
 
+impl Running {
+    /// One of the kinds the router brings while no worker does.
+    pub fn is_everyday(&self) -> bool {
+        self.function.is_empty() && everyday::is_everyday(&self.kind.id)
+    }
+}
+
 pub type RunningKinds = BTreeMap<String, Running>;
 
 /// A `writing_kind` that doesn't count, for the worker's author.
@@ -77,7 +86,9 @@ pub fn is_kind(id: &str) -> bool {
 }
 
 /// The kinds in an `engine::functions::list` answer. Of two functions with the
-/// same kind, the first by id counts; the built-in ones can't be taken.
+/// same kind, the first by id counts. Those for titles can't be taken; an
+/// everyday kind is the router's own until a worker brings it, also with a
+/// mistake: its rules are there then, and the router's don't stand in for them.
 fn parse(response: &Value) -> Listed {
     let mut rows: Vec<&Value> = response["functions"]
         .as_array()
@@ -87,6 +98,7 @@ fn parse(response: &Value) -> Listed {
     rows.sort_by_key(|row| row["function_id"].as_str());
     let mut kinds: RunningKinds = title_prompt::built_in()
         .into_iter()
+        .chain(everyday::kinds())
         .map(|kind| {
             let built_in = Running {
                 worker: "llm-router".into(),
@@ -113,6 +125,14 @@ fn parse(response: &Value) -> Listed {
                     });
                     continue;
                 }
+                Entry::Occupied(mut taken) if taken.get().is_everyday() => {
+                    taken.insert(Running {
+                        kind,
+                        worker,
+                        function,
+                    });
+                    continue;
+                }
                 Entry::Occupied(taken) => match taken.get().function.as_str() {
                     // The same worker, running in another namespace too.
                     first if first == function => continue,
@@ -130,6 +150,11 @@ fn parse(response: &Value) -> Listed {
             worker,
             problem,
         });
+    }
+    for id in refused.iter().filter_map(|row| row.id.as_deref()) {
+        if kinds.get(id).is_some_and(Running::is_everyday) {
+            kinds.remove(id);
+        }
     }
     Listed {
         kinds,
@@ -170,36 +195,74 @@ impl Registry {
                 return last.clone();
             }
         }
-        // Kinds may sit on internal functions.
-        let query = json!({ "include_internal": true });
-        let now = match engine.call(FUNCTIONS_ID, query, LIST_TIMEOUT_MS).await {
-            Ok(response) => parse(&response),
-            Err(error) => {
-                tracing::warn!(why = %reason(&error), "can't list the kinds, keeping the last list");
-                let last = listed.take().map(|(_, last)| last);
-                Listed {
-                    complete: false,
-                    ..last.unwrap_or_else(|| parse(&Value::Null))
-                }
-            }
-        };
-        *listed = Some((Instant::now(), now.clone()));
-        now
+        refresh(&mut listed, engine).await
+    }
+
+    /// The kinds for a person who looks at them: always asked again, because a
+    /// page that hears of a change hears of it once.
+    pub async fn shown(&self, engine: &impl Router) -> Listed {
+        let mut listed = self.listed.lock().await;
+        refresh(&mut listed, engine).await
     }
 }
 
+/// The last good list when the engine doesn't answer.
+async fn refresh(listed: &mut Option<(Instant, Listed)>, engine: &impl Router) -> Listed {
+    // Kinds may sit on internal functions.
+    let query = json!({ "include_internal": true });
+    let now = match engine.call(FUNCTIONS_ID, query, LIST_TIMEOUT_MS).await {
+        Ok(response) => parse(&response),
+        Err(error) => {
+            tracing::warn!(why = %reason(&error), "can't list the kinds, keeping the last list");
+            let last = listed.take().map(|(_, last)| last);
+            Listed {
+                complete: false,
+                ..last.unwrap_or_else(|| parse(&Value::Null))
+            }
+        }
+    };
+    *listed = Some((Instant::now(), now.clone()));
+    now
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct KindsRequest {}
+pub struct KindsRequest {
+    /// Where a text would be written, from general to specific, as in
+    /// `router::draft`. Only `asks` of a kind follows it.
+    pub scope: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlacesRequest {}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PlacesResponse {
+    /// The names of the places, as callers send them in `scope`, such as
+    /// `repo:owner/name`.
+    pub scopes: Vec<String>,
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct KindsResponse {
-    /// Every kind a running worker brings or the settings name, by id.
+    /// Every kind a running worker brings or the settings name, by id, and an
+    /// everyday one whose `writing_kind` is refused.
     pub kinds: Vec<KindRow>,
     /// The `writing_kind` declarations that don't count, and why.
     pub refused: Vec<Refused>,
     /// `false` when the engine didn't answer: these are the last ones it named,
     /// and one with `running: false` may well run.
     pub complete: bool,
+    /// The model that writes now while none is chosen, as `provider::model`.
+    /// `null` when no provider can write.
+    pub automatic_model: Option<String>,
+    /// The model the person chose for all texts, as `provider::model`, also when
+    /// they saved a shorter name: then the first provider that has it and can
+    /// write now. `null` when none is chosen, or when that can't be told now:
+    /// `model_chosen` says which.
+    pub chosen_model: Option<String>,
+    /// Whether the person chose a model for all texts, also when it can't be told
+    /// now which one. A worker that follows the choice asks nobody else then.
+    pub model_chosen: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -212,26 +275,61 @@ pub struct KindRow {
     pub running: bool,
     /// Its saved settings outside every scope.
     pub settings: KindSettings,
+    /// What its worker says about it, `null` while that is stopped.
+    pub defaults: Option<KindDefaults>,
+    /// Every model that may get a text of this kind in `scope`, as
+    /// `provider::model`, in the order they are asked: the next one only when
+    /// one before it can't write. Empty when nothing can write now, `null` when
+    /// that can't be told now.
+    pub asks: Option<Vec<String>>,
+}
+
+/// What a kind's worker brings. The settings win over it.
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct KindDefaults {
+    /// Always sent. The person's own instructions win where they differ.
+    pub instructions: String,
+    /// Used while no setting names a template.
+    pub template: Option<String>,
+    /// The longest text, in characters, while no setting names a length.
+    pub max_chars: Option<usize>,
 }
 
 /// The running kinds and those that only have saved settings.
-pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
+pub fn list(
+    listed: Listed,
+    config: &WritingConfig,
+    small_models: &[String],
+    scope: &[String],
+    models: Named,
+) -> KindsResponse {
     let mut running = listed.kinds;
     let scoped = config.scopes.values().flat_map(|scope| scope.kinds.keys());
+    // One whose worker describes it wrongly stays in sight, to say so.
+    let described = listed.refused.iter().filter_map(|row| row.id.as_ref());
     let ids: BTreeSet<String> = running
         .keys()
         .chain(config.kinds.keys())
         .chain(scoped)
+        .chain(described.filter(|id| everyday::is_everyday(id)))
         .cloned()
         .collect();
     let row = |id: String| {
         let settings = config.kind(&id);
+        let chosen = config.rules(&id, scope).model;
+        let asks = models.asked(chosen.as_deref(), small_models);
         match running.remove(&id) {
             Some(Running { kind, worker, .. }) => KindRow {
                 label: kind.label,
                 worker: Some(worker),
                 running: true,
                 settings,
+                defaults: Some(KindDefaults {
+                    instructions: kind.instructions,
+                    template: kind.template,
+                    max_chars: kind.max_chars.filter(|max| *max > 0),
+                }),
+                asks,
                 id,
             },
             None => KindRow {
@@ -239,6 +337,8 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
                 worker: None,
                 running: false,
                 settings,
+                defaults: None,
+                asks,
                 id,
             },
         }
@@ -247,6 +347,9 @@ pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
         kinds: ids.into_iter().map(row).collect(),
         refused: listed.refused,
         complete: listed.complete,
+        automatic_model: models.automatic,
+        chosen_model: models.chosen,
+        model_chosen: models.is_chosen,
     }
 }
 

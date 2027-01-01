@@ -53,6 +53,11 @@ const TELEMETRY_ENV_KEYS: &[&str] = &[
 /// that keeps writing is cut at the call's timeout instead.
 const OUTPUT_IDLE_MS: u64 = 1_000;
 
+/// How long a timed-out command gets to end once it is killed. One in
+/// uninterruptible sleep (a network drive that stopped answering) ends only
+/// when that read returns, if ever, and the call must not wait for it.
+const KILL_GRACE: Duration = Duration::from_secs(5);
+
 /// Build the host `Command`. `overrides` carries the already-validated per-call
 /// `cwd`/`env` (see `crate::exec::policy`): when both are `None` (the common
 /// case) this is byte-for-byte the prior behaviour. Per-call values are applied
@@ -524,6 +529,8 @@ async fn run_with_idle(
 
     let wait_res = tokio::time::timeout(timeout, child.wait()).await;
 
+    // A command that was killed and has not ended.
+    let mut survivor = None;
     let (exit_code, timed_out) = match wait_res {
         Ok(Ok(status)) => (status.code(), false),
         Ok(Err(e)) => return Err(format!("wait: {}", e)),
@@ -531,9 +538,12 @@ async fn run_with_idle(
             // Hard timeout: kill the whole process group (grandchildren too) while
             // we still own the un-reaped child, then reap. start_kill is the
             // non-unix fallback (kill_process_group is a no-op there).
-            kill_process_group(child.id());
+            let pid = child.id();
+            kill_process_group(pid);
             let _ = child.start_kill();
-            let _ = child.wait().await;
+            if !ends_within(KILL_GRACE, async move { child.wait().await }).await {
+                survivor = pid;
+            }
             (None, true)
         }
     };
@@ -544,9 +554,17 @@ async fn run_with_idle(
     let (stderr_bytes, stderr_truncated, stderr_open) =
         stderr_task.await.map_err(|e| format!("stderr: {}", e))?;
 
+    let mut stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    if let Some(pid) = survivor {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(&still_running_note(pid));
+    }
+
     Ok(ExecOutcome {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        stderr,
         exit_code,
         duration_ms: started.elapsed().as_millis() as u64,
         timed_out,
@@ -554,6 +572,26 @@ async fn run_with_idle(
         stderr_truncated,
         output_open: stdout_open || stderr_open,
     })
+}
+
+/// Whether `end` comes within `grace`. When it does not, it is awaited on in
+/// the background, so that a child that ends later is still reaped.
+async fn ends_within<F>(grace: Duration, end: F) -> bool
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    // Dropping the handle at the time-out leaves the task running.
+    tokio::time::timeout(grace, tokio::spawn(end)).await.is_ok()
+}
+
+fn still_running_note(pid: u32) -> String {
+    format!(
+        "Process {pid} was killed but has not ended after {}s: it is probably stuck in the \
+         system, for example on a drive that no longer answers, and still runs. Starting the \
+         command again may get stuck the same way.",
+        KILL_GRACE.as_secs()
+    )
 }
 
 /// Read one stream to its end and keep its first `limit` bytes. Returns them,
@@ -802,7 +840,7 @@ mod tests {
     async fn test_timeout_kills() {
         let cfg = test_cfg();
         let out = run_to_completion(
-            &["sleep".into(), "5".into()],
+            &["sleep".into(), "60".into()],
             &cfg,
             200,
             &ExecOverrides::default(),
@@ -812,6 +850,29 @@ mod tests {
         assert!(out.timed_out);
         assert_eq!(out.exit_code, None);
         assert!(!out.output_open, "the group kill closes the pipes");
+        // It ended at the kill: nobody waited out the grace, nor says so.
+        assert_eq!(out.stderr, "");
+        assert!(out.duration_ms < 5_000, "{} ms", out.duration_ms);
+    }
+
+    /// No test can make a process that survives SIGKILL, so this stands for
+    /// the wait on one: it is given up after the grace, and still finished.
+    #[tokio::test]
+    async fn a_wait_that_does_not_end_is_given_up_and_goes_on_behind() {
+        let (stuck, released) = tokio::sync::oneshot::channel::<()>();
+        let (reaped, was_reaped) = tokio::sync::oneshot::channel::<()>();
+        let wait = async move {
+            let _ = released.await;
+            let _ = reaped.send(());
+        };
+        assert!(!ends_within(Duration::from_millis(50), wait).await);
+        stuck.send(()).unwrap();
+        was_reaped
+            .await
+            .expect("the wait goes on after it is given up");
+
+        assert!(ends_within(Duration::from_secs(5), async {}).await);
+        assert!(still_running_note(42).contains("Process 42 was killed but has not ended"));
     }
 
     /// A process the command leaves in the background inherits the pipes and

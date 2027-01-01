@@ -1,0 +1,99 @@
+{
+  "function_id": "harness::peers",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "all": {
+        "default": false,
+        "description": "Also the chats of other projects.",
+        "type": "boolean"
+      },
+      "limit": {
+        "default": null,
+        "description": "How many, at most 50; 20 when absent.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "search": {
+        "default": null,
+        "description": "Only chats with these words in the title, the folder or the id.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": "",
+        "description": "Your own chat's id. iii fills it in, also for `iii call` in the shell of another harness's agent; where it is missing there, give your `$III_SESSION_ID`.",
+        "type": "string"
+      }
+    },
+    "title": "PeersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Peer": {
+        "properties": {
+          "asks_first": {
+            "description": "The person is asked before a message is delivered.",
+            "type": "boolean"
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "same_project": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "working": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "asks_first",
+          "harness",
+          "same_project",
+          "session_id",
+          "title",
+          "working"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "more": {
+        "description": "More chats match than are listed.",
+        "type": "boolean"
+      },
+      "peers": {
+        "items": {
+          "$ref": "#/definitions/Peer"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "more",
+      "peers"
+    ],
+    "title": "PeersResponse",
+    "type": "object"
+  }
+}

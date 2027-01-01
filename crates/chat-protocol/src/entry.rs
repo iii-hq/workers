@@ -4,8 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::conversation::{Conversation, Kind, Op};
+use crate::conversation::{Conversation, Kind, Op, channel_name, is_unnamed, topic_ok};
 use crate::keys::{DataKey, MachineKeys};
+use crate::parts::{Ask, Thing, Voice, part};
 use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, is_moment, unb64};
 
 pub const ENTRY_DOMAIN: &str = "chat/entry/v1";
@@ -30,6 +31,8 @@ pub const MAX_EMOJI: usize = 500;
 pub const MAX_PERSONAL_KEY: usize = 200;
 /// Bytes of the JSON of what a person keeps under one key: a draft of [`MAX_TEXT`] fits, whatever it is written in.
 pub const MAX_PERSONAL: usize = 64 * 1024;
+/// An open one is named where everybody reads it.
+const ONLY_PRIVATE: &str = "Only what a private channel is called is encrypted.";
 /// Bytes of a file in one call.
 pub const FILE_CHUNK: usize = 384 * 1024;
 
@@ -89,6 +92,28 @@ pub struct Text {
     /// The program that posted it for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<App>,
+    // What these three say stands at the end of `text` as well: [`crate::parts`].
+    /// A question that is answered by pressing.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "part"
+    )]
+    pub ask: Option<Ask>,
+    /// At most 5 cards of other workers, as they were when it was sent.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "part"
+    )]
+    pub things: Vec<Thing>,
+    /// One of `files` is what the person said.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "part"
+    )]
+    pub voice: Option<Voice>,
 }
 
 /// What a page behind a link says of itself.
@@ -131,6 +156,8 @@ pub struct Bookmark {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Most of what is read is a message, and it is read one at a time: a box would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Content {
     Text(Text),
     Edit {
@@ -170,6 +197,15 @@ pub enum Content {
         key: String,
         value: Option<Value>,
     },
+    /// What a private channel is called, or what it is for: the last one by number counts, of each. With both it is
+    /// what the channel begins with, which counts only where nobody said another before. Only there, where the server
+    /// is not to know it.
+    Called {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
+    },
     /// What a newer version wrote and this one can not read. It is never written: who keeps it keeps the signed text.
     #[serde(other)]
     Unknown,
@@ -180,7 +216,7 @@ pub(crate) fn is_line(text: &str, most: usize) -> bool {
     text.chars().count() <= most && !text.chars().any(hides)
 }
 
-fn hides(c: char) -> bool {
+pub(crate) fn hides(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -215,7 +251,7 @@ pub(crate) fn is_named_emoji(text: &str) -> bool {
     name.is_some_and(is_emoji_name)
 }
 
-fn is_link(url: &str, schemes: &[&str]) -> bool {
+pub(crate) fn is_link(url: &str, schemes: &[&str]) -> bool {
     let scheme = url.split_once("://").map(|(scheme, _)| scheme);
     scheme.is_some_and(|s| schemes.iter().any(|known| s.eq_ignore_ascii_case(known)))
         && is_line(url, MAX_URL)
@@ -349,13 +385,21 @@ impl Text {
         }
         check_previews(&self.previews)?;
         self.forward.iter().try_for_each(Forward::check)?;
-        self.app.iter().try_for_each(App::check)
+        self.app.iter().try_for_each(App::check)?;
+        self.check_parts()
     }
 }
 
 impl Content {
     pub fn read(plain: &str) -> Res<Self> {
         serde_json::from_str(plain).map_err(|e| ChatError::invalid(e.to_string()))
+    }
+
+    /// What a reader does before [`Content::check`]: [`Text::tidy`].
+    pub fn tidy(&mut self) {
+        if let Content::Text(text) = self {
+            text.tidy();
+        }
     }
 
     /// What everybody checks, who writes as who reads: a peer can send anything. What is not known here has nothing to
@@ -405,6 +449,18 @@ impl Content {
                     .try_for_each(|file| check_picture(file, MAX_EMOJI_IMAGE))
             }
             Content::Personal { key, value } => check_personal(key, value.as_ref()),
+            Content::Called { name, topic } => {
+                if let Some(name) = name
+                    && channel_name(name)? != *name
+                {
+                    return Err(ChatError::invalid("this is not a channel name"));
+                }
+                // It says that the name is not known.
+                if name.as_deref().is_some_and(is_unnamed) {
+                    return Err(ChatError::invalid("Choose another name."));
+                }
+                topic.iter().try_for_each(|topic| topic_ok(topic))
+            }
             Content::Unknown => Ok(()),
         }
     }
@@ -419,6 +475,9 @@ impl Content {
             Content::Personal { .. } if !alone => Err(ChatError::invalid(
                 "What a person keeps for themselves goes to nobody else.",
             )),
+            Content::Called { .. } if conversation.kind != Kind::Private => {
+                Err(ChatError::invalid(ONLY_PRIVATE))
+            }
             _ => Ok(()),
         }
     }
@@ -436,6 +495,8 @@ impl Content {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "is", rename_all = "snake_case")]
+// As in [`Content`].
+#[allow(clippy::large_enum_variant)]
 pub enum Body {
     /// Changes the conversation. In a private one `after` is the hash of the change before it, so that no change can be
     /// repeated, left out or put elsewhere without everybody noticing.
@@ -521,6 +582,9 @@ impl Author<'_> {
                 return Err(ChatError::invalid(
                     "What a person keeps for themselves is encrypted.",
                 ));
+            }
+            Content::Called { .. } if kind != Kind::Private => {
+                return Err(ChatError::invalid(ONLY_PRIVATE));
             }
             _ => {}
         }

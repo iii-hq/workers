@@ -14,6 +14,8 @@ import {
   PenLine,
   Pin,
   Star,
+  User,
+  Users,
 } from '@iii-workers/icons'
 import type { ComponentType } from 'react'
 import type { Conversation } from './api'
@@ -78,6 +80,10 @@ export interface ConversationAction {
 /** One of the person's own list. */
 const theirs = ({ conversation: c, screen }: OnConversation) => c.member && !screen.outside
 
+/** The other one, between two. */
+const other = ({ conversation: c, screen }: OnConversation) =>
+  c.kind === 'direct' && c.people.length === 2 ? c.people.find((p) => p.name !== screen.me?.name) : undefined
+
 const ownChannel = (on: OnConversation) => theirs(on) && on.conversation.kind !== 'direct' && !on.conversation.main
 
 export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
@@ -90,12 +96,30 @@ export const CONVERSATION_ACTIONS: readonly ConversationAction[] = [
     run: ({ screen }) => screen.show({ is: 'details' }),
   },
   {
+    id: 'person',
+    label: () => 'Profile',
+    icon: () => User,
+    group: 'about',
+    when: (on) => !!on.open && other(on) !== undefined,
+    run: (on) => {
+      const person = other(on)
+      if (person) on.screen.openPerson(person.name)
+    },
+  },
+  {
+    id: 'people',
+    label: ({ conversation: c }) => `People ${c.people.length}`,
+    icon: () => Users,
+    group: 'about',
+    when: (on) => !!on.open && (on.conversation.kind !== 'direct' || on.conversation.people.length > 2),
+    run: ({ screen }) => screen.show({ is: 'details', tab: 'people' }),
+  },
+  {
     id: 'pins',
     label: ({ conversation: c }) => `Pins ${c.pins}`,
     icon: () => Pin,
     group: 'about',
-    // Elsewhere they stand in the header.
-    when: (on) => !!on.open && on.screen.narrow && on.conversation.pins > 0,
+    when: (on) => !!on.open && on.conversation.pins > 0,
     run: ({ screen }) => screen.show({ is: 'details', tab: 'pins' }),
   },
   {

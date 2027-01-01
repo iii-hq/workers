@@ -14,7 +14,6 @@ import {
   Page,
   Row,
   Show,
-  Spinner,
   Text,
   TextField,
   Timestamp,
@@ -23,7 +22,7 @@ import {
 import { lastWins } from '../../../ui/src/reads'
 import type { Channel } from '../api'
 import { act, call, say } from '../api'
-import { LEAD } from '../parts'
+import { dots, LEAD, Loading } from '../parts'
 import { conversations, online, open, outside, readLists, setOpen } from '../state'
 
 interface Found {
@@ -44,8 +43,7 @@ interface Line {
 }
 
 const OLD = 'archived'
-const about = (c: Channel) =>
-  [`${c.people} ${c.people === 1 ? 'person' : 'people'}`, c.topic].filter(Boolean).join(' · ')
+const about = (c: Channel) => dots(`${c.people} ${c.people === 1 ? 'person' : 'people'}`, c.topic)
 
 const line = (c: Channel, joining: string | null): Line => {
   const joins = !c.joined && !c.archived && !outside()
@@ -174,7 +172,7 @@ export function BrowsePage() {
               onPress={(item: Line) => (item.key === OLD ? setOld(!old()) : go(item.key))}
               trailing={
                 <Row gap={8} align="center">
-                  <Timestamp visible={row.hasAt} at={row.at} style="short" role="small" tone="faint" />
+                  <Timestamp visible={row.hasAt} at={row.at} style="short" role="codeSmall" tone="faint" />
                   <Button
                     visible={row.joins}
                     loading={row.joining}
@@ -200,7 +198,7 @@ export function BrowsePage() {
           />
         }
         empty={
-          <Show when={found() || error()} fallback={<Spinner padding={32} />}>
+          <Show when={found() || error()} fallback={<Loading />}>
             <EmptyState
               testTag="no-channel"
               icon={error() ? 'triangle-alert' : 'hash'}

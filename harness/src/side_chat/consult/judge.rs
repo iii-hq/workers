@@ -282,6 +282,7 @@ pub async fn pre_call(
     }
     deps.hooks
         .run_pre_call(
+            deps,
             record,
             step,
             call_id,
@@ -374,7 +375,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         // It still runs this once: the person said yes to it.
         tracing::warn!(session_id = %entry.session_id, %error, "could not keep what the side chat may do");
     }
-    call_card::settle(deps, entry, answer);
+    call_card::settle(deps, entry, HOLDER, answer);
     true
 }
 

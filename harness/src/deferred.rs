@@ -77,17 +77,22 @@ async fn resolve_unboxed(
             let entry_id = ids::function_result_entry_id(&record.turn_id, &req.function_call_id);
             // The resolver's payload comes straight off the wire and bypasses
             // `normalized_result`, so it gets the same capture-time cap.
-            let mut delivered = crate::call::cap_result(
-                crate::call::ResultData {
-                    content: req
-                        .content
-                        .clone()
-                        .unwrap_or_else(|| vec![ContentBlock::text("")]),
-                    is_error: req.is_error.unwrap_or(false),
-                    details: req.details.clone().unwrap_or(Value::Null),
-                },
-                cfg.max_result_bytes,
-            );
+            let delivered = crate::call::ResultData {
+                content: req
+                    .content
+                    .clone()
+                    .unwrap_or_else(|| vec![ContentBlock::text("")]),
+                is_error: req.is_error.unwrap_or(false),
+                details: req.details.clone().unwrap_or(Value::Null),
+            };
+            // `observe::invoke` did not see it either.
+            let delivered = Box::pin(crate::private_form::clean(
+                deps,
+                crate::private_form::Reader::agent(&record.session_id),
+                delivered,
+            ))
+            .await;
+            let mut delivered = crate::call::cap_result(delivered, cfg.max_result_bytes);
             // The resolver (e.g. an approver's denial) saw the repaired
             // arguments (MOT-4847): record and note the repair.
             let mut origin = serde_json::Map::new();
@@ -431,7 +436,8 @@ async fn resolve_unboxed(
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
             let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
-            let engine = deps.engine().await;
+            // Held, but still the agent's own call.
+            let engine = deps.engine().await.for_agent_call();
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.
@@ -460,6 +466,7 @@ async fn resolve_unboxed(
             let post_outcome = deps
                 .hooks
                 .run_post_call(
+                    deps,
                     &record,
                     record.step,
                     &req.function_call_id,
