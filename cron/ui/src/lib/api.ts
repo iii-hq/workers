@@ -445,10 +445,10 @@ function endsAsTheForm(args: Record<string, unknown>, maxFires?: number): boolea
 
 /** The same JSON value, whatever the order of an object's keys. */
 function sameJson(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
-  if (!isRecord(a) || !isRecord(b)) return a === b || (a == null && b == null)
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
+  if (!isRecord(a) || !isRecord(b)) return a === b
   const keys = Object.keys(a)
-  return keys.length === Object.keys(b).length && keys.every((key) => key in b && sameJson(a[key], b[key]))
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
 }
 
 /** The form's target gets what the form gave it and nothing else. The gate shows the
@@ -469,6 +469,8 @@ function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolea
     const { target, conditions, args: schedule } = args
     return (
       args.function_id === ON_TICK_FN &&
+      // The page asks for a schedule of this project's own cron worker.
+      args.namespace == null &&
       (asked.target ? isRecord(target) && target.function_id === asked.target : target == null) &&
       (conditions == null || (Array.isArray(conditions) && conditions.length === 0)) &&
       (!asked.expression ||

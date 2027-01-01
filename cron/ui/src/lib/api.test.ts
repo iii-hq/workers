@@ -462,6 +462,7 @@ describe('releaseScheduleCalls', () => {
     hold(observing('with-an-end', { args, target, lifecycle: { expires_in_ms: 60_000 } }))
     hold(observing('once', { args, target, once: true }))
     hold(observing('some-ticks', { args, target, filters: { 'input.minute': { $eq: 0 } } }))
+    hold(observing('elsewhere', { args, target, namespace: 'other' }))
     hold(observing('as-given', { args, target, conditions: [], label: 'Daily', once: false }))
     hold(observing('as-given-spelled-out', { args, target, lifecycle: null, filters: {} }))
     end('t1')
@@ -497,6 +498,12 @@ describe('releaseScheduleCalls', () => {
     hold(observing('other-payload', withPayload({ ...given.payload, key: 'other' })))
     hold(observing('more-in-the-payload', withPayload({ ...given.payload, scope: 'x' })))
     hold(observing('less-in-the-payload', withPayload({ key: 'daily' })))
+    hold(observing('other-key', withPayload({ key: 'daily', on: given.payload.value })))
+    hold(observing('shorter-list', withPayload({ key: 'daily', value: { on: true, tags: ['a'] } })))
+    hold(observing('list-for-a-record', withPayload({ key: 'daily', value: [true, ['a', 'b']] })))
+    hold(observing('record-for-a-list', withPayload({ key: 'daily', value: { on: true, tags: { 0: 'a', 1: 'b' } } })))
+    // As the engine's JSON gives it: a key of its own, named like what every object has.
+    hold(observing('inherited-name', withPayload(JSON.parse('{"key":"daily","__proto__":{}}'))))
     hold(observing('list-in-other-order', withPayload({ key: 'daily', value: { on: true, tags: ['b', 'a'] } })))
     hold(observing('no-payload', { args, target: { function_id: 'state::set', event_into: '/cron_event' } }))
     hold(observing('event-elsewhere', { args, target: { ...target, event_into: '/value' } }))
@@ -522,6 +529,7 @@ describe('releaseScheduleCalls', () => {
     const { host, observed, hold, end, released } = stack()
     const done = releaseScheduleCalls(host, sent, { target: 'state::set' })
     await listening(observed)
+    hold(observing('elsewhere', { target: { function_id: 'state::set' }, namespace: 'other' }))
     hold(observing('with-a-payload', { target: { function_id: 'state::set', payload: { key: 'k' } } }))
     end('t1')
     await done
