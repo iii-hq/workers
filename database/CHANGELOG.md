@@ -40,6 +40,10 @@ iii app's Chat.
 
 ### Fixed
 
+- `database::testConnection` says `tls` and not `tcp` when a MySQL server's
+  certificate is refused, and `tls` with what to do when a server takes only TLS
+  connections. That one was a wrong password on Postgres and a missing database
+  on MySQL.
 - A `database::transaction` on Postgres that was cancelled in the middle left
   its connection in the pool with the transaction open. The next
   `database::execute` on it reported a write that was never committed.
