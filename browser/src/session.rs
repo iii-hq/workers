@@ -4167,7 +4167,16 @@ impl Sessions {
             return Ok(false);
         }
         self.previews.give_way(session).await;
-        if let Err(e) = session.start_cast(self.cast_quality()).await {
+        let mut started = session.start_cast(self.cast_quality()).await;
+        // A tab that was just opened again: its new page is about to take over.
+        for _ in 0..BETWEEN_PAGES_TRIES {
+            if !matches!(&started, Err(e) if e.to_string().contains(BETWEEN_PAGES)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            started = session.start_cast(self.cast_quality()).await;
+        }
+        if let Err(e) = started {
             session
                 .screencast_consumers
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -6321,6 +6330,11 @@ async fn arm_title_watch(page: &Page, loaded: bool) -> bool {
     }
     page.execute(binding).await.is_ok() && page.execute(script).await.is_ok()
 }
+
+/// What Chromium says to a screencast in the moment one page takes the place of
+/// another, and how often it is asked again: for a second.
+const BETWEEN_PAGES: &str = "Not attached to an active page";
+const BETWEEN_PAGES_TRIES: usize = 20;
 
 /// Also for a tab that closed while its page was on its way.
 fn unknown_session(id: &str) -> String {
