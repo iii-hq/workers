@@ -187,6 +187,7 @@ import {
   shareEntry,
 } from './context-items-rows'
 import type { ReadPullRequest } from './LinkItemDialog'
+import { closedSummary } from './lineage/helper-summary'
 import { agentRows, deriveLineage } from './lineage/lineage-tree'
 import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
@@ -935,6 +936,7 @@ export function ChatContextPanel({
       }),
     [conversation, conversations, connectionState, sideChatRows, items],
   )
+  const relatedNow = useMemo(() => closedSummary(related), [related])
 
   // Tickets: what the chat touched, named by the board. Read again when a
   // turn ends or a new ticket shows up in the chat.
@@ -1754,10 +1756,21 @@ export function ChatContextPanel({
           label="Related chats"
           count={related.total || undefined}
           extra={
-            related.running > 0 ? (
+            relatedNow.needYou > 0 || relatedNow.running > 0 ? (
               <span className="flex shrink-0 items-center gap-1.5 text-meta font-normal whitespace-nowrap text-ink">
-                <StatusDot tone="accent" pulse />
-                {related.running} running
+                {relatedNow.needYou > 0 ? (
+                  <>
+                    <StatusDot tone="warn" />
+                    {relatedNow.needYou}{' '}
+                    {relatedNow.needYou > 1 ? 'need' : 'needs'} you
+                  </>
+                ) : null}
+                {relatedNow.running > 0 ? (
+                  <>
+                    <StatusDot tone="accent" pulse />
+                    {relatedNow.running} running
+                  </>
+                ) : null}
               </span>
             ) : null
           }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Conversation } from '@/types/chat'
-import { helperSummary } from './helper-summary'
+import type { Conversation, Message } from '@/types/chat'
+import { closedSummary, helperSummary } from './helper-summary'
 import { deriveLineage, type Lineage } from './lineage-tree'
 
 const chat = (id: string, patch: Partial<Conversation> = {}): Conversation => ({
@@ -98,5 +98,37 @@ describe('the helpers summary', () => {
     expect(helperSummary({ ...lineage, truncated: true })).toBe(
       'At least 2 helpers: 2 at work',
     )
+  })
+})
+
+// Prevents: a helper that asks the person, unseen behind a closed list that only
+// says how many run; or the same one counted twice there.
+describe('the closed list', () => {
+  it('says who needs the person, at any depth, apart from those that run', () => {
+    const asks = { status: 'done', statusReason: 'awaiting answer' } as const
+    const ask: Message = {
+      id: 'ask',
+      role: 'function-call',
+      functionId: 'harness::ask',
+      input: {},
+      output: {
+        content: [{ type: 'text', text: 'awaiting answer' }],
+        details: { status: 'awaiting_answer', question_id: 'q1' },
+      },
+      createdAt: 1,
+    }
+    const lineage = family([
+      chat('a1', asks),
+      chat('a2'),
+      chat('a3', { parentId: 'a2', ...asks }),
+      // It asked, and its turn still winds down.
+      chat('a4', { messages: [ask] }),
+      chat('a5', { status: 'done' }),
+    ])
+    expect(closedSummary(lineage)).toEqual({ needYou: 3, running: 1 })
+    expect(closedSummary(family([chat('a1')]))).toEqual({
+      needYou: 0,
+      running: 1,
+    })
   })
 })

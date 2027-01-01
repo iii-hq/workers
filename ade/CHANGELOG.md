@@ -105,7 +105,8 @@
   under "Show 1 new".
 - **One line adds up a chat's sub-agents.** With two or more, "Related chats" starts with
   "5 helpers: 1 needs you, 3 at work, 1 done". It counts folded ones and those further down
-  too, and says how many this tab has not loaded.
+  too, and says how many this tab has not loaded. Closed, "Related chats" says how many need
+  you beside how many run.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
