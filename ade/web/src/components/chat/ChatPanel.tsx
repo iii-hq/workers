@@ -8,6 +8,7 @@ import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ArchiveQuestion } from '@/components/sidebar/ArchiveQuestion'
+import { archiveSeveral } from '@/components/sidebar/archive-several'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { conversationBadges } from '@/components/sidebar/conversation-badges'
 import { OpenChatFiling } from '@/components/sidebar/OpenChatFiling'
@@ -39,6 +40,7 @@ import {
 } from '@/hooks/use-observer-waiting'
 import { useWakeTime } from '@/hooks/use-wake-time'
 import { isChildSession } from '@/lib/archive-calls'
+import { archiveHolds } from '@/lib/archive-hold'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -936,8 +938,15 @@ export function ChatPanel({
         count={1}
         onClose={() => setAskArchive(null)}
         onConfirm={() => {
+          // It may have gone on working since it was asked.
           if (askArchive && askArchive.id === displayedId && !archived)
-            undoable.archive(askArchive.id)
+            archiveSeveral([askArchive], {
+              holds: archiveHolds(listedConversations),
+              pinned: pinnedChats,
+              archivedIds: new Set(),
+              archive: undoable.archive,
+              allowed: new Set([askArchive.id]),
+            })
         }}
       />
       <NewChatDialog

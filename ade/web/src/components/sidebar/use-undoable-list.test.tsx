@@ -59,6 +59,17 @@ it('puts an unpinned chat back in its place', async () => {
   expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
 })
 
+// Prevents: "Pin" taking off a pin another device set a moment ago.
+it('changes no pin that is as it was asked to be', async () => {
+  await act(async () => list.pin('b', true))
+  await act(async () => list.pin('x', false))
+  expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
+  expect(currentUndo()).toBeNull()
+  await act(async () => list.pin('x', true))
+  await act(async () => list.pin('b', false))
+  expect(pins.pinnedIds).toEqual(['x', 'a', 'c'])
+})
+
 it('takes back several unpins at once, in the order they had', async () => {
   await act(async () => list.pin('a'))
   await act(async () => list.pin('b'))

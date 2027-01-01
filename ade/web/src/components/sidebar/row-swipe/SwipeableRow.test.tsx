@@ -32,7 +32,7 @@ const draw = (state: Partial<Props['chat']> = {}, more?: ReactNode) =>
         title="Alpha"
         chat={{ ...chat, ...state }}
         onArchive={(archived) => did(archived ? 'archive' : 'unarchive')}
-        onTogglePin={() => did('pin')}
+        onPin={(pinned) => did(pinned ? 'pin' : 'unpin')}
         onSnooze={(to) => did('snooze', to)}
         onWake={() => did('wake')}
       >
@@ -182,6 +182,19 @@ describe('a swipe on a chat', () => {
     expect(swiped()).toBe('0px')
   })
 
+  // Prevents: archiving a chat that was at work when the finger came down.
+  it('is none when its buttons change under a finger that rests', () => {
+    draw({ canArchive: false })
+    finger('pointerdown', 300)
+    draw()
+    finger('pointermove', 290)
+    finger('pointermove', 60)
+    finger('pointerup', 60, 20, { ms: 200 })
+    pass(3000)
+    expect(did).not.toHaveBeenCalled()
+    expect(names()).toEqual([])
+  })
+
   it('is followed when the row is no longer under the finger', () => {
     draw()
     finger('pointerdown', 300)
@@ -208,6 +221,19 @@ describe('a swipe on a chat', () => {
     expect(swiped()).toBe(`${WIDTH}px`)
     expect(did).not.toHaveBeenCalled()
     pass(250)
+    expect(did.mock.calls).toEqual([['archive']])
+  })
+
+  // Prevents: no long swipe at all where the row is hardly wider than its buttons.
+  it('archives in a narrow list too', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(144)
+    draw()
+    swipe(110)
+    expect(swiped()).toBe(OPEN)
+    tap()
+    pass(300)
+    swipe(138)
+    pass(300)
     expect(did.mock.calls).toEqual([['archive']])
   })
 

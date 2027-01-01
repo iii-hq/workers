@@ -76,7 +76,9 @@ export function OpenChatFiling({
       count={1}
       onClose={() => setAsking(null)}
       onConfirm={() => {
-        if (asking) put(asking, new Set([asking.id]))
+        // Opened another one, or archived on another device meanwhile.
+        if (asking?.id === openId && !archived)
+          put(asking, new Set([asking.id]))
       }}
     />
   )
