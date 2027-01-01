@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::provider_scaffold::cache::RESOLVE_TTL;
-use crate::provider_scaffold::http::{is_relay, relay_problem};
+use crate::provider_scaffold::http::relay_problem;
 use crate::provider_scaffold::router_client::CALL_TIMEOUT;
 use crate::settings::{RouterSettings, parse_settings};
 
@@ -25,9 +25,8 @@ const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(CALL_TIMEOUT);
 struct ReplacedUrl {
     provider: String,
     api_url: Option<String>,
-    /// `relay_urls` lists it, or has an entry that could mean it, before the
-    /// edit or after.
-    relay: bool,
+    /// What the slice's `relay_urls` listed before the edit and after it.
+    relay_urls: Vec<String>,
     at: Instant,
 }
 
@@ -107,20 +106,16 @@ impl ConfigSnapshot {
         relay_problem(&self.relay_urls(provider))
     }
 
-    /// Whether `relay_urls` lists `api_url` for `provider`, or has an entry
-    /// that could mean it.
-    fn may_be_relay(&self, provider: &str, api_url: &str) -> bool {
-        is_relay(api_url, &self.relay_urls(provider)) || self.relay_problem(provider).is_some()
-    }
-
     /// The stored `api_url`s `provider` may still be calling after an edit, each
-    /// with whether `relay_urls` lists it or has an entry that could mean it,
-    /// before the edit or after.
-    pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = (Option<&str>, bool)> {
+    /// with what `relay_urls` listed before the edit and after it.
+    pub fn replaced_api_urls(
+        &self,
+        provider: &str,
+    ) -> impl Iterator<Item = (Option<&str>, &[String])> {
         self.replaced_urls
             .iter()
             .filter(move |old| old.provider == provider && old.at.elapsed() < REPLACED_URL_TTL)
-            .map(|old| (old.api_url.as_deref(), old.relay))
+            .map(|old| (old.api_url.as_deref(), old.relay_urls.as_slice()))
     }
 
     fn provider_ids(&self) -> impl Iterator<Item = &String> {
@@ -162,9 +157,7 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
         .map(|id| ReplacedUrl {
             provider: id.clone(),
             api_url: current.api_url(id).map(String::from),
-            relay: current
-                .api_url(id)
-                .is_some_and(|url| current.may_be_relay(id, url) || next.may_be_relay(id, url)),
+            relay_urls: [current.relay_urls(id), next.relay_urls(id)].concat(),
             at,
         });
     next.replaced_urls = current

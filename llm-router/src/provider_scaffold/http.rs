@@ -23,7 +23,8 @@ pub fn is_loopback(url: &Url) -> bool {
 
 /// Whether `relay_urls` names `api_url`: the same address as a whole, scheme,
 /// host, port, path and query, slashes at the end aside. An entry that does not
-/// parse names nothing here; [`relay_problem`] finds it.
+/// parse names nothing here; [`relay_problem`] finds it. For what may be sent
+/// to a relay; whether an endpoint is local is [`reaches_relay`]'s question.
 pub fn is_relay(api_url: &str, relay_urls: &[String]) -> bool {
     let read = |url: &str| {
         let mut url = Url::parse(url.trim()).ok()?;
@@ -35,6 +36,23 @@ pub fn is_relay(api_url: &str, relay_urls: &[String]) -> bool {
         relay_urls
             .iter()
             .any(|relay| read(relay).as_ref() == Some(&url))
+    })
+}
+
+/// Whether `api_url` is on this machine and at the port of an entry of
+/// `relay_urls` that is too: the same gateway, however either names this
+/// machine and whatever the path.
+pub fn reaches_relay(api_url: &str, relay_urls: &[String]) -> bool {
+    let port_here = |url: &str| {
+        Url::parse(url.trim())
+            .ok()
+            .filter(is_loopback)?
+            .port_or_known_default()
+    };
+    port_here(api_url).is_some_and(|port| {
+        relay_urls
+            .iter()
+            .any(|relay| port_here(relay) == Some(port))
     })
 }
 
@@ -64,10 +82,9 @@ pub fn require_local(local_only: bool, api_url: &str) -> Result<(), String> {
     )
 }
 
-/// [`require_local`], and refuses a loopback address `relay_urls` lists as
-/// well: it passes the request on to the vendor. So does any while the list
-/// has a [`relay_problem`]. The list must come from the same resolve as
-/// `api_url`.
+/// [`require_local`], and refuses a loopback address that [`reaches_relay`] as
+/// well: it passes the request on to the vendor. Any may while the list has a
+/// [`relay_problem`]. The list must come from the same resolve as `api_url`.
 pub fn require_local_beyond_relays(
     local_only: bool,
     api_url: &str,
@@ -77,7 +94,7 @@ pub fn require_local_beyond_relays(
     if !local_only {
         return Ok(());
     }
-    if is_relay(api_url, relay_urls) {
+    if reaches_relay(api_url, relay_urls) {
         return Err("provider/not_local: the call is local_only and this provider's endpoint passes requests on to the vendor".into());
     }
     match relay_problem(relay_urls) {
@@ -174,6 +191,42 @@ mod tests {
         assert!(require_local_beyond_relays(false, relay, &listed).is_ok());
         assert!(require_local_beyond_relays(true, relay, &[]).is_ok());
         assert!(require_local_beyond_relays(true, "https://api.openai.com", &[]).is_err());
+    }
+
+    #[test]
+    fn no_address_at_a_relays_port_is_local() {
+        let listed = ["http://127.0.0.1:8317/v1/responses".to_string()];
+        for same in [
+            "http://127.0.0.1:8317/v1/responses",
+            "http://127.0.0.1:8317/v1/chat/completions",
+            "http://localhost:8317/v1/responses",
+            "http://[::1]:8317/v1/responses",
+            "http://0.0.0.0:8317",
+            "https://127.0.0.1:8317/v1/responses",
+        ] {
+            assert!(reaches_relay(same, &listed), "{same}");
+            let error = require_local_beyond_relays(true, same, &listed).unwrap_err();
+            assert!(error.contains("passes requests on"), "{same}: {error}");
+            assert!(require_local_beyond_relays(false, same, &listed).is_ok());
+        }
+        for other in ["http://127.0.0.1:8080/v1/responses", "http://127.0.0.1/v1"] {
+            assert!(!reaches_relay(other, &listed), "{other}");
+            assert!(require_local_beyond_relays(true, other, &listed).is_ok());
+        }
+        for (endpoint, relay, same) in [
+            ("http://127.0.0.1/v1", "http://localhost:80/v1", true),
+            ("http://localhost:80/v1", "http://127.0.0.1", true),
+            ("https://localhost/v1", "http://127.0.0.1:443", true),
+            ("http://localhost/v1", "https://localhost/v1", false),
+            ("http://127.0.0.1:8317", "http://192.0.2.1:8317", false),
+            ("http://192.0.2.1:8317", "http://127.0.0.1:8317", false),
+        ] {
+            assert_eq!(
+                reaches_relay(endpoint, &[relay.into()]),
+                same,
+                "{endpoint} {relay}"
+            );
+        }
     }
 
     #[test]

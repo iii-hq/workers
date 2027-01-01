@@ -188,23 +188,27 @@ provider must not hold the fallback for good.
 `router::provider::list` and `router::embed::providers` report a `locality`
 for each provider:
 
-- `local`: its effective `api_url` is a loopback address that `relay_urls`
-  does not list, or it has none and declares `locality: "local"` (llama.cpp,
-  which then looks for a server on this machine).
+- `local`: its effective `api_url` is a loopback address, at a port where
+  `relay_urls` lists no address on this machine, or it has none and declares
+  `locality: "local"` (llama.cpp, which then looks for a server on this
+  machine).
 - `remote`: any other `api_url`, a server on the local network and a loopback
-  address listed under `relay_urls` included, or a provider that declares
-  `locality: "remote"` because it always uses an account service (Claude Code,
-  Codex, Copilot, Antigravity).
+  address at a port listed under `relay_urls` included, or a provider that
+  declares `locality: "remote"` because it always uses an account service
+  (Claude Code, Codex, Copilot, Antigravity).
 - `unknown`: neither says, or its `api_url` is a loopback address and an
   entry of `relay_urls` is not an address. Treat it as remote.
 
 `relay_urls` in a provider's slice lists addresses that pass requests on to
 the vendor unchanged, such as a gateway on this machine. `resolve` hands the
 list to the provider, which can then send such an address what the vendor
-documents for its own. `provider-openai` does, for audio. Write each address
-whole, with `http://` or `https://`: `configuration::set` refuses one without.
-Where one is stored anyway, a `local_only` call to a loopback address of that
-provider is refused, and the error says which entry is wrong.
+documents for its own. `provider-openai` does, for audio, and only to exactly
+the address listed. For `local_only` the port decides: with
+`http://127.0.0.1:8317/v1/responses` in the list, `localhost:8317` and any
+other path there are `remote` too. Write each address whole, with `http://` or
+`https://`: `configuration::set` refuses one without. Where one is stored
+anyway, a `local_only` call to a loopback address of that provider is refused,
+and the error says which entry is wrong.
 
 An embed-only worker says it in the metadata of `provider::<id>::embed`
 (`"locality": "local"`), as `minilm` does. A `router::embed` call with
