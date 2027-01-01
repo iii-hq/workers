@@ -9,8 +9,6 @@ import type { ConversationStatus } from '@/types/chat'
 import type { AwaitingQuestion } from '../use-awaiting-questions'
 import { cutText } from './cut-text'
 
-/** The harness's reason while a compaction runs outside a turn. */
-const COMPACTING_REASON = 'compacting context'
 /** The harness's reason for a turn that was stopped. */
 const STOPPED_REASON = 'stopped'
 const REASON_MAX_LENGTH = 300
@@ -18,6 +16,9 @@ const REASON_MAX_LENGTH = 300
 export interface TurnSnapshot {
   /** The chat reads as working: a turn runs, or a send is on its way. */
   readonly working: boolean
+  /** A command can own the working status between turns. */
+  readonly compacting?: boolean
+  readonly newTurn?: boolean
   readonly status: ConversationStatus | undefined
   readonly statusReason: string | undefined
   /** When the server last reported the status. */
@@ -28,13 +29,13 @@ export interface TurnSnapshot {
 
 export interface TurnStatusMemory {
   /**
-   * The turn under way, or null between turns. Its ending is said once, then
-   * it clears. `since` is `statusAt` when it was first seen, `asked` whether a
-   * question of its has been said.
+   * A working status can arrive before the turn or command that owns it.
+   * `since` is the first status timestamp, `asked` tracks spoken questions.
    */
   readonly turn: {
     readonly since: number | undefined
     readonly asked: boolean
+    readonly activity: 'unknown' | 'turn' | 'compaction'
   } | null
   /** Every question seen, so none is news twice. */
   readonly questions: ReadonlySet<string>
@@ -63,13 +64,22 @@ export function nextTurnStatus(
   ])
   const silent = { status: null, failure: null }
 
+  const begun = {
+    since: next.statusAt,
+    asked: false,
+    activity: next.newTurn
+      ? 'turn'
+      : next.compacting
+        ? 'compaction'
+        : 'unknown',
+  } as const
   if (previous === null) {
-    const turn = next.working ? { since: next.statusAt, asked: false } : null
+    const turn = next.working ? begun : null
     return { memory: { turn, questions }, news: silent }
   }
 
   const started = previous.turn === null && next.working
-  const turn = started ? { since: next.statusAt, asked: false } : previous.turn
+  const turn = started ? begun : previous.turn
   // A question found later (an old card the harness still holds open) is history.
   if (turn === null) return { memory: { turn, questions }, news: silent }
 
@@ -85,13 +95,15 @@ export function nextTurnStatus(
   const asked = turn.asked || question !== null
 
   if (next.working) {
-    const start =
-      next.statusReason === COMPACTING_REASON
-        ? 'Compacting the conversation'
-        : 'Working'
+    // A turn can take over without an idle status in between.
+    const advanced = turn.since !== next.statusAt && !next.compacting
+    let activity = turn.activity
+    if (next.newTurn || asked || advanced) activity = 'turn'
+    else if (activity === 'unknown' && next.compacting) activity = 'compaction'
+    const start = started && activity !== 'compaction'
     return {
-      memory: { turn: { ...turn, asked }, questions },
-      news: { status: question ?? (started ? start : null), failure: null },
+      memory: { turn: { ...turn, activity, asked }, questions },
+      news: { status: question ?? (start ? 'Working' : null), failure: null },
     }
   }
 
@@ -105,6 +117,13 @@ export function nextTurnStatus(
   }
 
   const memory = { turn: null, questions }
+  // The harness restores the previous turn's status after a command.
+  if (
+    turn.activity === 'compaction' ||
+    (turn.activity === 'unknown' && next.compacting)
+  ) {
+    return { memory, news: silent }
+  }
   // Nothing newer from the server: the message never got there, and that is
   // said where the send fails.
   if (next.statusAt === turn.since) return { memory, news: silent }

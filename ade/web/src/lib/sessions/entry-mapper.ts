@@ -285,7 +285,15 @@ function customNotice(
     reason?: unknown
     message?: unknown
     tone?: unknown
+    compaction_id?: unknown
+    trigger?: unknown
+    status?: unknown
   }
+  // Older harnesses only named the trigger on automatic compactions.
+  const command =
+    typeof d.compaction_id === 'string' &&
+    d.status === undefined &&
+    (d.trigger === undefined || d.trigger === 'command')
   const content =
     typeof d.message === 'string'
       ? d.message
@@ -299,6 +307,7 @@ function customNotice(
     role: 'system',
     kind: 'notice',
     content,
+    ...(command ? { compaction: { trigger: 'command' as const } } : {}),
     // A record may raise its own tone (a compaction that failed warns).
     tone: d.tone === 'warn' || d.tone === 'error' ? d.tone : tone,
     createdAt: timestamp,

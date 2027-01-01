@@ -2055,6 +2055,7 @@ describe('applyEntryUpsert', () => {
         custom_type: 'notice',
         data: {
           reason: 'compacting',
+          compaction_id: 'cmp_a',
           message: 'compacting the conversation…',
           tone: 'info',
         },
@@ -2065,6 +2066,7 @@ describe('applyEntryUpsert', () => {
       id: 'e_idem_msg-1',
       role: 'system',
       content: 'compacting the conversation…',
+      compaction: { trigger: 'command' },
     })
   })
 

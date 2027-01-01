@@ -2,12 +2,16 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { subscribeObserved } from '@/lib/observe-events'
 import {
   type ScreenReaderLevel,
   saveScreenReaderLevel,
 } from '@/lib/screen-reader-level'
 import type { Conversation, Message } from '@/types/chat'
 import { TurnAnnouncer } from './TurnAnnouncer'
+
+vi.mock('@/lib/observe-events', () => ({ subscribeObserved: vi.fn() }))
+const subscribe = vi.mocked(subscribeObserved)
 
 const ask: Message = { id: 'ask', role: 'user', content: 'Go', createdAt: 1 }
 const text = (id: string, content: string): Message => ({
@@ -36,6 +40,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   localStorage.clear()
   onFailure.mockReset()
+  subscribe.mockReset().mockResolvedValue(vi.fn())
   host = document.createElement('div')
   root = createRoot(host)
 })
@@ -178,4 +183,109 @@ it('does not say "Done" over the failure a completed turn left', async () => {
   await look([ask, failure], true)
   const reply = text('reply', 'All done.')
   expect((await look([ask, failure, reply], false)).status).toBe('Done')
+})
+
+const started = {
+  session_id: 'chat-1',
+  compaction_id: 'cmp_1',
+  phase: 'started',
+  trigger: 'command',
+}
+const completed = { ...started, phase: 'completed', status: 'ok' }
+const stopped = { statusReason: 'stopped' }
+const command: Message = { ...ask, id: 'cmd', command: true }
+const receive = (event: unknown) => subscribe.mock.calls[0][2](event)
+
+it.each(['before', 'after'])('old error %s completion', async (order) => {
+  const error = { status: 'error', statusReason: 'old reason' } as const
+  await look([ask], false, error)
+  receive(started)
+  const busy = await look([ask], true, { statusReason: 'other words' })
+  expect(busy.status).toBe('Compacting the conversation')
+  await wait(20_000)
+  if (order === 'before') await look([ask], false, error)
+  receive(completed)
+  if (order === 'after') await look([ask], false, error)
+  expect(said().status).toBe('Compacted the conversation')
+  expect(onFailure).not.toHaveBeenCalled()
+})
+
+it('keeps a second, busy command apart from the one that is running', async () => {
+  await look([ask], false, stopped)
+  receive(started)
+  receive({ ...completed, compaction_id: 'cmp_2', status: 'busy' })
+  await look([ask], true)
+  receive(completed)
+  const end = await look([ask], false, stopped)
+  expect(end.status).toBe('Compacted the conversation')
+})
+
+it('recognizes a start delivered after the working status', async () => {
+  await look([ask], false, stopped)
+  await look([ask], true)
+  receive(started)
+  const end = await look([ask], false, stopped)
+  expect(end.status).toBe('Compacting the conversation')
+  receive(completed)
+  expect(said().status).toBe('Compacted the conversation')
+})
+
+it('opens mid-command and stays silent on restoration without events', async () => {
+  const notice: Message = {
+    id: 'notice',
+    role: 'system',
+    kind: 'notice',
+    compaction: { trigger: 'command' },
+    content: 'other words',
+    createdAt: 2,
+  }
+  await look([ask, notice], true)
+  expect((await look([ask], false, stopped)).status).toBe('')
+  receive(completed)
+  expect(said().status).toBe('Compacted the conversation')
+  await wait(20_000)
+  await look([ask, command], true)
+  expect((await look([ask], false, stopped)).status).toBe('')
+})
+
+it('hears a turn starting before the old completion reaches the page', async () => {
+  await look([ask], false, stopped)
+  receive(started)
+  await look([ask, command], true)
+  const next = [ask, command, { ...ask, id: 'next' }]
+  await look(next, true)
+  receive(completed)
+  expect((await look(next, false)).status).toBe('Done')
+})
+
+it('opens mid-command with only the completion event', async () => {
+  await look([ask], true)
+  receive(completed)
+  const end = await look([ask], false, stopped)
+  expect(end.status).toBe('Compacted the conversation')
+})
+
+it.each(['inline', 'limit', 'auto'])('turn and %s', async (trigger) => {
+  await look([ask], false)
+  await look([ask], true)
+  if (trigger === 'auto') receive({ ...started, trigger })
+  receive({ ...completed, trigger })
+  if (trigger !== 'auto') expect(said().status).toBe('Working')
+  expect((await look([ask], false, stopped)).status).toBe('Stopped')
+})
+
+it('drops late events when the person switches chats', async () => {
+  const off = vi.fn()
+  let ready!: (dispose: () => void) => void
+  subscribe.mockReturnValueOnce(
+    new Promise((resolve) => {
+      ready = resolve
+    }),
+  )
+  await look([ask], false)
+  await look([ask], false, { id: 'chat-2' })
+  receive(completed)
+  expect(said().status).toBe('')
+  await act(async () => ready(off))
+  expect(off).toHaveBeenCalledOnce()
 })

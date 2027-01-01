@@ -12,6 +12,7 @@ import {
   useScreenReaderLevel,
 } from '@/lib/screen-reader-level'
 import type { Conversation, Message } from '@/types/chat'
+import { compactCommand, observeCompactions } from './compaction'
 import { cutText } from './cut-text'
 import { stepWords } from './step-words'
 import { type TurnRows, turnDetail } from './turn-detail'
@@ -73,6 +74,8 @@ interface Memory {
   chat: string
   level: ScreenReaderLevel
   status: TurnStatusMemory
+  lastRow?: string
+  pendingCommand?: string
   /** The turn's rows at the last look; null at the `status` level. */
   rows: TurnRows | null
   /** The chat was opened and its transcript is not here yet. */
@@ -113,6 +116,36 @@ export const TurnAnnouncer = memo(function TurnAnnouncer({
   const { id: chat, status, statusReason } = conversation
   const statusAt = conversation.serverStatusUpdatedAt
   const unread = conversation.hydrated === false
+  const sending = !!conversation.awaitedTurn
+
+  useEffect(() => {
+    return observeCompactions(chat, (words, event, sawStart) => {
+      const memory = memoryRef.current
+      if (memory?.chat !== chat) return
+      // Automatic compaction still belongs to the turn.
+      if (event.trigger === 'command') {
+        const turn = memory.status.turn
+        // The start can follow the working status. A late completion
+        // must leave the next turn alone.
+        if (
+          turn?.activity === 'unknown' &&
+          !sawStart &&
+          event.status !== 'busy'
+        ) {
+          memory.status = {
+            ...memory.status,
+            turn: { ...turn, activity: 'compaction' },
+          }
+        }
+        if (!turn && event.phase === 'started') {
+          memory.pendingCommand = event.compaction_id
+        } else if (memory.pendingCommand === event.compaction_id) {
+          memory.pendingCommand = undefined
+        }
+      }
+      statusRegion.announce(words)
+    })
+  }, [chat, statusRegion])
 
   useEffect(() => {
     const step = stepRef.current
@@ -120,6 +153,25 @@ export const TurnAnnouncer = memo(function TurnAnnouncer({
     // While a chat loads, a turn that was not known to run is no news.
     const previous =
       memory?.loading && memory.status.turn === null ? null : memory
+    const last = messages.at(-1)
+    const compacting = !!memory?.pendingCommand || compactCommand(messages)
+    const newTurn =
+      sending ||
+      (!!previous &&
+        !previous.loading &&
+        last?.role === 'user' &&
+        !last.command &&
+        last.id !== previous.lastRow)
+    const snapshot = {
+      working,
+      compacting,
+      newTurn,
+      status,
+      statusReason,
+      statusAt,
+      questions,
+    }
+    const pendingCommand = working ? undefined : memory?.pendingCommand
     // The first look at the rows waits for the transcript; the status is known
     // without it, and a turn may end before it is here. A chat already followed
     // goes on: its first send, or a reconnect, only has it read again.
@@ -127,13 +179,9 @@ export const TurnAnnouncer = memo(function TurnAnnouncer({
       memoryRef.current = {
         chat,
         level,
-        status: nextTurnStatus(null, {
-          working,
-          status,
-          statusReason,
-          statusAt,
-          questions,
-        }).memory,
+        status: nextTurnStatus(null, snapshot).memory,
+        lastRow: last?.id,
+        pendingCommand,
         rows: null,
         loading: true,
       }
@@ -142,13 +190,7 @@ export const TurnAnnouncer = memo(function TurnAnnouncer({
       detailRegion.clear()
       return
     }
-    const turn = nextTurnStatus(previous?.status ?? null, {
-      working,
-      status,
-      statusReason,
-      statusAt,
-      questions,
-    })
+    const turn = nextTurnStatus(previous?.status ?? null, snapshot)
     // A new level starts from what the turn already holds, so raising it
     // mid-turn replays nothing.
     const known = previous?.level === level ? previous.rows : null
@@ -157,6 +199,8 @@ export const TurnAnnouncer = memo(function TurnAnnouncer({
       chat,
       level,
       status: turn.memory,
+      lastRow: last?.id,
+      pendingCommand,
       // Rows of a transcript that is not here yet are no baseline.
       rows: unread && known === null ? null : (detail?.rows ?? null),
       loading: unread && previous?.loading === true,
@@ -216,6 +260,7 @@ export const TurnAnnouncer = memo(function TurnAnnouncer({
   }, [
     chat,
     unread,
+    sending,
     level,
     messages,
     working,

@@ -90,10 +90,27 @@ describe('nextTurnStatus', () => {
     ])
   })
 
-  it('names a compaction outside a turn', () => {
-    const statusReason = 'compacting context'
-    expect(hear([at(1), busy(2, { statusReason }), at(3)])).toEqual([
-      'Compacting the conversation',
+  it('ignores what a command puts back, even without a completion event', () => {
+    const failed = { status: 'error', statusReason: 'no credit' } as const
+    for (const before of [{}, failed, { statusReason: 'stopped' }]) {
+      const command = busy(2, { compacting: true, statusReason: 'anything' })
+      expect(hear([at(1, before), command, at(3, before)])).toEqual([])
+      expect(hear([command, at(3, before)])).toEqual([])
+    }
+  })
+
+  it('hears the next turn even when the idle status never arrived', () => {
+    const command = busy(2, { compacting: true })
+    expect(hear([at(1), command, busy(3), at(4)])).toEqual(['Done'])
+    expect(hear([at(1), command, busy(2, { newTurn: true }), at(4)])).toEqual([
+      'Done',
+    ])
+  })
+
+  it('keeps following the turn a command runs beside', () => {
+    const turn = busy(2, { newTurn: true })
+    expect(hear([at(1), turn, busy(2, { compacting: true }), at(4)])).toEqual([
+      'Working',
       'Done',
     ])
   })
