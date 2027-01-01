@@ -378,6 +378,7 @@ async fn a_switch_waits_while_codex_works_by_itself() {
         json!({"threadId": THREAD, "turn": own}),
     ));
     after.push(says("o", "by itself"));
+    codex["record_steer"] = json!(true);
     codex["answers"]["turn/steer"] = json!({"result": {}});
     let done = json!({"threadId": THREAD, "turn": {"id": "own", "status": "completed"}});
     codex["after"]["turn/steer"] = json!([says("p", "direct"), told("turn/completed", done)]);
@@ -394,7 +395,9 @@ async fn a_switch_waits_while_codex_works_by_itself() {
     // Into the turn that runs, and off once that is over.
     let off: (&[&str], &[&str]) = (&["one"], &[]);
     assert_eq!(lab.says_without("t2", off).await, "direct");
-    assert_eq!(sent(&lab.codex, "turn/steer").len(), 1);
+    let steered = sent(&lab.codex, "turn/steer");
+    assert_eq!(steered.len(), 1);
+    assert!(steered[0]["clientUserMessageId"].is_string());
     assert!(sent(&lab.codex, "thread/resume").is_empty());
     assert_eq!(lab.says_without("t3", off).await, "direct");
     let resumed = sent(&lab.codex, "thread/resume");

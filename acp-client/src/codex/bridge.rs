@@ -1555,11 +1555,9 @@ mod tests {
         /// after it took it, from the id the message was given.
         async fn steer(
             &mut self,
-            words: &str,
+            params: Value,
             then: impl Fn(&str) -> Value,
         ) -> (Result<Value, RpcError>, Value) {
-            let prompt = json!([{"type": "text", "text": words}]);
-            let params = json!({"sessionId": THREAD, "prompt": prompt});
             let answer = tokio::time::timeout(SOON, self.rpc.request("session/prompt", params));
             let codex = &mut self.codex;
             let codexs = async {
@@ -1932,7 +1930,7 @@ mod tests {
             .await
             .0
             .unwrap();
-        let (taken, told) = lab.steer("and this", recorded_as).await;
+        let (taken, told) = lab.steer(message(&["and this"]), recorded_as).await;
         taken.unwrap();
         assert_eq!(told["expectedTurnId"], begun(part)["turn"]["id"]);
         assert!(told.get("model").is_none());
@@ -2047,7 +2045,7 @@ mod tests {
 
         // With what the last message was told: into it.
         lab.codex_starts("own").await;
-        let (taken, told) = lab.steer("same", recorded_as).await;
+        let (taken, told) = lab.steer(message(&["same"]), recorded_as).await;
         taken.unwrap();
         assert_eq!(told["expectedTurnId"], "own");
 
@@ -2687,10 +2685,9 @@ mod tests {
         let text = json!([as_text("and this"), as_text(&one)]);
         let sent = message(&["and this", &one]);
 
-        let script = [("turn/steer", json!({}))];
-        let (taken, told) = lab.ask("session/prompt", sent.clone(), &script).await;
+        let (taken, told) = lab.steer(sent.clone(), recorded_as).await;
         taken.unwrap();
-        assert_eq!(told[0]["input"], text);
+        assert_eq!(told["input"], text);
 
         // That turn is over: the message starts one, which loads it.
         let over = json!({"error": {"code": -32600, "message": "no active turn to steer"}});
@@ -2728,7 +2725,10 @@ mod tests {
         let (taken, told) = tokio::join!(lab.rpc.request("session/prompt", sent), async {
             let list = json!({"result": on});
             Lab::answer_after(codex, &[own], "skills/list", list).await;
-            Lab::answer_after(codex, &[], "turn/steer", json!({"result": {}})).await
+            let told = Lab::answer_after(codex, &[], "turn/steer", json!({"result": {}})).await;
+            let mark = told["clientUserMessageId"].as_str().unwrap();
+            codex.send(recorded_as(mark)).await;
+            told
         });
         taken.unwrap();
         assert_eq!(told["expectedTurnId"], "own");
@@ -2880,7 +2880,10 @@ mod tests {
                 ..
             })
         ));
-        // The next one is the first Codex hears of.
+        // Stop cleans up earlier commands even without an active turn.
+        let clean = [("thread/backgroundTerminals/clean", json!({}))];
+        Lab::answers(&mut lab.codex, &clean).await;
+        // The next one is the first message Codex hears of.
         let begun = json!({"turn": {"id": "a"}});
         let (taken, told) = lab.prompt("next", &[("turn/start", begun)]).await;
         taken.unwrap();
