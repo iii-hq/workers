@@ -186,8 +186,9 @@ const MAX_PROMPT_CHARS: usize = 4_000;
 const MAX_ID_CHARS: usize = 128;
 /// The agent profile a prompt runs with when it names none.
 const DEFAULT_PROMPT_AGENT: &str = "default";
-/// The ADE thinking levels a prompt may ask for; none keeps the default.
-const PROMPT_EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "off"];
+/// An effort level's name is short. Which levels there are is each model's to
+/// say: the wizard leaves out one the chosen model does not list.
+const MAX_EFFORT_CHARS: usize = 32;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PromptsInput {}
@@ -199,7 +200,7 @@ pub struct PromptModel {
     pub provider: String,
     /// The model id, bare or as the provider lists it (`claude-code/claude-sonnet-5-5`).
     pub model: String,
-    /// An ADE thinking level; absent keeps the chat's default.
+    /// One of the model's effort levels, or `off`; absent keeps the chat's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
@@ -573,11 +574,9 @@ fn prompt_model(value: serde_yaml_ng::Value) -> Result<PromptModel, String> {
         None | Some("") | Some("default") => None,
         Some(effort) => {
             let effort = effort.to_ascii_lowercase();
-            if !PROMPT_EFFORTS.contains(&effort.as_str()) {
-                return Err(format!(
-                    "effort {effort:?} is not one of {}",
-                    PROMPT_EFFORTS.join(", ")
-                ));
+            let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+            if effort.chars().count() > MAX_EFFORT_CHARS || !effort.chars().all(word) {
+                return Err(format!("effort {effort:?} is not a level's name"));
             }
             Some(effort)
         }
@@ -1134,24 +1133,33 @@ prompts:
   - title: Kept
     prompt: Keep me
     models:
-      - {{ provider: openai, model: gpt-6.1-sol, effort: extreme }}
+      - {{ provider: openai, model: gpt-6.1-sol, effort: "very high" }}
       - {{ provider: openai }}
       - {{ provider: "open ai", model: gpt }}
       - {{ provider: anthropic, model: claude-sonnet-5-5, effort: default }}
+      - {{ provider: openai, model: gpt-6.1-sol, effort: warp }}
       - 42
 "#
         );
         let prompts = parse_onboarding(&text).prompts;
         assert_eq!(prompts.len(), 1);
         assert_eq!(prompts[0].title, "Kept");
-        // Only the model entry that validates is kept; `default` means none.
+        // Only the entries that validate are kept; `default` means none, and a
+        // level nobody here knows is the model's to have.
         assert_eq!(
             prompts[0].models,
-            vec![PromptModel {
-                provider: "anthropic".into(),
-                model: "claude-sonnet-5-5".into(),
-                effort: None,
-            }]
+            vec![
+                PromptModel {
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-5-5".into(),
+                    effort: None,
+                },
+                PromptModel {
+                    provider: "openai".into(),
+                    model: "gpt-6.1-sol".into(),
+                    effort: Some("warp".into()),
+                },
+            ]
         );
     }
 

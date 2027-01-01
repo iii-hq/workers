@@ -30,7 +30,7 @@ pub struct RunRequest {
     pub sandbox_mode: Option<String>,
     /// Codex approval policy; headless callers leave it at never.
     pub approval_policy: Option<String>,
-    /// Model reasoning effort: minimal | low | medium | high | xhigh.
+    /// Model reasoning effort: one the model has, such as low or max.
     pub reasoning_effort: Option<String>,
     /// Allow running outside a git repository.
     pub skip_git_repo_check: Option<bool>,

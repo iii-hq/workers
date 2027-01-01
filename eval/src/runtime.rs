@@ -317,6 +317,11 @@ async fn validate_against_catalog(deps: &Deps, model: &MonitorModelV1) -> Result
             ))
         })?;
     if let Some(level) = model.thinking_level {
+        // The levels themselves say it too, also where the row has no yes.
+        let mut own = entry["reasoning_efforts"].as_array().into_iter().flatten();
+        if own.any(|own| own["effort"] == json!(level)) {
+            return Ok(());
+        }
         if entry["supports_thinking"] != true {
             return Err(EvalError::InvalidRequest(format!(
                 "{} does not support a thinking level",

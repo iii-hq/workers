@@ -756,7 +756,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                  repository whose `writing` settings in the router count; `previous` is a message to \
                  change and `change` says how: shorter, or again for another version. Returns \
                  { message, model }. Errors return { code, message }: NO_MODEL no model is set \
-                 up or can write now, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \
+                 up or can write now, LEVEL_NEEDS_PROVIDER a thinking level only a provider knows \
+                 for a bare model id, EMPTY_CHANGES blank diff, ROUTER_FAILED the call failed, \
                  EMPTY_MESSAGE the model returned no usable text.",
             )
             .metadata(functions::commit_draft::metadata()),

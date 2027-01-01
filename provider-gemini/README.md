@@ -92,7 +92,10 @@ kept in [`src/curated.rs`](https://github.com/iii-hq/workers/blob/main/provider-
 the `-latest` aliases have no price.
 
 Every listed model thinks. `thinking_level` maps one to one onto Gemini's
-levels, clamped to what the model accepts, with a warning when it changes:
+levels, clamped to what the model accepts, with a warning when it changes; a
+level's own name goes in `provider_options.gemini.reasoning_effort`. Google's
+list only says that a model thinks, so the levels come from the router's model
+file, which it downloads every hour:
 `gemini-4-neon` and `gemini-4-hydrogen` take `low` to `xhigh`;
 `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`,
 `gemini-3.1-flash-lite` and `gemini-3-flash-preview` take `minimal` to `high`;

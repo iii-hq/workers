@@ -34,6 +34,22 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the recheck runs, unless `ManagerOptions.recheck_every` says otherwise.
 pub const RECHECK_EVERY: Duration = Duration::from_secs(300);
+/// How old a ready agent's lists may be before someone who reads them has the
+/// agent asked again, unless `ManagerOptions.lists_fresh` says otherwise.
+pub const LISTS_FRESH: Duration = Duration::from_secs(600);
+
+/// Why an agent is probed.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// A person asked for it: its result is stored even when a turn stored a
+    /// newer one.
+    Asked,
+    /// The worker needs to know what state the agent is in.
+    State,
+    /// Its lists may have changed. It worked, so a failure is not stored: that
+    /// would take a working agent out of the picker.
+    Lists,
+}
 
 pub(crate) const STOPPING: &str = "acp-client is stopping.";
 
@@ -84,6 +100,8 @@ pub struct ManagerOptions {
     /// How often the timer of `start_rechecks` runs a recheck; `None` is
     /// [`RECHECK_EVERY`].
     pub recheck_every: Option<Duration>,
+    /// How old a ready agent's lists may be; `None` is [`LISTS_FRESH`].
+    pub lists_fresh: Option<Duration>,
     /// How long an apply waits for the built-ins' detection; `None` is 5 s.
     pub detect_timeout: Option<Duration>,
     /// The cache folder the files of a person's message are written under
@@ -531,13 +549,13 @@ impl Manager {
     async fn run_probe(&self, key: &str, asked: bool) -> bool {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
-        self.probe_held(key, asked).await
+        let why = if asked { Why::Asked } else { Why::State };
+        self.probe_held(key, why).await
     }
 
-    /// The probe of `key`; the caller holds its probe lock. `asked`: a person
-    /// asked for it, so its result is stored even when a turn stored a newer
-    /// one. True when it found the agent ready, stored or not.
-    async fn probe_held(&self, key: &str, asked: bool) -> bool {
+    /// The probe of `key`; the caller holds its probe lock. True when it found
+    /// the agent ready, stored or not.
+    async fn probe_held(&self, key: &str, why: Why) -> bool {
         if self.is_closing() {
             return false;
         }
@@ -580,8 +598,15 @@ impl Manager {
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
             // this probe's start. A live session's option or mode update is not.
-            if !asked && inner.outcomes.get(key).copied() != before {
+            if why != Why::Asked && inner.outcomes.get(key).copied() != before {
                 return ready;
+            }
+            if why == Why::Lists && !ready {
+                if let Some(old) = inner.caches.get_mut(key) {
+                    // Asked again when these are as old once more.
+                    old.probed_at_ms = cache.probed_at_ms;
+                }
+                return false;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
             // Only an answer to the probe's offer of 2 tells about v2: a probe
@@ -603,6 +628,22 @@ impl Manager {
                     .get(key)
                     .filter(|old| old.fingerprint == cache.fingerprint)
                     .and_then(|old| old.available_commands.clone());
+            }
+            // The probe opened one model: what turns learned of the others stands.
+            if let Some(old) = inner.caches.get(key)
+                && old.fingerprint == cache.fingerprint
+            {
+                cache.keep_model_lists(old);
+            }
+            // So may its window, which is that of its current model.
+            if cache.context_size.is_none() {
+                let current = |cache: &AgentCache| cache.model().and_then(|model| model.current);
+                cache.context_size = inner
+                    .caches
+                    .get(key)
+                    .filter(|old| old.fingerprint == cache.fingerprint)
+                    .filter(|old| current(old) == current(&cache))
+                    .and_then(|old| old.context_size);
             }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
@@ -635,7 +676,7 @@ impl Manager {
                 continue;
             }
             tracing::debug!(agent = %key, "the recheck probes the agent again");
-            self.probe_held(&key, false).await;
+            self.probe_held(&key, Why::State).await;
         }
         true
     }
@@ -732,9 +773,35 @@ impl Manager {
             && find_on_agent_path("iii", &entry.env, path.as_deref(), Path::new("/")).is_ok()
     }
 
-    pub async fn models(&self, key: &str) -> Result<Value, String> {
+    /// What is known, at once. Lists that are old are asked for behind it, so
+    /// that a model or an effort the agent got meanwhile shows the next time.
+    pub async fn models(self: &Arc<Self>, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
+        if cache
+            .as_ref()
+            .is_some_and(|cache| self.lists_are_old(cache))
+        {
+            let (manager, key) = (self.clone(), key.to_string());
+            tokio::spawn(async move {
+                let lock = manager.probe_lock(&key);
+                // One already running tells what this one would.
+                if let Ok(_probing) = lock.try_lock() {
+                    manager.probe_held(&key, Why::Lists).await;
+                }
+            });
+        }
         Ok(describe::models(&entry, cache.as_ref()))
+    }
+
+    /// Only for an agent that deletes the session a probe opens: in the history
+    /// of any other each look would leave an empty one. Those tell their lists
+    /// with the next chat.
+    fn lists_are_old(&self, cache: &AgentCache) -> bool {
+        let fresh = self.options.lists_fresh.unwrap_or(LISTS_FRESH);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_millis() as u64);
+        let age = Duration::from_millis(now.saturating_sub(cache.probed_at_ms));
+        cache.status == ProbeStatus::Ready && cache.caps.delete && age >= fresh
     }
 
     pub async fn commands(&self, key: &str) -> Result<Value, String> {
@@ -773,7 +840,7 @@ impl Manager {
 
     /// The probe of `key` and its row after it; the caller holds its probe lock.
     pub(crate) async fn probe_row(&self, key: &str) -> Result<AgentRow, String> {
-        self.probe_held(key, true).await;
+        self.probe_held(key, Why::Asked).await;
         // The probe did not run: the row would be from before.
         if self.is_closing() {
             return Err(STOPPING.into());

@@ -79,8 +79,9 @@ fn names_a_size(own: &Value, model: &str) -> bool {
 /// The window Claude Code compacts `model` at with these settings files, the
 /// first one going first: a variable, else a size, the model's own before the
 /// file's. A file that names the variable decides it, also with an empty value.
-/// Near it, that is: Claude Code keeps room for the summary.
-fn window_of(files: &[Value], model: &str) -> u64 {
+/// Near it, that is: Claude Code keeps room for the summary. `None` for a model
+/// whose window nobody said and no file sizes.
+fn window_of(files: &[Value], model: &str) -> Option<u64> {
     let var = files.iter().find_map(|file| file["env"].get(WINDOW_VAR));
     let sizes = || {
         files.iter().find_map(|file| {
@@ -91,7 +92,9 @@ fn window_of(files: &[Value], model: &str) -> u64 {
         })
     };
     let size = var.and_then(catalog::var_size).or_else(|| sizes()?);
-    size.unwrap_or(catalog::WINDOW).min(catalog::WINDOW)
+    let own = catalog::known_window(model);
+    size.map(|size| size.min(own.unwrap_or(catalog::WINDOW)))
+        .or(own)
 }
 
 /// Whether Claude Code runs with what the turn wants. A size nobody chose is
@@ -110,15 +113,21 @@ pub fn fits(want: Option<AutoCompact>, launch: Option<&Launch>) -> bool {
 
 impl Worker {
     /// The window the conversation `id` compacts at on `model`, as it runs: by
-    /// its own settings file and then the person's.
-    pub(crate) fn compact_window(&self, id: &str, model: &str) -> u64 {
+    /// its own settings file and then the person's. `None` when nobody said.
+    pub(crate) fn compact_window(&self, id: &str, model: &str) -> Option<u64> {
         let config = self.claude_config(id);
         let told = self.with(id, |s| {
             let launch = s.launch.as_ref()?;
             launch.auto_compact
         });
-        if told.flatten().is_none() {
-            return catalog::context_window(&config.config_dir, model);
+        match told.flatten() {
+            None => return catalog::context_window(&config.config_dir, model),
+            // Only near the model's limit: that is its own window, if known.
+            Some(AutoCompact {
+                tokens: None,
+                default: false,
+            }) => return catalog::known_window(model),
+            Some(_) => {}
         }
         let mut files = vec![self.config.conversation_settings_file(id)];
         files.extend(self.persons_files(id));
@@ -152,7 +161,7 @@ mod tests {
         said(auto).apply(&mut settings, own);
         assert_eq!(settings["env"]["III_SESSION_ID"], "s");
         let files: Vec<Value> = [&settings].into_iter().chain(own).cloned().collect();
-        let window = window_of(&files, OPUS);
+        let window = window_of(&files, OPUS).unwrap();
         (settings, window)
     }
 
@@ -213,6 +222,31 @@ mod tests {
         let (settings, window) = applied(default(), &[own]);
         assert_eq!(window, 600_000);
         assert!(settings["modelSettings"].get("claude-haiku-5-5").is_some());
+    }
+
+    // Prevents: a window made up for a model nobody described, and a smaller
+    // model's meter at a size it doesn't have.
+    #[test]
+    fn a_window_is_the_models_own_at_most_and_none_when_nobody_said() {
+        let chosen = json!({ "env": { WINDOW_VAR: "500000" } });
+        let none = json!({});
+        for (model, sized, unsized_) in [
+            (OPUS, Some(500_000), Some(1_000_000)),
+            ("claude-opus-4-6", Some(200_000), Some(200_000)),
+            ("claude-opus-4-6[1m]", Some(500_000), Some(1_000_000)),
+            ("gateway-model", Some(500_000), None),
+        ] {
+            assert_eq!(
+                window_of(std::slice::from_ref(&chosen), model),
+                sized,
+                "{model}"
+            );
+            assert_eq!(
+                window_of(std::slice::from_ref(&none), model),
+                unsized_,
+                "{model}"
+            );
+        }
     }
 
     // Prevents: every chat restarted after an update for a size nobody chose,

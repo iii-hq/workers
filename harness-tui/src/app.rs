@@ -5,6 +5,7 @@ pub(crate) mod browse;
 pub(crate) mod changes;
 pub(crate) mod connect;
 pub(crate) mod drafts;
+mod efforts;
 mod field;
 mod keys;
 mod modes;
@@ -53,10 +54,6 @@ const FUNCTION_DENY: &[&str] = &[
 ];
 
 pub const PERMISSION_MODES: [&str; 3] = ["manual", "auto", "full"];
-
-pub const EFFORTS: &[&str] = &[
-    "default", "off", "minimal", "low", "medium", "high", "xhigh",
-];
 
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/compact", "summarise the conversation and free context"),
@@ -1104,17 +1101,7 @@ impl App {
     }
 
     pub fn context_window(&self) -> Option<u64> {
-        let key = self
-            .model
-            .as_deref()
-            .or_else(|| self.current_meta().and_then(SessionMeta::model_key))?;
-        let (provider, id) = key.split_once("::")?;
-        self.connection
-            .catalog
-            .models
-            .iter()
-            .find(|m| m.provider == provider && m.id == id)
-            .and_then(|m| m.context_window)
+        self.listed_model()?.context_window
     }
 
     // --------------------------------------------------------------- loads
@@ -2058,6 +2045,12 @@ impl App {
                 id
             }
         };
+        // Another conversation or agent profile may have brought another model
+        // since the effort was picked.
+        let gone = self.fit_effort();
+        if !gone.is_empty() {
+            self.notify(format!("Model: {}{gone}", self.model_label()), Tone::Info);
+        }
         // No message reaches a new conversation before its chosen mode: while
         // that is pending it waits here, in order, behind the first one. A
         // recorded choice also holds it while approval-gate is not known to
@@ -2301,28 +2294,20 @@ impl App {
         if fresh {
             options["agent"] = json!(self.agent);
         }
+        let of_agent = || self.agent_provider().filter(|_| fresh);
         let provider = model.as_ref().map(|(p, _)| p.clone()).or_else(|| {
             self.sessions
                 .row(&session_id)
                 .and_then(SessionMeta::model_key)
                 .and_then(|k| k.split_once("::"))
                 .map(|(p, _)| p.to_string())
+                .or_else(of_agent)
         });
         if let Some((provider, model)) = &model {
             request["provider"] = json!(provider);
             request["model"] = json!(model);
         }
-        match self.effort.as_deref() {
-            Some("default") => options["provider_options"] = json!({}),
-            Some(level) => {
-                options["thinking_level"] = json!(level);
-                if let (Some(provider), false) = (&provider, level == "off") {
-                    options["provider_options"] =
-                        json!({ provider.as_str(): { "reasoning_effort": level } });
-                }
-            }
-            None => {}
-        }
+        efforts::send(&mut options, self.effort.as_deref(), provider.as_deref());
         request["options"] = options;
 
         // Every `/skill:<id>` token is resolved by the directory itself:
@@ -2643,26 +2628,6 @@ impl App {
         }
     }
 
-    fn open_efforts(&mut self) {
-        let items = EFFORTS
-            .iter()
-            .map(|e| PickItem {
-                label: (*e).to_string(),
-                detail: if *e == "default" {
-                    "the provider decides".to_string()
-                } else {
-                    String::new()
-                },
-                value: (*e).to_string(),
-            })
-            .collect();
-        self.popup = Some(Popup::Picker(Picker::new(
-            "Reasoning effort",
-            Purpose::Effort,
-            items,
-        )));
-    }
-
     fn open_agents(&mut self) {
         let items = self
             .agents
@@ -2877,10 +2842,7 @@ impl App {
                     Tone::Info,
                 );
             }
-            Purpose::Model => {
-                self.notify(format!("Model: {}", short_model(&value)), Tone::Info);
-                self.model = Some(value);
-            }
+            Purpose::Model => self.use_model(value),
             Purpose::Effort => {
                 self.notify(format!("Reasoning effort: {value}"), Tone::Info);
                 self.effort = Some(value);
@@ -2889,7 +2851,8 @@ impl App {
                 let applies_now = self.current.is_none() || self.fresh;
                 self.agent = value;
                 if applies_now {
-                    self.notify(format!("Agent profile: {}", self.agent), Tone::Info);
+                    let gone = self.fit_effort();
+                    self.notify(format!("Agent profile: {}{gone}", self.agent), Tone::Info);
                 } else {
                     self.notify(
                         format!(

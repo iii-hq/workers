@@ -89,7 +89,8 @@ export type AnalysisStatus =
   | 'failed'
   | 'cancelled'
 
-export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+/** One of the model's own levels, as the router lists them. */
+export type ThinkingLevel = string
 
 export interface MonitorModel {
   model: string
@@ -864,6 +865,12 @@ export interface CatalogModel {
   max_output_tokens: number
   supports_thinking?: boolean
   supports_xhigh?: boolean
+  /** What can be chosen for the model, its thinking levels among it; absent from an older router. */
+  option_descriptors?: Array<{
+    id: string
+    role?: string
+    options?: Array<{ id: string; label?: string }>
+  }>
   pricing?: ModelPricing
 }
 

@@ -13,8 +13,9 @@ use crate::config::{
 use crate::deps::Deps;
 use crate::functions::bindings::message_added::BindingAck;
 use crate::kv;
-use crate::preferences::{self, parse_thinking_level, parse_verbosity, thinking_level_wire};
+use crate::preferences::{self, parse_verbosity};
 use crate::telemetry;
+use crate::thinking;
 use crate::types::{
     ApprovalCallbackData, ChatFsm, HttpRequest, PendingApprovalRecord, ResolveDecision,
     TelegramUpdate,
@@ -231,7 +232,7 @@ async fn handle_command(
         }
         "/model" => show_model_picker(deps, chat_id, cfg).await,
         "/help" => help_message(deps, chat_id).await,
-        "/thinking" => thinking_command(deps, chat_id, arg, cfg).await,
+        "/thinking" => thinking::command(deps, chat_id, arg, cfg).await,
         "/verbosity" => verbosity_command(deps, chat_id, arg, cfg).await,
         "/settings" => settings_message(deps, chat_id, cfg).await,
         _ => {
@@ -246,7 +247,7 @@ async fn help_message(deps: &Deps, chat_id: i64) -> Result<(), Error> {
     let text = "/start — start a new session and pick a model\n\
 /stop — stop the current turn\n\
 /model — change model\n\
-/thinking — set reasoning depth (off|minimal|low|medium|high|xhigh)\n\
+/thinking — the thinking levels of your model, or set one\n\
 /verbosity — set transcript detail (none|minimal|high|debug)\n\
 /settings — show current preferences\n\
 /help — this message";
@@ -256,65 +257,12 @@ async fn help_message(deps: &Deps, chat_id: i64) -> Result<(), Error> {
 
 async fn settings_message(deps: &Deps, chat_id: i64, cfg: &WorkerConfig) -> Result<(), Error> {
     let verbosity = preferences::effective_verbosity(deps, chat_id, cfg).await;
-    let thinking = preferences::effective_thinking_level(deps, chat_id, cfg)
-        .await
-        .map(|l| thinking_level_wire(l).to_string())
-        .unwrap_or_else(|| "default".into());
+    let thinking = thinking::shown(deps, chat_id, cfg).await;
     let text = format!(
         "verbosity: {verbosity:?}\nthinking: {thinking}\nstreaming: {:?}",
         cfg.streaming.transport
     );
     telegram::send_message(deps, chat_id, &text, None, None).await?;
-    Ok(())
-}
-
-async fn thinking_command(
-    deps: &Deps,
-    chat_id: i64,
-    arg: Option<&str>,
-    cfg: &WorkerConfig,
-) -> Result<(), Error> {
-    let Some(arg) = arg else {
-        let current = preferences::effective_thinking_level(deps, chat_id, cfg)
-            .await
-            .map(|l| thinking_level_wire(l).to_string())
-            .unwrap_or_else(|| "default (off)".into());
-        telegram::send_message(
-            deps,
-            chat_id,
-            &format!(
-                "Thinking level: {current}. Usage: /thinking off|minimal|low|medium|high|xhigh"
-            ),
-            None,
-            None,
-        )
-        .await?;
-        return Ok(());
-    };
-
-    let level = parse_thinking_level(arg);
-    if level.is_none() && arg.to_lowercase() != "off" && arg.to_lowercase() != "none" {
-        telegram::send_message(
-            deps,
-            chat_id,
-            "Invalid level. Use: off, minimal, low, medium, high, xhigh",
-            None,
-            None,
-        )
-        .await?;
-        return Ok(());
-    }
-
-    kv::set_chat_thinking_level(deps, chat_id, level).await?;
-    let label = level.map(thinking_level_wire).unwrap_or("off");
-    telegram::send_message(
-        deps,
-        chat_id,
-        &format!("Thinking level set to {label}."),
-        None,
-        None,
-    )
-    .await?;
     Ok(())
 }
 
@@ -607,9 +555,8 @@ pub async fn send_user_message(
         }
     };
 
-    let thinking_level = preferences::effective_thinking_level(deps, chat_id, cfg)
-        .await
-        .map(|l| thinking_level_wire(l).to_string());
+    let level = thinking::for_message(deps, chat_id, cfg, model).await;
+    let (thinking_level, provider_options) = thinking::options(level.as_deref(), &model.provider);
 
     let message_id = idempotency_key
         .map(telemetry::telegram_message_id)
@@ -625,6 +572,7 @@ pub async fn send_user_message(
         }),
         mode: None,
         thinking_level,
+        provider_options,
         functions: if cfg.functions_allow.is_empty() {
             None
         } else {

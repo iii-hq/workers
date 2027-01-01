@@ -18,7 +18,6 @@ use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
-use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
@@ -62,7 +61,8 @@ pub fn declaration() -> ProviderDeclaration {
             "codex/gpt-6-luna".into(),
             "codex/gpt-5.6-luna".into(),
         ]),
-        default_thinking_level: Some(ThinkingLevel::Minimal),
+        // None: a chat that names no level runs at the model's own default.
+        default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
         // Signed in to an account service, whatever `api_url` says.
@@ -394,4 +394,16 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
     ));
     tokio::spawn(refresh_models_periodically(iii, http, refresh_state, auth));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declaration;
+
+    /// The harness puts a declared level on a new chat that names none, so none
+    /// is declared: "Default" is the model's own.
+    #[test]
+    fn a_new_chat_is_given_no_level() {
+        assert_eq!(declaration().default_thinking_level, None);
+    }
 }

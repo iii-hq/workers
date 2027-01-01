@@ -13,7 +13,6 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
-use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
     ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
@@ -78,7 +77,8 @@ pub fn declaration() -> ProviderDeclaration {
             "copilot/claude-haiku-5.5".into(),
             "copilot/claude-haiku-4.5".into(),
         ]),
-        default_thinking_level: Some(ThinkingLevel::Minimal),
+        // None: a chat that names no level runs at the model's own default.
+        default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
         // Signed in to an account service, whatever `api_url` says.
@@ -157,7 +157,7 @@ pub async fn declare_with_backoff(iii: IIIClient) {
 /// next refresh.
 pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client, cache: BearerCache) {
     declare_with_backoff(iii.clone()).await;
-    match refresh_models(&iii, &http, &cache).await {
+    match refresh_models(&iii, &http, &cache, false).await {
         Ok(0) => println!(
             "[provider-github-copilot] catalog empty — sign in via provider::github-copilot::login::start"
         ),
@@ -229,7 +229,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                     let resp = out.await?;
                     if resp.status == crate::login::LoginStatus::Ok {
                         tokio::spawn(async move {
-                            match refresh_models(&iii, &http, &cache).await {
+                            match refresh_models(&iii, &http, &cache, false).await {
                                 Ok(count) => println!(
                                     "[provider-github-copilot] signed in; catalog refreshed: {count} models"
                                 ),
@@ -294,6 +294,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::declaration;
+
+    /// The harness puts a declared level on a new chat that names none, so none
+    /// is declared: "Default" is the model's own.
+    #[test]
+    fn a_new_chat_is_given_no_level() {
+        assert_eq!(declaration().default_thinking_level, None);
+    }
 
     #[test]
     fn declaration_declares_no_api_url_default() {

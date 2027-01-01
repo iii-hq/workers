@@ -10,8 +10,8 @@ use serde_json::json;
 
 use super::paste::{is_image_paste, waits_here};
 use super::{
-    App, ComposerOwner, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup,
-    Purpose, View, alt, approval_key, card_choices, ctrl,
+    App, ComposerOwner, ConfirmAction, Decision, Focus, Mode, PERMISSION_MODES, Popup, Purpose,
+    View, alt, approval_key, card_choices, ctrl,
 };
 use crate::composer::Composer;
 use crate::images;
@@ -1175,10 +1175,7 @@ impl App {
                 self.open_models();
                 self.prefill_picker(rest);
             }
-            "effort" => match EFFORTS.iter().find(|e| **e == rest) {
-                Some(effort) => self.choose(Purpose::Effort, (*effort).to_string()),
-                None => self.open_efforts(),
-            },
+            "effort" => self.name_effort(rest),
             "agent" => {
                 if self.agents.iter().any(|a| a.id == rest) {
                     self.choose(Purpose::Agent, rest.to_string());

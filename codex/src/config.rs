@@ -24,7 +24,7 @@ pub struct Defaults {
     /// Codex approval policy: never | on-request | on-failure | untrusted.
     /// Headless callers leave it at never.
     pub approval_policy: String,
-    /// Model reasoning effort: minimal | low | medium | high | xhigh.
+    /// Model reasoning effort: one the model has, such as low or max.
     /// Empty = the Codex default.
     pub reasoning_effort: String,
     /// Default working directory a turn runs in when a run omits `cwd`.

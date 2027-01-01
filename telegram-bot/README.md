@@ -29,7 +29,7 @@ functions_allow:
 
 2. Message the bot on Telegram. The worker long-polls `getUpdates` in the background; user text is sent to `harness::send` with update-id idempotency; assistant output streams back via `session::on-message-updated` edits.
 
-Commands: `/start` (new session + model picker or default model), `/stop` (cancel turn), `/model` (re-pick model), `/help`, `/thinking` (reasoning depth), `/verbosity` (transcript detail), `/settings`.
+Commands: `/start` (new session + model picker or default model), `/stop` (cancel turn), `/model` (re-pick model), `/help`, `/thinking` (the levels the chat's model has, or set one; `default` goes back to `default_thinking_level`, else the model's own), `/verbosity` (transcript detail), `/settings`.
 
 Each `/start` clears the chat's active harness session. The next message after model selection creates a fresh session (harness-assigned ID); later messages continue that session until the next `/start`.
 
@@ -79,7 +79,7 @@ All fields hot-reload through the `configuration` worker — no restart required
 | `updates` | Ingress adapter: `polling` (default) or `webhook` — see below |
 | `default_model` | Skip model picker when set (`provider` + `id`) |
 | `verbosity` | `none` \| `minimal` \| `high` \| `debug` — controls transcript mirroring |
-| `default_thinking_level` | Optional harness reasoning depth: `minimal` \| `low` \| `medium` \| `high` \| `xhigh` |
+| `default_thinking_level` | Optional thinking level of a chat that picked none: one its model has, such as `low` or `max`, or `off` |
 | `streaming` | Draft streaming — `transport` (`auto`/`draft`/`edit`), `draft_id_seed`, `draft_throttle_ms`, `create_settle_ms` |
 | `steering_mode` | `steering` (default, harness merge) or `fifo` (local queue) |
 | `functions_allow` | Globs for `harness::send` `options.functions.allow` |

@@ -165,6 +165,7 @@ mod tests {
                 tools: tools.clone(),
                 response_format: response_format.clone(),
                 prompt_cache_key: Some("session".into()),
+                reasoning_effort: None,
             });
             for knob in [
                 "max_tokens",

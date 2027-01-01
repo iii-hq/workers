@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { Fragment, useId } from 'react'
 import { formatCost, formatTokens, totalTokens } from '../../../model'
 import type { AnalysisAssets, AnalysisRecord, MonitorUsage, Snapshot } from '../../../types'
+import { levelOf } from '../settings-model'
 import { OtherAnalyses } from './OtherAnalyses'
 import { count, formatCostShort, pathSegments, plural, sourceLine } from './present'
 
@@ -28,7 +29,7 @@ function Properties({
 }) {
   const { snapshot, investigation } = assets
   const session = investigation?.session_id ?? record.analyst?.session_id
-  const level = record.model.thinking_level ?? 'default'
+  const level = levelOf(record.model) ?? 'default'
   const ranAs =
     investigation?.effective_model &&
     (investigation.effective_model !== investigation.requested_model ||

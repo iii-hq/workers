@@ -19,7 +19,7 @@ pub struct BodyArgs {
     /// effort).
     pub thinking: Option<&'static str>,
     /// Pre-resolved effort string; None omits the param.
-    pub reasoning_effort: Option<&'static str>,
+    pub reasoning_effort: Option<String>,
     pub response_format: Option<ResponseFormat>,
 }
 
@@ -60,7 +60,7 @@ pub fn build_body(args: &BodyArgs) -> Value {
         body["thinking"] = json!({ "type": t });
     }
     // Top-level, NOT nested in `thinking` (guides/thinking_mode).
-    if let Some(effort) = args.reasoning_effort {
+    if let Some(effort) = &args.reasoning_effort {
         body["reasoning_effort"] = json!(effort);
     }
     if let Some(rf) = &args.response_format {
@@ -134,7 +134,7 @@ mod tests {
     fn thinking_and_effort_are_separate_top_level_params() {
         let mut a = args();
         a.thinking = Some("enabled");
-        a.reasoning_effort = Some("max");
+        a.reasoning_effort = Some("max".into());
         a.tools = vec![tool()];
         let body = build_body(&a);
         assert_eq!(body["thinking"]["type"], "enabled");

@@ -42,8 +42,8 @@ export interface SpeedOption {
 
 /**
  * Inference speed. `standard` is the provider's default route; any other
- * value is a tier the model advertises in `ModelOption.speeds` (today only
- * `fast`). The value travels as `provider_options.<provider>.speed`, and the
+ * value is a tier the model advertises in `ModelOption.speeds` (`fast`, or
+ * one of the provider's own such as Codex's `ultrafast`). The value travels as `provider_options.<provider>.speed`, and the
  * provider maps it onto its own wire field.
  */
 export type SpeedLevel = string
@@ -54,6 +54,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean

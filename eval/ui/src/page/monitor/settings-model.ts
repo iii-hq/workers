@@ -16,12 +16,24 @@ import type {
 import { formatCostShort, count as grouped, investigationCaps, plural } from './detail/present'
 import { clock } from './time'
 
-export const THINKING_LABEL: Record<ThinkingLevel, string> = {
+/** The levels `harness::send` has a word for in `thinking_level`; any other goes to the model's provider alone. */
+const SHARED_LABEL: Record<string, string> = {
   minimal: 'Minimal',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
   xhigh: 'Extra high',
+}
+
+/** A level as people read it: the model's own label, else the shared one, else the word. */
+export function levelLabel(level: ThinkingLevel, entry?: ModelEntry): string {
+  return entry?.levels.find((own) => own.value === level)?.label ?? SHARED_LABEL[level] ?? level
+}
+
+/** The level a model is set to, wherever it is written. */
+export function levelOf(model: MonitorModel): ThinkingLevel | null {
+  const own = (model.provider_options?.[model.provider] as { reasoning_effort?: unknown } | undefined)?.reasoning_effort
+  return typeof own === 'string' && own ? own : (model.thinking_level ?? null)
 }
 
 /** The `Select` value that means "send no thinking level". */
@@ -34,7 +46,8 @@ export interface ModelEntry {
   model: string
   provider: string
   supportsThinking: boolean
-  supportsXhigh: boolean
+  /** The model's thinking levels, in its order. */
+  levels: Array<{ value: ThinkingLevel; label?: string }>
   displayName?: string
   contextWindow?: number
   pricing?: ModelPricing
@@ -65,7 +78,22 @@ export function modelLabel(entry: { model: string; provider: string }): string {
 
 /** `claude-sonnet-5-5 · medium`: how notices name the model an analysis uses. */
 export function modelWithLevel(model: MonitorModel): string {
-  return model.thinking_level ? `${model.model} · ${model.thinking_level}` : model.model
+  const level = levelOf(model)
+  return level ? `${model.model} · ${level}` : model.model
+}
+
+/** The levels the catalog lists for a model; the shared ones where an older router only says that it thinks. */
+function levelsOf(model: CatalogModel): ModelEntry['levels'] {
+  if (model.option_descriptors) {
+    const effort = model.option_descriptors.find((option) => option.role === 'reasoning')
+    return (effort?.options ?? [])
+      .filter((option) => option.id !== PROVIDER_DEFAULT && option.id !== 'off')
+      .map((option) => ({ value: option.id, label: option.label }))
+  }
+  if (model.supports_thinking !== true) return []
+  return Object.keys(SHARED_LABEL)
+    .filter((level) => level !== 'xhigh' || model.supports_xhigh === true)
+    .map((value) => ({ value }))
 }
 
 /**
@@ -82,7 +110,7 @@ export function buildCatalog(models: readonly CatalogModel[], saved: MonitorMode
       model: model.id,
       provider: model.provider,
       supportsThinking: model.supports_thinking === true,
-      supportsXhigh: model.supports_xhigh === true,
+      levels: levelsOf(model),
       displayName: model.display_name,
       contextWindow: model.context_window,
       pricing: model.pricing,
@@ -91,13 +119,14 @@ export function buildCatalog(models: readonly CatalogModel[], saved: MonitorMode
   }
   if (saved) {
     const key = modelKey(saved.provider, saved.model)
+    const level = levelOf(saved)
     if (!byKey.has(key)) {
       byKey.set(key, {
         key,
         model: saved.model,
         provider: saved.provider,
-        supportsThinking: Boolean(saved.thinking_level),
-        supportsXhigh: saved.thinking_level === 'xhigh',
+        supportsThinking: level !== null,
+        levels: level === null ? [] : [{ value: level }],
         listed: false,
       })
     }
@@ -155,12 +184,23 @@ export function modelPriceHint(entry: ModelEntry | undefined): string | null {
   return `${priceLine(entry)}.${entry.supportsThinking ? ' Higher thinking levels are slower and cost more.' : ''}`
 }
 
-const BASE_LEVELS: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high']
-
 /** Levels the model accepts; empty means the thinking field does not apply. */
 export function thinkingChoices(entry: ModelEntry | undefined): ThinkingLevel[] {
-  if (!entry?.supportsThinking) return []
-  return entry.supportsXhigh ? [...BASE_LEVELS, 'xhigh'] : BASE_LEVELS
+  return entry?.levels.map((level) => level.value) ?? []
+}
+
+/** The choices of the thinking field. A level that is set but not listed stays in it, or it would read as the default. */
+export function thinkingOptions(
+  entry: ModelEntry | undefined,
+  current: ThinkingLevel | null,
+): Array<{ value: string; label: string }> {
+  const listed = thinkingChoices(entry)
+  if (listed.length === 0) return []
+  const levels = current === null || listed.includes(current) ? listed : [current, ...listed]
+  return [
+    { value: PROVIDER_DEFAULT, label: 'Provider default' },
+    ...levels.map((level) => ({ value: level, label: levelLabel(level, entry) })),
+  ]
 }
 
 export interface Draft {
@@ -177,7 +217,7 @@ export function draftFromConfig(config: MonitorConfig | null): Draft {
   return {
     enabled: config?.enabled ?? false,
     modelKey: config ? modelKey(config.model.provider, config.model.model) : null,
-    thinking: config?.model.thinking_level ?? null,
+    thinking: config ? levelOf(config.model) : null,
     codeDirectory: config?.code_repository ?? '',
     costCap: config?.daily_cost_cap_usd === undefined ? '' : String(config.daily_cost_cap_usd),
   }
@@ -244,27 +284,49 @@ export function pickModel(draft: Draft, entry: ModelEntry): Draft {
   return { ...draft, modelKey: entry.key, thinking: keep ? draft.thinking : null }
 }
 
+/** The options without the level, which the form sets; `undefined` when nothing is left. */
+function withoutLevel(options: MonitorModel['provider_options'], provider: string): MonitorModel['provider_options'] {
+  const own = options?.[provider]
+  if (!options || own === null || typeof own !== 'object' || !('reasoning_effort' in own)) return options ?? undefined
+  const { [provider]: _own, ...others } = options
+  const { reasoning_effort: _level, ...rest } = own as Record<string, unknown>
+  const left = { ...others, ...(Object.keys(rest).length > 0 ? { [provider]: rest } : {}) }
+  return Object.keys(left).length > 0 ? (left as MonitorModel['provider_options']) : undefined
+}
+
 /**
  * The model sent to `eval::configure`. The backend compares it with the saved
- * one and skips the catalog only when they are equal, so an unchanged model
- * keeps its saved provider options and an omitted level stays omitted.
+ * one and skips the catalog only when they are equal, so an unchanged model is
+ * sent as it is saved. A level without a shared word goes to the provider alone.
  */
 export function toMonitorModel(
   entry: ModelEntry,
   thinking: ThinkingLevel | null,
   saved: MonitorModel | null,
 ): MonitorModel {
-  const same = saved?.provider === entry.provider && saved.model === entry.model
-  return {
-    model: entry.model,
-    provider: entry.provider,
-    ...(thinking ? { thinking_level: thinking } : {}),
-    ...(same && saved.provider_options ? { provider_options: saved.provider_options } : {}),
+  const same = saved?.provider === entry.provider && saved.model === entry.model ? saved : null
+  const base = { model: entry.model, provider: entry.provider }
+  if (same && levelOf(same) === thinking) {
+    return {
+      ...base,
+      ...(same.thinking_level ? { thinking_level: same.thinking_level } : {}),
+      ...(same.provider_options ? { provider_options: same.provider_options } : {}),
+    }
   }
+  const options = withoutLevel(same?.provider_options, entry.provider)
+  if (thinking === null || thinking in SHARED_LABEL) {
+    return {
+      ...base,
+      ...(thinking ? { thinking_level: thinking } : {}),
+      ...(options ? { provider_options: options } : {}),
+    }
+  }
+  const own = { ...(options?.[entry.provider] as object | undefined), reasoning_effort: thinking }
+  return { ...base, provider_options: { ...options, [entry.provider]: own } as MonitorModel['provider_options'] }
 }
 
 export function sameModel(a: MonitorModel, b: MonitorModel): boolean {
-  return a.model === b.model && a.provider === b.provider && (a.thinking_level ?? null) === (b.thinking_level ?? null)
+  return a.model === b.model && a.provider === b.provider && levelOf(a) === levelOf(b)
 }
 
 /** The helper under the directory field; the caps wait until the monitor reports them. */

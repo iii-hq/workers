@@ -111,7 +111,7 @@ async fn turn(messages: Vec<AgentMessage>, tools: Vec<AgentFunction>) -> Assista
             system_prompt: "You are a terse assistant.".into(),
             messages,
             tools,
-            thinking_level: Some("low"),
+            thinking_level: Some("low".into()),
             thinking_summaries: true,
             response_format: None,
             service_tier: None,

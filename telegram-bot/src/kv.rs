@@ -378,10 +378,7 @@ pub async fn set_chat_verbosity(
     Ok(())
 }
 
-pub async fn chat_thinking_level_override(
-    deps: &Deps,
-    chat_id: i64,
-) -> Option<crate::config::ThinkingLevel> {
+pub async fn chat_thinking_level_override(deps: &Deps, chat_id: i64) -> Option<String> {
     let v = state::get(
         &deps.iii,
         STATE_SCOPE,
@@ -396,7 +393,7 @@ pub async fn chat_thinking_level_override(
 pub async fn set_chat_thinking_level(
     deps: &Deps,
     chat_id: i64,
-    level: Option<crate::config::ThinkingLevel>,
+    level: Option<String>,
 ) -> Result<(), Error> {
     let key = format!("chat:{chat_id}:thinking_level");
     let timeout = deps.cfg().await.timeout_ms;

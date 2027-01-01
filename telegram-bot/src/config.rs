@@ -70,17 +70,6 @@ pub enum ChannelContext {
     Off,
 }
 
-/// Model reasoning depth forwarded to `harness::send` `options.thinking_level`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ThinkingLevel {
-    Minimal,
-    Low,
-    Medium,
-    High,
-    Xhigh,
-}
-
 /// Streaming transport for assistant output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -253,9 +242,10 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub verbosity: Verbosity,
 
-    /// Default model reasoning depth for harness sends (omit = provider default).
+    /// The thinking level of a chat that picked none: one of its model's own, such as `low` or
+    /// `max`, or `off`. Omitted, the model's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_thinking_level: Option<ThinkingLevel>,
+    pub default_thinking_level: Option<String>,
 
     /// Assistant output streaming settings.
     #[serde(default)]
@@ -369,7 +359,7 @@ struct WorkerConfigRaw {
     #[serde(default)]
     verbosity: Verbosity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    default_thinking_level: Option<ThinkingLevel>,
+    default_thinking_level: Option<String>,
     #[serde(default)]
     streaming: StreamingConfig,
     #[serde(default)]
@@ -626,7 +616,7 @@ streaming:
   transport: draft
 "#;
         let cfg = WorkerConfig::from_yaml(yaml).unwrap();
-        assert_eq!(cfg.default_thinking_level, Some(ThinkingLevel::Medium));
+        assert_eq!(cfg.default_thinking_level, Some("medium".to_string()));
         assert_eq!(cfg.streaming.transport, StreamTransport::Draft);
     }
 

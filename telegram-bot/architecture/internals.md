@@ -212,11 +212,13 @@ corrupt key fails safe.
 
 ## 8. Preference resolution
 
-`effective_verbosity` / `effective_thinking_level` return the per-chat KV
-override if present, else the global `WorkerConfig` value — strict precedence,
-no merge. Setting a thinking level to "off" deletes the override key (reverting
-to global), so "off at chat level" isn't distinguishable from "inherit" via the
-override getter alone.
+`effective_verbosity` and the thinking level (`src/thinking.rs`) take the
+per-chat KV override if present, else the global `WorkerConfig` value — strict
+precedence, no merge. `/thinking default` deletes the override key (reverting to
+global); `off` is a level like any other. A level only some models have, such as
+`max`, is deleted with the next message when the chat's model is known to lack
+it, and the chat is told. A word every provider knows (`low` to `xhigh`) stays:
+the provider takes the nearest level it has.
 
 ## 9. Trace correlation
 

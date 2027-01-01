@@ -2214,6 +2214,223 @@ async fn models_changed_event_reaches_an_observer() {
     router_iii.shutdown();
 }
 
+/// Serves `body` for every request, as the address of a model file.
+async fn serve_file(body: String) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/models.json", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut head = [0u8; 4096];
+            let _ = sock.read(&mut head).await;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    (url, task)
+}
+
+/// A provider nobody here knows adds a model, and a level nobody knows, to its
+/// list: both show while the router runs, with no refresh asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_provider_adds_shows_while_the_router_runs() {
+    let engine = engine_or_skip!();
+    let host = register_worker(&engine.url, test_init_options());
+    let setting = json!({ "id": "llm-router", "value": { "settings": { "models_refresh_s": 1 } } });
+    let router = register_router(host.clone()).await.expect("router boots");
+    call(&host, "configuration::set", setting)
+        .await
+        .expect("setting saved");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while llm_router::config::state::snapshot(&router.config)
+        .settings()
+        .models_refresh_s
+        != 1
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the setting never reached the router"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let vendor = register_worker(&engine.url, test_init_options());
+    let row = |id: &str, efforts: Value| json!({ "id": id, "provider": "made-up", "context_window": 1000, "max_output_tokens": 100, "reasoning_efforts": efforts });
+    let first = json!([row("one", json!([{ "effort": "low" }]))]);
+    let listed = Arc::new(std::sync::Mutex::new(first.clone()));
+    let token = Arc::new(std::sync::Mutex::new(Value::Null));
+    let (iii, rows, held) = (vendor.clone(), listed.clone(), token.clone());
+    vendor.register_function(
+        "provider::made-up::refresh_models",
+        RegisterFunction::new_async(move |_: Value| {
+            let iii = iii.clone();
+            let models = rows.lock().unwrap().clone();
+            let token = held.lock().unwrap().clone();
+            async move {
+                let slice = json!({ "provider": "made-up", "token": token, "models": models });
+                call(&iii, "router::models::reconcile", slice).await
+            }
+        }),
+    );
+    let declaration = json!({ "id": "made-up", "supports_model_listing": true, "models": first });
+    let answer = call(&vendor, "router::provider::register", declaration)
+        .await
+        .expect("provider registers");
+    *token.lock().unwrap() = answer["registration_token"].clone();
+    llm_router::catalog::ask_again::spawn(host.clone(), &router);
+
+    let levels = json!([{ "effort": "low" }, { "effort": "warp", "description": "Goes on by itself", "default": true }]);
+    *listed.lock().unwrap() = json!([row("one", levels.clone()), row("two", levels)]);
+    let get = json!({ "provider": "made-up", "id": "two" });
+    let shows = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"] == "warp";
+    call_until(&host, "router::models::get", get, shows).await;
+    let all = call(
+        &host,
+        "router::models::list",
+        json!({ "provider": "made-up" }),
+    )
+    .await
+    .unwrap();
+    for model in all["models"].as_array().unwrap() {
+        let choice = &model["option_descriptors"][0]["options"][1];
+        let want = json!({ "id": "warp", "label": "Warp", "description": "Goes on by itself", "isDefault": true });
+        assert_eq!(*choice, want, "{all}");
+    }
+
+    vendor.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// A model this build has never heard of gets its efforts from the downloaded
+/// file alone, observers hear of it, and the next start has it while offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_only_the_downloaded_file_knows_gets_its_efforts() {
+    let engine = engine_or_skip!();
+    let file = |level: &str| {
+        json!({ "version": 1, "updated_at": "2999-01-01T00:00:00Z", "providers": {
+            "real": { "models": [{ "id": "live-1", "efforts": ["low", level], "thinking": true }] }
+        } })
+        .to_string()
+    };
+    let (url, server) = serve_file(file("zenith")).await;
+    let (mirror, mirror_server) = serve_file(file("apex")).await;
+
+    let first = register_worker(&engine.url, test_init_options());
+    let router = register_router(first.clone()).await.expect("router boots");
+    let provider = start_live_provider(&engine.url, ProviderOptions::default()).await;
+    // The model the provider declares again whenever a router starts.
+    let get = json!({ "provider": "real", "id": "live-1" });
+    let before = call(&first, "router::models::get", get.clone())
+        .await
+        .unwrap();
+    assert!(
+        before["model"].get("reasoning_efforts").is_none(),
+        "{before}"
+    );
+
+    let changed = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let sink = changed.clone();
+    first.register_function(
+        "probe::on_file_adopted",
+        RegisterFunction::new_async(move |input: Value| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(input["output"].clone());
+                Ok::<Value, Error>(json!({}))
+            }
+        }),
+    );
+    let observer = first.observe(
+        Source::function("router::models::on-changed").capture([Capture::Output]),
+        "probe::on_file_adopted",
+    );
+    tokio::time::timeout(Duration::from_secs(10), observer.ready())
+        .await
+        .expect("observer active in time")
+        .expect("observer accepted");
+
+    // Saved, and arrived in the router's own snapshot, which the download reads.
+    let set_url = async |url: &str| {
+        call(
+            &provider.iii,
+            "configuration::set",
+            json!({ "id": "llm-router", "value": { "settings": { "model_manifest_url": url } } }),
+        )
+        .await
+        .expect("setting saved");
+        let want = Some(url.to_string()).filter(|url| !url.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let config = llm_router::config::state::snapshot(&router.config);
+            if config.settings().model_manifest_url == want {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the setting never reached the router"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let level = |value: &Value| value["model"]["reasoning_efforts"][1]["effort"].clone();
+
+    set_url(&url).await;
+    changed.lock().unwrap().clear();
+    llm_router::catalog::manifest_refresh::spawn(first.clone(), &router);
+    call_until(&first, "router::models::get", get.clone(), |row| {
+        level(row) == "zenith"
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !changed
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e["provider"] == "real")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no change event for the adopted file"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let kept = json!({ "scope": "llm-router", "key": "model_manifest" });
+    call_until(&provider.iii, "state::get", kept.clone(), Value::is_string).await;
+
+    // Another address is used at once, not with the next look at the clock.
+    set_url(&mirror).await;
+    call_until(&first, "router::models::get", get.clone(), |row| {
+        level(row) == "apex"
+    })
+    .await;
+    call_until(&provider.iii, "state::get", kept, |text| {
+        text.as_str().is_some_and(|text| text.contains("apex"))
+    })
+    .await;
+
+    // Offline from here on: the next start reads the copy it kept.
+    server.abort();
+    mirror_server.abort();
+    set_url("").await;
+    first.shutdown();
+    let second = register_worker(&engine.url, test_init_options());
+    let router = register_router(second.clone())
+        .await
+        .expect("router reboots");
+    llm_router::catalog::manifest_refresh::spawn(second.clone(), &router);
+    call_until(&second, "router::models::get", get, |row| {
+        level(row) == "apex"
+    })
+    .await;
+
+    provider.iii.shutdown();
+    second.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn provider_changed_event_reports_register_and_discovery() {
     let engine = engine_or_skip!();

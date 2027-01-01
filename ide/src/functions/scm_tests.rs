@@ -9,6 +9,10 @@ fn cfg(model: Option<&str>, thinking: CommitThinking, instructions: &str) -> Com
     }
 }
 
+fn level(word: &str) -> CommitThinking {
+    CommitThinking::try_from(word.to_string()).unwrap()
+}
+
 fn code(err: &Error) -> &str {
     match err {
         Error::Remote { code, .. } => code,
@@ -27,7 +31,7 @@ fn message_of(err: &Error) -> &str {
 
 #[test]
 fn configured_model_wins_over_fallback_and_is_trimmed() {
-    let c = cfg(Some("  openai::gpt-5  "), CommitThinking::Low, "");
+    let c = cfg(Some("  openai::gpt-5  "), level("low"), "");
     assert_eq!(
         resolve_model(&c, Some("anthropic::sonnet")).unwrap(),
         "openai::gpt-5"
@@ -37,7 +41,7 @@ fn configured_model_wins_over_fallback_and_is_trimmed() {
 #[test]
 fn fallback_is_used_when_config_is_unset_or_blank() {
     for model in [None, Some(""), Some("   ")] {
-        let c = cfg(model, CommitThinking::Low, "");
+        let c = cfg(model, level("low"), "");
         assert_eq!(
             resolve_model(&c, Some(" anthropic::sonnet ")).unwrap(),
             "anthropic::sonnet"
@@ -47,7 +51,7 @@ fn fallback_is_used_when_config_is_unset_or_blank() {
 
 #[test]
 fn no_model_anywhere_is_a_coded_error() {
-    let c = cfg(None, CommitThinking::Low, "");
+    let c = cfg(None, level("low"), "");
     for fallback in [None, Some(""), Some("  ")] {
         let err = resolve_model(&c, fallback).unwrap_err();
         assert_eq!(code(&err), CODE_NO_MODEL);
@@ -60,19 +64,19 @@ fn no_model_anywhere_is_a_coded_error() {
 fn config_response_trims_model_and_maps_blank_to_null() {
     let r = commit_message_config(&cfg(
         Some(" a::b "),
-        CommitThinking::High,
+        level("high"),
         "Use Conventional Commits",
     ));
     assert_eq!(
         r,
         CommitMessageConfigResponse {
             model: Some("a::b".into()),
-            thinking: CommitThinking::High,
+            thinking: level("high"),
             instructions: "Use Conventional Commits".into(),
         }
     );
     assert_eq!(
-        commit_message_config(&cfg(Some("  "), CommitThinking::Low, "")).model,
+        commit_message_config(&cfg(Some("  "), level("low"), "")).model,
         None
     );
     let wire =
@@ -158,13 +162,7 @@ fn user_text_lists_subjects_then_the_change() {
 
 #[test]
 fn payload_splits_provider_and_sends_thinking_level() {
-    let p = build_payload(
-        "anthropic::sonnet",
-        CommitThinking::Medium,
-        "SYS",
-        "USER",
-        1234,
-    );
+    let p = build_payload("anthropic::sonnet", &level("medium"), "SYS", "USER", 1234);
     assert_eq!(
         p,
         json!({
@@ -178,13 +176,18 @@ fn payload_splits_provider_and_sends_thinking_level() {
             }],
             "max_output_tokens": 1024,
             "thinking_level": "medium",
+            "provider_options": { "anthropic": { "reasoning_effort": "medium" } },
         })
     );
+    // `warp` is a level nobody knows: only its provider is told.
+    let p = build_payload("a::b", &level("warp"), "SYS", "USER", 1);
+    assert_eq!(p["provider_options"]["a"]["reasoning_effort"], "warp");
+    assert!(p.get("thinking_level").is_none());
 }
 
 #[test]
 fn payload_omits_provider_for_bare_ids_and_thinking_for_default() {
-    let p = build_payload("gpt-5", CommitThinking::Default, "SYS", "USER", 1);
+    let p = build_payload("gpt-5", &level("default"), "SYS", "USER", 1);
     assert_eq!(p["model"], "gpt-5");
     assert!(p.get("provider").is_none());
     assert!(p.get("thinking_level").is_none());
@@ -300,7 +303,7 @@ async fn generates_a_message_with_the_configured_model_and_prompt() {
     let router = StubRouter::saying("```\nfix: handle empty diff\n```");
     let c = cfg(
         Some("anthropic::sonnet"),
-        CommitThinking::High,
+        level("high"),
         "Use Conventional Commits",
     );
     let out = commit_message(
@@ -340,7 +343,7 @@ async fn generates_a_message_with_the_configured_model_and_prompt() {
 
 #[tokio::test]
 async fn the_chosen_model_changes_a_previous_message() {
-    let c = cfg(Some("a::b"), CommitThinking::Low, "");
+    let c = cfg(Some("a::b"), level("low"), "");
     for (change, wish) in [
         (Some(MessageChange::Shorter), "clearly shorter"),
         (Some(MessageChange::Again), "another version"),
@@ -367,7 +370,7 @@ async fn a_change_without_a_previous_message_writes_a_new_one() {
     let mut req = request("DIFF", None, None);
     req.previous = Some(" \n".into());
     req.change = Some(MessageChange::Shorter);
-    let c = cfg(Some("a::b"), CommitThinking::Low, "");
+    let c = cfg(Some("a::b"), level("low"), "");
     commit_message(&c, &router, req, 1).await.unwrap();
     assert_eq!(
         router.seen.lock().unwrap()[0]["messages"][0]["content"][0]["text"],
@@ -396,11 +399,22 @@ async fn falls_back_to_the_callers_model_and_reports_it() {
 #[tokio::test]
 async fn rejects_blank_changes_before_calling_the_router() {
     let router = StubRouter::saying("feat: a");
-    let c = cfg(Some("a::b"), CommitThinking::Low, "");
+    let c = cfg(Some("a::b"), level("low"), "");
     let err = commit_message(&c, &router, request(" \n\t", None, None), 1)
         .await
         .unwrap_err();
     assert_eq!(code(&err), CODE_EMPTY_CHANGES);
+    assert!(router.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_level_nobody_could_be_told_never_reaches_the_router() {
+    let router = StubRouter::saying("feat: a");
+    let c = cfg(Some("gpt-6-sol"), level("max"), "");
+    let err = commit_message(&c, &router, request("DIFF", None, None), 1)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), CODE_LEVEL_NEEDS_PROVIDER);
     assert!(router.seen.lock().unwrap().is_empty());
 }
 
@@ -421,7 +435,7 @@ async fn no_model_never_reaches_the_router() {
 
 #[tokio::test]
 async fn router_failures_name_router_complete_and_its_message() {
-    let c = cfg(Some("a::b"), CommitThinking::Low, "");
+    let c = cfg(Some("a::b"), level("low"), "");
 
     let rejected = StubRouter::new(Err(Error::Remote {
         code: "R100".into(),
@@ -454,7 +468,7 @@ async fn router_failures_name_router_complete_and_its_message() {
 
 #[tokio::test]
 async fn empty_model_text_is_an_error() {
-    let c = cfg(Some("a::b"), CommitThinking::Low, "");
+    let c = cfg(Some("a::b"), level("low"), "");
     for text in ["", "  \n", "``` ```", "\"\""] {
         let router = StubRouter::saying(text);
         let err = commit_message(&c, &router, request("DIFF", None, None), 1)

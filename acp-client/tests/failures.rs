@@ -208,6 +208,63 @@ async fn an_agent_that_goes_quiet_is_stopped() {
     .await;
 }
 
+// Prevents: a turn that waits on Codex's clock taken for one that hangs.
+#[tokio::test]
+async fn only_an_agent_that_may_sleep_is_left_silent() {
+    for (effort, status) in [("persistent", "completed"), ("low", "failed")] {
+        let level = |id: &str| json!({"value": id, "name": id});
+        let option = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+            "currentValue": effort, "options": [level("low"), level("persistent")]});
+        let script = json!({
+            "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [option]}}},
+            "prompts": [{"delay_ms": 900, "updates": [msg("a")]}],
+        });
+        let s = boot(script, json!({}), quiet_after(300)).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t1").await["status"], status, "{effort}");
+    }
+}
+
+// Prevents: a chat that looks busy for half a day after its agent died, at the
+// effort where silence is allowed that long.
+#[tokio::test]
+async fn a_dead_agent_ends_its_turn_at_once_where_it_may_sleep_too() {
+    // Codex's adapter answers this when the Codex under it is killed (tried
+    // with 2.13.0 and Codex 0.179.0: after 57 ms, and the adapter lives on).
+    let killed = "The Codex app-server was killed by SIGKILL, which usually means it ran out of memory. The agent starts it again on the next request.";
+    let level = |id: &str| json!({"value": id, "name": id});
+    let option = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+        "currentValue": "persistent", "options": [level("low"), level("persistent")]});
+    for (end, said) in [
+        (
+            json!({"then": "exit", "exit_code": 137}),
+            "Fake exited (code 137)",
+        ),
+        (
+            json!({"error": {"code": 1001, "message": killed}}),
+            "killed by SIGKILL",
+        ),
+    ] {
+        let mut prompt = end;
+        prompt["updates"] = json!([msg("a")]);
+        let script = json!({
+            "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": [option]}}},
+            "prompts": [prompt],
+        });
+        let s = boot(script, json!({}), fast_run()).await;
+        let started = std::time::Instant::now();
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let completed = s.completed("s1", "t1").await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(completed["status"], "failed", "{completed}");
+        assert!(completed.to_string().contains(said), "{completed}");
+        // The chat says why, not only the record.
+        let reply = entry(&s, "s1", "e_t1_1_assistant").unwrap();
+        assert_eq!(reply["message"]["stop_reason"], "error");
+        assert!(reply["message"].to_string().contains(said), "{reply}");
+    }
+}
+
 #[tokio::test]
 async fn an_agent_that_keeps_talking_is_not_stalled() {
     // 800 ms in all, never 500 ms quiet.

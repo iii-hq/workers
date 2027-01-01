@@ -1,16 +1,17 @@
 //! Live model discovery: `GET /v1/models` is the source of truth for the
-//! catalog's id list — filtered to current-generation chat/reasoning
-//! families, deduplicated against dated snapshots, enriched with the local
-//! metadata table (xAI's API carries no capability data), and reconciled
-//! through the router's single write path.
+//! catalog's id list — without older generations and the non-chat
+//! kinds, deduplicated against dated snapshots, and reconciled through the
+//! router's single write path. A row's window, effort levels and prices win
+//! over the local metadata table, which fills what it leaves open.
 use crate::config::DEFAULT_API_URL;
-use crate::curated::{base_id, enrich, is_legacy_generation};
+use crate::curated::{base_id, enrich, is_legacy_generation, listed_pricing, speed_tiers};
 use crate::errors::upstream_unavailable;
 use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::endpoint_count::sibling_url;
+use llm_router::provider_scaffold::listed;
 use llm_router::types::model::Model;
 use llm_router::types::router::{
     DiscoveryCode, DiscoveryOutcome, DiscoveryRefreshResponse, DiscoveryReport,
@@ -33,33 +34,19 @@ pub fn models_url(api_url: &str) -> Option<String> {
 /// are xAI's image/video families.
 const NON_CHAT: [&str; 5] = ["imagine", "image", "video", "embed", "audio"];
 
-/// True when the (lowercased) id is not an obvious non-chat modality.
-fn is_chat_modality(lower: &str) -> bool {
+/// Everything but the non-chat kinds: a family that is new shows too.
+pub fn is_chat_model(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
     !NON_CHAT.iter().any(|term| lower.contains(term))
 }
 
-pub fn is_chat_model(id: &str) -> bool {
-    let lower = id.to_ascii_lowercase();
-    // xAI's text/chat family is `grok-*`; the non-chat gate drops the
-    // image/video members (grok-imagine, grok-2-image).
-    lower.starts_with("grok-") && is_chat_modality(&lower)
-}
-
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
-    let raw_ids: Vec<String> = json
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|raw| {
-                    raw.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let rows = json.get("data").and_then(Value::as_array);
+    let rows: Vec<(&str, &Value)> = (rows.into_iter().flatten())
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+    let raw_ids: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
 
     let filtered: Vec<String> = raw_ids
         .iter()
@@ -67,18 +54,10 @@ pub fn parse_live_models(json: &Value) -> Vec<Model> {
         .cloned()
         .collect();
 
-    // Custom xAI-compatible servers (LMStudio, Ollama, vLLM) serve
-    // arbitrarily-named models that the grok family gate and the
-    // legacy denylist would discard entirely. When xAI-style filtering
-    // admits nothing but the server did return models, it is plainly not
-    // xAI: list everything it serves, only dropping non-chat modalities.
-    // Real xAI always carries a current family, so this never triggers
-    // against api.x.ai.
-    let ids = if filtered.is_empty() && !raw_ids.is_empty() {
-        raw_ids
-            .into_iter()
-            .filter(|id| is_chat_modality(&id.to_ascii_lowercase()))
-            .collect()
+    // A compatible server may serve nothing but names the legacy denylist
+    // drops: then it is plainly not xAI, and everything it serves is listed.
+    let ids = if filtered.is_empty() {
+        raw_ids.into_iter().filter(|id| is_chat_model(id)).collect()
     } else {
         filtered
     };
@@ -92,7 +71,17 @@ pub fn parse_live_models(json: &Value) -> Vec<Model> {
             let base = base_id(id);
             base == id.as_str() || !live.contains(base)
         })
-        .map(|id| enrich(id))
+        .map(|id| {
+            let mut model = enrich(id);
+            if let Some((_, row)) = rows.iter().find(|(listed, _)| listed == id) {
+                listed::read(&mut model, row);
+                if let Some(pricing) = listed_pricing(row) {
+                    model.speeds = speed_tiers(Some(&pricing));
+                    model.pricing = Some(pricing);
+                }
+            }
+            model
+        })
         .collect()
 }
 
@@ -452,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_family_filter_admits_grok_only() {
+    fn only_the_non_chat_kinds_are_left_out() {
         assert!(is_chat_model("grok-4.3"));
         assert!(is_chat_model("grok-4"));
         assert!(is_chat_model("grok-3-mini"));
@@ -462,7 +451,7 @@ mod tests {
         assert!(!is_chat_model("grok-imagine-image"));
         assert!(!is_chat_model("grok-imagine-video-1.5"));
         assert!(!is_chat_model("grok-2-image-1212"));
-        assert!(!is_chat_model("gpt-5.2"));
+        assert!(is_chat_model("novel-1"));
     }
 
     #[test]
@@ -534,5 +523,34 @@ mod tests {
     fn missing_or_malformed_data_yields_empty() {
         assert!(parse_live_models(&serde_json::json!({})).is_empty());
         assert!(parse_live_models(&serde_json::json!({ "data": "nope" })).is_empty());
+    }
+
+    // `warp` is a level nobody knows. Prevents: the table here going over what
+    // xAI says about a model, or a new model without its levels.
+    #[test]
+    fn what_a_row_says_wins_and_a_new_model_needs_no_table() {
+        let row = |id: &str| {
+            serde_json::json!({ "id": id, "context_length": 640_000,
+                "prompt_text_token_price": 20000, "cached_prompt_text_token_price": 2000,
+                "completion_text_token_price": 80000,
+                "capabilities": { "reasoning_effort": ["low", "warp"], "default_reasoning_effort": "warp" } })
+        };
+        let json = serde_json::json!({ "data": [row("grok-4.5"), row("novel-1")] });
+        let models = parse_live_models(&json);
+        assert_eq!(models.len(), 2);
+        for model in models {
+            assert_eq!(model.context_window, 640_000);
+            let efforts = model.reasoning_efforts.unwrap();
+            let efforts: Vec<_> = efforts
+                .iter()
+                .map(|e| (e.effort.as_str(), e.default))
+                .collect();
+            assert_eq!(efforts, [("low", false), ("warp", true)]);
+            let pricing = model.pricing.unwrap();
+            assert_eq!((pricing.input, pricing.output), (Some(2.0), Some(8.0)));
+            assert_eq!(pricing.cache_read, Some(0.2));
+            let fast = model.speeds.unwrap()[0].pricing.clone().unwrap();
+            assert_eq!(fast.input, Some(4.0));
+        }
     }
 }

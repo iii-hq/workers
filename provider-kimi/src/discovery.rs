@@ -1,15 +1,16 @@
 //! Live model discovery: `GET /v1/models` is the source of truth for the
-//! catalog's id list — filtered to Kimi/Moonshot chat families, enriched with
-//! the local metadata table (Moonshot's API carries no capability data), and
+//! catalog's id list — without the non-chat kinds, enriched with
+//! the local metadata table (for what a row leaves open), and
 //! reconciled through the router's single write path.
 use crate::config::DEFAULT_API_URL;
-use crate::curated::{base_id, enrich};
+use crate::curated::enrich;
 use crate::errors::upstream_unavailable;
 use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::endpoint_count::sibling_url;
+use llm_router::provider_scaffold::listed;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -23,45 +24,28 @@ pub fn models_url(api_url: &str) -> Option<String> {
     sibling_url(api_url, &["/chat/completions"], "models")
 }
 
-/// Kimi/Moonshot chat families we route to. Admits `kimi-*` and `moonshot-*`
-/// (chat + vision variants); excludes embedding/other non-chat ids defensively.
+/// Everything Moonshot lists but the non-chat kinds, so that a family with a
+/// new name shows too.
 pub fn is_chat_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
-    let chat_family = lower.starts_with("kimi") || lower.starts_with("moonshot");
-    if !chat_family {
-        return false;
-    }
-    const NON_CHAT: [&str; 3] = ["embedding", "embed", "rerank"];
+    const NON_CHAT: [&str; 2] = ["embed", "rerank"];
     !NON_CHAT.iter().any(|term| lower.contains(term))
 }
 
+/// What a row says (window, images, no thinking) goes over the local table.
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
-    let ids: Vec<String> = json
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|raw| {
-                    let id = raw
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())?;
-                    is_chat_model(id).then(|| id.to_string())
-                })
-                .collect()
+    let rows = json.get("data").and_then(Value::as_array);
+    let mut seen = HashSet::new();
+    (rows.into_iter().flatten())
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            if id.is_empty() || !is_chat_model(id) || !seen.insert(id) {
+                return None;
+            }
+            let mut model = enrich(id);
+            listed::read(&mut model, row);
+            Some(model)
         })
-        .unwrap_or_default();
-
-    // base_id is the identity for Moonshot ids (no trailing ISO date alias to
-    // collapse), so this dedup keeps every distinct id — kept symmetric with
-    // the OpenAI provider's shape in case a future alias scheme appears.
-    let live: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    ids.iter()
-        .filter(|id| {
-            let base = base_id(id);
-            base == id.as_str() || !live.contains(base)
-        })
-        .map(|id| enrich(id))
         .collect()
 }
 
@@ -187,13 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn chat_family_filter_admits_kimi_and_moonshot_only() {
+    fn only_the_non_chat_kinds_are_left_out() {
         assert!(is_chat_model("kimi-k2-0905-preview"));
         assert!(is_chat_model("kimi-latest"));
         assert!(is_chat_model("kimi-thinking-preview"));
         assert!(is_chat_model("moonshot-v1-128k"));
         assert!(is_chat_model("moonshot-v1-8k-vision-preview"));
-        assert!(!is_chat_model("gpt-5.2"));
+        assert!(is_chat_model("novel-1"));
         assert!(!is_chat_model("text-embedding-3-large"));
         assert!(!is_chat_model("moonshot-embedding-v1"));
     }
@@ -217,5 +201,22 @@ mod tests {
     fn missing_or_malformed_data_yields_empty() {
         assert!(parse_live_models(&serde_json::json!({})).is_empty());
         assert!(parse_live_models(&serde_json::json!({ "data": "nope" })).is_empty());
+    }
+
+    // Prevents: the table here going over what Moonshot says about a model.
+    #[test]
+    fn what_a_row_says_wins_and_a_new_model_needs_no_table() {
+        let row = |id: &str| {
+            serde_json::json!({ "id": id, "context_length": 1_048_576,
+                "supports_image_in": true, "supports_reasoning": true })
+        };
+        let json = serde_json::json!({ "data": [row("kimi-k2.7-code"), row("novel-1")] });
+        let models = parse_live_models(&json);
+        assert_eq!(models.len(), 2);
+        for model in models {
+            assert_eq!(model.context_window, 1_048_576);
+            assert_eq!(model.supports_vision, Some(true));
+            assert_ne!(model.supports_thinking, Some(true));
+        }
     }
 }

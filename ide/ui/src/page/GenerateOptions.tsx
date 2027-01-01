@@ -7,18 +7,11 @@
    chat's model writes, with a router too old for drafts. */
 
 import type { Host } from '@iii-dev/console-ui'
-import {
-  IconButton,
-  List,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  SearchField,
-  Separator,
-} from '@iii-dev/console-ui'
+import { IconButton, List, Popover, PopoverContent, PopoverTrigger, SearchField, Separator } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, SlidersHorizontal } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
+import { type Level, levelChoices, levelFor, levelLabel, levelsOf } from './thinking-levels'
 import { type CommitMessageConfig, modelLabel } from './use-commit-message'
 
 /** The configuration entry the Generate settings live in. */
@@ -28,19 +21,9 @@ interface ModelChoice {
   id: string
   label: string
   provider: string
+  /** Its reasoning levels; `null` where the router does not say. */
+  levels: Level[] | null
 }
-
-const THINKING: readonly { value: string; label: string; detail: string }[] = [
-  { value: 'default', label: 'Model default', detail: 'No reasoning override' },
-  { value: 'minimal', label: 'Minimal', detail: 'Fastest, barely thinks' },
-  { value: 'low', label: 'Low', detail: 'Quick, enough for most diffs' },
-  { value: 'medium', label: 'Medium', detail: 'Balanced' },
-  { value: 'high', label: 'High', detail: 'Slower, for large or subtle changes' },
-  { value: 'xhigh', label: 'Extra high', detail: 'Slowest, most thorough' },
-]
-
-const thinkingLabel = (value: string | undefined) =>
-  THINKING.find((option) => option.value === value)?.label ?? value ?? 'Model default'
 
 /** `router::models::list` rows as choices: `provider::id` unless already qualified. */
 export function modelChoices(response: unknown): ModelChoice[] {
@@ -54,7 +37,7 @@ export function modelChoices(response: unknown): ModelChoice[] {
     const provider = typeof row.provider === 'string' ? row.provider.trim() : ''
     const label = typeof row.display_name === 'string' && row.display_name.trim() ? row.display_name.trim() : id
     const full = provider && !id.includes('::') ? `${provider}::${id}` : id
-    return [{ id: full, label, provider: provider || full.split('::')[0] }]
+    return [{ id: full, label, provider: provider || full.split('::')[0], levels: levelsOf(row) }]
   })
 }
 
@@ -157,13 +140,21 @@ export function GenerateOptions({
   const stored = config?.model ?? null
   // The catalog's name for it (Claude Sonnet 5.5) once read, else the id.
   const modelName = stored ? (models?.find((choice) => choice.id === stored)?.label ?? modelLabel(stored)) : 'Default'
+  const levelsOfModel = (id: string | null) => models?.find((choice) => choice.id === id)?.levels
+  const levels = levelsOfModel(stored)
+  /** Saves the model, and the level only where the model does not have it. */
+  const saveModel = (next: string) => {
+    const thinking = config?.thinking ?? 'low'
+    const kept = levelFor(thinking, levelsOfModel(next))
+    void save({ model: next, ...(kept === thinking ? {} : { thinking: kept }) })
+  }
   const lowered = query.trim().toLowerCase()
   const shownModels = (models ?? []).filter(
     (choice) => lowered === '' || `${choice.label} ${choice.id}`.toLowerCase().includes(lowered),
   )
   // The stored model stays pickable when the catalog does not list it.
   if (stored !== null && models !== null && !models.some((choice) => choice.id === stored) && lowered === '') {
-    shownModels.unshift({ id: stored, label: modelLabel(stored), provider: stored.split('::')[0] })
+    shownModels.unshift({ id: stored, label: modelLabel(stored), provider: stored.split('::')[0], levels: null })
   }
 
   const back = (
@@ -213,12 +204,12 @@ export function GenerateOptions({
           type="button"
           className="shui-gen-row"
           disabled={config === null}
-          aria-label={`Thinking: ${thinkingLabel(config?.thinking)}${stored === null ? ', only for the chat’s model' : ''}. Change`}
+          aria-label={`Thinking: ${levelLabel(config?.thinking, levels)}${stored === null ? ', only for the chat’s model' : ''}. Change`}
           onClick={() => setPage('thinking')}
         >
           <span className="shui-gen-row-label">Thinking</span>
           <span className="shui-gen-row-value">
-            {thinkingLabel(config?.thinking)}
+            {levelLabel(config?.thinking, levels)}
             {stored === null ? ' · chat’s model only' : null}
           </span>
           <ChevronRight aria-hidden className="shui-gen-row-caret" />
@@ -299,7 +290,7 @@ export function GenerateOptions({
           <p className="shui-gen-note">{lowered ? 'No model matches.' : 'No models. Add a provider in Settings.'}</p>
         ) : (
           shownModels.map((choice) =>
-            choiceRow(choice.id, choice.id === stored, choice.label, choice.provider, () => void save({ model: choice.id })),
+            choiceRow(choice.id, choice.id === stored, choice.label, choice.provider, () => saveModel(choice.id)),
           )
         )}
       </List>
@@ -316,9 +307,13 @@ export function GenerateOptions({
         <p className="shui-gen-note">Counts only when the chat’s model writes. The router’s small model has a setting of its own.</p>
       ) : null}
       <List className="shui-gen-list" aria-label="Thinking">
-        {THINKING.map((option) =>
-          choiceRow(option.value, option.value === (config?.thinking ?? 'low'), option.label, option.detail, () =>
-            void save({ thinking: option.value }),
+        {levelChoices(levels).map((option) =>
+          choiceRow(
+            option.value,
+            option.value === (config?.thinking ?? 'low'),
+            option.label,
+            option.detail,
+            () => void save({ thinking: option.value }),
           ),
         )}
       </List>
@@ -344,7 +339,13 @@ export function GenerateOptions({
           </IconButton>
         }
       />
-      <PopoverContent align="end" sideOffset={6} collisionPadding={8} className="shui-gen-pop" aria-label="Generate options">
+      <PopoverContent
+        align="end"
+        sideOffset={6}
+        collisionPadding={8}
+        className="shui-gen-pop"
+        aria-label="Generate options"
+      >
         <div ref={pageRef} className="shui-gen-page" data-page={page} aria-busy={saving || undefined}>
           {page === 'main' ? mainPage : page === 'model' ? modelPage : thinkingPage}
           {error ? (

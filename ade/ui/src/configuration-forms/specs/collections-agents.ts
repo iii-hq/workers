@@ -661,9 +661,12 @@ export const agentCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             'Unset shows the model picker on /start.',
             { optional: true, defaultValue: { provider: '', id: '' } },
           ),
-          select('default_thinking_level', 'Thinking level', thinkingChoices, 'Unset uses the provider default.', {
-            optional: true,
-          }),
+          text(
+            'default_thinking_level',
+            'Thinking level',
+            'One the model has, such as low or max. Empty uses the model’s default.',
+            { optional: true },
+          ),
           text('system_prompt', 'System prompt', undefined, { optional: true }),
           select('system_prompt_mode', 'System prompt mode', [
             choice('override', 'Override'),

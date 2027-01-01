@@ -21,6 +21,7 @@ use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
+use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
@@ -242,7 +243,22 @@ async fn run_stream_call(
         &model,
         model_meta.as_ref().and_then(|m| m.supports_thinking),
     ) {
-        let effort = reasoning_effort_for(input.thinking_level, &model);
+        let row = model_meta.as_ref();
+        let options = input.provider_options.as_ref();
+        let exact = match effort::exact(input.thinking_level, options, row) {
+            Ok(exact) => exact,
+            Err(message) => {
+                let _ = send_event(
+                    sink,
+                    &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+                );
+                return;
+            }
+        };
+        // The row's own levels; the rules by name only where it has none.
+        let nearest = || effort::nearest(input.thinking_level?, row);
+        let by_name = || reasoning_effort_for(input.thinking_level, &model).map(str::to_string);
+        let effort = exact.or_else(nearest).or_else(by_name);
         if input.thinking_level.is_some() && effort.is_none() {
             // Report-and-continue: the family takes no effort param
             // (o1/chat-tuned) — the request still succeeds at the default.

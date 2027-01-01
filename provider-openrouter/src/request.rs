@@ -173,6 +173,11 @@ mod tests {
         a.reasoning_effort = Some("high".into());
         let body = build_body(&a);
         assert_eq!(body["reasoning"]["effort"], "high");
+        a.reasoning_effort = None;
+        assert!(
+            build_body(&a).get("reasoning").is_none(),
+            "no level, none sent"
+        );
     }
 
     #[test]

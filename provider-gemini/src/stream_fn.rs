@@ -3,7 +3,7 @@
 //! the router-owned channel, terminal done/error last, then close.
 use crate::config::{config_from_resolve, upstream_timeout};
 use crate::errors::classify_bus_error;
-use crate::reasoning::thinking_level_for;
+use crate::reasoning::{thinking_level_for, wire_level};
 use crate::request::{BodyArgs, PRIORITY_TIER, build_body, build_headers};
 use crate::sse::synthetic_error_event;
 use crate::upstream::{HEARTBEAT, UpstreamArgs, spawn_upstream};
@@ -16,11 +16,13 @@ use llm_router::chat::relay::FrameSink;
 use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::model::{Model, ThinkingLevel};
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
+use serde_json::Value;
 
 /// Whether to send `thinking_level` and summaries: the row decides, the id
 /// pattern is the last resort.
@@ -30,24 +32,40 @@ fn thinks(meta: Option<&Model>, model: &str) -> bool {
 }
 
 /// The wire `thinking_level` and whether to ask for summaries. A model that
-/// does not think gets neither: unknown thinking config can be a 400.
+/// does not think gets neither: unknown thinking config can be a 400. The
+/// levels are the row's; the rules by name only where it has none.
 fn thinking_wire(
     meta: Option<&Model>,
     model: &str,
     level: Option<ThinkingLevel>,
+    options: Option<&Value>,
     warnings: &mut Vec<String>,
-) -> (Option<&'static str>, bool) {
-    if thinks(meta, model) {
-        let (level, warning) = thinking_level_for(level, model);
-        warnings.extend(warning);
-        return (level, true);
+) -> Result<(Option<String>, bool), String> {
+    if !thinks(meta, model) {
+        if level.is_some() {
+            warnings.push(format!(
+                "thinking_level ignored: {model} is not a reasoning model"
+            ));
+        }
+        return Ok((None, false));
     }
-    if level.is_some() {
-        warnings.push(format!(
-            "thinking_level ignored: {model} is not a reasoning model"
-        ));
+    if let Some(exact) = effort::exact(level, options, meta)? {
+        return Ok((Some(exact), true));
     }
-    (None, false)
+    if let Some(asked) = level
+        && let Some(near) = effort::nearest(asked, meta)
+    {
+        let word = wire_level(asked);
+        if near != word {
+            warnings.push(format!(
+                "thinking_level {word} is not supported on {model}; ran at {near}"
+            ));
+        }
+        return Ok((Some(near), true));
+    }
+    let (level, warning) = thinking_level_for(level, model);
+    warnings.extend(warning);
+    Ok((level.map(str::to_string), true))
 }
 
 pub fn make_stream(
@@ -145,12 +163,23 @@ async fn run_stream_call(
         Some(m) => Some(m),
         None => router_client::models_get(iii, &model).await,
     };
-    let (thinking_level, thinks) = thinking_wire(
+    let wire = thinking_wire(
         model_meta.as_ref(),
         &model,
         input.thinking_level,
+        input.provider_options.as_ref(),
         &mut warnings,
     );
+    let (thinking_level, thinks) = match wire {
+        Ok(wire) => wire,
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
 
     // Priority inference: only on the models the docs list (the catalog row
     // decides when there is one).
@@ -255,9 +284,10 @@ mod tests {
             Some(&row),
             "gemini-3.8-flash",
             Some(ThinkingLevel::High),
+            None,
             &mut warnings,
         );
-        assert_eq!(wire, (None, false));
+        assert_eq!(wire, Ok((None, false)));
         assert_eq!(
             warnings,
             ["thinking_level ignored: gemini-3.8-flash is not a reasoning model"]
@@ -267,8 +297,37 @@ mod tests {
             None,
             "gemini-3.8-flash",
             Some(ThinkingLevel::High),
+            None,
             &mut warnings,
         );
-        assert_eq!(wire, (Some("high"), true));
+        assert_eq!(wire, Ok((Some("high".to_string()), true)));
+    }
+
+    // `warp` is a level nobody knows. Prevents: a new model held to the levels
+    // this worker knows by name.
+    #[test]
+    fn the_levels_of_the_row_are_sent() {
+        let mut row = enrich("gemini-9-novel");
+        assert_eq!(row.reasoning_efforts, None);
+        let levels =
+            serde_json::json!([{ "effort": "low" }, { "effort": "xhigh" }, { "effort": "warp" }]);
+        row.reasoning_efforts = Some(serde_json::from_value(levels).unwrap());
+        for (level, named, want) in [
+            (None, Some("warp"), "warp"),
+            (Some(ThinkingLevel::Xhigh), None, "xhigh"),
+            (Some(ThinkingLevel::High), None, "low"),
+        ] {
+            let options = named.map(|named| serde_json::json!({ "reasoning_effort": named }));
+            let mut warnings = Vec::new();
+            let wire = thinking_wire(
+                Some(&row),
+                "gemini-9-novel",
+                level,
+                options.as_ref(),
+                &mut warnings,
+            );
+            assert_eq!(wire, Ok((Some(want.to_string()), true)));
+            assert_eq!(warnings.len(), usize::from(want == "low"));
+        }
     }
 }

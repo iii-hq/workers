@@ -121,6 +121,20 @@ function abortError(): Error {
   return Object.assign(new Error('stopped'), { name: 'AbortError' })
 }
 
+/** The words the router takes as `thinking_level`; any other level is its provider's alone. */
+const SHARED_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
+
+/** The level as `router::complete` takes it: the shared word where there is one, and the exact one. */
+export function levelFields(level: string | null | undefined, provider: string | null): Record<string, unknown> {
+  if (!level || level === 'default') return {}
+  // Without a provider there is nobody to give the exact word to: the router says what is wrong with it.
+  if (!provider || level === 'off') return { thinking_level: level }
+  return {
+    ...(SHARED_LEVELS.includes(level) ? { thinking_level: level } : {}),
+    provider_options: { [provider]: { reasoning_effort: level } },
+  }
+}
+
 /** Ask the model for the replacement. Rejects with a readable message. */
 export async function runQuickEdit(
   host: Host,
@@ -141,7 +155,7 @@ export async function runQuickEdit(
         { role: 'user', content: [{ type: 'text', text: buildQuickEditPrompt(request, path) }], timestamp: Date.now() },
       ],
       max_output_tokens: maxOutputTokens(original),
-      ...(request.thinkingLevel && request.thinkingLevel !== 'default' ? { thinking_level: request.thinkingLevel } : {}),
+      ...levelFields(request.thinkingLevel, provider),
     },
     { timeoutMs: COMPLETE_TIMEOUT_MS },
   )

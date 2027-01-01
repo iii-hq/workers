@@ -34,7 +34,7 @@ Source: [`src/config.rs`](../src/config.rs) (schema + types),
 | `updates` | adapter, default `polling` | Ingress selection — `polling` or `webhook` (see [§4](#4-the-updates-adapter-lifecycle)). |
 | `default_model` | `{provider, id}`, optional | When set, `/start` skips the model picker and uses this model. |
 | `verbosity` | `none`\|`minimal`\|`high`\|`debug`, default `none` | How much transcript is mirrored to Telegram. |
-| `default_thinking_level` | `minimal`\|`low`\|`medium`\|`high`\|`xhigh`, optional | Default harness reasoning depth (`options.thinking_level`). |
+| `default_thinking_level` | a level of the model, or `off`; optional | The thinking level of a chat that picked none. Sent in its own word (`options.provider_options.<provider>.reasoning_effort`), and as `options.thinking_level` where that has a word for it. |
 | `streaming` | object | Transport (`auto`/`draft`/`edit`), `draft_id_seed`, `draft_throttle_ms`, `create_settle_ms`. |
 | `steering_mode` | `steering`\|`fifo`, default `steering` | `steering` merges mid-turn messages into the running turn; `fifo` queues locally and drains one per turn. |
 | `functions_allow` | `[glob]` | Passed to `harness::send` `options.functions.allow`. |

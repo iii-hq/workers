@@ -3,6 +3,7 @@ import type { CodeEditorQuickEditRequest, Host } from '@iii-dev/console-ui'
 import {
   buildQuickEditPrompt,
   cleanQuickEditAnswer,
+  levelFields,
   resolveQuickEditModel,
   runQuickEdit,
   splitModel,
@@ -81,6 +82,19 @@ describe('models', () => {
     }))
     expect(await resolveQuickEditModel(host, null)).toBe('anthropic::claude')
     await expect(resolveQuickEditModel(hostWith(() => ({ providers: [] })), null)).rejects.toThrow(/No model/)
+  })
+})
+
+describe('levelFields', () => {
+  // `warp` is a level nobody knows. Prevents: a model's own level refused by the router's fixed words.
+  it('gives the provider the exact level, and the router the shared word', () => {
+    expect(levelFields('default', 'p')).toEqual({})
+    expect(levelFields('off', 'p')).toEqual({ thinking_level: 'off' })
+    expect(levelFields('high', 'p')).toEqual({
+      thinking_level: 'high',
+      provider_options: { p: { reasoning_effort: 'high' } },
+    })
+    expect(levelFields('warp', 'p')).toEqual({ provider_options: { p: { reasoning_effort: 'warp' } } })
   })
 })
 

@@ -17,6 +17,7 @@ use llm_router::chat::relay::FrameSink;
 use llm_router::chat::speed::{FastRequest, SpeedDecision, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::derive_affinity_id;
+use llm_router::provider_scaffold::effort;
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::pump_abortable;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
@@ -157,7 +158,17 @@ async fn run_stream_call(
     // model's advertised efforts. A model that advertises no reasoning at all
     // keeps its default behavior; the level is reported as ignored.
     let meta = input.model_meta.as_ref();
-    let reasoning_effort = match input.thinking_level {
+    let exact = match effort::exact(input.thinking_level, input.provider_options.as_ref(), meta) {
+        Ok(exact) => exact,
+        Err(message) => {
+            let _ = send_event(
+                sink,
+                &synthetic_error_event(&message, &model, ErrorKind::Permanent),
+            );
+            return;
+        }
+    };
+    let reasoning_effort = match input.thinking_level.filter(|_| exact.is_none()) {
         Some(level) => {
             if meta.is_some_and(|m| m.supports_thinking == Some(false)) {
                 warnings.push(format!(
@@ -176,7 +187,7 @@ async fn run_stream_call(
                 effort
             }
         }
-        None => None,
+        None => exact,
     };
 
     // Strict json_schema only on models that declare structured_outputs; a
@@ -347,6 +358,7 @@ mod tests {
                     .map(|e| ReasoningEffort {
                         effort: e.to_string(),
                         description: None,
+                        default: false,
                     })
                     .collect(),
             ),

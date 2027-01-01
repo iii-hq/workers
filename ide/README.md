@@ -116,7 +116,7 @@ sandbox:
 
 commit_messages:             # the Commit panel's Generate button (read live on every call)
   model: null                # router model id ("provider::model" or bare); null = the router's small model, or the chat's model with an llm-router too old for that
-  thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the router's `writing` settings have their own
+  thinking: low              # a level of the model, such as low or max; "default" sends no reasoning override; the router's `writing` settings have their own
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
 code:
@@ -403,7 +403,9 @@ draft** swaps it with what you had typed before.
 - **Your own model, or the chat's**: asked through `router::complete` (120 s
   timeout, at most 1024 output tokens). `provider::model` is split on the first
   `::` into the router's `provider` and `model`; a bare id sends only `model`.
-  `commit_messages.thinking` is sent as `thinking_level`; `default` omits it.
+  `commit_messages.thinking` is one of the model's levels. It goes in its own word to
+  the model's provider, and as `thinking_level` where the router has a word for it;
+  `default` sends neither.
 - **A long diff**: 60000 characters are read, and the page sends no more: it keeps
   the start and marks the cut with `[diff truncated]`. Of a longer `changes` from
   another caller, `router::draft` keeps the start and the end, the other ways the start.
@@ -435,6 +437,7 @@ Errors carry `{ code, message }`:
 |---|---|
 | `NO_MODEL` | Nothing can write now: `router::draft` found no model that answers, or it doesn't exist and no model was set or passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
+| `LEVEL_NEEDS_PROVIDER` | `commit_messages.thinking` is a level only the model's provider knows (such as `max`), and the model is a bare id: write it as `provider::model`. |
 | `EMPTY_TEXT` | `text` is empty or whitespace. |
 | `NO_WRITER` | There is no `router::draft`, and only it writes this kind: start or update `llm-router`. |
 | `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `router::draft` only a code, never your text. |

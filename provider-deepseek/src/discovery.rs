@@ -1,6 +1,7 @@
 //! Catalog reconcile. DeepSeek's `GET /models` is the source of truth for the
-//! id list; it carries no metadata, so each id is enriched from the local
-//! table (curated.rs) and pushed through the router's single write path.
+//! models, their names, limits and effort levels; the local table (curated.rs)
+//! adds what it leaves open, the prices above all. The slice goes through the
+//! router's single write path.
 //! The configured credential gates the slice — no key → empty catalog, so the
 //! picker never shows unusable rows.
 use crate::config::{DEFAULT_API_URL, credential_parts};
@@ -11,6 +12,7 @@ use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::endpoint_count::sibling_url;
+use llm_router::provider_scaffold::listed;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -24,7 +26,22 @@ pub fn models_url(api_url: &str) -> Option<String> {
     sibling_url(api_url, &["/chat/completions"], "models")
 }
 
-/// `{ "data": [ { "id": … } ] }` → enriched catalog rows. Ids are taken
+/// What the row says, over the local table.
+fn from_row(id: &str, row: &Value) -> Model {
+    let mut model = enrich(id);
+    listed::read(&mut model, row);
+    if let Some(efforts) = listed::efforts(row).filter(|efforts| !efforts.is_empty()) {
+        // Its levels are those of thinking switched on, and `thinking` is the
+        // switch. `thinking_level: xhigh` is its `max` (`reasoning.rs`).
+        model.supports_thinking_off = Some(true);
+        model.supports_xhigh = Some(efforts.iter().any(|level| level.effort == "max"));
+    }
+    // This worker's wire carries text only, whatever the model reads.
+    model.supports_vision = Some(false);
+    model
+}
+
+/// `{ "data": [ { "id": … } ] }` → catalog rows. Ids are taken
 /// verbatim: DeepSeek serves chat models only, so there is no modality to
 /// filter out.
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
@@ -32,12 +49,10 @@ pub fn parse_live_models(json: &Value) -> Vec<Model> {
         .and_then(Value::as_array)
         .map(|rows| {
             rows.iter()
-                .filter_map(|raw| {
-                    raw.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
+                .filter_map(|row| {
+                    let id = row.get("id").and_then(Value::as_str)?;
+                    (!id.is_empty()).then(|| from_row(id, row))
                 })
-                .map(enrich)
                 .collect()
         })
         .unwrap_or_default()
@@ -200,5 +215,32 @@ mod tests {
     fn missing_or_malformed_data_yields_empty() {
         assert!(parse_live_models(&serde_json::json!({})).is_empty());
         assert!(parse_live_models(&serde_json::json!({ "data": "nope" })).is_empty());
+    }
+
+    // The row is the example of DeepSeek's documentation with a level nobody
+    // knows. Prevents: a new model on the 65K defaults, with no level to pick.
+    #[test]
+    fn what_a_row_says_wins_and_a_new_model_needs_no_table() {
+        let json = serde_json::json!({ "data": [{
+            "id": "deepseek-v5-pro", "name": "DeepSeek-V5-Pro",
+            "context_window": 1_048_576, "max_output_tokens": 393_216,
+            "input_modalities": ["text", "image"],
+            "effort": { "supported_levels": ["low", "warp", "max"], "default_level": "warp" },
+        }] });
+        let model = parse_live_models(&json).remove(0);
+        assert_eq!(model.display_name.as_deref(), Some("DeepSeek-V5-Pro"));
+        assert_eq!(
+            (model.context_window, model.max_output_tokens),
+            (1_048_576, 393_216)
+        );
+        let efforts = model.reasoning_efforts.unwrap();
+        let efforts: Vec<_> = efforts
+            .iter()
+            .map(|e| (e.effort.as_str(), e.default))
+            .collect();
+        assert_eq!(efforts, [("low", false), ("warp", true), ("max", false)]);
+        assert_eq!(model.supports_thinking_off, Some(true));
+        assert_eq!(model.supports_xhigh, Some(true));
+        assert_eq!(model.supports_vision, Some(false));
     }
 }

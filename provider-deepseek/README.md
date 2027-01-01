@@ -34,10 +34,10 @@ models listing is always read from that endpoint's `/models` sibling.
   (config slice → `DEEPSEEK_API_KEY` env on the router → none). Both
   `api_key` and `oauth` credential shapes are sent as `Authorization:
   Bearer`; v1 performs no OAuth refresh.
-- **Catalog:** `GET /models` owns the id list; `src/curated.rs` supplies what
-  the listing does not carry — display names, context windows, output
-  ceilings, pricing (USD per MTok) and the `reasoning_effort` vocabulary
-  from api-docs.deepseek.com (snapshot 2026-12-14). The live id is
+- **Catalog:** `GET /models` owns the models, their names, limits and effort
+  levels with the default; `src/curated.rs` supplies what a row leaves open and
+  the pricing (USD per MTok), from api-docs.deepseek.com (snapshot
+  2026-12-14). The live id is
   `deepseek-flash` (DeepSeek-V4.1-Flash-1214); the retired
   `deepseek-v4-flash` names are still accepted by the API and get the Flash
   row's metadata under their own id. An id the table does not know still
@@ -91,12 +91,13 @@ models listing is always read from that endpoint's `/models` sibling.
   **Off** is the one knob the ladder cannot express: pass
   `provider_options: { deepseek: { thinking: "disabled" } }` on the send and
   the request carries `thinking: {type: disabled}` with no `reasoning_effort`
-  (a `thinking_level` on the same send is reported as ignored). It is never
+  (a `thinking_level` on the same send is reported as ignored). A
+  `reasoning_effort` of `none` there does the same. It is never
   synthesised — an off-by-default would blank the console's thinking pane —
   and any value other than `enabled`/`disabled` fails the turn instead of
-  silently running at full effort. Each documented catalog row advertises the
-  effort vocabulary as `reasoning_efforts` (`low`, `high`, `max`) so
-  `router::models::get` shows what a level lands on.
+  silently running at full effort. A level of the model's own
+  (`reasoning_efforts` of its row) is sent as it is with
+  `provider_options.deepseek.reasoning_effort`, and wins over `thinking_level`.
   Reasoning models stream their chain of thought as `reasoning_content`
   deltas, which the worker surfaces as `thinking` blocks (`src/sse.rs`), and
   `completion_tokens_details.reasoning_tokens` lands on `usage.reasoning`.

@@ -18,14 +18,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, CircleAlert, CircleCheck, LoaderCircle, RefreshCw, TriangleAlert } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EvalApi } from '../../api'
-import type {
-  AnalysisRecord,
-  CatalogModel,
-  MonitorConfig,
-  MonitorLimits,
-  MonitorState,
-  ThinkingLevel,
-} from '../../types'
+import type { AnalysisRecord, CatalogModel, MonitorConfig, MonitorLimits, MonitorState } from '../../types'
 import {
   buildCatalog,
   CODE_ACCESS_RISK,
@@ -42,8 +35,11 @@ import {
   isDirty,
   JUDGE,
   lastWeekLine,
+  levelLabel,
+  levelOf,
   limitRows,
   MIN_ESTIMATE,
+  modelKey,
   modelLabel,
   modelPriceHint,
   notReportedLine,
@@ -54,8 +50,8 @@ import {
   pickModel,
   runningHint,
   savedNotice,
-  THINKING_LABEL,
   thinkingChoices,
+  thinkingOptions,
   toMonitorModel,
   triageHint,
   triageWarning,
@@ -164,6 +160,7 @@ export function MonitorSettings({
   )
   const entry = draft.modelKey ? view.byKey.get(draft.modelKey) : undefined
   const choices = thinkingChoices(entry)
+  const savedLevel = baseline ? levelOf(baseline.model) : null
   // Until the history can say what an analysis costs, the limits and the chosen model's price give a ceiling.
   const ceiling =
     state && limits
@@ -356,7 +353,9 @@ export function MonitorSettings({
                 <SettingsRow
                   label="Thinking"
                   control={
-                    baseline.model.thinking_level ? THINKING_LABEL[baseline.model.thinking_level] : 'Provider default'
+                    savedLevel
+                      ? levelLabel(savedLevel, view.byKey.get(modelKey(baseline.model.provider, baseline.model.model)))
+                      : 'Provider default'
                   }
                 />
               </>
@@ -397,20 +396,13 @@ export function MonitorSettings({
                     value={thinkingValue}
                     disabled={thinkingDisabled}
                     placeholder={thinkingPlaceholder}
-                    options={
-                      choices.length > 0
-                        ? [
-                            { value: PROVIDER_DEFAULT, label: 'Provider default' },
-                            ...choices.map((level) => ({ value: level, label: THINKING_LABEL[level] })),
-                          ]
-                        : []
-                    }
+                    options={thinkingOptions(entry, draft.thinking)}
                     onChange={(value) => {
                       // The shared Select reports '' on mount when the draft has no level; that is not a choice.
                       if (!value) return
                       edit((current) => ({
                         ...current,
-                        thinking: value === PROVIDER_DEFAULT ? null : (value as ThinkingLevel),
+                        thinking: value === PROVIDER_DEFAULT ? null : value,
                       }))
                     }}
                   />

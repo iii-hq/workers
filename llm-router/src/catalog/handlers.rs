@@ -35,6 +35,8 @@ pub fn make_models_list(
                 req.modality.unwrap_or_default(),
             )
             .await;
+            let manifest = catalog.manifest();
+            let models = models.into_iter().map(|m| manifest.listed(m)).collect();
             Ok(ModelsListResponse { models })
         })
     }

@@ -56,6 +56,9 @@ pub struct SendOptions {
     pub mode: Option<HarnessMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// The exact level for the model's provider, namespaced by its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_options: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub functions: Option<FunctionsPolicy>,
     /// Tracing passthrough for harness (session_id / message_id propagate as baggage).
@@ -164,6 +167,7 @@ mod tests {
             system_prompt_strategy: None,
             mode: None,
             thinking_level: None,
+            provider_options: None,
             functions: None,
             metadata: Some(telemetry::tracing_metadata("s1", "tg-42")),
         };

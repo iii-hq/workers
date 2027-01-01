@@ -1,8 +1,7 @@
-//! Local catalog metadata for the DeepSeek slice. `GET /models` returns bare
-//! ids — no limits, no capabilities, no pricing (api-docs.deepseek.com,
-//! "List Models") — so live discovery owns the *id list* and this module
-//! fills in everything the API cannot provide: per-model metadata for the
-//! models DeepSeek documents, conservative defaults for anything else.
+//! Local catalog metadata for the DeepSeek slice, for what a row of
+//! `GET /models` leaves open (api-docs.deepseek.com, "List Models": a field may
+//! be missing, and none has a price): per-model metadata for the models
+//! DeepSeek documents, conservative defaults for anything else.
 //!
 //! Figures from api-docs.deepseek.com (quick_start/pricing,
 //! guides/thinking_mode), snapshot 2026-12-14. The live id is
@@ -68,6 +67,7 @@ fn efforts() -> Vec<ReasoningEffort> {
     .map(|(effort, description)| ReasoningEffort {
         effort: effort.into(),
         description: Some(description.into()),
+        default: false,
     })
     .collect()
 }

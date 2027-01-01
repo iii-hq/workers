@@ -34,6 +34,8 @@ const COMPLETE_TIMEOUT_MS: u64 = 120_000;
 /// No model configured and none passed by the caller, or none that can write
 /// right now.
 pub const CODE_NO_MODEL: &str = "NO_MODEL";
+/// A level only the model's provider knows, for a model named without one.
+pub const CODE_LEVEL_NEEDS_PROVIDER: &str = "LEVEL_NEEDS_PROVIDER";
 /// `changes` was empty or whitespace.
 pub const CODE_EMPTY_CHANGES: &str = "EMPTY_CHANGES";
 /// `router::complete` or `router::draft` failed, or the model's turn ended in
@@ -59,7 +61,7 @@ pub struct CommitMessageConfigRequest {}
 pub struct CommitMessageConfigResponse {
     /// Configured `commit_messages.model`, trimmed; null when unset.
     pub model: Option<String>,
-    /// Configured reasoning effort: default|minimal|low|medium|high|xhigh.
+    /// Configured reasoning effort: `default` or one of the model's levels.
     pub thinking: CommitThinking,
     /// Configured `commit_messages.instructions`.
     pub instructions: String,
@@ -163,7 +165,7 @@ pub(super) fn fail(code: &str, message: impl Into<String>) -> Error {
 pub fn commit_message_config(cfg: &CommitMessagesConfig) -> CommitMessageConfigResponse {
     CommitMessageConfigResponse {
         model: cfg.model_id().map(str::to_string),
-        thinking: cfg.thinking,
+        thinking: cfg.thinking.clone(),
         instructions: cfg.instructions.clone(),
     }
 }
@@ -252,11 +254,12 @@ fn previous_text(previous: &str, change: Option<MessageChange>) -> String {
     format!("\n\n{wish}\n{previous}")
 }
 
-/// The `router::complete` request. `thinking_level` is omitted for
-/// `CommitThinking::Default`, so the model's own default applies.
+/// The `router::complete` request. The level goes in the model's own word to
+/// its provider, and as `thinking_level` where that has one; `default` sends
+/// neither, so the model's own default applies.
 pub fn build_payload(
     model_id: &str,
-    thinking: CommitThinking,
+    thinking: &CommitThinking,
     system_prompt: &str,
     user_text: &str,
     timestamp_ms: u64,
@@ -272,11 +275,14 @@ pub fn build_payload(
         }],
         "max_output_tokens": MAX_OUTPUT_TOKENS,
     });
+    if let Some(level) = thinking.shared() {
+        payload["thinking_level"] = json!(level);
+    }
     if let Some(provider) = provider {
         payload["provider"] = json!(provider);
-    }
-    if let Some(level) = thinking.level() {
-        payload["thinking_level"] = json!(level);
+        if let Some(level) = thinking.level().filter(|level| *level != "off") {
+            payload["provider_options"] = json!({ provider: { "reasoning_effort": level } });
+        }
     }
     payload
 }
@@ -374,6 +380,17 @@ pub async fn commit_message(
         return Ok(written);
     }
     let model = resolve_model(cfg, req.fallback_model.as_deref())?;
+    if let Some(level) = cfg.thinking.level()
+        && cfg.thinking.shared().is_none()
+        && split_model(&model).0.is_none()
+    {
+        return Err(fail(
+            CODE_LEVEL_NEEDS_PROVIDER,
+            format!(
+                "the thinking level {level} goes to the model's provider by name: set commit_messages.model to provider::{model}"
+            ),
+        ));
+    }
     let mut text = user_text(
         req.recent_subjects.as_deref().unwrap_or_default(),
         &cap_changes(&req.changes),
@@ -383,7 +400,7 @@ pub async fn commit_message(
     }
     let payload = build_payload(
         &model,
-        cfg.thinking,
+        &cfg.thinking,
         &system_prompt(&cfg.instructions),
         &text,
         now_ms,

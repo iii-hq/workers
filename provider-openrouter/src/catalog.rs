@@ -12,7 +12,8 @@
 //! prefix is stripped again on every upstream call.
 use crate::PROVIDER_ID;
 use llm_router::chat::speed::FAST;
-use llm_router::types::model::{Model, Pricing, ReasoningEffort, SpeedTier};
+use llm_router::provider_scaffold::listed;
+use llm_router::types::model::{Model, Pricing, SpeedTier};
 use serde_json::Value;
 
 /// Catalog-id prefix; also what `upstream_id` strips before the wire.
@@ -120,12 +121,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
     let supports_vision =
         str_array(row.pointer("/architecture/input_modalities")).any(|m| m == "image");
 
-    let efforts: Vec<ReasoningEffort> = str_array(row.pointer("/reasoning/supported_efforts"))
-        .map(|e| ReasoningEffort {
-            effort: e.to_string(),
-            description: None,
-        })
-        .collect();
+    let efforts = listed::efforts(row).unwrap_or_default();
     let supports_thinking = supports(row, "reasoning");
 
     let pricing_row = row.get("pricing").cloned().unwrap_or(Value::Null);

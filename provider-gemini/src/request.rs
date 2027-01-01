@@ -21,7 +21,7 @@ pub struct BodyArgs {
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
     /// Pre-resolved wire `thinking_level`; None omits the field.
-    pub thinking_level: Option<&'static str>,
+    pub thinking_level: Option<String>,
     /// Send `thinking_summaries: "auto"` (thinking models only).
     pub thinking_summaries: bool,
     pub response_format: Option<ResponseFormat>,
@@ -77,7 +77,7 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Result<Value, 
         );
     }
     let mut generation_config = json!({ "max_output_tokens": args.max_tokens });
-    if let Some(level) = args.thinking_level {
+    if let Some(level) = &args.thinking_level {
         generation_config["thinking_level"] = json!(level);
     }
     if args.thinking_summaries {
@@ -191,7 +191,7 @@ mod tests {
             label: None,
             execution_mode: None,
         }];
-        a.thinking_level = Some("high");
+        a.thinking_level = Some("high".into());
         a.thinking_summaries = true;
         a.response_format = Some(ResponseFormat {
             r#type: "json".into(),

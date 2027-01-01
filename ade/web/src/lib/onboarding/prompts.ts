@@ -22,7 +22,7 @@ export interface PromptModel {
    * (`claude-code/claude-sonnet-5-5`).
    */
   model: string
-  /** An ADE thinking level (`minimal` … `xhigh`, `off`); absent keeps the default. */
+  /** One of the model's effort levels, or `off`; absent keeps the default. */
   effort?: string
 }
 

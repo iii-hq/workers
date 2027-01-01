@@ -1,6 +1,6 @@
 //! Live model discovery: `GET /v1/models` is the source of truth for the
-//! catalog's id list — filtered to current-generation chat/reasoning
-//! families, deduplicated against dated snapshots, enriched with the local
+//! catalog's id list — without the non-chat kinds and the old generations,
+//! deduplicated against dated snapshots, enriched with the local
 //! metadata table (OpenAI's API carries no capability data), and reconciled
 //! through the router's single write path.
 use crate::config::DEFAULT_API_URL;
@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::endpoint_count::sibling_url;
+use llm_router::provider_scaffold::listed;
 use llm_router::types::model::Model;
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
@@ -25,8 +26,10 @@ pub fn models_url(api_url: &str) -> Option<String> {
 
 /// Substrings marking a non-chat modality (embeddings, audio, image, …).
 /// Applied to OpenAI's catalog AND custom OpenAI-compatible endpoints, since
-/// a local server may also expose embedding models on /v1/models.
-const NON_CHAT: [&str; 15] = [
+/// a local server may also expose embedding models on /v1/models. OpenAI's list
+/// does not say what a model is for, so this names what is no chat model: any
+/// other name shows, also of a family that is new.
+const NON_CHAT: [&str; 17] = [
     "embed",
     "whisper",
     "tts",
@@ -42,36 +45,22 @@ const NON_CHAT: [&str; 15] = [
     "davinci",
     "ada",
     "curie",
+    "sora",
+    "video",
 ];
-
-/// True when the (lowercased) id is not an obvious non-chat modality.
-fn is_chat_modality(lower: &str) -> bool {
-    !NON_CHAT.iter().any(|term| lower.contains(term))
-}
 
 pub fn is_chat_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
-    let chat_family = lower.starts_with("gpt-")
-        || lower.starts_with("chatgpt")
-        || (lower.len() >= 2 && lower.starts_with('o') && lower.as_bytes()[1].is_ascii_digit());
-    chat_family && is_chat_modality(&lower)
+    !NON_CHAT.iter().any(|term| lower.contains(term))
 }
 
 pub fn parse_live_models(json: &Value) -> Vec<Model> {
-    let raw_ids: Vec<String> = json
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|raw| {
-                    raw.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let rows = json.get("data").and_then(Value::as_array);
+    let rows: Vec<(&str, &Value)> = (rows.into_iter().flatten())
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+    let raw_ids: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
 
     let filtered: Vec<String> = raw_ids
         .iter()
@@ -79,18 +68,10 @@ pub fn parse_live_models(json: &Value) -> Vec<Model> {
         .cloned()
         .collect();
 
-    // Custom OpenAI-compatible servers (LMStudio, Ollama, vLLM) serve
-    // arbitrarily-named models that the gpt-/o-series family gate and the
-    // legacy denylist would discard entirely. When OpenAI-style filtering
-    // admits nothing but the server did return models, it is plainly not
-    // OpenAI: list everything it serves, only dropping non-chat modalities.
-    // Real OpenAI always carries a current family, so this never triggers
-    // against api.openai.com.
-    let ids = if filtered.is_empty() && !raw_ids.is_empty() {
-        raw_ids
-            .into_iter()
-            .filter(|id| is_chat_modality(&id.to_ascii_lowercase()))
-            .collect()
+    // A compatible server may serve nothing but names the legacy denylist
+    // drops: then it is plainly not OpenAI, and everything it serves is listed.
+    let ids = if filtered.is_empty() {
+        raw_ids.into_iter().filter(|id| is_chat_model(id)).collect()
     } else {
         filtered
     };
@@ -104,7 +85,14 @@ pub fn parse_live_models(json: &Value) -> Vec<Model> {
             let base = base_id(id);
             base == id.as_str() || !live.contains(base)
         })
-        .map(|id| enrich(id))
+        .map(|id| {
+            let mut model = enrich(id);
+            // OpenAI's rows have an id only; a compatible server's may say more.
+            if let Some((_, row)) = rows.iter().find(|(listed, _)| listed == id) {
+                listed::read(&mut model, row);
+            }
+            model
+        })
         .collect()
 }
 
@@ -241,12 +229,14 @@ mod tests {
     }
 
     #[test]
-    fn chat_family_filter_admits_gpt_o_series_and_chatgpt_only() {
+    fn everything_but_the_kinds_that_do_not_chat_is_a_chat_model() {
         assert!(is_chat_model("gpt-5.2"));
         assert!(is_chat_model("gpt-5-mini"));
         assert!(is_chat_model("o3-mini"));
         assert!(is_chat_model("o4-mini"));
         assert!(is_chat_model("chatgpt-4o-latest"));
+        assert!(is_chat_model("novel-1"));
+        assert!(!is_chat_model("sora-2"));
         assert!(!is_chat_model("text-embedding-3-large"));
         assert!(!is_chat_model("gpt-4o-audio-preview"));
         assert!(!is_chat_model("whisper-1"));
@@ -293,11 +283,9 @@ mod tests {
     }
 
     #[test]
-    fn custom_compatible_endpoint_lists_all_when_openai_filter_admits_nothing() {
-        // An LMStudio/Ollama-style catalog: no id passes the gpt-/o-series
-        // family gate, so OpenAI filtering would yield an empty list. The
-        // fallback lists everything the server serves, dropping only the
-        // embedding model.
+    fn a_compatible_server_lists_all_it_serves_with_what_it_says() {
+        // An LMStudio/Ollama-style catalog: everything the server serves is
+        // listed but the embedding model.
         let json = serde_json::json!({
             "data": [
                 { "id": "qwen2.5-coder-7b-instruct", "object": "model" },
@@ -309,6 +297,12 @@ mod tests {
         assert_eq!(ids, ["qwen2.5-coder-7b-instruct", "llama-3.2-3b-instruct"]);
         // Unknown families get conservative defaults, never vanish.
         assert_eq!(parse_live_models(&json)[0].context_window, 128_000);
+        // Only old names: not OpenAI either.
+        let old = serde_json::json!({ "data": [{ "id": "gpt-4-local" }] });
+        assert_eq!(parse_live_models(&old).len(), 1);
+        // vLLM says how long the window is.
+        let vllm = serde_json::json!({ "data": [{ "id": "novel-1", "max_model_len": 640_000 }] });
+        assert_eq!(parse_live_models(&vllm)[0].context_window, 640_000);
     }
 
     #[test]
