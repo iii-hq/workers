@@ -150,6 +150,25 @@ pub const PERSONS: [&str; 10] = [
     "kanban::backup::create",
     "kanban::backup::restore",
 ];
+/// What takes the caller's own conversation in `session_id` ([`Said`], and a question an agent records), which it says
+/// in its metadata. `kanban::sessions::*` isn't here: the `session_id` it takes is anybody's.
+pub const SAYING: [&str; 14] = [
+    "kanban::comment::create",
+    "kanban::milestone::complete",
+    "kanban::milestone::create",
+    "kanban::milestone::delete",
+    "kanban::milestone::reopen",
+    "kanban::milestone::update",
+    "kanban::project::agents",
+    "kanban::question::record",
+    "kanban::ticket::claim",
+    "kanban::ticket::create",
+    "kanban::ticket::criterion",
+    "kanban::ticket::move",
+    "kanban::ticket::plan",
+    "kanban::ticket::update",
+];
+
 /// The code of one of [`PERSONS`] in an agent's turn, as `identity` has it.
 pub const PERSON_ONLY: &str = "PERSON_ONLY";
 
@@ -2335,10 +2354,20 @@ fn register_here<I, O, F, Fut>(
     })
     .description(description)
     .observable(!UNOBSERVABLE.contains(&id));
-    if let Some(metadata) = metadata {
+    if let Some(metadata) = described(id, metadata) {
         function = function.metadata(metadata);
     }
     ctx.iii.register_function(id, function);
+}
+
+/// What a function says of itself besides its description.
+fn described(id: &str, metadata: Option<Value>) -> Option<Value> {
+    if !SAYING.contains(&id) {
+        return metadata;
+    }
+    let mut metadata = metadata.unwrap_or_else(|| serde_json::json!({}));
+    metadata[session_links::FIELD] = session_links::SAYS.into();
+    Some(metadata)
 }
 
 /// The answer of a function, on its way.

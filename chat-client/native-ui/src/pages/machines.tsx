@@ -24,6 +24,7 @@ import { keptRecovery, machines, readLists, status, waiting } from '../state'
 export function MachinesPage() {
   const [busy, setBusy] = createSignal(false)
   const run = async (what: () => Promise<unknown>) => {
+    if (busy()) return
     setBusy(true)
     await act(what)
     await readLists()

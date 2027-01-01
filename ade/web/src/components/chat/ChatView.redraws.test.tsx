@@ -5,7 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
-import type { Conversation, Message as MessageType } from '@/types/chat'
+import { replaceLiveDraft } from '@/lib/live-drafts'
+import type {
+  Attachment,
+  Conversation,
+  Message as MessageType,
+} from '@/types/chat'
 
 const { drawn, given, ctx } = vi.hoisted(() => ({
   /** `list` or `composer`, else the id of the message drawn. */
@@ -185,6 +190,39 @@ it("a reply being written leaves the pane's palette rows alone", async () => {
   await show(chat('One two'), commands)
   await show(chat('One two three'), commands)
   expect(commands.register).not.toHaveBeenCalled()
+})
+
+it('a file that a composer which is gone was still reading joins the newer draft', async () => {
+  const file = (id: string): Attachment => ({
+    id,
+    name: `${id}.txt`,
+    type: 'text/plain',
+    size: 1,
+    file: new File(['x'], `${id}.txt`),
+  })
+  const before = { ...ctx }
+  const saved: string[][] = []
+  const save = (_id: string, files: Attachment[]) =>
+    saved.push(files.map(({ id }) => id))
+  Object.assign(ctx, {
+    getDraftAttachments: () => [file('newer')],
+    setDraftAttachments: save,
+  })
+  await show(chat('One'))
+  await tick()
+  const gone = given.onAttachmentsChange
+  // Another tab wrote in this chat: a new composer takes its draft up.
+  await act(async () => replaceLiveDraft('s_1', 'Newer words'))
+  await tick()
+  const newest = given.onAttachmentsChange
+  expect(newest).not.toBe(gone)
+  saved.length = 0
+  act(() => gone?.([file('older'), file('late')], { reason: 'attach' }))
+  expect(saved).toEqual([['newer', 'older', 'late']])
+  saved.length = 0
+  act(() => given.onAttachmentsChange?.([file('own')], { reason: 'attach' }))
+  expect(saved).toEqual([['own']])
+  Object.assign(ctx, before)
 })
 
 it('a kept composer saves what is typed through the newest store', async () => {

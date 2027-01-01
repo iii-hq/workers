@@ -1,5 +1,6 @@
 //! What the harness's traces do not hold: the input and the output of the
-//! functions around a chat's key (`harness::chat-key::*`).
+//! functions around a chat's key (`harness::chat-key::*`) and of the steps of a
+//! sign-in (`harness::accounts::sign_in::*`), which carry its link and its code.
 //!
 //! iii-sdk records both on every handler's span, with one switch for the
 //! whole process (`III_DISABLE_TRACE_PAYLOADS`). It takes its tracer from the
@@ -28,7 +29,10 @@ use crate::error::HarnessError;
 /// The handler spans (iii-sdk names them `execute <function>`) that keep
 /// neither payloads nor error texts: a request that does not parse is quoted
 /// in its error.
-const QUIET_SPANS: [&str; 1] = ["execute harness::chat-key::"];
+const QUIET_SPANS: [&str; 2] = [
+    "execute harness::chat-key::",
+    "execute harness::accounts::sign_in::",
+];
 
 /// The events iii-sdk puts a payload or an error text in.
 const PAYLOAD_EVENTS: [&str; 3] = ["iii.invocation.input", "iii.invocation.output", "exception"];

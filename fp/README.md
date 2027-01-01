@@ -155,11 +155,12 @@ fp::batch { calls: [
 
 ### Boundaries
 
-- Steps run with THIS worker's authority, not the calling agent's per-step
-  dispatch policy — the `fp::pipe` call itself is the policy/approval
-  surface (an approver sees the full step list). For that reason the pipe is
-  not agent-callable without approval by default; the pure transforms are.
-  See `iii-permissions.yaml`.
+- Steps run with THIS worker's authority. The harness refuses an agent's pipe
+  or batch when the conversation's dispatch policy refuses one of its steps, so
+  an allow list names the steps too, `fp::get` and the like included. The
+  approval gate is asked about the `fp::pipe` call alone (an approver sees the
+  full step list). For that reason the pipe is not agent-callable without
+  approval by default; the pure transforms are. See `iii-permissions.yaml`.
 - `shell::*`/`coder::*` steps run under the harness-forwarded filesystem
   scope: the harness stamps the trusted `fs_scope` onto the `fp::pipe` call
   itself (`harness/src/filesystem_scope.rs`) and fp re-stamps it onto each
@@ -181,7 +182,7 @@ fp::batch { calls: [
   `router::models::list`/`get`/`budget`/`supports` and `router::provider::list`
   spend nothing and are allowed), `harness::*`/`run::*` (turn
   control), `workflow::start` (the harness hook stamps the caller's session
-  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, `bridge.invoke`/`bridge.invoke_async`, which call any function of the engine the bridge is connected to, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
+  and folder on a direct call; `workflow::status`/`stop` are allowed), `stream::*` (the deprecated iii-stream surface) and bus internals (with `engine::queue::enqueue`, which calls any function later, `bridge.invoke`/`bridge.invoke_async`, which call any function of the engine the bridge is connected to, `mcp-server::handler`, where MCP clients from outside call in, and what the queue worker has under its own name for the `iii::` calls: `queue::publish`, `queue::redrive*`, `queue::discard*`, `queue::replace`, and `queue::waiting`, which reads messages in line), `cron::schedules::create`/`update`/`resume`/`run` (from the turn the harness asks or checks first), every other `cron::schedules::*` and `cron::runs::*` but
   `cron::schedules::delete` (cron answers with what the calling conversation may read, and a step's call names none),
   `cron::state::*` and `cron::schedules::options` (the cron worker's own), every `canvas::*` that does more than read
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/

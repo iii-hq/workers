@@ -180,6 +180,12 @@ shows as working on the ticket while its turn runs. One that iii doesn't know
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
 ```
 
+In a conversation that iii runs, `iii call` (0.27 or later) gives it by itself:
+these functions say in their metadata which field takes the caller's own
+conversation (`caller_session_field`), and what runs the agent fills it
+([crates/caller-session](../crates/caller-session/README.md)). A call from that
+shell is the agent's then, also for what only a person does with a milestone.
+
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
 filtered by `project_id` (id or name; `""` = no project), `ticket_id`,
