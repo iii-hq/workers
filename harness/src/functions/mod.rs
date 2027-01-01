@@ -1019,6 +1019,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
 
+    // Internal session::on-meta-updated observer, for archives and unarchives.
+    register_internal(
+        iii,
+        deps,
+        crate::bindings::archive::ON_SESSION_META_UPDATED_ID,
+        crate::bindings::archive::ON_SESSION_META_UPDATED_DESC,
+        |d, r| async move { crate::bindings::archive::on_session_meta_updated(&d, r).await },
+    );
+
     tracing::info!("all harness::* functions registered");
 }
 

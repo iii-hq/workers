@@ -1,8 +1,8 @@
-//! The 37 `session::*` functions: 33 session operations (among them
+//! The 38 `session::*` functions: 34 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
-//! mention providers, `session::mention::*` (`@session`) and
-//! `session::attachments::mention::*` (`@attachment`).
+//! `session::unarchive`, `session::archived` and `session::sizes`) plus the four
+//! functions of the two chat mention providers, `session::mention::*`
+//! (`@session`) and `session::attachments::mention::*` (`@attachment`).
 //!
 //! Each `<verb>.rs` holds the request/response types (serde +
 //! `schemars::JsonSchema`, so the SDK emits request/response schemas)
@@ -14,6 +14,7 @@
 pub mod append;
 pub mod append_many;
 pub mod archive;
+pub mod archived;
 pub mod attachment_mention;
 pub mod create;
 pub mod delete;
@@ -200,7 +201,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         archive::FUNCTION_ID,
-        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. Calls session::on-meta-updated.",
+        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. The harness pauses the observers that notify the conversation after 60 seconds, and session::unarchive brings them back, however late; an observer with a `target` goes on. Calls session::on-meta-updated.",
         false,
         |d, r| async move { archive::handle(&d, r).await },
     );
@@ -411,6 +412,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Find another chat (session, conversation) by its title, by what was said in it, by a pull request it created or mentions (`#12`, `owner/repo#12` or the link; `pull_request.source` says which), or by the branch it was on at its last turn (the name, or a start or part of it). Fuzzy: word starts and typos match, over user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        archived::FUNCTION_ID,
+        "Whether sessions count as archived: for each id `null`, or the archived root it counts with (session_id: itself or an ancestor) and archived_at. Follows parents, so a sub-agent or a side chat of an archived conversation counts too. At most 500 ids; an unknown id is `null`, and one that cannot be read, or whose parent cannot, is left out.",
+        false,
+        |d, r| async move { archived::handle(&d, r).await },
     );
     register(
         iii,

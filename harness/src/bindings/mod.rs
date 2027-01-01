@@ -14,6 +14,7 @@
 //! surviving binding's observer from this store. So does a harness away past
 //! the engine's grace period, once it is back ([`crate::observers`]).
 
+pub mod archive;
 pub mod compose;
 pub mod expiry;
 pub mod gc;
@@ -178,6 +179,7 @@ async fn dispose_engine_observer(deps: &Deps, binding_id: &str) -> bool {
         .await
     {
         Ok(_) => true,
+        Err(iii_sdk::Error::Remote { code, .. }) if code == "OBSERVER_NOT_FOUND" => true,
         Err(error) => {
             tracing::warn!(binding = %binding_id, %error, "engine observer dispose failed");
             false
@@ -246,6 +248,7 @@ pub fn is_active_observer(binding: &Binding, _now_ms: i64) -> bool {
     // `subagent_validation_failure` e2e: the suite finalized in that window
     // and the notice was lost with the teardown).
     binding.lifecycle.once
+        && binding.paused_at.is_none()
         && binding.target.function_id == crate::functions::SEND_ID
         // A failures-only child report is a conditional notice: the parent waits on its own observer.
         && crate::child_report::mode(binding) != Some(crate::child_report::Mode::Failures)
@@ -448,7 +451,34 @@ pub struct Binding {
     /// claimed observer against its session's turns, see [`parks_turn`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<i64>,
+    /// Since when its conversation's archive pauses it (epoch ms): the record
+    /// stays, nothing observes for it, and it parks nobody. An unarchive
+    /// brings it back ([`archive`]).
+    ///
+    /// `observer_id` stays with it until the exchange that waited on it has
+    /// ended and the engine's observer is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
+    /// What its conversation still has to be told about events that may not
+    /// have reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<Gap>,
     pub created_at: i64,
+}
+
+/// Events that may not have reached a binding's conversation. It is told once
+/// ([`archive::settle`]), and then the record has none any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// When it began (epoch ms).
+    pub since: i64,
+    /// Events came and were kept for the conversation, in the memory of a
+    /// harness ([`archive`]). `false`: the observer was paused, so nobody knows
+    /// whether any came.
+    pub lost: bool,
+    /// How many of them did not fit; 0 when that is not known.
+    #[serde(default)]
+    pub dropped: u64,
 }
 
 impl Binding {
@@ -561,6 +591,8 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

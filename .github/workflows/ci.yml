@@ -433,6 +433,23 @@ jobs:
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
 
+      # harness: tests/archive_engine.rs runs against the real workers. Those of
+      # unchanged content come from the CI cache
+      # (docs/architecture/testing-and-ci.md). This job's sccache runs already:
+      # a second start of it would fail, and the build uses the one that runs.
+      - name: Get the real workers for the harness tests
+        if: matrix.worker == 'harness'
+        uses: ./.github/actions/harness-stack
+        with:
+          binaries: state queue session-manager
+          profile: ci
+          bin-dir: target/harness-test-workers
+          compile-cache: 'false'
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
+
       # canvas: what canvas::check measures in a page is measured in a real
       # browser (tests/measure.rs), and skipped where there is none. The one
       # without a window is enough. Node is there for the native-ui bundle.
@@ -453,6 +470,8 @@ jobs:
       # selections together are all that `cargo test` runs.
       - name: Run tests (harness)
         if: matrix.worker == 'harness'
+        env:
+          III_WORKER_BIN_DIR: ${{ github.workspace }}/target/harness-test-workers
         run: |
           set -euo pipefail
           cargo test --locked --all-features --no-run

@@ -183,6 +183,12 @@ impl Data {
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
+            "session::archived" => Ok(json!({ "sessions": p["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
                 let mut metadata = self.of_child(session, &self.metadata);
@@ -4236,7 +4242,7 @@ mod child_reports {
         moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
         let store = stack.deps.bindings().await;
         assert!(store.replace_if_unchanged(&sent, &moved).await.unwrap());
-        let outcome = store.claim_fire(&sent).await.unwrap();
+        let outcome = store.claim_fire(&sent, None).await.unwrap();
         assert!(
             matches!(outcome, crate::bindings::ClaimOutcome::Gone),
             "{outcome:?}"

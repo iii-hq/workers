@@ -67,6 +67,9 @@ pub struct Deps {
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
     pub ask_timers: crate::timer::OneShots,
+    /// What this process knows about archived conversations, the events that
+    /// wait for an Undo among it; see [`crate::bindings::archive`].
+    pub archive: crate::bindings::archive::Archive,
     /// Coalesced signals for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
     pub kicks: crate::engine_events::RecoveryKicks,
@@ -134,6 +137,7 @@ impl Deps {
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
             ask_timers: crate::timer::OneShots::new(),
+            archive: crate::bindings::archive::Archive::default(),
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),

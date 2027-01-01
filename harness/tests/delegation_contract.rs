@@ -166,6 +166,12 @@ impl Store {
                 );
                 Ok(json!({ "session_id": CHILD }))
             }
+            "session::archived" => Ok(json!({ "sessions": data["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" => Ok(self
                 .meta(session_id)
                 .map_or(Value::Null, |meta| json!({ "meta": meta }))),

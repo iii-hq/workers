@@ -2,14 +2,16 @@
 //! owner with the news, instead of leaving the session parked forever next to a
 //! deadline that already passed.
 //!
-//! Two paths retire an unfired observer:
+//! Three paths retire an unfired observer:
 //!
 //! * its `lifecycle.expires_at` passes — the binding's own deadline timer
 //!   ([`schedule_deadline`]) fires at that instant;
 //! * a lineage session removes it out from under the parked owner
-//!   (`harness::unobserve` from a child cleaning up the run).
+//!   (`harness::unobserve` from a child cleaning up the run);
+//! * its source refuses it when an unarchive brings it back
+//!   ([`super::archive`]).
 //!
-//! Both end in [`notify_observer_lost`]: a `[notification]` message into the
+//! All end in [`notify_observer_lost`]: a `[notification]` message into the
 //! session the observer would have notified, plus the same durable
 //! `observer_fired` record every other delivery outcome writes — so the
 //! timeline can answer "why did this session un-park with no event?".
@@ -31,50 +33,68 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::archive::Overdue;
 use super::{Binding, BindingStore};
 use crate::deps::Deps;
 use crate::subscriptions::fired;
 use crate::timer::OneShots;
+use crate::turn_loop::ExchangeEnd;
 use crate::types::message::AgentMessage;
-use crate::types::turn::TurnStatus;
 
-/// Store reads at a deadline that fail, and spent records left to an
-/// in-flight delivery, are rechecked this many times, on a doubling backoff
-/// from [`RETRY_BASE_MS`]. Past that, the next sweep — the state worker
-/// coming back is itself an engine worker event — retires it.
+/// Spent records left to an in-flight delivery are rechecked this many times,
+/// on a doubling backoff from [`RETRY_BASE_MS`]. Past that, the next sweep
+/// retires it.
 const RETRY_ATTEMPTS: u32 = 5;
 const RETRY_BASE_MS: i64 = 1_000;
 /// Compare-and-delete rounds against concurrent fires before giving up to
 /// the next sweep (the same bound the store's own retries use).
 const RETIRE_ROUNDS: usize = 8;
 
-/// Boot pass, then one pass per engine worker change. Never on a clock: the
-/// deadlines themselves are the binding timers each pass sets (again).
+/// Boot pass, then one pass per engine worker change, per archived or
+/// unarchived conversation, and at the end of the time in which an archive can
+/// be undone. After a pass that could not read or write all it needed, one more
+/// runs by itself, after a wait that grows ([`super::archive::try_again`]).
+/// That one also runs as soon as functions are registered: a worker that comes
+/// back does so some time after it connects. Otherwise never on a clock: the deadlines themselves are the binding timers
+/// each pass sets (again).
 pub async fn run(deps: Arc<Deps>) {
+    let mut functions = crate::discovery::subscribe_changes();
     sweep(&deps).await;
     loop {
-        deps.kicks.bindings.notified().await;
+        tokio::select! {
+            () = deps.kicks.bindings.notified() => {}
+            // Functions come and go with every console: no pass for these.
+            _ = functions.changed() => if !super::archive::is_retry_set(&deps) {
+                continue;
+            },
+        }
         sweep(&deps).await;
     }
 }
 
-/// One reconciliation pass over the durable store: dispose delivery
-/// observers whose record is gone, retry Compose observer recovery, retire every binding
-/// whose lifecycle is already spent (an unfired once-observer also notifies
-/// its owner), and set the deadline timer of every other binding that has one.
-/// Returns how many were retired.
+/// One reconciliation pass over the durable store: pause the observers that
+/// notify an archived conversation and bring back those of an unarchived one
+/// ([`super::archive`]), dispose delivery observers whose record is gone,
+/// retry Compose observer recovery, retire every binding whose lifecycle is
+/// already spent (an unfired once-observer also notifies its owner), and set
+/// the deadline timer of every other binding that has one. Returns how many
+/// were retired.
 pub async fn sweep(deps: &Deps) -> usize {
     let store = deps.bindings().await;
     let bindings = match store.list().await {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(error = %e, "binding pass skipped: binding store unreadable");
+            super::archive::try_again(deps);
             return 0;
         }
     };
+    // First, so no deadline below notifies an archived conversation.
+    let bindings = super::archive::settle(deps, bindings).await;
     super::gc::reconcile_orphan_observers(deps, &bindings).await;
     // Recovery runs independently with bounded concurrency and probe
     // timeouts; an unavailable Compose diagnostic must not hold up expiry.
@@ -85,7 +105,7 @@ pub async fn sweep(deps: &Deps) -> usize {
         super::compose::schedule(deps, binding);
     }
     let now = AgentMessage::now_ms();
-    let mut retired = 0usize;
+    let mut retired = 0;
     for binding in bindings {
         if binding.is_exhausted(now) {
             retired += usize::from(retire_due(deps, &binding.id, now).await);
@@ -135,7 +155,12 @@ pub async fn retire_due(deps: &Deps, binding_id: &str, due: i64) -> bool {
     retire_due_attempt(deps, binding_id, due, 0).await
 }
 
-async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u32) -> bool {
+pub(super) async fn retire_due_attempt(
+    deps: &Deps,
+    binding_id: &str,
+    due: i64,
+    attempt: u32,
+) -> bool {
     let store = deps.bindings().await;
     for _ in 0..RETIRE_ROUNDS {
         let binding = match store.get(binding_id).await {
@@ -143,7 +168,9 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             // Already retired by a fire, an unregister, or another instance.
             Ok(None) => return false,
             Err(error) => {
-                retry_later(deps, binding_id, due, attempt, &error.to_string());
+                let wait = super::archive::look_again_in(attempt);
+                tracing::warn!(binding = %binding_id, %error, ?wait, "binding store unreadable at its deadline; retrying");
+                recheck_in(deps, binding_id, due, wait, attempt);
                 return false;
             }
         };
@@ -165,6 +192,15 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             }
             return false;
         }
+        match super::archive::overdue(deps, &binding).await {
+            Overdue::Free => {}
+            Overdue::Kept => return false,
+            Overdue::Unknown => {
+                let wait = super::archive::look_again_in(attempt);
+                recheck_in(deps, binding_id, due, wait, attempt);
+                return false;
+            }
+        }
         if retire_spent(deps, &store, &binding).await {
             return true;
         }
@@ -185,23 +221,6 @@ fn left_to_its_delivery(binding: &Binding, dispatching: bool) -> bool {
     dispatching && binding.is_spent()
 }
 
-fn retry_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32, error: &str) {
-    if recheck_later(deps, binding_id, due, attempt) {
-        tracing::warn!(
-            binding = %binding_id,
-            error,
-            backoff_ms = RETRY_BASE_MS << attempt,
-            "binding store unreadable at its deadline; retrying"
-        );
-    } else {
-        tracing::warn!(
-            binding = %binding_id,
-            error,
-            "binding store unreadable at its deadline; the next binding pass retires it"
-        );
-    }
-}
-
 /// Run [`retire_due_attempt`] again after a doubling backoff, in place of
 /// the binding's timer (a store delete cancels it). `false` once the
 /// attempts are used up.
@@ -209,16 +228,18 @@ fn recheck_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32) -> bool 
     if attempt >= RETRY_ATTEMPTS {
         return false;
     }
+    let wait = Duration::from_millis((RETRY_BASE_MS << attempt) as u64);
+    recheck_in(deps, binding_id, due, wait, attempt);
+    true
+}
+
+fn recheck_in(deps: &Deps, binding_id: &str, due: i64, wait: Duration, attempt: u32) {
     let worker = deps.clone();
     let id = binding_id.to_string();
-    deps.expiry_timers.arm(
-        binding_id,
-        AgentMessage::now_ms() + (RETRY_BASE_MS << attempt),
-        async move {
-            retire_due_attempt(&worker, &id, due, attempt + 1).await;
-        },
-    );
-    true
+    let at = AgentMessage::now_ms() + wait.as_millis() as i64;
+    deps.expiry_timers.arm(binding_id, at, async move {
+        retire_due_attempt(&worker, &id, due, attempt + 1).await;
+    });
 }
 
 /// Retire one spent binding: compare-and-delete FIRST (only while the record
@@ -266,10 +287,10 @@ enum ExpiredRetirementMode {
     RecordOnly,
 }
 
-/// A stopped session gets no notice: it would start the new paid turn the stop asked
-/// not to have.
-fn expired_retirement_mode(binding: &Binding, owner_stopped: bool) -> ExpiredRetirementMode {
-    if is_unfired_observer(binding) && !owner_stopped {
+/// A stopped or archived session gets no notice ([`Quiet`]): it would start a new paid
+/// turn there.
+fn expired_retirement_mode(binding: &Binding, owner_quiet: bool) -> ExpiredRetirementMode {
+    if is_unfired_observer(binding) && !owner_quiet {
         ExpiredRetirementMode::NotifyAndRecord
     } else {
         ExpiredRetirementMode::RecordOnly
@@ -279,7 +300,13 @@ fn expired_retirement_mode(binding: &Binding, owner_stopped: bool) -> ExpiredRet
 /// Why an unfired observer is gone.
 pub enum ObserverLost<'a> {
     Expired,
-    Unregistered { by: &'a str },
+    Unregistered {
+        by: &'a str,
+    },
+    /// Its source does not take it any more ([`super::archive`]).
+    Refused {
+        reason: &'a str,
+    },
 }
 
 /// Deliver the news: a `[notification]` into the observer's destination
@@ -311,27 +338,33 @@ pub async fn notify_observer_lost(deps: &Deps, binding: &Binding, cause: Observe
         );
     }
 
-    let note = match &cause {
+    let note = lost_note(binding, &cause);
+    let (outcome, retirement_reason) = observer_lost_classification(&cause);
+    emit_retirement_record(deps, binding, outcome, retirement_reason, Some(&note)).await;
+}
+
+/// The timeline's words for why `binding` is gone.
+fn lost_note(binding: &Binding, cause: &ObserverLost<'_>) -> String {
+    match cause {
         ObserverLost::Expired => format!(
             "expired without firing at {}; owner notified",
             binding.lifecycle.expires_at.unwrap_or_default()
         ),
         ObserverLost::Unregistered { by } => format!("unregistered by {by} before any fire"),
-    };
-    let (outcome, retirement_reason) = observer_lost_classification(&cause);
-    emit_retirement_record(deps, binding, outcome, retirement_reason, Some(&note)).await;
+        ObserverLost::Refused { reason } => format!("could not be observed again: {reason}"),
+    }
 }
 
 /// Record an expiry after the caller won the binding's retirement CAS. The
 /// notify path deliberately delegates to `notify_observer_lost`, which already
 /// emits exactly one notification and one retirement record.
 pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
-    let stopped_turn = if is_unfired_observer(binding) {
-        stopped_turn(deps, notified_session(binding)).await
+    let quiet = if is_unfired_observer(binding) {
+        quiet_session(deps, notified_session(binding)).await
     } else {
         None
     };
-    match expired_retirement_mode(binding, stopped_turn.is_some()) {
+    match expired_retirement_mode(binding, quiet.is_some()) {
         ExpiredRetirementMode::NotifyAndRecord => {
             notify_observer_lost(deps, binding, ObserverLost::Expired).await;
         }
@@ -348,39 +381,67 @@ pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
                 Some(&note),
             )
             .await;
-            if let Some(turn_id) = stopped_turn {
-                crate::turn_loop::finish_stopped_exchange(
-                    deps,
-                    notified_session(binding),
-                    &turn_id,
-                )
-                .await;
+            if let Some(quiet) = quiet {
+                end_exchange(deps, binding, quiet).await;
             }
         }
     }
 }
 
-/// Report an unfired observer removed from outside its owner's turn. Same rule as its
-/// deadline: a stopped session gets no notice.
-pub async fn report_observer_removed(deps: &Deps, binding: &Binding, by: &str) {
-    let Some(turn_id) = stopped_turn(deps, notified_session(binding)).await else {
-        notify_observer_lost(deps, binding, ObserverLost::Unregistered { by }).await;
+/// Report an observer that is gone though its session did nothing to it. Same rule
+/// as at its deadline: a stopped or archived session gets no notice.
+pub async fn report_observer_lost(deps: &Deps, binding: &Binding, cause: ObserverLost<'_>) {
+    let Some(quiet) = quiet_session(deps, notified_session(binding)).await else {
+        notify_observer_lost(deps, binding, cause).await;
         return;
     };
-    let note = format!("unregistered by {by} before any fire");
-    emit_retirement_record(
-        deps,
-        binding,
-        fired::FireOutcome::Unregistered,
-        fired::RetirementReason::Unregistered,
-        Some(&note),
-    )
-    .await;
-    crate::turn_loop::finish_stopped_exchange(deps, notified_session(binding), &turn_id).await;
+    let (outcome, reason) = observer_lost_classification(&cause);
+    let note = lost_note(binding, &cause);
+    emit_retirement_record(deps, binding, outcome, reason, Some(&note)).await;
+    end_exchange(deps, binding, quiet).await;
+}
+
+/// Why a session is not told that its observer is gone.
+enum Quiet {
+    /// A stop reached this turn, its last ([`stopped_turn`]).
+    Stopped(String),
+    /// Its conversation is archived ([`super::archive`]).
+    Archived,
+}
+
+async fn quiet_session(deps: &Deps, session_id: &str) -> Option<Quiet> {
+    if let Some(turn_id) = stopped_turn(deps, session_id).await {
+        return Some(Quiet::Stopped(turn_id));
+    }
+    super::archive::is_archived(deps, session_id)
+        .await
+        .then_some(Quiet::Archived)
+}
+
+/// End what waited on `binding`, whose record is gone, in place of the notice.
+async fn end_exchange(deps: &Deps, binding: &Binding, quiet: Quiet) {
+    let session_id = notified_session(binding);
+    match quiet {
+        Quiet::Stopped(turn_id) => {
+            crate::turn_loop::finish_stopped_exchange(
+                deps,
+                session_id,
+                &turn_id,
+                ExchangeEnd::Stopped,
+            )
+            .await;
+        }
+        Quiet::Archived => {
+            let gone = std::slice::from_ref(binding);
+            crate::child_report::close_parked(deps, session_id, gone, ExchangeEnd::Archived).await;
+        }
+    }
 }
 
 /// The session's last turn, when a stop reached it: cancelled while it ran, or
-/// flagged while parked (`harness::stop`'s `quiet_deadlines`). A failed read is tried
+/// flagged while parked (`harness::stop`'s `quiet_deadlines`). A cancelled turn
+/// alone does not say so: an archive ends a parked exchange as cancelled too,
+/// and its observers come back ([`super::archive`]). A failed read is tried
 /// again, because a wrong answer starts the turn the stop ruled out. Past that it
 /// counts as not stopped: better one notice than a stranded session.
 pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
@@ -396,7 +457,7 @@ pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String
     record
         .ok()
         .flatten()
-        .filter(|record| record.status == TurnStatus::Cancelled || record.abort)
+        .filter(|record| record.was_stopped())
         .map(|record| record.turn_id)
 }
 
@@ -427,6 +488,10 @@ fn observer_lost_classification(
         ObserverLost::Unregistered { .. } => (
             fired::FireOutcome::Unregistered,
             fired::RetirementReason::Unregistered,
+        ),
+        ObserverLost::Refused { .. } => (
+            fired::FireOutcome::Invalidated,
+            fired::RetirementReason::Invalidated,
         ),
     }
 }
@@ -460,7 +525,8 @@ fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
         };
         let (child, name, id) = (arg("session_id"), arg("name"), &binding.id);
         return match cause {
-            ObserverLost::Expired => format!(
+            // The source of a report is the harness's own and refuses none.
+            ObserverLost::Expired | ObserverLost::Refused { .. } => format!(
                 "[notification] observer expired without firing: {watch} (binding {id}): no report \
                  arrived in 6 h from child {name}. It may still be running: read harness::status \
                  {{\"session_id\":\"{child}\"}} once. Nothing else will notify this session about it."
@@ -487,6 +553,12 @@ fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
         ObserverLost::Unregistered { by } => format!(
             "[notification] observer removed: {watch} (binding {}) was unobserved by session {by} \
              before it ever fired. Nothing else will notify this session about it.",
+            binding.id
+        ),
+        ObserverLost::Refused { reason } => format!(
+            "[notification] observer lost: this conversation was unarchived, but {watch} (binding \
+             {}) could not be observed again: {reason}. Nothing else will notify this session \
+             about it.",
             binding.id
         ),
     }
@@ -525,6 +597,8 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

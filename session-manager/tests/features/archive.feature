@@ -1,5 +1,5 @@
 @pure
-Feature: session::archive, session::unarchive and session::sizes
+Feature: session::archive, session::unarchive, session::archived and session::sizes
 
   Contract (chat-archive §1, §3, §4): a conversation is archived when its
   root session has metadata.archived_at (epoch ms). Only session::archive
@@ -166,6 +166,24 @@ Feature: session::archive, session::unarchive and session::sizes
       { "query": "walrus" }
       """
     Then the response field "results" has length 3
+
+  # Prevents: a worker that asks about a sub-agent or a side chat hearing that
+  # it is active, or having to know the rule itself.
+  Scenario: session::archived answers for the root a session counts with
+    Given I call "session::archive" with:
+      """
+      { "session_id": "s_001", "at": 5 }
+      """
+    When I call "session::archived" with:
+      """
+      { "session_ids": ["s_001", "s_002", "s_003", "s_004", "s_404"] }
+      """
+    Then the response field "sessions.s_001.session_id" is "s_001"
+    And the response field "sessions.s_001.archived_at" is 5
+    And the response field "sessions.s_002.session_id" is "s_001"
+    And the response field "sessions.s_003.session_id" is "s_001"
+    And the response field "sessions.s_004" is null
+    And the response field "sessions.s_404" is null
 
   # Prevents: "Frees 126 MB" leaving out what a sub-agent or side chat
   # stored (D5).

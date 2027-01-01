@@ -31,7 +31,7 @@ pub enum ClaimOutcome {
     /// deadline. Carries the record as found, so the caller can tell a
     /// spent budget (a duplicate attempt) from an expiry.
     Exhausted(Box<Binding>),
-    /// The binding was retired while this fire was in flight.
+    /// The binding was retired or paused while this fire was in flight.
     Gone,
 }
 
@@ -280,6 +280,30 @@ impl BindingStore {
         Ok(deleted)
     }
 
+    /// Store what `change` makes of the record, again on one that moved
+    /// meanwhile. `None` when the record is gone or `change` leaves it alone.
+    pub async fn update(
+        &self,
+        id: &str,
+        mut change: impl FnMut(&Binding) -> Option<Binding>,
+    ) -> Result<Option<Binding>, HarnessError> {
+        const ATTEMPTS: usize = 8;
+        for _ in 0..ATTEMPTS {
+            let Some(current) = self.get(id).await? else {
+                return Ok(None);
+            };
+            let Some(next) = change(&current) else {
+                return Ok(None);
+            };
+            if next == current || self.replace_if_unchanged(&current, &next).await? {
+                return Ok(Some(next));
+            }
+        }
+        Err(HarnessError::State(format!(
+            "binding {id} moved during {ATTEMPTS} attempts to change it"
+        )))
+    }
+
     /// Swap `expected` for `next` atomically; `false` means the record moved first.
     pub async fn replace_if_unchanged(
         &self,
@@ -306,12 +330,19 @@ impl BindingStore {
     /// a `get` then a `put`, and a committed two-statement transaction
     /// dispatching both changes at once produced four claims and three
     /// deliveries — the fourth collided on the third's ordinal.
-    pub async fn claim_fire(&self, binding: &Binding) -> Result<ClaimOutcome, HarnessError> {
+    ///
+    /// `came_at` is when an event that was held back came: the deadline is
+    /// judged by it. `None` judges by now.
+    pub async fn claim_fire(
+        &self,
+        binding: &Binding,
+        came_at: Option<i64>,
+    ) -> Result<ClaimOutcome, HarnessError> {
         const ATTEMPTS: usize = 8;
         let mut expected = binding.clone();
         for _ in 0..ATTEMPTS {
             let now = crate::types::message::AgentMessage::now_ms();
-            if expected.is_exhausted(now) {
+            if expected.is_exhausted(came_at.unwrap_or(now)) {
                 return Ok(ClaimOutcome::Exhausted(Box::new(expected)));
             }
             let mut next = expected.clone();
@@ -333,7 +364,9 @@ impl BindingStore {
                         return Ok(ClaimOutcome::Gone);
                     }
                     match serde_json::from_value::<Binding>(current) {
-                        Ok(fresh) if retargeted(binding, &fresh) => return Ok(ClaimOutcome::Gone),
+                        Ok(fresh) if fresh.paused_at.is_some() || retargeted(binding, &fresh) => {
+                            return Ok(ClaimOutcome::Gone);
+                        }
                         Ok(fresh) => expected = fresh,
                         Err(e) => {
                             return Err(HarnessError::State(format!(
@@ -439,7 +472,8 @@ impl BindingStore {
 }
 
 fn is_live_acknowledged_duplicate(binding: &Binding, key: &Value, now: i64) -> bool {
-    binding.observer_id.is_some()
+    // A paused one comes back as it is ([`super::archive`]).
+    (binding.observer_id.is_some() || binding.paused_at.is_some())
         && !binding.is_exhausted(now)
         && binding.dedup_key.as_ref() == Some(key)
 }
@@ -528,6 +562,8 @@ mod tests {
             dedup_key: dedup,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

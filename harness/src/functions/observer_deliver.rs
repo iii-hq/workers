@@ -20,7 +20,7 @@
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → caller check → stale-target check → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → archived check → stale-target check → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -135,6 +135,7 @@ pub fn delivered(
             let binding = sidecar.map_or_else(|| envelope.observer_id.clone(), str::to_string);
             let origin = Origin {
                 function_id: envelope.function_id.clone(),
+                started_at_ms: envelope.started_at_ms as i64,
                 worker_name: envelope
                     .caller
                     .as_ref()
@@ -159,11 +160,14 @@ pub fn delivered(
     }
 }
 
-/// Who made an observed call: what [`admits`] decides delivery on.
+/// Who made an observed call, and when: what [`admits`] decides delivery on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     /// The observed function.
     pub function_id: String,
+    /// When the engine started the call (epoch ms): deliveries overlap, so
+    /// only this says which of two calls was first.
+    pub started_at_ms: i64,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
     /// The harness session the call was made for, from its call metadata. None
@@ -325,13 +329,38 @@ pub async fn deliver(
         origin.as_ref(),
     )
     .await;
-    // The engine does not retry a failed activation: a report that hit the store retries itself.
-    if let Some(binding) = binding.filter(|id| crate::child_report::is_report_id(id))
-        && !matches!(&result, Ok(r) if r.gate.as_deref() != Some("store"))
+    if let Some(binding) = binding {
+        retry_report(deps, binding, &result);
+    }
+    result
+}
+
+/// Deliver to `binding` the event an archive held back since `came_at`
+/// ([`crate::bindings::archive`]). [`handle`] let it in when it came.
+pub(crate) async fn deliver_held(
+    deps: &Deps,
+    binding: Binding,
+    event: Value,
+    came_at: i64,
+) -> Result<DeliverResult, crate::error::HarnessError> {
+    let id = binding.id.clone();
+    let result = fire_rest(deps, binding, event, Some(came_at), false).await;
+    tracing::debug!(binding = %id, ?result, "held delivery done");
+    retry_report(deps, id, &result);
+    result
+}
+
+/// The engine does not retry a failed activation: a report that hit the store retries itself.
+fn retry_report(
+    deps: &Deps,
+    binding: String,
+    result: &Result<DeliverResult, crate::error::HarnessError>,
+) {
+    if crate::child_report::is_report_id(&binding)
+        && !matches!(result, Ok(r) if r.gate.as_deref() != Some("store"))
     {
         tokio::spawn(crate::child_report::retry(deps.clone(), binding));
     }
-    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -432,10 +461,8 @@ async fn fire(
         }
     };
 
-    if super::delete_session_tree::guard_owner(deps, &binding.owner.session_id)
-        .await?
-        .is_some()
-    {
+    let deleted_by = super::delete_session_tree::guard_owner(deps, &binding.owner.session_id).await;
+    if matches!(deleted_by, Ok(Some(_))) {
         return Ok(DeliverResult::stopped(
             "deleting",
             "owner session is being deleted",
@@ -456,6 +483,45 @@ async fn fire(
         ));
     }
 
+    // The binding pass pauses these; this is for the call that came first, for
+    // an archive no event told of, for one that can still be undone, and for a
+    // conversation that cannot be read.
+    let started_at = origin.map(|origin| origin.started_at_ms);
+    let readable = deleted_by.is_ok();
+    if let Some(stopped) =
+        crate::bindings::archive::stops_delivery(deps, &binding, &event, started_at, readable).await
+    {
+        return Ok(stopped);
+    }
+    // What starts no turn does not wait.
+    deleted_by?;
+
+    fire_rest(deps, binding, event, None, replayed).await
+}
+
+/// The rest of a delivery, once nothing about its caller or its conversation
+/// stops it. `came_at` is when an event that was held back came: a deadline
+/// that passed since does not stop it.
+///
+/// On the heap: it goes on into a child's report and a send, and a frame of
+/// [`handle`] around all that is more than a thread's stack holds.
+fn fire_rest(
+    deps: &Deps,
+    binding: Binding,
+    event: Value,
+    came_at: Option<i64>,
+    replayed: bool,
+) -> BoxFuture<'_, Result<DeliverResult, crate::error::HarnessError>> {
+    Box::pin(fire_rest_inline(deps, binding, event, came_at, replayed))
+}
+
+async fn fire_rest_inline(
+    deps: &Deps,
+    binding: Binding,
+    event: Value,
+    came_at: Option<i64>,
+    replayed: bool,
+) -> Result<DeliverResult, crate::error::HarnessError> {
     // A record that may no longer run (a spawn target, a source no agent
     // observes) must never dispatch: retire it on both sides and tell the owner
     // why. The startup sweep mass-retires these; this is the race backstop for
@@ -480,8 +546,8 @@ async fn fire(
     }
 
     let now = AgentMessage::now_ms();
-    if binding.is_exhausted(now) {
-        return Ok(stop_spent(deps, &binding, "binding already spent").await);
+    if binding.is_exhausted(came_at.unwrap_or(now)) {
+        return Ok(stop_spent(deps, &binding, came_at, "binding already spent").await);
     }
 
     // A child report's event only points at an ending: the gate rebuilds the report.
@@ -507,12 +573,12 @@ async fn fire(
     // Marked before the claim, so no binding pass here sees the spent record
     // without it: a claimed observer keeps its session parked until `retire` below.
     let in_flight = deps.deliveries.enter(&binding.id);
-    let claimed = match store.claim_fire(&binding).await {
+    let store = deps.bindings().await;
+    let claimed = match store.claim_fire(&binding, came_at).await {
         Ok(crate::bindings::ClaimOutcome::Claimed(b)) => *b,
         Ok(crate::bindings::ClaimOutcome::Exhausted(current)) => {
-            return Ok(
-                stop_spent(deps, &current, "another fire spent the last of the budget").await,
-            );
+            let reason = "another fire spent the last of the budget";
+            return Ok(stop_spent(deps, &current, came_at, reason).await);
         }
         Ok(crate::bindings::ClaimOutcome::Gone) => {
             return Ok(DeliverResult::stopped(
@@ -534,6 +600,11 @@ async fn fire(
             // the owner once per binding — the entry id makes the injection
             // idempotent — so the failure surfaces where the notification was
             // expected, not only in worker logs nobody is tailing.
+            let stopped = DeliverResult::stopped("store", format!("claim failed: {e}"));
+            if came_at.is_some() {
+                // Held back, so it is still there and tried again.
+                return Ok(stopped);
+            }
             tracing::error!(binding = %binding.id, error = %e, "claim failed; dropping fire");
             let watch = binding
                 .source_text()
@@ -546,21 +617,17 @@ async fn fire(
                  `state::compare-and-set` in the stack?).",
                 binding.id
             );
-            if let Err(inject_err) = crate::functions::send::inject(
+            if let Err(inject_err) = crate::bindings::archive::inject_notice(
                 deps,
-                &binding.owner.session_id,
+                &binding,
                 AgentMessage::user_text(notice),
-                Some(&format!("e_claimfail_{}", binding.id)),
-                Some(&json!({ "notification": true, "binding": binding.id })),
+                &format!("e_claimfail_{}", binding.id),
             )
             .await
             {
                 tracing::warn!(binding = %binding.id, error = %inject_err, "claim-failure notice failed");
             }
-            return Ok(DeliverResult::stopped(
-                "store",
-                format!("claim failed: {e}"),
-            ));
+            return Ok(stopped);
         }
     };
     // Counted after the claim: two reports ending at once must not see each other as pending.
@@ -1158,7 +1225,15 @@ fn spent_attempt(binding: &Binding) -> SpentAttempt {
     }
 }
 
-async fn stop_spent(deps: &Deps, binding: &Binding, reason: &str) -> DeliverResult {
+/// `came_at`: an event that was held back, and more may wait. One that came too
+/// late does not retire the binding under those that came in time; the binding
+/// pass does, once they are delivered.
+async fn stop_spent(
+    deps: &Deps,
+    binding: &Binding,
+    came_at: Option<i64>,
+    reason: &str,
+) -> DeliverResult {
     match spent_attempt(binding) {
         SpentAttempt::Duplicate => {
             tracing::debug!(
@@ -1168,7 +1243,7 @@ async fn stop_spent(deps: &Deps, binding: &Binding, reason: &str) -> DeliverResu
             );
         }
         SpentAttempt::Expired => {
-            if retire(deps, binding).await {
+            if came_at.is_none() && retire(deps, binding).await {
                 crate::bindings::expiry::report_expired_retirement(deps, binding).await;
             }
         }
@@ -1249,12 +1324,11 @@ fn delivery_retirement_reason(
 /// re-injection idempotent — one notice per binding, while every later skip
 /// still writes its own record.
 async fn notify_condition_failure(deps: &Deps, binding: &Binding, skip: &Skip) {
-    if let Err(e) = crate::functions::send::inject(
+    if let Err(e) = crate::bindings::archive::inject_notice(
         deps,
-        &binding.owner.session_id,
+        binding,
         AgentMessage::user_text(condition_failure_text(binding, skip)),
-        Some(&condition_failure_entry_id(&binding.id)),
-        Some(&json!({ "notification": true, "binding": binding.id })),
+        &condition_failure_entry_id(&binding.id),
     )
     .await
     {
@@ -1518,6 +1592,7 @@ mod tests {
         };
         let call = |session: Option<&str>| Origin {
             function_id: "shop::restock".into(),
+            started_at_ms: 0,
             worker_name: Some("shop".into()),
             session: session.map(str::to_string),
         };
@@ -1628,6 +1703,8 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         };
         let big = json!({ "blob": "x".repeat(20_000) });
@@ -2155,6 +2232,8 @@ mod tests {
             dedup_key: Some(json!({ "function_id": function_id })),
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }
@@ -2370,6 +2449,7 @@ mod tests {
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
+                started_at_ms: 1,
                 worker_name: Some("harness".into()),
                 session: Some("s_a".into()),
             })
@@ -2387,6 +2467,7 @@ mod tests {
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
+                started_at_ms: 1,
                 worker_name: None,
                 session: None,
             })
@@ -2409,6 +2490,7 @@ mod tests {
     fn origin(function_id: &str, worker_name: Option<&str>, session: Option<&str>) -> Origin {
         Origin {
             function_id: function_id.into(),
+            started_at_ms: 1,
             worker_name: worker_name.map(str::to_string),
             session: session.map(str::to_string),
         }

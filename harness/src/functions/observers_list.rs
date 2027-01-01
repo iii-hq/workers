@@ -74,6 +74,10 @@ pub struct ObserverRow {
     pub expires_at: Option<i64>,
     pub fires: u64,
     pub created_at: i64,
+    /// Since when it is paused (epoch ms), because its conversation is
+    /// archived: it delivers nothing until `session::unarchive`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -127,6 +131,7 @@ fn row_from(binding: &Binding) -> ObserverRow {
         expires_at: binding.lifecycle.expires_at,
         fires: binding.fires,
         created_at: binding.created_at,
+        paused_at: binding.paused_at,
     }
 }
 
@@ -170,12 +175,16 @@ pub async fn waiting(
 /// Group the live notifying observers by the session they deliver into. Pure —
 /// the store read is the only I/O. An observer past its deadline still counts:
 /// until the expiry pass retires it, it owes its session the expiry notice,
-/// which notifies it all the same (`bindings::is_active_observer`).
+/// which notifies it all the same (`bindings::is_active_observer`). One an
+/// archive paused notifies nobody and does not count.
 fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
     bindings.sort_by_key(|b| b.created_at);
     let mut sessions: Vec<WaitingSession> = Vec::new();
     for binding in &bindings {
-        if binding.target.function_id != crate::functions::SEND_ID || binding.is_spent() {
+        if binding.target.function_id != crate::functions::SEND_ID
+            || binding.is_spent()
+            || binding.paused_at.is_some()
+        {
             continue;
         }
         let session_id = crate::bindings::expiry::notified_session(binding);
@@ -246,8 +255,10 @@ pub async fn dispose(
     // Removing an active observer from outside the owner's own turn strands
     // the parked owner silently — tell it, same as an expiry would.
     if was_active_observer {
-        crate::bindings::expiry::report_observer_removed(deps, &binding, OBSERVERS_DISPOSE_ID)
-            .await;
+        let cause = crate::bindings::expiry::ObserverLost::Unregistered {
+            by: OBSERVERS_DISPOSE_ID,
+        };
+        crate::bindings::expiry::report_observer_lost(deps, &binding, cause).await;
     } else {
         record_disposed(deps, &binding).await;
     }
@@ -345,6 +356,8 @@ mod tests {
             })),
             fires: 3,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at,
         }
     }

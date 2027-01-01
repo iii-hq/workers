@@ -214,8 +214,8 @@
   had not connected yet, the session heard nothing before the observer's
   deadline. The harness now tries again until then.
 - **An observer that fires at once is no failed observe.** When a one-shot observer
-  delivered its event before `harness::observe` was done, as one of a workflow run
-  that already ended can, the agent was told that observing failed, and got the
+  with a `target` called it before `harness::observe` was done, as one of a workflow
+  run that already ended can, the agent was told that observing failed, and got the
   event all the same. It now gets the observer's id. An observer that is refused
   still fails with the reason.
 - **A skipped question is dimmed once.** Its boxes were fainter than the words beside them, and so was
@@ -360,6 +360,26 @@
   - iii's own hooks see the result as the hooks before them left it. After a hook that withholds it
     or drops its `details`, approval-gate may not show its card for a folder, and `ide` may miss a
     file change in its history. A `priority` above 0 lets them go first.
+- **A conversation archived with `session::archive` is not notified any more.** The observers
+  that notify it, its sub-agents and its side chats are paused 60 seconds after the archive;
+  before, a cron tick or a watch went on starting turns there. `session::unarchive` within the
+  60 seconds loses nothing (up to 100 events wait for each observer). Later it brings the same
+  observers back, and a message says that what happened in between may not have arrived. Events
+  lost with a restart of the harness are told once, too, and that message starts a turn unless
+  the conversation was stopped. This needs a session-manager with
+  `session::archived`; with an older one nothing is paused. Before you go back to an older
+  harness, unarchive the conversations whose observers are paused (`harness::observers::list`
+  shows them with `paused_at`), and wait until they were told about lost events.
+  Conversations archived before this version are paused at the first start and come back the
+  same way. An observer whose source refuses it at the return is removed, and the
+  conversation is told. An exchange that waited on a paused observer ends as cancelled. `harness::observe`
+  without a `target` is refused while the conversation is archived. Observers with a `target`
+  go on. The Archive entry in the ADE's sidebar does none of this: it files the chat in that
+  browser only.
+- **What notifies a conversation waits while session-manager is away.** Nobody can say then
+  whether the conversation is archived, so deliveries, child reports and deadlines wait, up to
+  100 events for each observer, and arrive late and in order. Before, they were tried once and
+  could be lost. An observer with a `target` can still lose what comes meanwhile.
 - **The model reads a file's name where the message mentions it.** A user message's
   `@attachment(id="a_…")` tokens reach the model as the names of their files (`compare
   report.pdf with login.png`), with the id beside a name that two files share, and with the
@@ -373,7 +393,6 @@
   already has such messages is read anew once, on its first turn after the update: its cached
   prefix changes, and a model whose reasoning is bound to that prefix loses the earlier
   reasoning.
-
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

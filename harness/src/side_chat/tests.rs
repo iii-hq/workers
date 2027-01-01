@@ -121,6 +121,13 @@ impl Data {
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
             "engine::workers::register" => json!({ "success": true }),
+            // Nothing is archived here.
+            "session::archived" => json!({ "sessions": p["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() }),
             "session::get" => self
                 .sessions
                 .get(&sid)
@@ -2228,6 +2235,17 @@ async fn side_chat_metrics_exclude_copied_history() {
     assert_eq!(metrics.totals.cost_usd, Some(0.002));
     let value = serde_json::to_value(row).unwrap();
     assert_eq!(value["forked"]["turns"], 2);
+}
+
+/// Prevents: a side chat opened on a stopped conversation counting as stopped
+/// itself, so that an observer it creates before its first turn expires unsaid.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_of_a_stopped_conversation_is_not_stopped() {
+    let fake = Fake::with_conversation().await;
+    let mut parent = fake.turn(MAIN).await.unwrap();
+    parent.stopped_at = Some(5);
+    assert!(parent.was_stopped());
+    assert!(!seeded_record(&parent, "s_side").was_stopped());
 }
 
 /// Prevents: P156: a side chat's header naming the account its

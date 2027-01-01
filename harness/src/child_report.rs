@@ -14,6 +14,7 @@ use crate::functions::ext_turn::ExtTurnRecord;
 use crate::functions::observer_deliver::{
     self, DeliverResult, NOTIFICATION_TEXT_MAX, truncate_chars,
 };
+use crate::turn_loop::ExchangeEnd;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
 use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer};
@@ -762,14 +763,29 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     if !reports.iter().any(|r| r.id == b.id) {
         return Err(stop("report already claimed or retired"));
     }
-    // A cancelled child never speaks: nearly every cancel is a stop or a deletion.
+    // A cancelled child never speaks: nearly every cancel is a stop or a deletion. An
+    // archived parent was put away: its children may finish, but start nothing in it.
+    let archived = match crate::bindings::archive::read_final(deps, owner).await {
+        Ok(archived) => archived,
+        // It retires either way; this only says why.
+        Err(_) if ending.cancelled() => false,
+        Err(error) => return Err(DeliverResult::stopped("store", error.to_string())),
+    };
     if ending.cancelled()
         || crate::bindings::expiry::stopped_turn(deps, owner)
             .await
             .is_some()
+        || archived
     {
-        retire_quietly(deps, owner, &reports).await;
-        return Err(stop("the child was cancelled or the parent stopped"));
+        let end = if archived {
+            ExchangeEnd::Archived
+        } else {
+            ExchangeEnd::Stopped
+        };
+        retire_quietly(deps, owner, &reports, end).await;
+        return Err(stop(
+            "the child was cancelled, or the parent stopped or archived",
+        ));
     }
     let (first, rest) = reports.split_first().expect("holds b");
     // Before the claim, so `first` keeps the parent parked meanwhile; every activation
@@ -928,7 +944,7 @@ async fn remove(deps: &Deps, b: &Binding) -> Result<bool, HarnessError> {
 
 /// Retire under the parent's lock, so the parent's own finalize either ran first (parked:
 /// end its exchange here) or runs after (it finds no observer and ends terminal).
-async fn retire_quietly(deps: &Deps, parent: &str, reports: &[Binding]) {
+async fn retire_quietly(deps: &Deps, parent: &str, reports: &[Binding], end: ExchangeEnd) {
     let guard = deps.locks.guard(parent).await;
     let record = match read_turn(deps, parent).await {
         Ok(Some(record)) => record,
@@ -942,34 +958,34 @@ async fn retire_quietly(deps: &Deps, parent: &str, reports: &[Binding]) {
     if !retire(deps, reports).await {
         return;
     }
-    close_if_parked(deps, parent, &record, reports, guard).await;
+    let open = left_open(deps, parent, &record, reports).await;
+    // The closer takes the lock itself; its turn_id filter guards the gap.
+    drop(guard);
+    if open {
+        crate::turn_loop::finish_stopped_exchange(deps, parent, &record.turn_id, end).await;
+    }
 }
 
-/// End the exchange `record` left open when `dropped` parked it and nothing else is
-/// left to end it. Takes the held session guard: the closer takes the lock itself.
-async fn close_if_parked(
+/// Whether `record` left its exchange open because `dropped` parked it, and nothing else
+/// is left to end it.
+async fn left_open(
     deps: &Deps,
     session_id: &str,
     record: &TurnRecord,
     dropped: &[Binding],
-    guard: crate::locks::LockGuard,
-) {
+) -> bool {
     // Only a report that parked the last turn leaves an exchange to end.
     let parked = dropped
         .iter()
         .any(|b| crate::bindings::parks_turn(b, record.created_at, &record.fired_observers));
-    if !parked || !record.status.is_terminal() || record.exchange_finished || record.continues {
-        return;
-    }
-    if matches!(
-        crate::functions::delete_session_tree::guard_owner(deps, session_id).await,
-        Ok(Some(_))
-    ) {
-        return;
-    }
-    // The closer's turn_id filter guards the gap.
-    drop(guard);
-    crate::turn_loop::finish_stopped_exchange(deps, session_id, &record.turn_id).await;
+    parked
+        && record.status.is_terminal()
+        && !record.exchange_finished
+        && !record.continues
+        && !matches!(
+            crate::functions::delete_session_tree::guard_owner(deps, session_id).await,
+            Ok(Some(_))
+        )
 }
 
 /// A stopped or deleted session waits on no child: they are cancelled with it.
@@ -998,18 +1014,54 @@ pub(crate) async fn drop_own_reports(deps: &Deps, session_id: &str) -> Vec<Bindi
 
 /// End the exchange of a session whose last turn `dropped` reports had parked, once no
 /// other observer is left.
-pub(crate) async fn close_parked(deps: &Deps, session_id: &str, dropped: &[Binding]) {
-    if dropped.is_empty() {
-        return;
-    }
-    let guard = deps.locks.guard(session_id).await;
-    match read_turn(deps, session_id).await {
-        Ok(Some(record)) => close_if_parked(deps, session_id, &record, dropped, guard).await,
+pub(crate) async fn close_parked(
+    deps: &Deps,
+    session_id: &str,
+    dropped: &[Binding],
+    end: ExchangeEnd,
+) {
+    match parked_turn(deps, session_id, dropped).await {
+        Ok(Some(turn_id)) => {
+            crate::turn_loop::finish_stopped_exchange(deps, session_id, &turn_id, end).await;
+        }
         Ok(None) => {}
         Err(error) => {
             tracing::warn!(session_id, %error, "could not read a stopped session to end its exchange")
         }
     }
+}
+
+/// [`close_parked`] for a caller that comes back after a failure.
+pub(crate) async fn try_close_parked(
+    deps: &Deps,
+    session_id: &str,
+    dropped: &[Binding],
+    end: ExchangeEnd,
+) -> Result<(), HarnessError> {
+    match parked_turn(deps, session_id, dropped).await? {
+        Some(turn_id) => {
+            crate::turn_loop::try_finish_stopped_exchange(deps, session_id, &turn_id, end).await
+        }
+        None => Ok(()),
+    }
+}
+
+/// The session's last turn, when `dropped` left its exchange open. Under the lock: it
+/// waits out a turn that is just finishing.
+async fn parked_turn(
+    deps: &Deps,
+    session_id: &str,
+    dropped: &[Binding],
+) -> Result<Option<String>, HarnessError> {
+    if dropped.is_empty() {
+        return Ok(None);
+    }
+    let _guard = deps.locks.guard(session_id).await;
+    let Some(record) = read_turn(deps, session_id).await? else {
+        return Ok(None);
+    };
+    let open = left_open(deps, session_id, &record, dropped).await;
+    Ok(open.then_some(record.turn_id))
 }
 
 /// A session's turn, read again after a transient failure: a lost read strands a parked parent.
@@ -1087,7 +1139,7 @@ pub(crate) async fn child_gone(deps: &Deps, child: &str) {
             .push(b);
     }
     for (owner, reports) in by_owner {
-        retire_quietly(deps, &owner, &reports).await;
+        retire_quietly(deps, &owner, &reports, ExchangeEnd::Stopped).await;
     }
 }
 
@@ -1181,6 +1233,8 @@ pub(crate) async fn add_report(
         ),
         fires: 0,
         claimed_at: None,
+        paused_at: None,
+        gap: None,
         created_at: now,
     };
     match store.reserve(&binding).await {
@@ -1461,6 +1515,8 @@ pub(crate) mod tests {
             dedup_key: Some(json!({ "label": "child Reader", "action": "child Reader ends" })),
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 1000,
         }
     }

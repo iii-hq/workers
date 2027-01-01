@@ -150,7 +150,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         }
     }
     for (session_id, reports) in &dropped {
-        crate::child_report::close_parked(deps, session_id, reports).await;
+        let end = crate::turn_loop::ExchangeEnd::Stopped;
+        crate::child_report::close_parked(deps, session_id, reports, end).await;
     }
     kill_session_jobs(deps, session_ids).await;
     if !errors.is_empty() {
@@ -484,7 +485,8 @@ pub(crate) async fn cancel_continuation(
     // stored `continues` after the stop's terminal completion.
     let ended = async {
         crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
-        crate::turn_loop::end_stopped_exchange(deps, record).await
+        let end = crate::turn_loop::ExchangeEnd::Stopped;
+        crate::turn_loop::end_stopped_exchange(deps, record, end).await
     }
     .await;
     if ended.is_err() {

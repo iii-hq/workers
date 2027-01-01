@@ -255,8 +255,9 @@ impl Recreated {
 async fn replay_observers(deps: &Deps, bindings: Vec<crate::bindings::Binding>) -> Replay {
     let mut replay = Replay::default();
     for binding in bindings {
-        // This process already observes it (created after boot).
-        if deps.observer_handles.contains(&binding.id) {
+        // This process already observes it (created after boot), or an
+        // archive paused it ([`super::archive`]).
+        if deps.observer_handles.contains(&binding.id) || binding.paused_at.is_some() {
             continue;
         }
         match recreate_observer(deps, binding, true).await {
@@ -287,8 +288,8 @@ pub(crate) async fn observe_again(deps: &Deps, binding_id: &str) {
     }
     let store = deps.bindings().await;
     let binding = match store.get(binding_id).await {
-        Ok(Some(binding)) => binding,
-        Ok(None) => {
+        Ok(Some(binding)) if binding.paused_at.is_none() => binding,
+        Ok(_) => {
             deps.observer_handles.remove(binding_id);
             return;
         }
@@ -312,7 +313,8 @@ pub(crate) async fn observe_again(deps: &Deps, binding_id: &str) {
         return;
     };
     // An unobserve or a retirement that raced the new observer deleted the record
-    // after the read above, and its dispose missed the new observer.
+    // after the read above, or an archive paused it, and its dispose missed the
+    // new observer.
     // shortcut: one whose dispose ran before the new observer and whose delete
     // lands after this read still leaves it until the next sweep's orphan
     // pass; upgrade by making removals delete before they dispose.
@@ -320,7 +322,10 @@ pub(crate) async fn observe_again(deps: &Deps, binding_id: &str) {
         .observer_handles
         .get(binding_id)
         .is_some_and(|handle| handle.state() != iii_sdk::ObserverState::Disposed);
-    if live && matches!(store.get(binding_id).await, Ok(None)) {
+    if live
+        && let Ok(current) = store.get(binding_id).await
+        && current.is_none_or(|binding| binding.paused_at.is_some())
+    {
         super::dispose_observer(deps, binding_id).await;
         return;
     }
@@ -405,20 +410,27 @@ async fn recreate_observer(
     }
     super::compose::schedule(deps, &binding);
     drop(_topology);
-    let caught_up = catch_up_state_observer(deps, &binding).await;
-    if caught_up == CatchUp::Unknown {
-        spawn_catch_up_again(deps, &binding.id);
-    }
     Recreated::Settled {
         reattached,
-        caught_up: caught_up == CatchUp::Delivered,
+        caught_up: catch_up(deps, &binding).await,
     }
 }
 
+/// [`catch_up_state_observer`], tried again in the background until it is
+/// known; whether a missed notification was delivered now.
+pub(super) async fn catch_up(deps: &Deps, binding: &crate::bindings::Binding) -> bool {
+    let caught_up = catch_up_state_observer(deps, binding).await;
+    if caught_up == CatchUp::Unknown {
+        spawn_catch_up_again(deps, &binding.id);
+    }
+    caught_up == CatchUp::Delivered
+}
+
 /// `binding` as it is stored now, when it may still be observed: `None` once
-/// its owner is being deleted, or it was removed, fired or ran out since it
-/// was read. An observer without a record would stay until the next orphan
-/// pass. Read under [`Deps::topology`], so no deletion starts meanwhile.
+/// its owner is being deleted, or it was removed, fired, ran out or was paused
+/// by an archive since it was read. An observer without a record would stay
+/// until the next orphan pass. Read under [`Deps::topology`], so no deletion
+/// starts meanwhile.
 async fn observable_record(
     deps: &Deps,
     binding: &crate::bindings::Binding,
@@ -433,7 +445,8 @@ async fn observable_record(
     let current = deps.bindings().await.get(&binding.id).await?;
     // Expiry (bindings::expiry) owns the retirement of a spent one and its
     // owner notice.
-    Ok(current.filter(|b| !b.is_exhausted(crate::subscriptions::fired::now_ms())))
+    let now = crate::subscriptions::fired::now_ms();
+    Ok(current.filter(|b| !b.is_exhausted(now) && b.paused_at.is_none()))
 }
 
 /// Why the engine refuses an observer whose id another one holds.
@@ -447,7 +460,7 @@ const OBSERVER_ID_CONFLICT: &str = "OBSERVER_ID_CONFLICT";
 /// previous connection's suspended observer is replaced by the new observe,
 /// since both connections declare the worker name `harness` in the same
 /// namespace.
-fn spawn_take_over(
+pub(super) fn spawn_take_over(
     deps: &Deps,
     binding: &crate::bindings::Binding,
     mut handle: iii_sdk::ObserverHandle,
@@ -604,6 +617,9 @@ async fn catch_up_state_observer(deps: &Deps, binding: &crate::bindings::Binding
                 None => CatchUp::Delivered,
                 // The record could not be read or claimed.
                 Some("store") => CatchUp::Unknown,
+                // Dropped before a pass has paused the binding. Unarchived
+                // before that, nothing else would catch it up.
+                Some("archived") if !super::archive::holds(deps, &binding.id) => CatchUp::Unknown,
                 Some(_) => CatchUp::Nothing,
             }
         }
@@ -655,8 +671,8 @@ fn spawn_catch_up_again(deps: &Deps, binding_id: &str) {
 }
 
 /// One more try, from the stored record: done as well once the binding fired,
-/// was removed or ran out. A dead observer is left to [`observe_again`], which
-/// catches up itself.
+/// was removed or ran out. A dead observer is left to [`observe_again`], and a
+/// paused one to the unarchive: both catch up themselves.
 async fn catch_up_again(deps: &Deps, binding_id: &str) -> Sweep {
     if is_dead(deps, binding_id) {
         return Sweep::Done;
@@ -666,7 +682,7 @@ async fn catch_up_again(deps: &Deps, binding_id: &str) -> Sweep {
         Ok(None) => return Sweep::Done,
         Err(_) => return Sweep::Unread,
     };
-    if binding.is_exhausted(crate::subscriptions::fired::now_ms()) {
+    if binding.is_exhausted(crate::subscriptions::fired::now_ms()) || binding.paused_at.is_some() {
         return Sweep::Done;
     }
     match catch_up_state_observer(deps, &binding).await {
@@ -752,12 +768,11 @@ pub async fn retire_binding(deps: &Deps, binding: &crate::bindings::Binding, why
         why.notice()
     );
     let message = crate::types::message::AgentMessage::user_text(notice);
-    if let Err(e) = crate::functions::send::inject(
+    if let Err(e) = super::archive::inject_notice(
         deps,
-        &binding.owner.session_id,
+        binding,
         message,
-        Some(&format!("e_stalespawn_{}", binding.id)),
-        Some(&json!({ "notification": true, "binding": binding.id })),
+        &format!("e_stalespawn_{}", binding.id),
     )
     .await
     {
@@ -981,6 +996,8 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
+            gap: None,
             created_at: 0,
         }
     }

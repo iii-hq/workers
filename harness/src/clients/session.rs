@@ -1,7 +1,7 @@
 //! `session-manager` client: ensure/create a session, append and update
 //! messages, set status, and load the active path. Required dependency.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use iii_sdk::IIIClient;
@@ -67,6 +67,19 @@ pub struct SessionLink {
     /// `metadata.read_only` is true: an agent's own sub-agent, which its
     /// worker answers for.
     pub read_only: bool,
+}
+
+/// The archive a session counts under, as `session::archived` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ArchivedBy {
+    /// The archived root: the asked session or an ancestor.
+    pub session_id: String,
+    pub archived_at: i64,
+}
+
+#[derive(Deserialize)]
+struct ArchivedResponse {
+    sessions: HashMap<String, Option<ArchivedBy>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -512,6 +525,83 @@ impl SessionClient {
             .meta(session_id)
             .await?
             .map(|meta| meta.metadata.unwrap_or_default()))
+    }
+
+    /// Which of `session_ids` count as archived, by session-manager's rule
+    /// (`session::archived`). One that is missing in the answer could not be
+    /// read.
+    ///
+    /// With a session-manager from before that function every session counts as
+    /// active, as before archives paused anything, and the log says so once. One
+    /// that is just registering its functions is not taken for it: it is asked
+    /// again once `session::get` has answered.
+    pub async fn archived(
+        &self,
+        session_ids: &[String],
+    ) -> Result<HashMap<String, Option<ArchivedBy>>, HarnessError> {
+        const MAX_IDS: usize = 500;
+        static OLD: std::sync::Once = std::sync::Once::new();
+        let mut answers = HashMap::new();
+        for ids in session_ids.chunks(MAX_IDS) {
+            let mut known = self.archived_page(ids).await?;
+            if known.is_none() {
+                self.meta(&ids[0]).await?;
+                known = self.archived_page(ids).await?;
+            }
+            answers.extend(known.unwrap_or_else(|| {
+                OLD.call_once(|| {
+                    tracing::warn!("this session-manager has no session::archived: update it, or archived conversations go on being notified");
+                });
+                ids.iter().map(|id| (id.clone(), None)).collect()
+            }));
+        }
+        // After three that fail in a row session-manager may read no more in a
+        // call, so some are missing only because of those before them. Of three
+        // it tries each. Three times three without one answer: its store is
+        // away, and what still is missing counts as unreadable.
+        let missing: Vec<String> = session_ids
+            .iter()
+            .filter(|id| !answers.contains_key(*id))
+            .cloned()
+            .collect();
+        if missing.len() > 3 {
+            let mut unanswered = 0;
+            for ids in missing.chunks(3) {
+                let Ok(Some(known)) = self.archived_page(ids).await else {
+                    break;
+                };
+                unanswered = if known.is_empty() { unanswered + 1 } else { 0 };
+                answers.extend(known);
+                if unanswered == 3 {
+                    break;
+                }
+            }
+        }
+        Ok(answers)
+    }
+
+    /// `None`: `session::archived` is not registered.
+    async fn archived_page(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Option<HashMap<String, Option<ArchivedBy>>>, HarnessError> {
+        let request = CallRequest {
+            function_id: "session::archived".to_string(),
+            payload: json!({ "session_ids": session_ids }),
+            action: None,
+            timeout_ms: Some(self.timeout_ms),
+        };
+        let failed =
+            |error: String| HarnessError::Dependency(format!("session::archived: {error}"));
+        match self.iii.call(request).await {
+            Ok(response) => serde_json::from_value::<ArchivedResponse>(response)
+                .map(|response| Some(response.sessions))
+                .map_err(|error| failed(error.to_string())),
+            Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "function_not_found" => {
+                Ok(None)
+            }
+            Err(error) => Err(failed(error.to_string())),
+        }
     }
 
     /// An existing session's raw stored harness and metadata — `Ok(None)`

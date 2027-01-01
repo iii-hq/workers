@@ -44,6 +44,23 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// Listing the bindings answers an error.
+    pub(crate) fail_binding_list: bool,
+    /// Reading one binding answers an error.
+    pub(crate) fail_binding_get: bool,
+    /// Changing a binding answers an error.
+    pub(crate) fail_binding_swap: bool,
+    /// The next change of a binding is stored, and its answer is an error.
+    pub(crate) lose_binding_swap: bool,
+    /// The engine cannot dispose an observer.
+    pub(crate) fail_dispose: bool,
+    /// session-manager is from before `session::archived`.
+    pub(crate) old_session_manager: bool,
+    /// Archive `s1` when the function named here is called.
+    pub(crate) archive_during: Option<String>,
+    /// The engine refuses every observer; else it leaves them unanswered,
+    /// so they stay pending.
+    pub(crate) refuse_observers: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -87,6 +104,8 @@ pub(crate) struct Data {
 
 /// What the mock engine's `rpc` answers to leave a call without a reply.
 pub(crate) const NO_REPLY: &str = "__no_reply__";
+/// What it answers for a function nobody registered.
+const NOT_REGISTERED: &str = "__not_registered__";
 impl Data {
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
@@ -94,8 +113,29 @@ impl Data {
             .cloned()
             .unwrap_or(Value::Null)
     }
+    /// What `session::archived` answers for `id`: session-manager's rule, over
+    /// the rows of this mock. `None` when one on the way is malformed.
+    fn archived(&self, id: &str) -> Option<Value> {
+        let row = match self.sessions.get(id) {
+            Some(row) => row.get("metadata")?,
+            None => &self.metadata,
+        };
+        if row["archived_at"].is_number() {
+            return Some(json!({ "session_id": id, "archived_at": row["archived_at"] }));
+        }
+        let parent = ["parent_session_id", "side_chat_of"]
+            .into_iter()
+            .filter_map(|key| row[key].as_str())
+            .find(|id| !id.is_empty());
+        parent.map_or(Some(Value::Null), |parent| self.archived(parent))
+    }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
+        if self.archive_during.as_deref() == Some(function) {
+            self.archive_during = None;
+            let archived = json!({ "archived_at": AgentMessage::now_ms() });
+            self.sessions.get_mut("s1").unwrap()["metadata"] = archived;
+        }
         if let Some((during, cancels, turn)) = &self.stop_during
             && during == function
         {
@@ -140,6 +180,11 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get"
+                if self.fail_binding_get && scope == crate::state::BINDING_SCOPE =>
+            {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
@@ -156,7 +201,8 @@ impl Data {
             }
             "state::list" | "harness::state::list"
                 if (self.fail_ask_list && scope == crate::ask_store::SCOPE)
-                    || (self.fail_queue_list && scope == crate::state::QUEUE_SCOPE) =>
+                    || (self.fail_queue_list && scope == crate::state::QUEUE_SCOPE)
+                    || (self.fail_binding_list && scope == crate::state::BINDING_SCOPE) =>
             {
                 Err("state unavailable".into())
             }
@@ -173,7 +219,10 @@ impl Data {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
-            "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
+            "harness::state::compare-and-set"
+                if (self.fail_record_swap && scope == SCOPE)
+                    || (self.fail_binding_swap && scope == crate::state::BINDING_SCOPE) =>
+            {
                 Err("state unavailable".into())
             }
             "harness::state::compare-and-set" => {
@@ -183,9 +232,36 @@ impl Data {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
                 }
+                if scope == crate::state::BINDING_SCOPE
+                    && std::mem::take(&mut self.lose_binding_swap)
+                {
+                    return Err("the answer got lost".into());
+                }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
-            "session::get" if self.fail_session_get => Err("store unavailable".into()),
+            "session::archived" if self.old_session_manager => Err(NOT_REGISTERED.into()),
+            "session::get" | "session::archived" if self.fail_session_get => {
+                Err("store unavailable".into())
+            }
+            "session::archived" => {
+                let mut answers = serde_json::Map::new();
+                let mut failed = 0;
+                for id in p["session_ids"].as_array().unwrap() {
+                    let id = id.as_str().unwrap();
+                    // After three failed reads in a row it reads no more.
+                    if failed == 3 {
+                        break;
+                    }
+                    let row = self.sessions.get(id);
+                    let broken = row.is_some_and(|row| row.get("metadata").is_none());
+                    failed = if broken { failed + 1 } else { 0 };
+                    if let Some(answer) = self.archived(id) {
+                        answers.insert(id.to_string(), answer);
+                    }
+                }
+                Ok(json!({ "sessions": answers }))
+            }
+            "engine::observers::dispose" if !self.fail_dispose => Ok(json!({ "disposed": true })),
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))
@@ -433,6 +509,9 @@ impl Stack {
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
+                        Err(error) if error == NOT_REGISTERED => {
+                            reply["error"] = json!({"code":"function_not_found","message":error})
+                        }
                         Err(error) => {
                             let code = if error == "not_found" {
                                 "not_found"
@@ -443,6 +522,8 @@ impl Stack {
                         }
                     }
                     reply
+                } else if request["type"] == "observe" && shared.lock().unwrap().refuse_observers {
+                    json!({"type":"observeresult","id":request["id"],"state":"error","error":{"code":"NOT_OBSERVABLE","message":"nobody may observe it"}})
                 } else {
                     continue;
                 };

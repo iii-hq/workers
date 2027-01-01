@@ -185,7 +185,13 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session/invalid_request; unknown is session/not_found. Archive keeps the first date.
 // Calls session::on-meta-updated only when changed; its timestamp is read under the
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
+// The harness pauses the conversation's notifying observers 60 s after an archive; an
+// unarchive brings them back, however late.
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::archived — whether sessions count as archived, since when and through which root
+// (at most 500 ids). null: active, or unknown. Left out: it or a parent could not be read.
+{ session_ids: string[] } -> { sessions: { [session_id]: null | { session_id, archived_at } } }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as

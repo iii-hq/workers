@@ -33,6 +33,7 @@ use crate::events::{
 };
 use crate::functions::append::{AppendRequest, AppendResponse};
 use crate::functions::append_many::{AppendManyRequest, AppendManyResponse};
+use crate::functions::archived::{ArchivedBy, ArchivedRequest, ArchivedResponse};
 use crate::functions::create::{CreateRequest, CreateResponse};
 use crate::functions::delete::{DeleteRequest, DeleteResponse};
 use crate::functions::delete_attachment::{DeleteAttachmentRequest, DeleteAttachmentResponse};
@@ -969,6 +970,69 @@ impl SessionService {
         let ids: Vec<String> = members.iter().map(|m| m.session_id.to_string()).collect();
         let stored = self.store.stored_sizes(&ids).await?;
         Ok(archive::tree_sizes(&members, &stored))
+    }
+
+    /// `session::archived`: walk up from each id. A session met before is not
+    /// read again, and after three failed reads in a row nothing more is: a
+    /// store that is down is not asked for each id.
+    pub async fn archived(&self, req: ArchivedRequest) -> Result<ArchivedResponse, SessionError> {
+        use crate::functions::archived::MAX_IDS;
+        if req.session_ids.len() > MAX_IDS {
+            return Err(SessionError::InvalidRequest(format!(
+                "session::archived takes at most {MAX_IDS} session ids, got {}",
+                req.session_ids.len()
+            )));
+        }
+        // `None`: it or a parent could not be read.
+        let mut known: HashMap<String, Option<Option<ArchivedBy>>> = HashMap::new();
+        let mut failed = 0;
+        for id in &req.session_ids {
+            let mut path: Vec<String> = Vec::new();
+            let mut next = id.clone();
+            let answer = loop {
+                if let Some(answer) = known.get(&next) {
+                    break answer.clone();
+                }
+                if path.contains(&next) {
+                    break Some(None);
+                }
+                if failed >= 3 {
+                    break None;
+                }
+                let read = self.store.get_meta(&next).await;
+                path.push(next);
+                let meta = match read {
+                    Ok(Some(meta)) => meta,
+                    Ok(None) => break Some(None),
+                    Err(error) => {
+                        failed += 1;
+                        tracing::warn!(session_id = %id, %error, "could not read whether a session is archived");
+                        break None;
+                    }
+                };
+                failed = 0;
+                if let Some(archived_at) = archive::archived_at(&meta) {
+                    break Some(Some(ArchivedBy {
+                        session_id: meta.session_id,
+                        archived_at,
+                    }));
+                }
+                match archive::parent_id(&meta) {
+                    Some(parent) => next = parent.to_string(),
+                    None => break Some(None),
+                }
+            };
+            for id in path {
+                known.insert(id, answer.clone());
+            }
+        }
+        Ok(ArchivedResponse {
+            sessions: req
+                .session_ids
+                .into_iter()
+                .filter_map(|id| Some((id.clone(), known.get(&id)?.clone()?)))
+                .collect(),
+        })
     }
 
     /// `session::archive`: mark a root conversation archived, at `at` (an
@@ -5271,6 +5335,50 @@ mod tests {
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    /// A cycle ends the walk, a conversation that cannot be read is left out
+    /// with its sub-agents, and the others are answered.
+    #[tokio::test]
+    async fn archived_leaves_out_what_it_cannot_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let ensure = |id: &str, parent: &str| EnsureRequest {
+            session_id: id.into(),
+            title: None,
+            description: None,
+            kind: None,
+            harness: None,
+            metadata: serde_json::json!({ "parent_session_id": parent })
+                .as_object()
+                .cloned(),
+        };
+        for (id, parent) in [("root", ""), ("a", "b"), ("b", "a"), ("lost", "broken")] {
+            service.ensure(ensure(id, parent)).await.expect("ensure");
+        }
+        // Not a file, so reading it fails.
+        std::fs::create_dir(dir.path().join("broken.jsonl")).expect("dir");
+
+        let ids = ["root", "a", "lost", "broken"].map(String::from).to_vec();
+        let answer = service
+            .archived(ArchivedRequest { session_ids: ids })
+            .await
+            .expect("archived");
+
+        let ids: Vec<&str> = answer.sessions.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["a", "root"]);
+        assert!(answer.sessions.values().all(Option::is_none));
+    }
+
+    #[tokio::test]
+    async fn archived_refuses_more_than_500_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session_ids = (0..501).map(|n| format!("s_{n}")).collect();
+        let err = ticking_service(&dir)
+            .archived(ArchivedRequest { session_ids })
+            .await
+            .expect_err("too many");
+        assert!(matches!(err, SessionError::InvalidRequest(_)), "{err}");
     }
 
     #[tokio::test]

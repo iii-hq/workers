@@ -529,12 +529,11 @@ fn retirement_notice(binding: &Binding, watched: &str, why: &str) -> String {
 /// Tell the owner its binding is gone, why, and what to observe instead.
 async fn notify_retired(deps: &Deps, binding: &Binding, watched: &str, why: &str) {
     let notice = retirement_notice(binding, watched, why);
-    if let Err(error) = crate::functions::send::inject(
+    if let Err(error) = super::archive::inject_notice(
         deps,
-        &binding.owner.session_id,
+        binding,
         crate::types::message::AgentMessage::user_text(notice),
-        Some(&format!("e_untranslated_{}", binding.id)),
-        Some(&json!({ "notification": true, "binding": binding.id })),
+        &format!("e_untranslated_{}", binding.id),
     )
     .await
     {

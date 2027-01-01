@@ -116,6 +116,12 @@ impl Store {
                 Ok(json!({ "swapped": swapped, "current": current }))
             }
             "state::claim-namespace" => Ok(json!({ "claimed": true })),
+            "session::archived" => Ok(json!({ "sessions": data["session_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| (id.as_str().unwrap().to_string(), Value::Null))
+                .collect::<serde_json::Map<_, _>>() })),
             "session::get" => Ok(json!({ "meta": {
                 "session_id": data["session_id"], "title": "owner", "metadata": {}
             }})),
@@ -329,6 +335,8 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
         dedup_key: Some(json!({ "function_id": "state::on-changed" })),
         fires: 0,
         claimed_at: None,
+        paused_at: None,
+        gap: None,
         created_at: 0,
     }
 }

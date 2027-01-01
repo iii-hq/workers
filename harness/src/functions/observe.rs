@@ -1257,6 +1257,25 @@ async fn handle(
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
 
+    // The archive would pause it ([`crate::bindings::archive`]): say so instead,
+    // but only to a caller who may observe the function at all.
+    let archived = req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .map_err(|error| match error {
+                HarnessError::Dependency(why) => HarnessError::Dependency(format!(
+                    "{why}, so no observer was created: try again in a moment"
+                )),
+                error => error,
+            })?;
+    if archived {
+        return Err(HarnessError::InvalidRequest(
+            "this conversation is archived, so no observer can notify it: unarchive it first, or \
+             name a `target` function to call instead"
+                .into(),
+        ));
+    }
+
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     // Idempotency: an identical re-observe (a model retry, a re-run prompt in
@@ -1292,6 +1311,8 @@ async fn handle(
         dedup_key: Some(dedup),
         fires: 0,
         claimed_at: None,
+        paused_at: None,
+        gap: None,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -1334,6 +1355,14 @@ async fn handle(
     // the record.
     crate::bindings::compose::schedule(deps, &binding);
     drop(topology);
+    // Archived while the record was written: no pass has seen the binding yet.
+    if req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .unwrap_or(true)
+    {
+        deps.kicks.bindings.notify_one();
+    }
 
     let pending = match readiness(&handle).await {
         Readiness::Active => false,
@@ -3622,6 +3651,7 @@ pub(crate) mod tests {
             crate::timer::ON_TIMER_FN,
             "harness::on-turn-completed",
             "harness::on-session-deleted",
+            "harness::on-session-meta-updated",
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",

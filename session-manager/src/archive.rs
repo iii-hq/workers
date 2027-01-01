@@ -1,5 +1,6 @@
 //! Archived conversations and the size of a conversation's tree — the rules
-//! behind `session::archive` / `session::unarchive`, the `archived` filter of
+//! behind `session::archive` / `session::unarchive`, `session::archived`,
+//! the `archived` filter of
 //! `session::list` and `session::search`, and `session::sizes`.
 //!
 //! A conversation is archived when its root session has
@@ -69,7 +70,7 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
 
 /// The id of `meta`'s parent: `metadata.parent_session_id`, else
 /// `metadata.side_chat_of` (non-empty strings only).
-fn parent_id(meta: &SessionMeta) -> Option<&str> {
+pub fn parent_id(meta: &SessionMeta) -> Option<&str> {
     meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
 }
 

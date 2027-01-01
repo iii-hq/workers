@@ -833,6 +833,12 @@ pub struct TurnRecord {
 }
 
 impl TurnRecord {
+    /// Whether a stop reached this turn. `cancelled` alone does not say so: an
+    /// archive ends an exchange that way too.
+    pub fn was_stopped(&self) -> bool {
+        self.abort || self.stopped_at.is_some()
+    }
+
     /// Whether a person's message came after this turn was stopped: the stop
     /// was not about it, so it gets a turn of its own. One that came before is
     /// dropped with the turn.

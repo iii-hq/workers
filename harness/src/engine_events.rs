@@ -20,7 +20,8 @@
 //! observer before announcing.
 //!
 //! A kick is a [`Notify`] permit: a burst of events while a pass runs
-//! collapses into one follow-up pass, and no pass ever runs on a clock. The
+//! collapses into one follow-up pass, and no pass runs on a clock, except
+//! that a binding pass that failed runs again after a while. The
 //! same events bump a process-wide generation ([`subscribe_changes`]) that an
 //! in-flight dispatch re-samples the engine epoch on, to notice an engine
 //! restart without probing every second.
@@ -47,8 +48,10 @@ pub const ON_WORKERS_CHANGED_FN: &str = "engine::on-workers-changed";
 /// [`crate::inflight::run`], and [`run_catalog`].
 #[derive(Clone, Default)]
 pub struct RecoveryKicks {
-    /// Binding reconciliation: orphan delivery observers, Compose observer
-    /// recovery, and setting every stored binding's deadline timer again.
+    /// Binding reconciliation: observers of archived conversations, orphan
+    /// delivery observers, Compose observer recovery, and setting every stored
+    /// binding's deadline timer again. An archive and an unarchive kick it too
+    /// ([`crate::bindings::archive`]).
     pub bindings: Arc<Notify>,
     /// Orphaned-turn re-drive.
     pub turns: Arc<Notify>,
@@ -78,7 +81,7 @@ pub fn subscribe_changes() -> tokio::sync::watch::Receiver<u64> {
     ENGINE_CHANGES.subscribe()
 }
 
-fn note_engine_change() {
+pub(crate) fn note_engine_change() {
     ENGINE_CHANGES.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 

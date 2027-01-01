@@ -3533,6 +3533,48 @@ lists every session a live observer will notify (the chat list's "waiting on an
 observer" mark); new transcript records use the
 custom type `observer_fired`.
 
+Archiving a conversation with `session::archive` pauses the observers that notify
+it, its sub-agents and its side chats, also when the harness was down at that
+moment: nothing they observe starts another turn there. For 60 seconds the archive
+can be undone without a loss: deliveries and deadlines wait, and
+`session::unarchive` lets them through at once, in order and before anything newer.
+Up to 100 events wait per observer; past that the newest are dropped and the
+conversation is told how many. A harness restart in between loses them, and the
+conversation is told that too, once. A message about lost events starts a turn, unless
+the conversation was stopped, because it may be waiting for one of them.
+
+The same holds while nobody can say whether a conversation is archived, because it or
+a parent cannot be read, as when session-manager restarts: what would start a turn
+there waits until it is known, however long that takes. The harness logs each failed
+look, looks again as soon as a worker connects or registers its functions, and at least
+every five minutes. `harness::observe` is refused then. An observer with a `target` does
+not wait: it can lose what comes meanwhile.
+
+After the 60 seconds the engine's observers are disposed, so a source nobody else
+observes can stop. Their records stay: `harness::observers::list` shows them with
+`paused_at`, and `harness::unobserve` or deleting the conversation removes them.
+`session::unarchive`, however late, observes again for each, with the same id,
+filters, conditions and deliveries left. A message says which are back and that what
+happened in between may not have reached the conversation. It starts no turn; one that is
+running may take one more step for it. An observer whose deadline passed meanwhile gets
+its usual notice then, and one whose source refuses it is removed with a notice. One
+whose function no worker has yet waits for it, until its own deadline, if it has one.
+
+An exchange that waited on a paused observer, such as a sub-agent's or a workflow
+step's, ends as cancelled, so nobody waits on it for good; the observer still comes
+back and then starts a new turn, which no workflow or parent follows. A sub-agent that is generating finishes, but its
+report starts no turn in the archived conversation. Observers with a `target` call
+their function and start no turn: they go on. While a conversation is archived,
+`harness::observe` without a `target` is refused. The Archive entry in the ADE's
+sidebar does not call `session::archive`; it files the chat in that browser only.
+
+Which conversations count as archived is session-manager's answer
+(`session::archived`). With a session-manager from before that function nothing is
+paused, as before this version, and the harness logs that once. Before you go back to
+an older harness, unarchive the conversations whose observers are paused, and wait until
+they were told about lost events: it knows neither `paused_at` nor `gap`, observes for
+those records and then refuses each delivery.
+
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under
 `observers` (`observer_id`, `function_id`, `args`, `filters`, `created_at`,
@@ -3562,6 +3604,7 @@ also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
+`session::on-meta-updated` (for archives and unarchives),
 `configuration::on-updated`, `compose::on-operation-progress` (terminal events)
 and `ade::ui::asset` for its console UI.
 

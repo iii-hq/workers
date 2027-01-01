@@ -101,6 +101,14 @@
           "once": {
             "type": "boolean"
           },
+          "paused_at": {
+            "description": "Since when it is paused (epoch ms), because its conversation is archived: it delivers nothing until `session::unarchive`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "target": {
             "description": "The function a delivery calls. Absent for an observer that notifies — the delivery notifies the owner session.",
             "type": [

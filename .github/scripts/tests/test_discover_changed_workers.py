@@ -160,6 +160,19 @@ def test_fp_sources_run_the_workflow_suite(
     assert "workflow" not in payload["source_changed"]
 
 
+@pytest.mark.parametrize("worker", ["queue", "session-manager", "state"])
+def test_the_workers_the_harness_tests_start_run_its_suite(
+    worker: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [f"{worker}/src/main.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", worker} <= set(payload["changed_workers"])
+    assert "harness" not in payload["source_changed"]
+
+
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
     files = {
         "packages/native-ui/package.json": '{"name": "@iii-dev/native-ui"}',

@@ -551,6 +551,18 @@ def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
     assert 'exit "$failed"' in run
 
 
+def test_the_harness_tests_get_every_worker_they_start() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    workers = named_step(steps, "Get the real workers for the harness tests")
+    run = named_step(steps, "Run tests (harness)")
+    assert steps.index(workers) < steps.index(run)
+    assert workers["if"] == run["if"] == "matrix.worker == 'harness'"
+    assert run["env"]["III_WORKER_BIN_DIR"].endswith("/" + workers["with"]["bin-dir"])
+    test = (REPOSITORY / "harness/tests/archive_engine.rs").read_text()
+    for binary in workers["with"]["binaries"].split():
+        assert f'"{binary}"' in test, binary
+
+
 def test_mesh_tests_run_once_across_its_parts_and_a_failure_shows() -> None:
     jobs = workflow("mesh-e2e.yml")["jobs"]
     parts = jobs["e2e"]["strategy"]["matrix"]["include"]
