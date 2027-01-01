@@ -45,6 +45,16 @@ function renderRow(
 }
 
 describe('ConversationRow row actions', () => {
+  it('runs a light over the title while one is being written', () => {
+    const at = { title_writing_at_ms: Date.now() }
+    const html = renderRow('Mobile chat', { sessionMetadata: at })
+    expect(html).toContain('data-title-writing')
+    expect(html).toContain('aria-busy="true"')
+    // Named once: the light repeats the words for the eye only.
+    expect(html).toContain('aria-label="open Mobile chat"')
+    expect(renderRow('Mobile chat')).not.toContain('data-title-writing')
+  })
+
   it('is named by its title alone at rest, and shows its age', () => {
     const html = renderRow('Mobile chat', { updatedAt: Date.now() })
     expect(html).toContain('data-activity="idle"')
@@ -86,7 +96,6 @@ describe('ConversationRow row actions', () => {
   it('marks a finished chat a live observer will notify as waiting, not idle', () => {
     const html = renderRow('Watch PR checks', {
       status: 'done',
-      description: 'Draft PR open',
       waitingOn: { observers: 2, labels: ['checks finish', 'PR merged'] },
     })
     expect(html).toContain('data-activity="observer"')
@@ -94,7 +103,6 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain(
       'aria-description="waiting on 2 observers: checks finish, pr merged"',
     )
-    expect(html).not.toContain('Draft PR open')
   })
 
   it('lets working, error and question states win over a waiting observer', () => {

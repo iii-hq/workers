@@ -145,7 +145,6 @@ const CONVERSATIONS: Conversation[] = [
   conversation({
     id: 'functions',
     title: 'Migrate the queue worker',
-    description: 'Moving the retry policy into config',
     updatedAt: NOW - 1 * MIN,
     status: 'working',
     statusReason: 'running tools',
@@ -160,7 +159,6 @@ const CONVERSATIONS: Conversation[] = [
   conversation({
     id: 'registry',
     title: 'Workers registry',
-    description: 'Draft PR #1942 open for review',
     updatedAt: NOW - 40 * MIN,
     // Finished while the reader was in another chat.
     status: 'done',

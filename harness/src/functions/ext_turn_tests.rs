@@ -4563,6 +4563,14 @@ async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
         .id
 }
 
+/// The writes that put a conversation into a project. A send also names it, in
+/// the background, through the same function.
+fn project_stamps(stack: &Stack) -> Vec<Value> {
+    let mut patches = stack.calls("session::patch-meta");
+    patches.retain(|patch| patch["set"].get("project_id").is_some());
+    patches
+}
+
 /// Send "hello" to `s1`: the payload `claude-code::harness::turn` got.
 async fn claude_code_turn(stack: &Stack) -> Value {
     handle(
@@ -4905,7 +4913,7 @@ async fn a_claude_code_send_joins_the_project_of_its_folder() {
     .await
     .unwrap();
 
-    let stamps = stack.calls("session::patch-meta");
+    let stamps = project_stamps(&stack);
     assert_eq!(stamps.len(), 1);
     assert_eq!(stamps[0]["session_id"], json!(sent.session_id));
     assert_eq!(stamps[0]["set"], json!({ "project_id": asks }));
@@ -4975,7 +4983,7 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
 
         let turn = claude_code_turn(&stack).await;
 
-        assert!(stack.calls("session::patch-meta").is_empty(), "{metadata}");
+        assert!(project_stamps(&stack).is_empty(), "{metadata}");
         assert_eq!(turn["skip_permissions"], expected, "{metadata}");
     }
     // Already in a project: that project decides, no stamp.
@@ -4992,7 +5000,7 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
         );
     }
     let turn = claude_code_turn(&stack).await;
-    assert!(stack.calls("session::patch-meta").is_empty());
+    assert!(project_stamps(&stack).is_empty());
     assert_eq!(
         turn["skip_permissions"],
         json!({ "on": true, "source": "project" })

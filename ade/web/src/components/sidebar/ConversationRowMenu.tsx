@@ -4,11 +4,14 @@ import {
   Pencil,
   Pin,
   PinOff,
+  RefreshCw,
   Trash2,
   X,
 } from '@iii-workers/icons'
 import { DropdownMenuSeparator } from '@/components/shadcn/dropdown-menu'
 import { ChatMenuItem } from '@/components/ui/ChatMenu'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import type { ConversationRowProps } from './ConversationRow'
 import { SettleMenuEntry } from './RowSettle'
@@ -16,6 +19,7 @@ import { SnoozeMenuEntry } from './RowSnooze'
 
 /** The chat's menu, shared by its row and the title above the conversation. */
 export function ConversationRowMenu({
+  conversation,
   depth = 0,
   pinned,
   onTogglePin,
@@ -32,6 +36,7 @@ export function ConversationRowMenu({
   onDetails,
 }: Pick<
   ConversationRowProps,
+  | 'conversation'
   | 'depth'
   | 'pinned'
   | 'onTogglePin'
@@ -50,6 +55,12 @@ export function ConversationRowMenu({
   onRemove?: () => void
   onDetails: () => void
 }) {
+  const titleWriting = useTitleWriting(conversation)
+  const canRegenerate =
+    useKnownChatCapabilities().regenerateTitle &&
+    depth === 0 &&
+    !conversation.parentId &&
+    !conversation.draft
   const PinIcon = pinned ? PinOff : Pin
   return (
     <>
@@ -57,6 +68,15 @@ export function ConversationRowMenu({
         <Pencil aria-hidden />
         Conversation details
       </ChatMenuItem>
+      {canRegenerate ? (
+        <ChatMenuItem
+          disabled={titleWriting}
+          onClick={() => void regenerateTitle(conversation.id)}
+        >
+          <RefreshCw aria-hidden />
+          {titleWriting ? 'Regenerating…' : 'Regenerate title'}
+        </ChatMenuItem>
+      ) : null}
       {onMoveToProject && depth === 0 ? (
         <ChatMenuItem onClick={onMoveToProject}>
           <FolderInput aria-hidden />

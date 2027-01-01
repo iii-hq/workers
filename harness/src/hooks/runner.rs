@@ -1666,8 +1666,8 @@ fn chain_slice(
 
 /// Whether a pre/post_call observer's `functions` globs match the called
 /// function in `namespace` (no `functions` filter → all calls), under either
-/// id of a sandbox operation. A `<namespace>/<glob>` entry holds only in that
-/// namespace; a bare glob holds in every one.
+/// id of a sandbox operation or of a renamed function. A `<namespace>/<glob>`
+/// entry holds only in that namespace; a bare glob holds in every one.
 pub(super) fn functions_match(binding: &HookBinding, namespace: &str, function_id: &str) -> bool {
     let Some(globs) = binding
         .functions
@@ -1717,7 +1717,7 @@ pub(super) fn functions_match(binding: &HookBinding, namespace: &str, function_i
     }
     let ids = Some(ids.as_slice());
     if globs_match(ids, function_id)
-        || crate::policy::sandbox_op_aliases(function_id)
+        || crate::policy::other_ids(function_id)
             .iter()
             .any(|alias| globs_match(ids, alias))
     {
@@ -2115,6 +2115,26 @@ mod tests {
         };
         assert!(functions_match(&on_adapter, "default", "sandbox::fs::read"));
         assert!(!functions_match(&on_adapter, "default", "sandbox::exec"));
+    }
+
+    // `home::apply` is `cockpit::dashboard::apply` now, and answers under both.
+    #[test]
+    fn functions_filter_covers_both_names_of_a_renamed_function() {
+        for (guarded, called) in [
+            ("home::*", "cockpit::dashboard::apply"),
+            ("cockpit::dashboard::apply", "home::apply"),
+            ("laptop::home::apply", "cockpit::dashboard::apply"),
+        ] {
+            let guard = HookBinding {
+                functions: Some(vec![guarded.into()]),
+                ..binding("gate", 0)
+            };
+            assert!(functions_match(&guard, "laptop", called), "{guarded}");
+            assert!(
+                !functions_match(&guard, "laptop", "harness::send"),
+                "{guarded}"
+            );
+        }
     }
 
     #[test]

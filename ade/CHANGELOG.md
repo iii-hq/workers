@@ -69,6 +69,9 @@
   "Working" until its next turn.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
+- **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
+  when you go on writing here what you began in the iii app. Before, they moved to the front, and
+  so did those of a queued message when you opened it to edit it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -129,6 +132,15 @@
   when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
   itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
   projects are still per browser. A session-manager without the two functions: as before.
+- **Chats have no description any more.** Conversation details no longer edits one, its recent ones
+  or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
+  only. Names work as before, and a chat that has a description keeps it in the store, unread.
+  "Session descriptions" stays in Settings only on a harness that still writes them, to turn that
+  off.
+- **Chat names come from the harness.** The console no longer asks the chat's own model for a
+  heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
+  harness names the chat with a small model. With an older harness a new chat is named after its
+  first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -161,6 +173,10 @@
   or "Only the colour" for the folder; "Automatic" takes the choice away. A picked file (PNG, JPEG,
   WebP or SVG) is scaled to at most 128 by 128 pixels in the browser. The row shows only with a
   harness that takes icons, and the repository's icon needs an `ide` with `shell::workspace::icon`.
+- **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
+  reads the whole chat and writes its name again. It keeps the name when that still fits, and says
+  so. While a name is being written, the first one of a new chat included, a light runs over it in
+  every open window. Needs a harness with `harness::regenerate-title`.
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
@@ -352,6 +368,9 @@
   storage link is one too.
 - **A disabled switch, checkbox or radio button looks disabled.** It was dimmed only by a style that never
   applied to it, so it looked like one that can be used.
+- **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
+  as soon as the message is out, and got the second click. For half a second after a click on Send it
+  now ignores the mouse; a key always stops.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
