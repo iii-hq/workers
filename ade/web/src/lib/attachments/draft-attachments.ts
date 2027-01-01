@@ -155,6 +155,21 @@ export function reconcileDraftAttachments(
   })
 }
 
+/**
+ * A composer that was replaced while it read a picked file reports its own old
+ * list with that file. Only the file counts: the chat's list as it is now with
+ * it, or `undefined` when there is none.
+ */
+export function withLateFiles(
+  now: readonly Attachment[],
+  reported: readonly Attachment[],
+): Attachment[] | undefined {
+  const late = reported.filter(
+    (a) => a.file && !a.attachmentId && !now.some((b) => b.id === a.id),
+  )
+  return late.length > 0 ? [...now, ...late] : undefined
+}
+
 /** Server ids of the chips already stored, in chip order. */
 export function draftAttachmentIds(attachments: Attachment[]): string[] {
   return attachments.flatMap((a) => (a.attachmentId ? [a.attachmentId] : []))

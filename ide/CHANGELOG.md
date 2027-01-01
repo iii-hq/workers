@@ -49,7 +49,7 @@
   the text from them, with Shorter, Try again and Undo. The kinds `branch` and
   `stash` are new in the `writing` settings of `llm-router`, brought by
   `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
-  `llm-router` that has `router::draft`.
+  `llm-router` that has `router::draft`. The row names the model that wrote the text.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -237,11 +237,13 @@
   `commit_messages.instructions` still win, and a model you set still writes
   alone. `commit_messages.thinking` no longer counts where the router's small
   model writes. With an `llm-router` too old for that, the chat's model writes, as
-  before. After a message was written, Shorter and Try again change it, and
-  Undo steps back through the versions to what you had typed.
+  before, and Thinking in Generate's options says that it is for that one. After a
+  message was written, the box names the model that wrote it, Shorter and Try again
+  change it, and Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
   The `writing` settings for the checkout's chat project or for its
-  repository count: the page names both, in the new field `scope`.
+  repository count: the page names both, in the new field `scope`, the
+  repository in small letters (`repo:ada/app`).
 - **Generate only names protected files.** It leaves out the content of files
   the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
   reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
@@ -389,6 +391,24 @@
   engine dropped the worker and every `shell::*` and `coder::*` call failed
   with `function_not_found`. Those reads now run on the blocking pool, so
   only the call that needs the folder waits.
+- **Source Control commits no conflict markers and can finish a merge.** A
+  file that a stash, a merge or a rebase left in conflict looked like any
+  other change and was ticked, so Commit staged it with its `<<<<<<<` lines
+  in it and recorded those. Files in conflict now have their own group on top
+  of the list, marked `!`, and start unticked: ticking one says it is
+  resolved, and Commit refuses while its markers are still there, naming the
+  file. During a merge or a cherry-pick, where every commit from the panel
+  failed with git's "cannot do a partial commit", it now commits the merge.
+  When something that belongs to it isn't ticked, or lies outside the opened
+  folder, it names that instead; a revert is no longer committed by halves
+  either. A deletion or a rename made with `git rm` or `git mv` can be
+  committed too,
+  and a ticked `[id].ts` no longer takes `i.ts` along.
+- **A refused commit leaves the staging as it was.** Commit in Source Control
+  staged the ticked files first. When git then refused the commit, they
+  stayed staged whole: what was staged by halves in a terminal was lost as
+  such, and a conflict counted as resolved. It now stages only what git has
+  to be told about, and takes that back.
 - **`compose::*` calls reach the ide's own project (MOT-6288).**
   `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
   called Compose in the ide's own namespace, and the scaffold did not say
@@ -466,6 +486,13 @@
   { session_ids }` kills the running jobs those sessions own; `harness::stop`
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
+- **No branch switch under a chat that is working.** Checkout, rebase, merge,
+  pull, update and removing a worktree only looked at the chat beside the
+  IDE, and Revert commit and Unstash to a new branch at none. Another chat at
+  work in the same checkout had its files changed under it. All of these now
+  leave the checkout alone while a chat works in it whose folder is recorded,
+  also in a subfolder or behind a link, and name that chat. The chats of
+  other agents, such as Claude Code and Codex, don't record theirs yet.
 - **A fresh project no longer fails on its first restart.** On the first boot
   the worker looked for a stored value before offering its default, found the
   default the stack injects for the entry, and offered nothing, so the engine
@@ -483,6 +510,10 @@
   apart by the globs `coder::info` reports: it shows "Protected file" with
   where the list lives (Settings › IDE) and that the terminal can still read
   it, and the tab is no longer struck through as if the file were gone.
+- **Rolling back `[id].ts` no longer throws away `i.ts`.** Git read a file
+  name with brackets, like a Next.js route's, as a pattern, so Rollback
+  and Stash in Source Control also acted on every changed file it matched.
+  They now name exactly the picked files.
 
 - **Commit, stash and rollback no longer fail with "could not write index".**
   The page re-reads git on every file change, and its `git status` took
@@ -492,6 +523,15 @@
   another editor, a terminal in the same repository) is waited out: the
   command runs again after 150 ms, 300 ms, 600 ms and 1.5 s, and a stash
   only when no new stash entry was stored.
+- **Push sends a branch to one of its own name.** A new branch made from
+  `origin/main` tracks it, and Push in the branch menu and in the Git window
+  sent its commits straight into the remote's `main`. They now go to
+  `origin/<branch>`, as git's own rule is, unless `push.default` is `upstream`.
+  Commit and Push does the same where it failed before, and says where it
+  went. `branch.<name>.pushRemote` and `remote.pushDefault` count, and with
+  several remotes of which none is `origin` or set, it says how to name one
+  instead of taking the first. A pull request checked out from somebody's fork
+  goes back to its own branch, where Push sent it to `origin`.
 
 - **A turn waited ~50s on the snapshot of a VM disk image.** The turn
   history photographs the session root before each turn with `git add -A`,
@@ -525,6 +565,12 @@
 - The launcher's "Recently opened" resolved history entries as raw tab ids,
   so a diff visit showed `diff:turn=…` as its folder and reopened nothing;
   it now lists the files behind those visits.
+- **The page works with a git that speaks another language.** It reads git's
+  words to tell a conflict, a blocked checkout or a branch without an upstream
+  from other failures, and git said them in the machine's language. With a
+  German one, a folder outside every repository showed an error, the first push
+  of a new branch failed, and a conflict wasn't recognised. git now answers the
+  page in English.
 - **Two panes saving at once could lose each other's state.** Every pane
   used to read the whole `shell-ui` map, put its own slice in and write
   the whole map back, so two saves in flight at the same time (a split

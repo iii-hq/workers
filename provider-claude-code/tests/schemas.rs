@@ -81,6 +81,7 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::harness::cancel",
             "claude-code::harness::answer",
             "claude-code::harness::steer",
+            "claude-code::harness::adopt",
             "claude-code::harness::models",
             "claude-code::harness::commands",
             "claude-code::on-session-deleted",
@@ -98,6 +99,9 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::terminal::needs",
             "claude-code::accounts::switch-now",
             "claude-code::accounts::stop-holders",
+            "claude-code::terminals::list",
+            "claude-code::terminals::set",
+            "claude-code::terminals::on-changed",
         ]
     );
 }

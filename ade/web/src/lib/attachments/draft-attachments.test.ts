@@ -11,6 +11,7 @@ import {
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  withLateFiles,
 } from './draft-attachments'
 
 function chip(id: string, extra: Partial<Attachment> = {}): Attachment {
@@ -313,4 +314,13 @@ describe('createReplacedCopies', () => {
       'a_old',
     ])
   })
+})
+
+it('takes only the new file from a composer that was replaced', () => {
+  const theirs = chip('theirs', { attachmentId: 'att_1' })
+  const old = chip('old', { attachmentId: 'att_0' })
+  const late = picked('late')
+  expect(withLateFiles([theirs], [old, late])).toEqual([theirs, late])
+  expect(withLateFiles([theirs, late], [old, late])).toBeUndefined()
+  expect(withLateFiles([theirs], [old])).toBeUndefined()
 })

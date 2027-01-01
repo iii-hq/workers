@@ -435,6 +435,62 @@ A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
 
+### A session that began in a terminal
+
+The ADE's **Import conversations** continues a Claude Code session in the Chat
+(**Continue in Claude Code**), through `claude-code::harness::adopt`
+(internal). The conversation opens with the session's earlier messages, drawn
+as the Chat draws its own: the replies, the calls with their results, and what
+was typed in the terminal, with the time of each; its sub-agents open as child
+conversations. What `/rewind` took back is left out, and so are pictures.
+
+```json
+{"session_id": "s_…", "agent_session_id": "<Claude Code's session id>", "cwd": "/home/me/projects/app", "history": true}
+{"status": "adopted", "history": "loaded", "messages": 42, "commands": 118, "first_message": "Fix the login"}
+{"status": "refused", "reason": "in_use", "message": "Another chat already continues this Claude Code session."}
+```
+
+The first message from the Chat starts Claude Code on that session with the
+Chat's settings (its model, cards, streaming and permission mode, whatever mode
+the terminal was in). From then on it is as a conversation that began in the
+Chat. Where the session is until then decides how it goes on:
+
+| the session is | until the first message | the first message |
+| --- | --- | --- |
+| closed | | resumes it, the same session |
+| open in a terminal | what happens there shows in the Chat, with a turn for each prompt; Stop has to be pressed there | goes on in a copy, since two Claude Codes on one session lose messages; the terminal keeps the original, which the Chat no longer shows |
+| sent to the background with `/bg`, before the import or after | as above | resumes it, the same conversation |
+
+The Chat says so when it opens a session that a terminal has, and when it goes
+on in a copy. While Claude Code is at work in a background session that the Chat
+has not started yet, no message goes into it: it would run with that process's
+permission mode and without the Chat's cards. One sent while the Chat follows a
+turn there waits for the turn's end; any other fails and says to send it again
+once the work is done. One session continues in one conversation: another import
+of it is refused (`in_use`), also when the Chat began it. The other reasons are
+`invalid_id`, `no_folder` (its folder is gone), `cannot_resume` (no messages of
+it here) and `started` (the conversation ran already). When Claude Code cannot
+say whether the session runs in the background, the import fails and asks to try
+again. Deleting a conversation that sent nothing yet leaves the session as it
+is.
+
+The ADE also asks about a session without the import being opened: "Claude Code
+is open in a terminal", with **Continue here** and **Not now**. The worker finds
+them in Claude Code's own records (`~/.claude/sessions`), every two seconds
+while an ADE is open, through three internal functions:
+
+| function | |
+| --- | --- |
+| `claude-code::terminals::list` | the sessions to ask about, newest first: `{"ask": true, "sessions": [{"agent_session_id": "…", "title": "Fix the login", "cwd": "/home/me/projects/app", "started_at_ms": 1798740000000}]}` |
+| `claude-code::terminals::set` | keeps what the person answered: `dismiss` (sessions not to ask about again) and `ask` (whether to ask at all); answers the list |
+| `claude-code::terminals::on-changed` | the event: the list changed, read it again |
+
+A session is on the list while its terminal is open, once something was said in
+it, and when no conversation continues it. `claude -p`, the SDK and background
+sessions never are. Each is asked about once: an answer is kept in
+`sessions.json`, for every browser and across restarts, and so is a session that
+a conversation took over, which its terminal may still have open.
+
 ### iii functions in a session
 
 A session can call iii functions from its shell with the `iii` command line
@@ -662,6 +718,28 @@ Background sessions start in Claude Code's auto mode, whose classifier does
 not run on an API key: actions are refused there with no PermissionRequest.
 Set `claude_args: ["--permission-mode", "manual"]` to get cards, or turn on
 Skip permission prompts (below) to be asked nothing.
+
+### Where it compacts by itself
+
+Every turn says where Claude Code compacts the conversation by itself
+(`auto_compact { tokens, default? }`, resolved by the harness from iii's
+Auto-compact setting). It goes into the settings file the conversation has for
+itself; nobody's own files change.
+
+- A size chosen in iii, or the model's limit (`tokens: null`), is
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which goes before the person's settings. Under
+  100,000 Claude Code takes 100,000. A changed one, or one taken back, restarts an
+  idle Claude Code with the next message; a busy one keeps going, and takes it later.
+  So does a session from before each conversation had its own settings file.
+- `default: true` is 400,000 for the models with a 1M window, as `modelSettings`,
+  and only when the person's settings (their own, or the folder's) name no size.
+  Claude Code picks that itself since 2.1.334, but keeps 1M where it can't read
+  its feature flags. It applies from the next start.
+
+The Chat's meter shows that size. Claude Code compacts a little before it, to keep
+room for the summary, and not at all where its auto-compact is switched off
+(`autoCompactEnabled: false`). A turn without the key (an older harness) leaves it
+to Claude Code.
 
 ### Skipping permission prompts
 
