@@ -241,6 +241,8 @@ async fn ask(
         about: request.about,
         expires_in_min: None,
         on_expiry: request.on_expiry,
+        keep_working: request.keep_working,
+        takes_files: request.takes_files,
         card,
     };
     let function_id = crate::functions::ASK_ID;

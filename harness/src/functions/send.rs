@@ -1044,6 +1044,7 @@ pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, Harnes
     boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None, None)).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
