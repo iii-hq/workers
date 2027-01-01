@@ -369,9 +369,17 @@ impl PathResolver {
     /// True if `abs`'s root-relative form matches any non-accessible
     /// glob. `abs` is expected to be a path previously returned by
     /// `resolve`. Glob semantics are per containing root, so a pattern
-    /// like `**/.env` blocks `.env` in every allowed root.
+    /// like `**/.env` blocks `.env` in every allowed root. True as well for
+    /// what is under a denied path: a walk that began above it meets it here.
     pub fn is_non_accessible(&self, abs: &Path) -> bool {
-        self.matches_rel(&self.non_accessible, abs)
+        self.denylist_canon.iter().any(|d| abs.starts_with(d))
+            || self.matches_rel(&self.non_accessible, abs)
+    }
+
+    /// Whether a denied path is inside `abs`, and would be open where `abs`
+    /// is moved to.
+    pub fn holds_denied(&self, abs: &Path) -> bool {
+        self.denylist_canon.iter().any(|d| d.starts_with(abs))
     }
 
     /// True if `abs`'s root-relative form matches a

@@ -87,14 +87,20 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
-  # oauth: an agent never gets a token, and never signs anybody in or out: a
-  # sign-in it started could connect a stranger's account. The two pages are
-  # the http worker's.
-  - '!auth::get_token'
-  - '!auth::get_id_token'
-  - '!auth::sign_in_for'
-  - '!auth::sign_in_result'
-  - '!oauth::*'
+  # A private form: the agent asks (secrets::form::ask, answered inside the
+  # turn) and may look for the workers that read private values. The person
+  # fills it, and the harness closes it, cleans results and forgets it.
+  - '!secrets::form::fill'
+  - '!secrets::form::add'
+  - '!secrets::form::not-now'
+  - '!secrets::form::remove'
+  - '!secrets::form::get'
+  - '!secrets::form::list'
+  - '!secrets::form::scrub'
+  - '!secrets::form::forget'
+  - '!secrets::form::on-changed'
+  - secrets::form::ask
+  - secrets::form::readers
   # chat-client: who may read a person's private messages (machines, keys, the
   # recovery code, the team) is that person's to say; the worker refuses an
   # agent's call by itself, too. Reading and writing messages has no rule, so it
@@ -126,6 +132,14 @@ rules:
   - '!identity::*'
   - '!identity-*::token'
   - '!identity-*::verify'
+  # oauth: an agent never gets a token, and never signs anybody in or out: a
+  # sign-in it started could connect a stranger's account. The two pages are
+  # the http worker's.
+  - '!auth::get_token'
+  - '!auth::get_id_token'
+  - '!auth::sign_in_for'
+  - '!auth::sign_in_result'
+  - '!oauth::*'
   # mcp-client. The approval gate never reads these lines at runtime. The MCP client
   # page writes its own allow rules, one per read function by exact id, into
   # the approval gate's entry (mcp-client/README.md, Agent access). These lines
@@ -284,6 +298,11 @@ rules:
   - '!database::deleteConnection'
   - '!database::getConnection'
   - '!database::testConnection'
+  # The secrets worker tries what a person typed in a private form; an agent
+  # adds the connection by its reference (database::addPrivateConnection).
+  - '!database::findPrivateConnection'
+  - '!database::checkPrivateConnection'
+  - database::addPrivateConnection
   - '!database::mention::search'
   - '!database::mention::get'
   # The message of the Chat, for the iii app alone.
@@ -750,6 +769,12 @@ rules:
   - harness::set-description
   - harness::todo
   - harness::projects::list
+  # Writing to another chat's agent, and which chats there are. The harness asks
+  # the person itself before the first message between two projects, and before
+  # one to a chat that runs without asking (harness/README.md, "Agents that write
+  # to each other"). harness::send stays denied.
+  - harness::peers
+  - harness::tell
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list
