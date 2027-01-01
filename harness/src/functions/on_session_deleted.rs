@@ -55,6 +55,8 @@ pub async fn handle(
     let (d, id) = (deps.clone(), event.session_id.clone());
     tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 
+    // First: whatever else fails, what a person typed here is erased.
+    crate::private_form::forget(deps, &event.session_id).await;
     deps.ahead.forget(&event.session_id);
     deps.before_expiry.forget(&event.session_id);
 

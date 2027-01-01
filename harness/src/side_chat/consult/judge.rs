@@ -282,6 +282,7 @@ pub async fn pre_call(
     }
     deps.hooks
         .run_pre_call(
+            deps,
             record,
             step,
             call_id,

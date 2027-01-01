@@ -59,7 +59,7 @@ pub const COMMAND_ROW: &str = "command";
 pub const STATUS_REASON: &str = "compacting context";
 
 const NOTICE: &str = "notice";
-const RECORD: &str = "compaction";
+pub(crate) const RECORD: &str = "compaction";
 const STARTED: &str = "compacting the conversation…";
 const ALREADY_RUNNING: &str = "compaction skipped — this conversation is already being compacted; its result will appear here.";
 const LEASE_BUSY: &str = "compaction skipped — another compaction of this conversation is in progress; try /compact again when it finishes.";
