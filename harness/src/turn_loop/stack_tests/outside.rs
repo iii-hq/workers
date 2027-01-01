@@ -32,7 +32,7 @@ pub(super) fn of(function: &str) -> CallRequest {
 }
 
 pub(super) async fn from_widgets(deps: &Deps, req: CallRequest) -> CallResponse {
-    call(deps, req, worker("widgets")).await.unwrap()
+    call(deps, req, worker("cockpit")).await.unwrap()
 }
 
 /// The agent of `session` was told of `key` as often as it may be, and is told no more. Its
@@ -165,7 +165,7 @@ async fn what_the_conversation_asks_about_waits_for_the_persons_own_yes_and_runs
         assert_eq!(early.code.as_deref(), Some("yes_gone"));
         // Not the worker's to say, nor an observer's, nor a nameless caller's.
         for who in [
-            worker("widgets"),
+            worker("cockpit"),
             RelayCaller {
                 activation: true,
                 ..worker("phone")

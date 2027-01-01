@@ -5,7 +5,7 @@ use crate::clients::FunctionDescriptor;
 use crate::types::turn::TurnOptions;
 
 const ASK: &str = crate::private_form::ASK_ID;
-const WRITE: &str = "widgets::write";
+const WRITE: &str = "cockpit::widgets::write";
 
 /// The engine has these functions, and no other.
 async fn engine(stack: &Stack, functions: &[&str]) {
@@ -19,7 +19,7 @@ async fn engine(stack: &Stack, functions: &[&str]) {
         Arc::new(crate::discovery::snapshot_of(functions.collect()));
 }
 
-/// The engine has the workers `secrets` and `widgets`, or neither.
+/// The engine has the workers `secrets` and `cockpit`, or neither.
 async fn workers(stack: &Stack, here: bool) {
     engine(stack, if here { &[ASK, WRITE] } else { &[] }).await;
 }
@@ -70,7 +70,7 @@ async fn a_line_goes_where_its_function_is_offered() {
         (
             "asked",
             &both,
-            json!({ "allow": ["*"], "ask": ["widgets::*", "secrets::*"] }),
+            json!({ "allow": ["*"], "ask": ["cockpit::widgets::*", "secrets::*"] }),
             &both,
         ),
         ("not-allowed", &both, json!({ "allow": ["shop::*"] }), &[]),

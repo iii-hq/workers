@@ -695,14 +695,14 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::agent_named::ID
         || function_id == crate::titles::regenerate::ID
         // The person's app draws and reports a widget with these, and asks what
-        // is on the Dashboard, by its id alone; the last two take what the engine tells `widgets`.
+        // is on the Dashboard, by its id alone; the last two take what the engine tells their worker.
         || matches!(
             function_id,
-            "widgets::open"
-                | "widgets::kept"
-                | "widgets::report"
-                | "widgets::on-event"
-                | "widgets::on-conversation-deleted"
+            "cockpit::widgets::open"
+                | "cockpit::widgets::kept"
+                | "cockpit::widgets::report"
+                | "cockpit::widgets::on-event"
+                | "cockpit::widgets::on-conversation-deleted"
         )
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
@@ -3609,11 +3609,11 @@ pub(crate) mod tests {
         crate::functions::outside::feed::ON_EVENT_ID,
         "widget::call",
         "widget::feed",
-        "widgets::open",
-        "widgets::kept",
-        "widgets::report",
-        "widgets::on-event",
-        "widgets::on-conversation-deleted",
+        "cockpit::widgets::open",
+        "cockpit::widgets::kept",
+        "cockpit::widgets::report",
+        "cockpit::widgets::on-event",
+        "cockpit::widgets::on-conversation-deleted",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3634,6 +3634,7 @@ pub(crate) mod tests {
         "cron::state::list",
         "cron::state::compare-and-set",
         "security-scan::state::compare-and-set",
+        "cockpit::state::compare-and-set",
         "home::state::compare-and-set",
         "other-worker::state::get",
         // Its payload names a binding: a direct call would deliver into it.

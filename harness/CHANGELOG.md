@@ -36,7 +36,7 @@
   A hand-off now calls such a message a teammate's, not a notification.
 
 - **A call made for a conversation while no turn makes it** (internal):
-  `harness::outside::call|judge|asked|answer`, for the `widgets` worker, whose widgets are
+  `harness::outside::call|judge|asked|answer`, for the `cockpit` worker, whose widgets are
   written by agents. The call is held to what the conversation itself may do: its policy
   and limits, the approval gate and the other hooks. What the person has to allow answers
   `asks` with an id, good for five minutes, once, and for that very call; their app reads
@@ -54,7 +54,7 @@
   Their files, and what the directory shows and exports, don't change. A conversation from
   before this goes on being told. Sub-agents, which can't ask, are no longer told to.
 - **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
-  came, end with a few words on it in a conversation that can write one: `widgets::write` is
+  came, end with a few words on it in a conversation that can write one: `cockpit::widgets::write` is
   on the engine and the policy offers it. The conversation's first prompt decides, for good.
   A prompt or a profile that a person wrote or edited stays as it is.
 

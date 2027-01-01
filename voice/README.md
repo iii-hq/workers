@@ -956,13 +956,13 @@ iii call voice::talk::stop talk_id=k_… talk_token=…
 
 ### In a conversation of the person's own
 
-A talk can also be in a conversation itself, whoever runs it: Home's chat of the iii app is one. `options` and `start`
-then take `conversation`, which is all the worker knows of it:
+A talk can also be in a conversation itself, whoever runs it: the chat of the iii app's Dashboard is one. `options`
+and `start` then take `conversation`, which is all the worker knows of it:
 
 ```json
 { "send": { "session_id": "home-…", "harness": "claude-code", "options": {} },
-  "brief": "Home, revision 12. …", "about": "what Home shows",
-  "name": "Home", "harness_name": "Claude Code", "acts_alone": false }
+  "brief": "The Dashboard, revision 12. …", "about": "what the Dashboard shows",
+  "name": "the Dashboard", "harness_name": "Claude Code", "acts_alone": false }
 ```
 
 `send` goes with every request to `harness::send`, with the person's words and a key; `brief` (8 KB at most) and the last
@@ -983,8 +983,8 @@ already. What differs from a side chat:
 - `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
 
 It needs the harness of this release (`own` of `harness::side-chat::said`), and does not look for it: with an older one
-the words that were no request are written nowhere, and a request may go past a card that waits. `home::chat::talk` does
-look, and says which worker to update.
+the words that were no request are written nowhere, and a request may go past a card that waits. `cockpit::dashboard::chat::talk`
+does look, and says which worker to update.
 
 ### How a talk goes
 

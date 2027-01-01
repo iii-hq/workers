@@ -42,11 +42,11 @@ const LINES: [Line; 2] = [
         asks: true,
     },
     Line {
-        function: "widgets::write",
+        function: "cockpit::widgets::write",
         says: "# Showing something\n\n\
                Answer in words or a table. When the person wants to follow something while it runs, \
                to try different values, or to press something themselves, write a widget as well: \
-               read `widgets::guide` first. A question that one answer settles needs none.",
+               read `cockpit::widgets::guide` first. A question that one answer settles needs none.",
         every_profile: false,
         asks: false,
     },
@@ -67,7 +67,9 @@ mod tests {
 
     #[test]
     fn a_line_goes_where_its_function_is_offered_and_stays_as_it_was() {
-        let there = with_lines("You are.", |line| line.function == "widgets::write");
+        let there = with_lines("You are.", |line| {
+            line.function == "cockpit::widgets::write"
+        });
         assert!(there.starts_with("You are.\n\n# Showing something\n\n"));
         assert!(there.ends_with("needs none."));
         assert_eq!(with_lines("You are.", |_| false), "You are.");

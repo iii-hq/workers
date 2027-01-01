@@ -89,8 +89,24 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::native-ui",
 ];
 
-/// What only the person's app or home itself calls in the home worker, beside
-/// all of `home::chat::*` and `home::state::*`.
+/// What a guest may call and observe of `cockpit`, which shows and arranges the
+/// iii app: one that is added there is the person's, or an agent's in its own
+/// name, until it is here.
+const COCKPIT_GUESTS: &[&str] = &[
+    "cockpit::dashboard::get",
+    "cockpit::dashboard::look",
+    "cockpit::dashboard::widgets",
+    "cockpit::dashboard::apply",
+    "cockpit::dashboard::undo",
+    "cockpit::dashboard::show",
+    "cockpit::dashboard::on-changed",
+    "cockpit::dashboard::on-show",
+    "cockpit::context::get",
+    "cockpit::context::on-changed",
+];
+
+/// What only the person's app or the worker itself calls of the Dashboard by its
+/// names of before, beside all of `home::chat::*` and `home::state::*`.
 const HOME_PERSONS: &[&str] = &[
     "home::import",
     "home::here",
@@ -368,6 +384,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id.ends_with("::shell::kill-session-jobs")
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
+        || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
         // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
@@ -410,17 +427,17 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::chat-key::",
             "harness::handoff::",
             // What a conversation asks the person about, what they always
-            // allow in it, who runs Home's chat and what it may do: a guest
-            // must not say yes in their place.
+            // allow in it, who runs the Dashboard's chat and what it may do: a
+            // guest must not say yes in their place.
             "harness::limits::",
             // Calls made for a conversation outside its turns, and the
             // person's yes to them.
             "harness::outside::",
-            // What the widgets that agents write reach, by their own name, and
-            // the widgets themselves: a guest's call doesn't say whose it is,
-            // so another conversation's would be open to it.
+            // What the widgets that agents write reach, by their own name. The
+            // widgets themselves are refused with the rest of `cockpit`: a
+            // guest's call doesn't say whose it is, so another conversation's
+            // would be open to it.
             "widget::",
-            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.

@@ -70,7 +70,7 @@ gates still apply only to workers the PR author edited).
 
 [`new_for_home.py`](../../.github/scripts/new_for_home.py) warns, and never
 fails, when the pull request adds a function that nobody has sorted for the chat
-on iii's Home (`home/src/chat/lines.rs`).
+on the iii app's Dashboard (`cockpit/src/dashboard/chat/lines.rs`).
 
 Skill documentation is optional and is not part of this validation gate.
 

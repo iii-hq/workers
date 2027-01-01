@@ -1,4 +1,4 @@
-"""new_for_home.py warns about new functions that Home's chat has no line for."""
+"""new_for_home.py warns about new functions that the Dashboard's chat has no line for."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def test_it_reads_the_tables_as_home_does() -> None:
     patterns = new_for_home.sorted_already()
     schemas = ROOT.glob("*/tests/golden/schemas/*.json")
     there = {json.loads(path.read_text()).get("function_id") for path in schemas}
-    lines = (ROOT / "home/tests/golden/lines.txt").read_text().splitlines()
+    lines = (ROOT / "cockpit/tests/golden/lines.txt").read_text().splitlines()
     kept = [line.split("  ", 1) for line in lines]
     kept = [(function, line) for function, line in kept if function in there]
     assert len(kept) > 500
@@ -63,7 +63,7 @@ def test_only_a_new_function_without_a_line_is_asked_about(repo: Path, capsys: p
     out = capsys.readouterr().out.splitlines()
     assert len(out) == 3, out
     assert out[0].startswith(
-        "::warning file=shop/tests/golden/schemas/shop.order.close.json,title=New for the chat on Home::"
+        "::warning file=shop/tests/golden/schemas/shop.order.close.json,title=New for the Dashboard's chat::"
         "shop::order::close, shop::pay: "
     )
     assert "::till::open: " in out[1]
