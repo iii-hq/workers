@@ -182,7 +182,8 @@ function problems(table, declared) {
 function declarations() {
   const declared = new Map()
   for (const worker of readdirSync(ROOT)) {
-    if (!existsSync(join(ROOT, worker, 'native-ui/build.mjs'))) continue
+    // widgets/native-ui is no app: it is what the widgets that agents write import.
+    if (!existsSync(join(ROOT, worker, 'native-ui/src/app.tsx'))) continue
     const dist = `${worker}/native-ui/dist`
     if (!existsSync(join(ROOT, dist, 'native.js'))) throw new Error(`${dist} is missing: build the native apps first`)
     // An app without widgets leaves no list.
