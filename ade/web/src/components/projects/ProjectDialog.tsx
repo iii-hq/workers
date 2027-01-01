@@ -11,7 +11,10 @@ import {
 } from '@/components/ui/FormDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { refreshChatProjects } from '@/hooks/use-chat-projects'
+import {
+  refreshChatProjects,
+  useProjectIconKinds,
+} from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import {
@@ -23,6 +26,7 @@ import {
 } from '@/lib/autocompact'
 import { getDefaultBackend } from '@/lib/backend'
 import { useClaudeAccounts } from '@/lib/backend/claude-accounts'
+import type { ProjectIconWrite } from '@/lib/backend/project-icon'
 import {
   type ChatProject,
   createProject,
@@ -52,7 +56,11 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectFileNote } from './ProjectFileNote'
+import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
+import { ProjectIconSection } from './ProjectIconSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { useProjectFile } from './use-project-file'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -100,6 +108,8 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** Edit: the icon picked; left out, the stored one stays. */
+  icon?: ProjectIconWrite
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -127,6 +137,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.icon ? { icon: input.icon } : {}),
       })
     : await createProject({
         name: input.name,
@@ -160,6 +171,7 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  icon?: string
   form?: string
 }
 
@@ -207,8 +219,15 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
-  const [name, setName] = useState('')
-  const [color, setColor] = useState<ProjectColor>('blue')
+  // Null until a person says something: only then may the repository.
+  const [ownName, setName] = useState<string | null>(null)
+  const [ownColor, setColor] = useState<ProjectColor | null>(null)
+  const [freeColor, setFreeColor] = useState<ProjectColor>('blue')
+  // Until then the folders are those of the project before.
+  const [isSeeded, setSeeded] = useState(false)
+  // Only a harness that takes icons gets the row: another drops one silently.
+  const iconKinds = useProjectIconKinds()
+  const [icon, setIcon] = useState<ProjectIconWrite>()
   const [folders, setFolders] = useState<string[]>([])
   const [bring, setBring] = useState(true)
   const [errors, setErrors] = useState<Errors>({})
@@ -216,11 +235,24 @@ export function ProjectDialog({
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
 
+  const others = projects.filter((p) => p.id !== project?.id)
+  const holderOf = (wanted: string) =>
+    others.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
+  // A project that is there has both of its own, so this changes a new one only.
+  const file = useProjectFile(folders, open && isSeeded && caps.projectFiles)
+  // A second clone: its name would only be refused.
+  const offered = file?.name && !holderOf(file.name) ? file.name : ''
+  const name = ownName ?? offered
+  const color = ownColor ?? file?.color ?? freeColor
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
+    setSeeded(open)
     if (!open) return
-    setName(project?.name ?? '')
-    setColor(project?.color ?? firstFreeColor(projects))
+    setName(project?.name ?? null)
+    setColor(project?.color ?? null)
+    setFreeColor(firstFreeColor(projects))
+    setIcon(undefined)
     setFolders(
       project?.folders.map(normalizeFolder) ??
         (initialFolders ?? []).map(normalizeFolder).filter(Boolean),
@@ -237,6 +269,14 @@ export function ProjectDialog({
     setErrors({})
     setSaving(false)
   }, [open])
+
+  useEffect(() => {
+    if (!offered || ownName !== null) return
+    // "Name is required" was said before the repository's name came.
+    setErrors((current) => ({ ...current, name: undefined }))
+    // Whoever is about to type writes over it, not behind it.
+    if (document.activeElement === nameRef.current) nameRef.current?.select()
+  }, [offered, ownName])
 
   // Opened on the auto-compact section: bring it into view.
   useEffect(() => {
@@ -272,8 +312,6 @@ export function ProjectDialog({
       !c.projectId && projectOf(c.workingDir, [{ folders: added }]) !== null,
   ).length
 
-  const others = projects.filter((p) => p.id !== project?.id)
-
   const addFolder = (raw: string) => {
     const folder = normalizeFolder(raw)
     if (!folder) return
@@ -302,9 +340,7 @@ export function ProjectDialog({
   const validate = (): Errors => {
     const next: Errors = {}
     const trimmed = name.trim()
-    const taken = trimmed
-      ? others.find((p) => p.name.toLowerCase() === trimmed.toLowerCase())
-      : undefined
+    const taken = trimmed ? holderOf(trimmed) : undefined
     if (!trimmed) next.name = 'Name is required'
     // The engine's copy: the name the existing project has, whatever case
     // was typed (§1.3.2, harness `name_taken`).
@@ -338,6 +374,10 @@ export function ProjectDialog({
       }
     }
     setSaving(true)
+    // Kept as shown: once the new project is in the list, its name is one
+    // another project has, and wouldn't be offered any more.
+    setName(name)
+    setColor(color)
     try {
       const trimmed = name.trim()
       const result = await save({
@@ -349,6 +389,7 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
+        ...(project && icon ? { icon } : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -383,10 +424,24 @@ export function ProjectDialog({
           : undefined,
       })
       onSaved?.(result.project, result.moved)
+      // A harness that was set back while this was open keeps the rest and
+      // says nothing of the icon.
+      const kept = result.project.icon?.kind ?? 'none'
+      if (project && icon && icon.kind !== kept) {
+        setErrors({
+          icon: "The harness didn't keep the icon. The rest is saved.",
+        })
+        return
+      }
       onOpenChange(false)
     } catch (err) {
       const shown = describeProjectError(err, { name, folders: added })
       setErrors({ [shown.field]: shown.message })
+      // Still only suggested: another folder can bring another one. A name that
+      // was refused stays in view.
+      if (ownName === null && shown.field !== 'name')
+        setName((now) => (now === name ? null : now))
+      if (ownColor === null) setColor((now) => (now === color ? null : now))
       if (shown.field === 'name') nameRef.current?.focus()
       if (shown.field === 'autocompact') autocompactFieldRef.current?.focus()
     } finally {
@@ -435,10 +490,18 @@ export function ProjectDialog({
             {/* The field leads with the project's mark, so the colour picked
                 below is seen where it will live: beside the name. */}
             <div className="relative">
-              <ProjectDot
-                color={color}
-                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-              />
+              <span className="pointer-events-none absolute top-1/2 left-3 inline-flex -translate-y-1/2">
+                {project ? (
+                  <ProjectIconPreview
+                    project={{ ...project, name, color }}
+                    picked={icon}
+                  />
+                ) : name.trim() ? (
+                  <ProjectIconGlyph name={name} color={color} />
+                ) : (
+                  <ProjectDot color={color} />
+                )}
+              </span>
               <input
                 ref={nameRef}
                 id={`${ids}-name`}
@@ -450,6 +513,9 @@ export function ProjectDialog({
                 spellCheck={false}
                 aria-invalid={errors.name ? true : undefined}
                 aria-describedby={errors.name ? `${ids}-name-error` : undefined}
+                onFocus={(e) => {
+                  if (offered && ownName === null) e.currentTarget.select()
+                }}
                 onChange={(e) => {
                   setName(e.currentTarget.value)
                   if (errors.name) setErrors((c) => ({ ...c, name: undefined }))
@@ -502,6 +568,19 @@ export function ProjectDialog({
               })}
             </div>
           </div>
+
+          {project && iconKinds.length > 0 ? (
+            <ProjectIconSection
+              project={{ ...project, name, color }}
+              kinds={iconKinds}
+              picked={icon}
+              onPick={(next) => {
+                setIcon(next)
+                if (errors.icon) setErrors((c) => ({ ...c, icon: undefined }))
+              }}
+              error={errors.icon}
+            />
+          ) : null}
 
           <div className="flex flex-col gap-2">
             <span
@@ -558,6 +637,7 @@ export function ProjectDialog({
                 {errors.folders}
               </p>
             ) : null}
+            {editing && file ? <ProjectFileNote file={file} /> : null}
           </div>
 
           {bringable > 0 ? (

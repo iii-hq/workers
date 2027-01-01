@@ -17,7 +17,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
@@ -5134,7 +5134,7 @@ export function ChatView({
                   }
                   className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
                 >
-                  <ProjectDot color={chatProject.color} />
+                  <ProjectIcon project={chatProject} />
                   <span className="truncate">{chatProject.name}</span>
                 </Pressable>
               ) : null}

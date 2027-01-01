@@ -654,6 +654,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        projects::ICON_ID,
+        projects::ICON_DESC,
+        |d, r| async move { projects::icon(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         projects::DELETE_ID,
         projects::DELETE_DESC,
         |d, r| async move { projects::delete(&d, r).await },
@@ -1134,6 +1141,7 @@ mod tests {
         for id in [
             "harness::projects::create",
             "harness::projects::update",
+            "harness::projects::icon",
             "harness::projects::delete",
             "harness::projects::assign",
             "harness::projects::upsert",

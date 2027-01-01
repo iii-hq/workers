@@ -69,6 +69,8 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      projectIcons: false,
+      projectFiles: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -105,6 +107,8 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      projectIcons: false,
+      projectFiles: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
@@ -123,6 +127,22 @@ describe('chat capabilities (spec §0.2)', () => {
         functions: [{ function_id: 'acp-opencode::harness::sessions' }],
       }).sessionPreview,
     ).toBe(false)
+  })
+
+  it('turns the icons in the repositories on with shell::workspace::icon', () => {
+    const projectIcons = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).projectIcons
+    expect(projectIcons('shell::workspace::icon')).toBe(true)
+    // An older ide.
+    expect(projectIcons('shell::workspace::validate')).toBe(false)
+  })
+
+  it("reads a repository's own file with shell::workspace::project-file", () => {
+    const projectFiles = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).projectFiles
+    expect(projectFiles('shell::workspace::project-file')).toBe(true)
+    // An older ide.
+    expect(projectFiles('shell::workspace::icon')).toBe(false)
   })
 
   it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {

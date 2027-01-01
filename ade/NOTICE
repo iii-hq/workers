@@ -34,6 +34,25 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The project icon picker is T3 Code's too, under the same license (commit
+d43d9ad183ea79ce10ec74cb86e14270cdf854f7), without its colour list and its
+translations: web/src/components/projects/ProjectIcon.tsx
+(ProjectFavicon.tsx), web/src/components/projects/ProjectIconPickerDialog.tsx
+(the file of the same name) and web/src/lib/project-icon-options.ts
+(projectIconOptions.ts). The symbols it offers are this repository's own icons.
+A project's letters are T3 Code's as well (commit
+8fb9f6273b833ca7644292281049bc3e554ec811), in the project's colour:
+web/src/components/projects/ProjectMonogram.tsx (the file of the same name),
+web/src/components/projects/ProjectLettersPane.tsx (from
+ProjectIconPickerDialog.tsx) and web/src/lib/project-monogram.ts with its tests
+(projectMonogram.ts, isValidProjectMonogram of projectIconOptions.ts). Where
+the ide worker looks for the icon in a project's repository is T3 Code's too, of
+the same commit: ide/src/functions/workspace_icon.rs (ProjectFaviconResolver.ts); the worker
+has the notice of its own (`ide --notice`).
+So is how an SVG with colours for both themes is drawn in one of them:
+web/src/lib/project-icon-color-scheme.ts with its tests
+(projectFaviconColorScheme.ts).
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),

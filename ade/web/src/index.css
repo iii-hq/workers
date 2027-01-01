@@ -2495,6 +2495,25 @@
   stop-color: var(--folder-bottom);
 }
 
+/* A project's symbol (ProjectIcon) in the project's colour. Unlayered, and
+   on every shape, so a menu row's hover ink doesn't take it away. */
+.project-symbol,
+.project-symbol * {
+  color: var(--project-symbol);
+}
+
+/* A project's letters (ProjectMonogram) on a tint of its colour. The letters
+   lean towards the ink, as the light swatches alone are too pale to read, and
+   are unlayered for the same reason as the symbol. */
+.project-letters {
+  background-color: color-mix(in srgb, var(--project-letters) 16%, transparent);
+}
+
+.project-letters text {
+  fill: color-mix(in srgb, var(--project-letters) 65%, var(--color-ink));
+  font-family: var(--font-mono);
+}
+
 /* iOS zooms the page into any field under 16px on focus and never zooms
    back. On a touch screen every text field is at least 16px, whatever a
    component or a worker sheet set (hence unlayered and !important): this is

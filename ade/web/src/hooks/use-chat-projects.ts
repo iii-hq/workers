@@ -10,6 +10,7 @@
  * and keeps a list only when its revision is not older than the one held.
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { ProjectIconKind } from '@/lib/backend/project-icon'
 import {
   type ChatProject,
   listProjects,
@@ -24,6 +25,8 @@ export interface ChatProjectsState {
   loaded: boolean
   revision: number
   projects: readonly ChatProject[]
+  /** The kinds of icon a project can get here; empty on an older harness. */
+  iconKinds: readonly ProjectIconKind[]
   error: string | null
 }
 
@@ -31,6 +34,7 @@ const EMPTY: ChatProjectsState = {
   loaded: false,
   revision: -1,
   projects: [],
+  iconKinds: [],
   error: null,
 }
 
@@ -55,6 +59,7 @@ export function applyProjectList(list: ProjectList): void {
     loaded: true,
     revision: list.revision,
     projects: list.projects,
+    iconKinds: list.iconKinds,
     error: null,
   }
   emit()
@@ -160,10 +165,20 @@ export function useChatProjects(enabled = true): ChatProjectsState & {
   return useMemo(() => ({ ...current, available }), [current, available])
 }
 
+/** The kinds of icon a project can get, from the list already read. */
+export function useProjectIconKinds(): readonly ProjectIconKind[] {
+  return useSyncExternalStore(
+    subscribeChatProjects,
+    getChatProjectsState,
+    getChatProjectsState,
+  ).iconKinds
+}
+
 /** Tests and stories: put a list in the store, or empty it with null. */
 export function seedChatProjectsForTests(
   projects: readonly ChatProject[] | null,
   revision = 1,
+  iconKinds: readonly ProjectIconKind[] = [],
 ): void {
   if (projects === null) {
     stop()
@@ -171,6 +186,6 @@ export function seedChatProjectsForTests(
     emit()
     return
   }
-  state = { loaded: true, revision, projects, error: null }
+  state = { loaded: true, revision, projects, iconKinds, error: null }
   emit()
 }

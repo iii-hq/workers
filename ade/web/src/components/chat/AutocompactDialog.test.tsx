@@ -563,7 +563,12 @@ describe('the overrides table (D173)', () => {
       [...dialog().querySelectorAll('tr[data-autocompact-override]')].map(
         (row) => [
           row.getAttribute('data-autocompact-override'),
-          [...row.querySelectorAll('td')].map((td) => td.textContent ?? ''),
+          // The name alone: the project's icon can be letters.
+          [...row.querySelectorAll('td')].map(
+            (td) =>
+              (td.querySelector('[data-autocompact-where]') ?? td)
+                .textContent ?? '',
+          ),
         ],
       ),
     )

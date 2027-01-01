@@ -4,6 +4,32 @@
 
 ### Added
 
+- **The icon in a project's repository.** The new, internal
+  `shell::workspace::icon { folders, version? }` answers the favicon, the app
+  icon or the one an `index.html` names, from the first folder that has one, as
+  `{ version, data, path }`. It takes a PNG, JPEG, WebP, ICO or an SVG that is
+  safe in an `<img>`, of at most 256 KB, and pictures of pixels of at most 2048
+  a side, only from inside the folder, and never asks the internet. When no
+  folder has an icon and one didn't answer in time, that is an error, not "no
+  icon". Agents can't call it.
+- **More places for a project's icon.** After the favicons,
+  `shell::workspace::icon` looks at what the project declares (`package.json`,
+  `Cargo.toml`, `pyproject.toml`, a web app's or a browser extension's
+  manifest), at its iOS, macOS, Android, Expo, Electron and Tauri icons, at the
+  logo at the top of its README, at `logo.*` and `icon.*` in the usual folders,
+  and at the favicon of a site further down. It passes over badges,
+  screenshots, anything longer than 2:1 and the icons that common templates
+  bring, and doesn't search dependencies, build output, tests, examples, demos
+  or another repository inside. `dark` is the one for a
+  dark theme, where the project has two.
+- **A repository suggests its project's name, colour and icon** in an
+  `iii.project.json` at its top. The new, internal
+  `shell::workspace::project-file { folders }` answers
+  `{ path, name, color, icon, ignored, error }`, and `shell::workspace::icon`
+  looks at the file's icon first. Without that file T3 Code's `t3.json` is read
+  by the same rules, with its `iconPath`. A field that is wrong, unknown or for
+  a person to set is left out and named; a broken file or one over 64 KB counts
+  for nothing and says why. Agents can't call it.
 - **The person sees and stops what an agent left running** (chat-activity D8).
   `shell::background::list|read|stop|on-changed` (internal) give the harness a
   session's `shell::exec_bg` jobs for the Chat: the command, what it wrote from

@@ -12,7 +12,7 @@ import {
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -421,8 +421,11 @@ export function ConversationRow({
                           <ChatMenuRadioItem
                             key={project.id}
                             value={project.id}
+                            // Typing finds it by its name, not by the letters
+                            // of its icon.
+                            label={project.name}
                           >
-                            <ProjectDot color={project.color} />
+                            <ProjectIcon project={project} />
                             <span className="truncate">{project.name}</span>
                           </ChatMenuRadioItem>
                         ))}

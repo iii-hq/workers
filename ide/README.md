@@ -440,6 +440,46 @@ Errors carry `{ code, message }`:
 | `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `router::draft` only a code, never your text. |
 | `EMPTY_MESSAGE` | The model answered with no usable text. |
 
+## What a repository says about its project (`iii.project.json`)
+
+A repository can suggest how its project looks, so nobody has to set it. Put an
+`iii.project.json` at the top:
+
+```json
+{
+  "name": "Acme Web",
+  "color": "teal",
+  "icon": "brand/mark.svg"
+}
+```
+
+| Field | What it may say |
+|---|---|
+| `name` | At most 40 characters, none of them invisible. |
+| `color` | One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`. |
+| `icon` | The path of a picture in the repository, never an address: a PNG, JPEG, WebP, ICO or a safe SVG, at most 256 KB, 2048 pixels a side where it is made of pixels, and not longer than 2:1. |
+
+All three can be left out. Comments and a comma after the last entry are fine.
+
+- **It only suggests.** The console fills in the name and colour when a folder
+  is added as a project, and whatever a person enters wins. A project that is
+  there already keeps both. The icon shows wherever nobody chose another one.
+  A changed one can take twenty minutes to show.
+- **It can't set anything else.** Accounts, permissions, environment values,
+  keys, MCP servers and folders are a person's to set.
+- **What doesn't count is named.** One wrong or unknown field is left out and
+  the others count. A file that is broken or larger than 64 KB counts for
+  nothing. **Edit project** says which, with the line of a mistake.
+- **`version`, `scripts`, `skills` and `worktree`** may stand in it. Nothing
+  reads them, and they aren't named as mistakes.
+- **Several folders:** the first one with an `iii.project.json` gives name and
+  colour. The icon is the first folder's that has any.
+- **`t3.json`:** where no folder has an `iii.project.json`, T3 Code's file is
+  read by the same rules, with its `iconPath` as the icon.
+
+The console reads it with `shell::workspace::project-file`, which agents can't
+call.
+
 ## Two surfaces, one contract
 
 `shell::fs::*` and `coder::*` are two views of the same filesystem, served by
@@ -476,7 +516,9 @@ Conventions (hold these when adding functions to either surface):
   a denied path read differently from a missing one.
 - **Discovery**: `coder::info` is the agent-facing contract report.
   `shell::config-status` (reload health), `shell::workspace::*` (console
-  working-directory picker and the explorer's chunked byte reads) and
+  working-directory picker, the explorer's chunked byte reads, the icon or
+  logo in a project's repository and
+  [what the repository says about its project](#what-a-repository-says-about-its-project-iiiprojectjson)) and
   `shell::turns::*` (per-session change history and its `revert`) are
   operator/console control plane, not functions for agents to call.
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;

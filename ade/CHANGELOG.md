@@ -101,6 +101,22 @@
   back), and works as one that began in the console. A session still open in a terminal shows in the
   chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
   to import a copy, as before.
+- **A project has an icon of its own**: the favicon, app icon or logo in its repository (the dark
+  one in the dark theme, where there are two), else one or two letters from its name, in its colour.
+  A logo in one dark or one light colour gets a ground in the theme in which it couldn't be seen.
+  An SVG with colours for both themes follows the console's theme, not the computer's.
+  It takes the coloured folder's place in the sidebar, the chat header, "Move to project", Settings
+  and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
+  or letters in the project's colour, an emoji, a picture, or "Only the colour" for the folder;
+  "Automatic" takes the choice away. A picture (PNG, JPEG, WebP or SVG) is chosen with the button,
+  dropped on the Picture tab or pasted while it is open, and scaled to at most 128 by 128 pixels in
+  the browser. The row shows only with a harness that takes icons, and the repository's icon needs
+  an `ide` with `shell::workspace::icon`.
+- **A new project starts with the name and colour its repository suggests**, from the
+  `iii.project.json` at the top of the first folder that has one, or its `t3.json`. What a person
+  types or picks stays, and a name another project has isn't suggested. A project that is there
+  already is never changed by the file. **Edit project** says in one line under the folders what in
+  the file doesn't count and why. Needs an `ide` with `shell::workspace::project-file`.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
