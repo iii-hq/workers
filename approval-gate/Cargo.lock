@@ -89,7 +89,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "approval-gate"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "approval-gate",
@@ -97,6 +97,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "harness",
+ "iii-renamed-functions",
  "iii-sdk",
  "opentelemetry",
  "regex",
@@ -559,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.29.4"
+version = "1.29.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -570,6 +571,7 @@ dependencies = [
  "iii-console-ui",
  "iii-harness-accounts",
  "iii-helpers",
+ "iii-renamed-functions",
  "iii-sdk",
  "iii-worker-paths",
  "jsonschema",
@@ -585,6 +587,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "whatlang",
 ]
@@ -885,6 +888,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-renamed-functions"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

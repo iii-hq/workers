@@ -20,12 +20,22 @@ describe('listSessions', () => {
   // As session-manager does it: `roots` leaves out only what is marked
   // `spawned_by`, and a workflow's sub-agents are not.
   const store = (
-    rows: { id: string; parent?: string; workflow?: boolean }[],
+    rows: {
+      id: string
+      parent?: string
+      workflow?: boolean
+      kind?: 'user' | 'automation'
+    }[],
   ) => {
     const call = vi.fn(
-      async (_fn: string, req: { roots?: boolean; cursor?: string }) => {
+      async (
+        _fn: string,
+        req: { roots?: boolean; cursor?: string; kinds?: string[] },
+      ) => {
         const kept = rows.filter(
-          (row) => !req.roots || !row.parent || row.workflow,
+          (row) =>
+            (!req.roots || !row.parent || row.workflow) &&
+            (!req.kinds || req.kinds.includes(row.kind ?? 'user')),
         )
         // A cursor names the last row read, not how many were.
         const start = kept.findIndex((row) => row.id === req.cursor) + 1
@@ -33,6 +43,7 @@ describe('listSessions', () => {
         return {
           sessions: kept.slice(start, end).map((row) => ({
             session_id: row.id,
+            kind: row.kind ?? 'user',
             metadata: row.parent
               ? {
                   parent_session_id: row.parent,
@@ -89,6 +100,7 @@ describe('listSessions', () => {
       limit: 200,
       order: 'updated_desc',
       archived: 'exclude',
+      kinds: ['user'],
       roots: true,
       side_chats: false,
     })
@@ -129,6 +141,117 @@ describe('listSessions', () => {
     expect(sessionListHasMore()).toBe(false)
   })
 
+  const runs = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `run-${i}`,
+      kind: 'automation' as const,
+    }))
+
+  it('lists the chats and their sub-agents beside any number of newer runs', async () => {
+    store([...runs(450), ...agents.slice(0, 5), ...chats(40)])
+    const metas = await listSessions()
+    expect(count(metas, 'chat-')).toBe(40)
+    expect(count(metas, 'agent-')).toBe(5)
+    expect(count(metas, 'run-')).toBe(200)
+    // The runs go on too, for whoever wants to see them.
+    expect(sessionListHasMore()).toBe(true)
+    const second = await loadMoreSessions()
+    expect(count(second, 'run-')).toBe(200)
+    expect(second).toHaveLength(200)
+    expect(await loadMoreSessions()).toHaveLength(50)
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  it('goes on in both parts, and in neither when one of them fails', async () => {
+    const call = store([...runs(300), ...chats(300)])
+    await listSessions()
+    call.mockRejectedValueOnce(new Error('offline'))
+    await expect(loadMoreSessions()).rejects.toThrow('offline')
+    const second = await loadMoreSessions()
+    expect([count(second, 'chat-'), count(second, 'run-')]).toEqual([100, 100])
+    expect(sessionListHasMore()).toBe(false)
+  })
+
+  /** Holds back the calls `held` picks, until `release` lets them answer. */
+  const holdBack = (
+    call: ReturnType<typeof store>,
+    held: (req: { roots?: boolean; kinds?: string[] }) => boolean,
+  ) => {
+    const answer = call.getMockImplementation()
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    call.mockImplementation(async (fn, req) => {
+      if (held(req)) await gate
+      return answer ? answer(fn, req) : { sessions: [], next_cursor: null }
+    })
+    return () => {
+      if (answer) call.mockImplementation(answer)
+      release()
+    }
+  }
+  /** Until everything that isn't held back has answered. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve))
+
+  it('does not go back when Load more finishes while the list is read again', async () => {
+    const call = store([...runs(700), ...chats(700)])
+    await listSessions()
+    // The chats are read by then, the runs are not.
+    const release = holdBack(
+      call,
+      (req) => req.kinds?.includes('automation') === true && !('cursor' in req),
+    )
+    const again = listSessions()
+    await settle()
+    await loadMoreSessions()
+    release()
+    const metas = await again
+    expect([count(metas, 'chat-'), count(metas, 'run-')]).toEqual([400, 400])
+    const third = await loadMoreSessions()
+    expect(third[0].session_id).toBe('chat-400')
+    expect([count(third, 'chat-'), count(third, 'run-')]).toEqual([200, 200])
+  })
+
+  const newer = Array.from({ length: 300 }, (_, i) => ({ id: `new-${i}` }))
+
+  it('goes on from the newest read of the list, whichever answers last', async () => {
+    const release = holdBack(store(chats(900)), (req) => req.roots === true)
+    const old = listSessions()
+    await settle()
+    store([...newer, ...chats(900)])
+    await listSessions()
+    release()
+    await old
+    const metas = await loadMoreSessions()
+    expect(metas[0].session_id).toBe('new-200')
+  })
+
+  it('drops its page when the list is read again during Load more, and skips nothing', async () => {
+    const call = store(chats(900))
+    await listSessions()
+    const release = holdBack(call, (req) => 'cursor' in req)
+    const older = loadMoreSessions()
+    await settle()
+    store([...newer, ...chats(900)])
+    await listSessions()
+    release()
+    expect(await older).toEqual([])
+    expect((await loadMoreSessions())[0].session_id).toBe('new-200')
+  })
+
+  it('takes each session once from a session-manager that knows no kinds', async () => {
+    const call = store(chats(450))
+    const answer = call.getMockImplementation()
+    call.mockImplementation(async (fn, { kinds: _unknown, ...req }) =>
+      answer ? answer(fn, req) : { sessions: [], next_cursor: null },
+    )
+    expect(await listSessions()).toHaveLength(200)
+    expect(await loadMoreSessions()).toHaveLength(200)
+    expect(await loadMoreSessions()).toHaveLength(50)
+    expect(sessionListHasMore()).toBe(false)
+  })
+
   it('does not move Load more on for a caller that shows only some rows', async () => {
     store(chats(450))
     await listSessions()
@@ -151,40 +274,75 @@ describe('listSessions', () => {
 
 describe('setSessionDraft', () => {
   const call = vi.fn()
+  /** The next save waits for it: not for the usual five minutes. */
+  const IN_TIME = { timeoutMs: 5_000 }
+  let change: (state: string) => void
+  let connection: string
 
   beforeEach(() => {
     call.mockReset()
     call.mockResolvedValue({ draft: null, attachments: [] })
-    vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+    connection = 'connected'
+    vi.mocked(getIiiClient).mockResolvedValue({
+      call,
+      addConnectionStateListener: (listener: typeof change) => {
+        change = listener
+        listener(connection)
+        return () => {}
+      },
+    } as never)
+  })
+
+  it('waits for the connection, and only then its time runs', async () => {
+    connection = 'reconnecting'
+    const saved = setSessionDraft('s-1', 'half a thought')
+    await vi.waitFor(() => expect(change).toBeDefined())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(call).not.toHaveBeenCalled()
+    change('connected')
+    await saved
+    expect(call).toHaveBeenCalledOnce()
   })
 
   /* A keystroke save must leave the parked attachments alone: the server
      treats an OMITTED list as "unchanged" and an empty one as "clear". */
   it('omits attachment_ids on a text-only save', async () => {
     await setSessionDraft('s-1', 'half a thought')
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      draft: 'half a thought',
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        draft: 'half a thought',
+      },
+      IN_TIME,
+    )
   })
 
   it('sends the parked list in chip order when given', async () => {
     await setSessionDraft('s-1', 'see attached', ['a_2', 'a_1'])
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      draft: 'see attached',
-      attachment_ids: ['a_2', 'a_1'],
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        draft: 'see attached',
+        attachment_ids: ['a_2', 'a_1'],
+      },
+      IN_TIME,
+    )
   })
 
   /* The post-send clear: no text AND an explicit empty list, so the server
      draft is fully emptied in one write. */
   it('sends an explicit empty list when clearing', async () => {
     await setSessionDraft('s-1', null, [])
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      attachment_ids: [],
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        attachment_ids: [],
+      },
+      IN_TIME,
+    )
   })
 
   it('returns what the server now holds', async () => {

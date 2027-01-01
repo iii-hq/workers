@@ -69,12 +69,13 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "approval-gate"
-version = "1.3.1"
+version = "1.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
  "clap",
+ "iii-renamed-functions",
  "iii-sdk",
  "opentelemetry",
  "regex",
@@ -342,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "fp"
-version = "0.4.22"
+version = "0.4.24"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -740,6 +741,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-renamed-functions"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

@@ -4,8 +4,10 @@ import {
   Ellipsis,
   FolderInput,
   Pencil,
+  PenLine,
   Pin,
   PinOff,
+  RefreshCw,
   Trash2,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
@@ -50,11 +52,12 @@ import {
   useHarnessCatalog,
 } from '@/lib/harnesses'
 import { shortAge } from '@/lib/short-age'
+import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import { FolderHoverCard } from './FolderHoverCard'
-import { MarqueeLabel } from './MarqueeLabel'
+import { RowTitle } from './RowTitle'
 
 interface ConversationRowProps {
   conversation: Conversation
@@ -97,7 +100,7 @@ interface ConversationRowProps {
    */
   kind?: ConversationKind
   /**
-   * Save "Conversation details" (name, description, switch, project). Absent,
+   * Save "Conversation details" (name, project). Absent,
    * the dialog's name is all that is saved, through `onRename`.
    */
   onSaveDetails?: (draft: ConversationDetailsDraft) => Promise<void> | void
@@ -105,12 +108,12 @@ interface ConversationRowProps {
   projects?: readonly ChatProject[]
   /** Move the conversation to a project, or `none` ("No project"). */
   onMoveToProject?: (projectId: string) => Promise<void> | void
-  /** Show "Let the agent keep it up to date" in the details. */
-  agentSwitch?: boolean
   /** The listed conversations: Details reads a sub-agent's account from its parent. */
   conversations?: readonly Conversation[]
   /** Its last turn finished while the reader was elsewhere (finished-unseen). */
   finishedUnseen?: boolean
+  /** What waits unsent in its composer: its first words, or its files. */
+  unsentText?: string
   /** Filed under Archived. */
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
@@ -166,9 +169,9 @@ export function ConversationRow({
   onSaveDetails,
   projects,
   onMoveToProject,
-  agentSwitch = false,
   conversations,
   finishedUnseen = false,
+  unsentText,
   archived = false,
   onToggleArchive,
   folder,
@@ -199,6 +202,19 @@ export function ConversationRow({
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
   const PinIcon = pinned ? PinOff : Pin
   const currentProject = conversation.projectId ?? NO_PROJECT
+  const titleWriting = useTitleWriting(conversation)
+  const canRegenerate =
+    useKnownChatCapabilities().regenerateTitle &&
+    depth === 0 &&
+    !conversation.parentId &&
+    !conversation.draft
+  const rowTitle = (
+    <RowTitle
+      title={conversation.title}
+      writing={titleWriting}
+      className={uiClasses.treeItemLabel}
+    />
+  )
   const saveDetails = (draft: ConversationDetailsDraft) =>
     onSaveDetails
       ? onSaveDetails(draft)
@@ -216,10 +232,19 @@ export function ConversationRow({
       // The name stays `open <title>` (how people and tests find a chat);
       // a state that needs them is its description, read after the name.
       aria-label={`open ${conversation.title}`}
-      aria-description={attention ? activityLabel.toLowerCase() : undefined}
+      aria-description={
+        [
+          attention ? activityLabel.toLowerCase() : null,
+          unsentText ? `not sent: ${unsentText}` : null,
+        ]
+          .filter(Boolean)
+          .join(', ') || undefined
+      }
+      data-unsent-text={unsentText ? '' : undefined}
       // The title is a heading the model writes after the first ask, so
       // tests (the published quickstart) find a chat by its session id.
       data-conversation-id={conversation.id}
+      aria-busy={titleWriting || undefined}
       className={uiClasses.treeItem}
       style={{ '--iii-ui-tree-depth': depth } as CSSProperties}
       data-menu-open={menuOpen || undefined}
@@ -281,22 +306,23 @@ export function ConversationRow({
           folders={[folder]}
           trigger={
             <span data-chat-folder="" className="flex min-w-0 flex-1">
-              <MarqueeLabel className={uiClasses.treeItemLabel}>
-                {conversation.title}
-              </MarqueeLabel>
+              {rowTitle}
             </span>
           }
         />
       ) : (
-        <MarqueeLabel className={uiClasses.treeItemLabel}>
-          {conversation.title}
-        </MarqueeLabel>
+        rowTitle
       )}
       {/* The trailing edge keeps every control where it was: the pin has its
  own place (on show while pinned, on hover otherwise), and the time
  and the ⋯ share one cell at the far right, the ⋯ taking the time's
  place on hover. Nothing slides under the pointer. */}
       <span className="conversation-row__trailing">
+        {unsentText ? (
+          <span title={`Not sent: ${unsentText}`}>
+            <PenLine aria-hidden className="unsent-chat-row__pen" />
+          </span>
+        ) : null}
         {kindTag ? (
           <span
             className={cn(
@@ -382,6 +408,15 @@ export function ConversationRow({
                   <Pencil aria-hidden />
                   Conversation details
                 </ChatMenuItem>
+                {canRegenerate ? (
+                  <ChatMenuItem
+                    disabled={titleWriting}
+                    onClick={() => void regenerateTitle(conversation.id)}
+                  >
+                    <RefreshCw aria-hidden />
+                    {titleWriting ? 'Regenerating…' : 'Regenerate title'}
+                  </ChatMenuItem>
+                ) : null}
                 {projects && onMoveToProject && depth === 0 ? (
                   <DropdownMenuSub>
                     <ChatMenuSubTrigger>
@@ -468,7 +503,6 @@ export function ConversationRow({
         onSave={saveDetails}
         returnFocusTo={rowRef}
         projects={depth === 0 ? projects : undefined}
-        agentSwitch={agentSwitch}
         conversations={conversations}
       />
     </div>

@@ -10,6 +10,7 @@ pub mod handlers;
 pub mod latest;
 pub mod manifest;
 pub mod material;
+pub mod native_ui;
 pub mod redaction;
 pub mod secrets;
 pub mod thumbnail;

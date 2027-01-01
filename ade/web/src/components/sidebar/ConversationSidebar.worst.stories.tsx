@@ -442,7 +442,6 @@ function SidebarCase({ data, width, narrow }: Args) {
           onEditProject={fn()}
           onSaveDetails={async () => {}}
           onMoveToProject={async () => {}}
-          agentSwitch
           onSelect={fn()}
           onRename={fn()}
           onRemove={fn()}
