@@ -171,7 +171,8 @@ pub fn set_plan(
     if let Some(words) = doing {
         next.doing = words.and_then(clean_doing);
     }
-    let session_id = crate::session_links::caller().map(|caller| caller.session_id);
+    let caller = crate::session_links::caller();
+    let session_id = caller.as_ref().map(|caller| &caller.session_id);
     let same = match &current {
         None => next.is_empty(),
         Some(known) if known.is_empty() && next.is_empty() => true,
@@ -179,13 +180,13 @@ pub fn set_plan(
             *known == next
                 && known.by == actor
                 && known.owner == crate::members::owner_of(actor)
-                && known.session_id == session_id
+                && known.session_id.as_ref() == session_id
         }
     };
     if same {
         return Ok(Some((id, false)));
     }
-    next.written(session_id, actor, at);
+    next.written(caller, actor, at);
     board.plans.insert(id.clone(), next);
     Ok(Some((id, true)))
 }

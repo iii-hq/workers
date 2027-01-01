@@ -446,14 +446,67 @@ describe('buildNativeUi', () => {
     })
   })
 
+  describe("a widget's place", () => {
+    const widget = (rest: string) =>
+      `import { defineApp, defineWidget, Text, Widget } from '@iii-dev/native-ui'
+const w = defineWidget({ title: 'One', icon: 'box', view: () => <Widget><Text>one</Text></Widget>, ${rest} })
+defineApp({ pages: { root: () => <Text>root</Text> }, widgets: { w } })
+`
+    const home = widget("sizes: ['M']")
+    const both = widget(
+      "sizes: ['M'], places: ['dashboard', 'context'], context: { of: 'demo::one' }, text: () => 'One'",
+    )
+    const CONTEXT = 'which one of the Context needs'
+
+    it("brings in what the Context needs only where a widget stands there, whatever else it can't do", async () => {
+      const built = async (name: string, source: string, smoke = true) => {
+        const outfile = join(dir, `${name}.js`)
+        const r = await buildNativeUi({ entry: write(`${name}.tsx`, source), outfile, ns: 'demo', smoke })
+        return { r, source: readFileSync(outfile, 'utf8') }
+      }
+      const [one, two, blind] = [
+        await built('at-home', home),
+        await built('at-both', both),
+        await built('at-home-blind', home, false),
+      ]
+      expect(one.source).not.toContain(CONTEXT)
+      expect(two.source).toContain(CONTEXT)
+      expect(two.r.widgets).toMatchObject([{ id: 'w', sizes: ['M'], places: ['dashboard', 'context'], catalog: 10 }])
+      // Without the smoke run nobody knows, so it is there.
+      expect(blind.source).toContain(CONTEXT)
+      expect(two.r.bytes - one.r.bytes).toBeGreaterThan(2000)
+    })
+
+    it('finds it in watch mode too', async () => {
+      const entry = write('at-watched.tsx', home)
+      const outfile = join(dir, 'at-watched.js')
+      const lines: string[] = []
+      const log = { info() {}, warn() {}, error: (m: string) => lines.push(m) }
+      const watcher = await buildNativeUi({ entry, outfile, ns: 'demo', watch: true, log })
+      const until = async (check: () => boolean) => {
+        for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 50))
+        return check()
+      }
+      try {
+        expect(await until(() => existsSync(outfile))).toBe(true)
+        expect(readFileSync(outfile, 'utf8')).not.toContain(CONTEXT)
+        writeFileSync(entry, both)
+        expect(await until(() => readFileSync(outfile, 'utf8').includes(CONTEXT))).toBe(true)
+        expect(lines).toEqual([])
+      } finally {
+        await watcher.stop()
+      }
+    })
+  })
+
   describe('the person’s files', () => {
     const page = (press: string, head = '') =>
       `import { Button, defineApp, iii } from '@iii-dev/native-ui'
 ${head}
 defineApp({ pages: { root: () => <Button testTag="go" text="Go" onPress={() => { ${press} }} /> } })\n`
-    const built = async (name: string, source: string) => {
+    const built = async (name: string, source: string, more: { dropFiles?: boolean } = {}) => {
       const outfile = join(dir, `${name}.js`)
-      const r = await buildNativeUi({ entry: write(`${name}.tsx`, source), outfile, ns: 'demo', log: quiet })
+      const r = await buildNativeUi({ entry: write(`${name}.tsx`, source), outfile, ns: 'demo', log: quiet, ...more })
       return { ...r, source: readFileSync(outfile, 'utf8') }
     }
     const quiet = { info() {}, warn() {}, error() {} }
@@ -476,14 +529,31 @@ defineApp({ pages: { root: () => <Button testTag="go" text="Go" onPress={() => {
       expect(some.bytes - none.bytes).toBeLessThan(1200)
     })
 
-    it.each<[string, string, string?]>([
+    const WAYS: [string, string, string?][] = [
       ['taken apart', 'void pick()', 'const { pick } = iii.files'],
       ['taken from the whole object', 'void files.pick()', 'const { files } = iii'],
       ['by their names as text', "void iii['files']['pick']()"],
       ['under another name', 'void mine.files.pick()', 'const mine = iii'],
-    ])('are there however an app writes it: %s', async (name, press, head) => {
+      ['with a question mark', 'void iii?.files?.pick()'],
+    ]
+    it.each(WAYS)('are there however an app writes it: %s', async (name, press, head) => {
       const { source } = await built(`files-${name.replaceAll(' ', '-')}`, page(press, head))
       expect(await picks(source)).toEqual(['filesPick'])
+    })
+
+    it('stay out of an app that has the words for something else, once it says so', async () => {
+      const source = page(
+        'void iii.storage.set(note, pick(files.length))',
+        "const files = [4]\nconst pick = (n: number) => n + 1\nconst note = 'iii files, pick one'",
+      )
+      const [asked, said] = [await built('files-words', source), await built('files-told', source, { dropFiles: true })]
+      expect([has(asked.source), has(said.source)]).toEqual([true, false])
+      expect(await picks(said.source)).toEqual(['storageSet'])
+    })
+
+    it.each(WAYS)('stop a build that says it never asks: %s', async (name, press, head) => {
+      const told = built(`files-not-${name.replaceAll(' ', '-')}`, page(press, head), { dropFiles: true })
+      await expect(told).rejects.toThrow(/dropFiles: this app asks/)
     })
 
     it('are there for a file of the app that asks for them, whatever it is written in', async () => {

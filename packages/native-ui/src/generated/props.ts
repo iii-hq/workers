@@ -173,13 +173,14 @@ export interface DividerProps extends CommonProps {
   zone?: Prop<string>
 }
 
-/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the bright one it has on a dark ground, in a light app too: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. */
+/** Band (7). Catalogue 10: a Column filled with the worker's own colour, the bright one it has on a dark ground, in a light app too: the strip under a picture, or the whole of a message. What is in it is drawn in the ink of that colour (message.band), so words, icons and buttons are read on it without a colour of their own. A Band in a Band is a shade deeper. It adds no padding and no corners of its own. With press subscribed all of it is one button: a shade deeper again while the pointer is over it, and read as one by a screen reader (a11yLabel, else the words in it). */
 export interface BandProps extends CommonProps {
   gap?: Prop<number>
   /** As Column.align. */
   align?: Prop<CrossAlign>
   /** As Column.justify. */
   justify?: Prop<MainArrange>
+  onPress?: (item?: any) => void
   children?: JSX.Element
 }
 
@@ -822,7 +823,7 @@ export interface BlocksProps extends CommonProps {
   label?: Prop<string>
   /** [{state?, w?, hue?, id?, ask?, live?, label?}], at most limits.maxBlocks. state: a name of enums.blockState, missing or unknown = done. done: full, in the ink. doing: the diagonal lines of what is being drawn (surface.hatch). todo: an outline 1.5 dp thick in the faint tone. past: full, in the ink at 35 %, so that what is new stands out. w: 1 (missing too) to 4, how many blocks wide it is, a computer's screen beside a phone's. hue: in place of the ink; past stays as it is. When they don't all fit, or are more than the limit, the last ones give way to +N, in small and muted, N being how many aren't drawn. Catalogue 8: review: 52 % of the ink (of its hue) over what the node stands on. ask true: it waits for the person (parts.ask). live true: somebody is on it now (parts.live). id: a string, unique, what select sends. label: what the readout and a screen reader say of it. */
   items?: Prop<readonly Block[]>
-  /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. square (catalogue 8): each block side dp wide and tall, whatever its w, from the start, onto further rows when they don't fit; it has no +N but past the limit, or for the rows that a height given to the node leaves no room for. */
+  /** line: 14 dp tall, the blocks 3 dp apart sharing the width by their w, each 6 dp wide at least. tile: 64 dp tall, the blocks 4 dp apart, 26 dp wide for a w of 1; one of w takes the place of w of them and of the gaps between. A height given to the node wins in both, and a tile's 26 dp follow it in proportion; with a width given too, tiles share it as a line's blocks do. square (catalogue 8): each block side dp wide and tall, whatever its w, from the start, onto further rows when they don't fit; it has no +N but past the limit, or for the rows that a height given to the node leaves no room for. stack (catalogue 10): squares in rows of columns that share the node's width, 4 dp apart, filled from the bottom like a pile: the first of items at the start of the lowest row, each further row on top of the one before. As tall as its rows. Square corners. done: the ink (its hue, when it has one). review: 52 % of it over what the node stands on. doing: a line 3 dp thick inside its edge, empty in the middle. todo and past: 16 % and 35 % of it. w is ignored; there is no +N but past the limit, on top of the pile. A block whose state becomes done, while the node is there, falls into its place from above in 0.6 s (at once with reduced motion). face true on a block: two eyes in what the node stands on, for the head of a figure (columns 1, two blocks). */
   size?: Prop<BlocksSize>
   /** Catalogue 8: one hue for every block that has none of its own, drawn as parts.colors says: todo is filled with the empty track of a Meter instead of an outline, and the lines of doing stand still. none too is a choice, the muted tone, for a thing with no colour; only null, or no prop, is as in catalogue 7. In a line and a square, corners are then a quarter of the height, from 1 to 5 dp, and the blocks stand 3 dp apart, 4 from 16 dp of height on, 5 from 20 on. */
   hue?: Prop<Hue>
@@ -830,6 +831,8 @@ export interface BlocksProps extends CommonProps {
   selected?: Prop<string>
   /** Catalogue 8, square only: how wide and tall a block is, held within 6 and 64. With no hue it is as with hue none. The blocks and the rows are as far apart as hue says. */
   side?: Prop<number>
+  /** Catalogue 10, stack only: how many blocks stand side by side, held within 1 and 24. */
+  columns?: Prop<number>
   onSelect?: (id: string) => void
 }
 
@@ -1087,6 +1090,8 @@ export interface WidgetProps extends CommonProps {
   open?: Prop<string>
   /** The params of that page. */
   openParams?: Prop<JsonValue>
+  /** Catalogue 10: the widget in words, from its declaration's text, at most limits.maxMessageTextChars: read aloud, and shown where its body can't be. The SDK writes it, in the Context; a script doesn't. */
+  text?: Prop<string>
   body?: JSX.Element
   /** Slot 0 (`body`). */
   children?: JSX.Element
