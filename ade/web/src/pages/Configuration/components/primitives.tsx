@@ -152,8 +152,8 @@ export function SettingsList({
     <ul
       role={role}
       className={cn(
-        'min-w-0 list-none border-y border-border',
-        '[&>*+*]:border-t [&>*+*]:border-border',
+        'min-w-0 list-none border-y border-row-line',
+        '[&>*+*]:border-t [&>*+*]:border-row-line',
         className,
       )}
       {...props}

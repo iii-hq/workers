@@ -1,14 +1,26 @@
-import { Button, EmptyState, IconButton, Skeleton, StatusPanel, useConfirm } from '@iii-dev/console-ui'
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuTrigger,
+  EmptyState,
+  IconButton,
+  Skeleton,
+  StatusPanel,
+  useConfirm,
+} from '@iii-dev/console-ui'
 import {
   Archive,
   ArrowDown,
   ArrowLeft,
   BadgeCheck,
+  Ellipsis,
   Hash,
   Laptop,
   Lock,
   MessageCircle,
+  Pin,
   ShieldAlert,
+  Star,
   Upload,
   Users,
   VolumeX,
@@ -25,28 +37,41 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Conversation as ConversationInfo } from './api'
-import { Avatar, namesOf, Tile, useWhen } from './bits'
+import type { Conversation as ConversationInfo, Message, PersonRef } from './api'
+import { ActButton, Avatar, namesOf, Tile, useGoes } from './bits'
+import { BookmarksBar, BookmarksRefused } from './bookmarks'
 import { Composer, type ComposerHandle, editMessage } from './composer'
+import { star } from './conversation-actions'
+import { ConversationMenu, useConversationMenu } from './conversation-menu'
+import { DayLine } from './days'
 import { setDraft, useDraft } from './drafts'
-import { type MessageActions, MessageRow } from './message'
+import { leftOf, NEAR_END, type Stands, standsAt, unfolds } from './end'
+import { ForwardDialog, WentTo } from './forward'
+import { StarLine } from './icons'
+import { MessageRow } from './message'
+import type { MessageActions } from './message-actions'
 import { useChat } from './model'
-import { follows, sameDay } from './order'
+import { follows, lastSeq, newSince, sameDay } from './order'
+import { isNotes } from './people'
+import type { Went } from './places'
 import { useRows } from './rows'
 import { say } from './say'
 import { useScreen } from './screen'
-
-/** This close to the end counts as being there. */
-const NEAR_END = 60
+import { Words } from './taken-out'
+import { Topic } from './topic'
 
 /** What a message's buttons do, the same in a conversation and in a thread. */
 export function useActions(thread: string | null, focus: () => void, onUnread?: () => void) {
   const { model, act, openThread } = useScreen()
   const { confirm, dialog } = useConfirm()
+  const [forwarding, setForwarding] = useState<Message | null>(null)
+  const [went, setWent] = useState<Went | null>(null)
+  useGoes(went, () => setWent(null))
   const actions = useMemo((): MessageActions => {
     const both: MessageActions = {
       react: (m, emoji, on) => void act(() => model.call('message::react', { message: m.id, emoji, on })),
-      edit: (m) => editMessage(thread ?? m.conversation, m),
+      // Of what was passed on only the note is one's own.
+      edit: (m) => editMessage(thread ?? m.conversation, m.forward ? { ...m, text: m.forward.note } : m),
       takeBack: async (m, again) => {
         const taken = await act(() => model.discard(m))
         if (!taken || !again) return
@@ -57,25 +82,59 @@ export function useActions(thread: string | null, focus: () => void, onUnread?: 
       remove: async (m) => {
         const yes = await confirm({
           title: 'Delete this message?',
-          description: 'It is deleted for everyone, with its files. This cannot be undone.',
+          description:
+            'It is deleted for everyone, with its files. Copies that somebody forwarded stay where they are. This cannot be undone.',
           confirmLabel: 'Delete',
           tone: 'danger',
         })
         if (yes) await act(() => model.call('message::delete', { message: m.id }))
         focus()
       },
+      quote: async (m) => {
+        await act(async () => {
+          const { text } = await model.call<{ text: string }>('message::quote', { message: m.id })
+          const after = (words: string) => (words.trim() ? `${words.trimEnd()}\n\n${text}` : text)
+          setDraft(thread ?? m.conversation, (d) =>
+            d.editing
+              ? { ...d, editing: { ...d.editing, text: after(d.editing.text) } }
+              : { ...d, text: after(d.text) },
+          )
+        })
+        focus()
+      },
+      // Once the menu is away: it would take the focus back.
+      forward: (m) => void setTimeout(() => setForwarding(m)),
     }
     if (thread) return both
     return {
       ...both,
-      reply: (m) => openThread(m.id),
+      // An answer that stands here, too, is answered where it was given.
+      reply: (m) => (m.thread ? openThread(m.thread, m.id) : openThread(m.id)),
       unread: (m) => {
         onUnread?.()
         void act(() => model.unreadFrom(m))
       },
     }
   }, [model, act, openThread, confirm, focus, thread, onUnread])
-  return { actions, dialog }
+  return {
+    actions,
+    dialog: (
+      <>
+        {dialog}
+        {forwarding ? (
+          <ForwardDialog
+            message={forwarding}
+            onClose={(to) => {
+              setForwarding(null)
+              setWent(to)
+              focus()
+            }}
+          />
+        ) : null}
+      </>
+    ),
+    went: <WentTo went={went} />,
+  }
 }
 
 /** Whether somebody looks at this tab now. */
@@ -95,13 +154,14 @@ export function useLooking(visible: boolean): boolean {
   return visible && focused
 }
 
-export function Typing({ id }: { id: string }) {
+export function Typing({ id, among }: { id: string; among: readonly PersonRef[] }) {
   const { model } = useScreen()
   const typing = useChat(
     model,
     useCallback((s) => s.typing[id], [id]),
   )
-  const people = typing?.map((t) => t.person) ?? []
+  // Who was taken out of the conversation while they wrote writes nothing in it.
+  const people = typing?.map((t) => t.person).filter((p) => among.some((q) => q.name === p.name)) ?? []
   return (
     <div aria-live="polite" className="tc-typing">
       {people.length > 0 ? `${namesOf(people)} ${people.length === 1 ? 'is' : 'are'} writing…` : null}
@@ -113,7 +173,9 @@ export function Typing({ id }: { id: string }) {
 function useDrop(composer: RefObject<ComposerHandle | null>, enabled: boolean) {
   const [over, setOver] = useState(false)
   const depth = useRef(0)
-  const carries = (e: React.DragEvent) => enabled && e.dataTransfer.types.includes('Files')
+  // What is over a dialog is the dialog's: for React it stands in here, too.
+  const carries = (e: React.DragEvent) =>
+    enabled && e.dataTransfer.types.includes('Files') && e.currentTarget.contains(e.target as Node)
   return {
     over,
     handlers: {
@@ -190,15 +252,17 @@ export function Conversation({
   /** On a narrow screen: back to the list. */
   onBack?: () => void
 }) {
-  const { model, me, people, status, show, act, openPerson } = useScreen()
-  const when = useWhen()
+  const screen = useScreen()
+  const { model, me, people, status, show, act, openPerson, narrow } = screen
+  const menu = useConversationMenu({ open: true })
   const talk = useChat(
     model,
     useCallback((s) => s.talks[c.id], [c.id]),
   )
   const { editing } = useDraft(c.id)
   const [atEnd, setAtEnd] = useState(true)
-  const [below, setBelow] = useState(0)
+  /** The last message that was there when the person left the end of the list: what came after it is new below. */
+  const [left, setLeft] = useState(0)
   const [flash, setFlash] = useState<string | null>(null)
   /** "Mark unread" holds until the person comes back to the conversation. */
   const kept = useRef(false)
@@ -209,7 +273,7 @@ export function Conversation({
   const looking = useLooking(visible)
   const canWrite = c.member && !c.archived && !c.blocked
   const drop = useDrop(composer, canWrite && !editing)
-  const { actions, dialog } = useActions(
+  const { actions, dialog, went } = useActions(
     null,
     useCallback(() => composer.current?.focus(), []),
     useCallback(() => {
@@ -229,8 +293,11 @@ export function Conversation({
     last: undefined as string | undefined,
     height: 0,
     top: 0,
+    room: 0,
     stick: true,
     placed: false,
+    /** Newer ones were still to be read on: what comes then was there before. */
+    more: false,
   })
 
   const toEnd = useCallback((smooth = false) => {
@@ -252,20 +319,20 @@ export function Conversation({
       const line = element.querySelector<HTMLElement>('[data-new-line]')
       if (line && !focusOn) {
         element.scrollTop = line.offsetTop - 80
-        v.stick = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END
+        v.stick = leftOf(element) < NEAR_END
         setAtEnd(v.stick)
       } else if (!focusOn) toEnd()
     } else if (v.first !== first && v.last === last?.id) {
       element.scrollTop = v.top + (element.scrollHeight - v.height)
-    } else if (v.last !== last?.id) {
-      if (v.stick) toEnd()
-      else if (last && !last.happened) setBelow((n) => n + 1)
-    }
+    } else if (v.stick) toEnd()
+    if (v.stick || v.more || !v.last) setLeft(lastSeq(messages))
+    v.more = !!talk?.moreAfter
     v.first = first
     v.last = last?.id
     v.height = element.scrollHeight
     v.top = element.scrollTop
-  }, [loaded, first, last, focusOn, toEnd])
+  }, [loaded, messages, first, last, talk?.moreAfter, focusOn, toEnd])
+  const below = atEnd ? 0 : newSince(messages, left)
 
   // Pictures and long replies change the height after they were placed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the observed element is there once the list was read
@@ -274,7 +341,9 @@ export function Conversation({
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
       if (view.current.stick) outer.scrollTop = outer.scrollHeight
+      else if (leftOf(outer) >= NEAR_END) setAtEnd(false)
       view.current.height = outer.scrollHeight
+      view.current.room = outer.clientHeight
     })
     watch.observe(content)
     watch.observe(outer)
@@ -307,12 +376,12 @@ export function Conversation({
   const onScroll = () => {
     const element = list.current
     if (!element || !talk) return
-    const left = element.scrollHeight - element.scrollTop - element.clientHeight
-    const end = left < NEAR_END && !talk.moreAfter
-    view.current.stick = end
-    view.current.top = element.scrollTop
+    const { back, ...now } = standsAt(element, view.current)
+    const left = leftOf(element)
+    const end = now.stick && !talk.moreAfter
+    Object.assign(view.current, now, { stick: end })
+    if (back && end) return toEnd()
     setAtEnd(end)
-    if (end) setBelow(0)
     if (element.scrollTop < 400 && talk.moreBefore && !talk.loading && !reading) void more('before')
     if (left < 400 && talk.moreAfter && !talk.loading && !reading) void more('after')
   }
@@ -337,6 +406,8 @@ export function Conversation({
     [model, c.id],
   )
   const others = c.people.filter((p) => p.name !== me?.name)
+  /** The chat made it with the team. Its day, as its time, would say that the person began their notes then. */
+  const made = (m: Message) => isNotes(c) && !!m.happened
 
   let body: ReactNode
   if (!loaded) body = <LoadingMessages />
@@ -374,14 +445,10 @@ export function Conversation({
         {messages.length > 0 ? rows.before : null}
         {messages.map((m, i) => {
           const before = messages[i - 1]
-          const day = !before || !sameDay(before.at, m.at)
+          const day = !made(m) && (!before || made(before) || !sameDay(before.at, m.at))
           return (
             <Fragment key={m.id}>
-              {day ? (
-                <div className="tc-day">
-                  <span>{when.day(m.at)}</span>
-                </div>
-              ) : null}
+              {day ? <DayLine at={m.at} conversation={c.id} /> : null}
               {m === newLine ? <NewLine /> : null}
               <MessageRow
                 actions={actions}
@@ -401,6 +468,7 @@ export function Conversation({
   return (
     <section aria-label={c.kind === 'direct' ? c.title : `#${c.title}`} className="tc-talk" {...drop.handlers}>
       {dialog}
+      {menu.dialogs}
       <header className="tc-bar">
         {onBack ? (
           <IconButton label="Back to conversations" onClick={onBack} size="md">
@@ -425,45 +493,86 @@ export function Conversation({
             <BadgeCheck aria-label="You compared your safety numbers" size={16} />
           ) : null}
           {c.muted ? <VolumeX aria-label="Muted" size={16} /> : null}
-          {c.topic ? <span className="tc-bar__topic">{c.topic}</span> : null}
         </button>
+        {c.topic ? <Topic onOpen={() => show({ is: 'details' })} text={c.topic} /> : null}
+        {narrow || !c.member || screen.outside ? null : (
+          <IconButton
+            aria-pressed={c.starred}
+            className="tc-star"
+            label={c.starred ? 'Remove star' : 'Star'}
+            onClick={() => void star({ conversation: c, screen })}
+            size="sm"
+          >
+            {c.starred ? <Star size={16} /> : <StarLine size={16} />}
+          </IconButton>
+        )}
         {c.kind === 'direct' && c.people.length <= 2 ? null : (
           <button
             aria-label={`${c.people.length} ${c.people.length === 1 ? 'person' : 'people'}`}
             className="tc-bar__people"
-            onClick={() => show({ is: 'details' })}
+            onClick={() => show({ is: 'details', tab: 'people' })}
             title={namesOf(c.people, 12)}
             type="button"
           >
             <Users size={16} /> {c.people.length}
           </button>
         )}
+        {narrow || c.pins === 0 ? null : (
+          <button
+            aria-label={`${c.pins} pinned`}
+            className="tc-bar__people"
+            onClick={() => show({ is: 'details', tab: 'pins' })}
+            title="Pinned messages"
+            type="button"
+          >
+            <Pin size={16} /> {c.pins}
+          </button>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton label="More about this conversation" size={narrow ? 'md' : 'sm'}>
+              <Ellipsis size={16} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <ConversationMenu align="end" on={menu.on(c)} />
+        </DropdownMenu>
       </header>
-      <div className="tc-list" onScroll={onScroll} ref={list} role="log" {...rows.handlers}>
+      <BookmarksBar conversation={c} />
+      <BookmarksRefused conversation={c} key={c.bookmarks_refused?.reason ?? ''} />
+      <div
+        className="tc-list"
+        onClickCapture={(e) => {
+          if (unfolds(e.target)) view.current.stick = false
+        }}
+        onScroll={onScroll}
+        ref={list}
+        role="log"
+        {...rows.handlers}
+      >
         <div className="tc-list__inner" ref={inner}>
           {body}
         </div>
       </div>
-      {!atEnd && loaded && messages.length > 0 ? (
-        <Button
-          className="tc-to-end"
-          onClick={() => {
-            kept.current = false
-            setBelow(0)
-            if (talk?.moreAfter) {
-              view.current.placed = false
-              void model.latest(c.id)
-            } else toEnd(true)
-          }}
-          size="sm"
-          type="button"
-          variant={below > 0 ? 'primary' : 'secondary'}
-        >
-          <ArrowDown size={16} />
-          {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
-        </Button>
-      ) : null}
       <div className="tc-foot">
+        {!atEnd && loaded && messages.length > 0 ? (
+          <Button
+            className="tc-to-end"
+            onClick={() => {
+              kept.current = false
+              if (talk?.moreAfter) {
+                view.current.placed = false
+                void model.latest(c.id)
+              } else toEnd(true)
+            }}
+            size="sm"
+            type="button"
+            variant={below > 0 ? 'primary' : 'secondary'}
+          >
+            <ArrowDown size={16} />
+            {below > 0 ? `${below} new ${below === 1 ? 'message' : 'messages'}` : 'Latest messages'}
+          </Button>
+        ) : null}
+        {went}
         {canWrite ? (
           <>
             <Composer
@@ -479,7 +588,7 @@ export function Conversation({
               }}
               ref={composer}
             />
-            <Typing id={c.id} />
+            <Typing among={c.people} id={c.id} />
           </>
         ) : (
           <CannotWrite conversation={c} online={status.online} onAct={act} />
@@ -548,7 +657,7 @@ function CannotWrite({
   online: boolean
   onAct: (what: () => Promise<unknown>) => Promise<boolean>
 }) {
-  const { model, people, openPerson, outside, letIn } = useScreen()
+  const { model, people, openPerson, outside, letIn, show } = useScreen()
   const [busy, setBusy] = useState(false)
   if (outside) {
     return (
@@ -565,10 +674,29 @@ function CannotWrite({
     )
   }
   if (c.archived) {
+    // Who may, as its details offer it.
+    const may = c.member && c.kind !== 'direct' && !c.main
     return (
       <StatusPanel
+        action={
+          may ? (
+            <ActButton
+              disabled={!online}
+              onAct={() => onAct(() => model.call('conversation::update', { conversation: c.id, archived: false }))}
+              size="sm"
+              variant="secondary"
+            >
+              Restore
+            </ActButton>
+          ) : undefined
+        }
         className="tc-closed tc-told"
-        detail="It can be read, not written in."
+        detail={
+          <>
+            It can be read, not written in.
+            <Words conversation={c} model={model} show={show} />
+          </>
+        }
         headline="This channel is archived"
         icon={<Archive size={16} />}
       />
@@ -615,7 +743,17 @@ function CannotWrite({
   )
 }
 
-export function Thread({ id, visible, onClose }: { id: string; visible: boolean; onClose: () => void }) {
+export function Thread({
+  opened,
+  visible,
+  onClose,
+}: {
+  /** Once for every time it is opened: with an answer it asks for that one to be shown. */
+  opened: { id: string; message?: string }
+  visible: boolean
+  onClose: () => void
+}) {
+  const { id } = opened
   const { model, conversations, narrow } = useScreen()
   const thread = useChat(
     model,
@@ -625,11 +763,11 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
   const [atEnd, setAtEnd] = useState(true)
   const list = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
+  const view = useRef<Stands>({ stick: true, room: 0, height: 0, top: 0 })
   const rows = useRows(list)
   const composer = useRef<ComposerHandle>(null)
   const looking = useLooking(visible)
-  const { actions, dialog } = useActions(
+  const { actions, dialog, went } = useActions(
     id,
     useCallback(() => composer.current?.focus(), []),
   )
@@ -657,11 +795,27 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
     const [outer, content] = [list.current, inner.current]
     if (!outer || !content) return
     const watch = new ResizeObserver(() => {
-      if (stick.current) outer.scrollTop = outer.scrollHeight
+      if (view.current.stick) outer.scrollTop = outer.scrollHeight
+      else if (leftOf(outer) >= NEAR_END) setAtEnd(false)
+      const { stick } = view.current
+      view.current = { stick, room: outer.clientHeight, height: outer.scrollHeight, top: outer.scrollTop }
     })
     watch.observe(content)
+    watch.observe(outer)
     return () => watch.disconnect()
   }, [ready])
+
+  const [flash, setFlash] = useState<string | null>(null)
+  useEffect(() => {
+    if (!opened.message || !ready) return
+    const row = list.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(opened.message)}"]`)
+    if (!row) return
+    view.current.stick = false
+    row.scrollIntoView({ block: 'center' })
+    setFlash(opened.message)
+    const timer = setTimeout(() => setFlash(null), 2_400)
+    return () => clearTimeout(timer)
+  }, [opened, ready])
 
   const root = thread?.root
   const replies = thread?.replies ?? []
@@ -688,10 +842,15 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
       </header>
       <div
         className="tc-list"
+        onClickCapture={(e) => {
+          if (unfolds(e.target)) view.current.stick = false
+        }}
         onScroll={(e) => {
           const el = e.currentTarget
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END
-          setAtEnd(stick.current)
+          const { back, ...now } = standsAt(el, view.current)
+          view.current = now
+          if (back) el.scrollTop = el.scrollHeight
+          else setAtEnd(now.stick)
         }}
         ref={list}
         role="log"
@@ -725,7 +884,7 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
                 actions={actions}
                 canWrite={canWrite}
                 grouped={m !== newLine && follows(replies[i - 1], m)}
-                highlighted={editing?.message.id === m.id}
+                highlighted={flash === m.id || editing?.message.id === m.id}
                 message={m}
               />
             </Fragment>
@@ -734,6 +893,7 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
         </div>
       </div>
       <div className="tc-foot">
+        {went}
         {c && canWrite ? (
           <>
             <Composer
@@ -741,12 +901,12 @@ export function Thread({ id, visible, onClose }: { id: string; visible: boolean;
               key={id}
               lastOwn={() => [...replies].reverse().find((m) => m.mine && m.seq > 0 && !m.deleted)}
               onSent={() => {
-                stick.current = true
+                view.current.stick = true
               }}
               ref={composer}
               thread={id}
             />
-            <Typing id={id} />
+            <Typing among={c.people} id={id} />
           </>
         ) : null}
       </div>
