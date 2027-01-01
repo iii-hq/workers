@@ -108,7 +108,7 @@ export function useSourceControl(
   refreshEpoch: number,
   active: boolean,
   onChanged: () => void,
-  page: { git: GitState | null; refresh: (options?: { quiet: boolean }) => Promise<unknown> },
+  page: { git: GitState | null; refresh: (options?: { quiet?: boolean; now?: boolean }) => Promise<unknown> },
 ): SourceControlState {
   const [phase, setPhase] = useState<SourceControlPhase>('idle')
   const [branch, setBranch] = useState<string | null>(null)
@@ -125,6 +125,8 @@ export function useSourceControl(
   const [refreshing, setRefreshing] = useState(false)
   // The last derive when Refresh was pressed: a later one answers it.
   const refreshedAfterRef = useRef(0)
+  /** Refresh was pressed, and its derive has not started. */
+  const derivesNowRef = useRef(false)
   const { git: pageGit, refresh: refreshPage } = page
 
   // One derive at a time: an agent's changes come faster than a big
@@ -154,7 +156,9 @@ export function useSourceControl(
     if (!isWanted) return
     const wanted = wantedRef.current
     setPhase((current) => (current === 'ready' ? current : 'loading'))
-    void derive()
+    const now = derivesNowRef.current
+    derivesNowRef.current = false
+    void derive({ now })
       .then((derived) => {
         if (wantedRef.current !== wanted || derived === null) return
         const { from, state } = derived
@@ -245,10 +249,11 @@ export function useSourceControl(
 
   const reload = useCallback(() => {
     refreshedAfterRef.current = seqRef.current
+    derivesNowRef.current = true
     setRefreshing(true)
     // The refresh bumps the epoch, so the view derives again even when the
     // page's status comes back unchanged.
-    void refreshPage()
+    void refreshPage({ now: true })
   }, [refreshPage])
 
   const perform = useCallback(

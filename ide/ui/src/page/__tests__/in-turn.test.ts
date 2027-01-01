@@ -79,3 +79,27 @@ it('goes on after a read that failed', async () => {
   ends[1].resolve('fine')
   expect(await second).toBe('fine')
 })
+
+it('starts at once for a Refresh, and nobody waits for the lost answer any more', async () => {
+  const { ask, ends } = slowReads()
+  const lost = ask()
+  const waiting = ask()
+  const refreshed = ask({ now: true })
+  expect(ends).toHaveLength(2)
+  // Who asks from now on waits for that one.
+  const later = ask()
+  ends[1].resolve('fresh')
+  expect(await refreshed).toBe('fresh')
+  await settle()
+  expect(ends).toHaveLength(3)
+  ends[2].resolve('later')
+  expect(await later).toBe('later')
+
+  // The old answer comes after all: it takes nobody back, and who waited for
+  // it is not forgotten.
+  ends[0].resolve('old')
+  expect(await lost).toBe('later')
+  await settle()
+  ends[3].resolve('newest')
+  expect(await waiting).toBe('newest')
+})

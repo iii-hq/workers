@@ -93,7 +93,7 @@ describe('the commit panel', () => {
     await settle()
     repo.runs = []
     panel.result.reload()
-    expect(refresh).toHaveBeenLastCalledWith()
+    expect(refresh).toHaveBeenLastCalledWith({ now: true })
     expect(panel.result.refreshing).toBe(true)
     panel.rerender({ git: second, epoch: 5 })
     await settle()

@@ -667,7 +667,8 @@ export function ShellExplorerPage({
   const gitAskedRef = useRef(0)
   // `quiet` leaves the epoch alone: opening Source Control reads the status
   // again, and the tabs mounting with it have just loaded on their own.
-  const refreshGit = useCallback(({ quiet = false }: { quiet?: boolean } = {}): Promise<GitState | null> => {
+  // `now` is for the Refresh button, see `Ask`.
+  const refreshGit = useCallback(({ quiet = false, now = false }: { quiet?: boolean; now?: boolean } = {}): Promise<GitState | null> => {
     // A callback that outlived a root switch (an async action finishing
     // after the pane moved, e.g. a worktree merge) must not read the old
     // root, nor supersede the refresh of the root now in front.
@@ -678,7 +679,7 @@ export function ShellExplorerPage({
     const isShown = (failed: boolean) => gitSeqRef.current === seq && !(failed && gitAskedRef.current !== asked)
     // An unchanged status comes back as the object already held, so the
     // tree, the tabs and the launcher skip their redraw.
-    return readGit()
+    return readGit({ now })
       .then((state) => {
         if (isShown(state.kind === 'error')) {
           setGit(state)
