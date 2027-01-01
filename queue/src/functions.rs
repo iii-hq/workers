@@ -14,6 +14,7 @@ use crate::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, S
 use crate::adapters::builtin::is_envelope;
 use crate::cut::{Cut, shorten};
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
+use crate::stamp::Stamp;
 use crate::steps::Steps;
 use crate::store::{Job, Look, Waiting};
 use crate::tries::Try;
@@ -778,7 +779,10 @@ pub async fn publish(
         return Err(not_a_topic(&input.topic));
     }
     check_depth(&input.data).map_err(handler_error)?;
-    adapter.enqueue(&input.topic, input.data, None, None).await;
+    let stamp = Stamp::of_this_call();
+    adapter
+        .enqueue(&input.topic, input.data, None, None, stamp)
+        .await;
     // Always `None` → `null` on the wire, matching the engine builtin's
     // `Success(None)`. The `PublishAck` type only exists to keep the
     // registered response schema typed.
@@ -1136,10 +1140,13 @@ pub async fn replace(
         }
         Ok(data)
     };
+    // Who writes the data is who asks: a conversation that changes what another
+    // one, a person or a worker queued has it run as its own.
+    let stamp = Stamp::of_this_call();
     let mut replaced = false;
     for place in places(&adapter, Scope::All, &queue).await? {
         replaced = adapter
-            .replace_dlq_message(&place, &message_id, &fixed)
+            .replace_dlq_message(&place, &message_id, &fixed, stamp.as_ref())
             .await
             .map_err(handler_error)?;
         if replaced {
@@ -1483,6 +1490,7 @@ mod tests {
             data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
+            _stamp: Option<Stamp>,
         ) {
             self.calls.lock().unwrap().push(Call::Enqueue {
                 topic: topic.to_string(),
@@ -1597,6 +1605,7 @@ mod tests {
             ready_at_ms: 0,
             tries: vec![],
             written_by: None,
+            stamp: None,
         })
         .unwrap()
     }
@@ -2040,7 +2049,7 @@ mod tests {
         for (queue, n) in [("orders::observer:here", 1), ("orders::observer:gone", 2)] {
             for _ in 0..n {
                 let payload = json!({"n": ids.len(), "body": "x".repeat(100)});
-                ids.push(store.enqueue(queue, payload).await.unwrap());
+                ids.push(store.enqueue(queue, payload, None).await.unwrap());
                 let job = store.dequeue(queue).await.unwrap().unwrap();
                 store.nack(queue, job, 1, 1).await.unwrap();
             }
@@ -2247,7 +2256,7 @@ mod tests {
         let rows: Vec<Value> = (0..10_000).map(|i| json!({"sku": i, "n": 1})).collect();
         let long = json!({"to": "lisbon", "rows": rows});
         let queue = "orders::observer:here";
-        let id = store.enqueue(queue, long.clone()).await.unwrap();
+        let id = store.enqueue(queue, long.clone(), None).await.unwrap();
         let line = |input: Value| waiting(adapter.clone(), serde_json::from_value(input).unwrap());
         let list = async |input: Value| {
             let input = serde_json::from_value(input).unwrap();
@@ -2309,7 +2318,7 @@ mod tests {
 
         let store = Arc::new(InMemoryStore::new());
         let id = store
-            .enqueue("emails", json!({"to": "lia", "n": 1}))
+            .enqueue("emails", json!({"to": "lia", "n": 1}), None)
             .await
             .unwrap();
         let job = store.dequeue("emails").await.unwrap().unwrap();
@@ -2385,12 +2394,12 @@ mod tests {
         let store = Arc::new(InMemoryStore::new());
         let envelope = json!({"function_id": "f", "data": data, "message_id": "r"});
         store
-            .enqueue_call("emails", envelope.clone())
+            .enqueue_call("emails", envelope.clone(), None)
             .await
             .unwrap();
         let job = store.dequeue("emails").await.unwrap().unwrap();
         store.nack("emails", job, 1, 1).await.unwrap();
-        store.enqueue_call("emails", envelope).await.unwrap();
+        store.enqueue_call("emails", envelope, None).await.unwrap();
         let builtin = BuiltinAdapter::new(store, Arc::new(Quiet));
         Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"))
     }
