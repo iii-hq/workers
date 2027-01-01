@@ -6,12 +6,14 @@
 //! session's turn moving past the asking one. Any message the person typed
 //! did that too, so a card whose question was never answered closed as
 //! answered the moment the person said something else, and an option ticked
-//! afterwards went nowhere. Only the card's own Send or Dismiss settles a
-//! question now, and this is where it records that.
+//! afterwards went nowhere. A question is settled by its answer or a
+//! dismissal: on its ask entry (`ask_store`), or here for one asked before
+//! entries existed that the console's notice dismissed or an earlier card
+//! answered.
 //!
 //! One row per session, holding the newest [`MAX_SETTLEMENTS`] settlements:
 //! one `state::get` answers every card in the chat, and the row cannot grow
-//! without bound. The write is a read-modify-write under the session lock.
+//! without bound. The write is a read-modify-write under [`lock`].
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,14 +72,30 @@ pub async fn list(deps: &Deps, session_id: &str) -> Result<Vec<AskSettlement>, H
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-/// Record a settlement and return the session's list after it. Under the
-/// session lock: two cards settling at once must not lose one another.
+/// The lock of a session's settlements, never the session's own: a step holds
+/// that one while its functions run, for minutes, and a card gives up on its
+/// answer long before.
+pub(crate) async fn lock(deps: &Deps, session_id: &str) -> crate::locks::LockGuard {
+    deps.locks.guard(&lock_key(session_id)).await
+}
+
+pub(crate) fn lock_key(session_id: &str) -> String {
+    format!("ask_settlement:{session_id}")
+}
+
+/// Record a settlement and return the session's list after it. Under
+/// [`lock`]: two cards settling at once must not lose one another. The
+/// first answer to a card without an entry is reserved under it too, so a
+/// dismissal that comes after that is refused instead of acknowledged.
 pub async fn settle(
     deps: &Deps,
     session_id: &str,
     next: AskSettlement,
 ) -> Result<Vec<AskSettlement>, HarnessError> {
-    let _guard = deps.locks.guard(session_id).await;
+    let _guard = lock(deps, session_id).await;
+    if next.outcome == AskOutcome::Dismissed {
+        crate::ask_store::check_not_answered(deps, session_id, &next.question_id).await?;
+    }
     let settlements = with_settlement(list(deps, session_id).await?, next);
     let cfg = deps.cfg().await;
     let value = serde_json::to_value(&settlements)

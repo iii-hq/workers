@@ -74,6 +74,13 @@
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
   asking which folder it is in. A conversation that already has the note keeps
   the old one until it is compacted or you start a new one.
+- **Files in an answer reach Claude.** A question's answer with files is given
+  to Claude Code with the files saved in its scratchpad and named after the
+  answer, as a card answered by a message with files already was. A permission
+  card takes none.
+- **A question's option previews reach its card.** What Claude writes as an
+  option's `preview` in AskUserQuestion goes on the card as markdown, cut to
+  4,000 characters. An older harness opens the card without it.
 - **Claude Code links the chats it names.** The note on iii says to write
   `@session(id="…")` for another chat, which the console draws as its title and
   opens on a click. A conversation that already runs keeps the note it began

@@ -19,7 +19,7 @@
               }
             ],
             "default": "scope",
-            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions."
+            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions. As a sub-agent always name it: a question without one goes to the user, not to the agent that started you."
           },
           "ticket": {
             "description": "The card this question concerns.",
@@ -88,6 +88,15 @@
             "maxLength": 80,
             "minLength": 1,
             "type": "string"
+          },
+          "preview": {
+            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
@@ -152,6 +161,10 @@
           "null"
         ]
       },
+      "keep_working": {
+        "description": "Keep working while the question is open: your turn does not end on it, and the answer arrives as a user message, in this turn or as a new one. Set it only when useful work is left that no answer changes. Defaults to ending the turn on the question.",
+        "type": "boolean"
+      },
       "on_expiry": {
         "allOf": [
           {
@@ -195,7 +208,7 @@
               }
             ],
             "default": "scope",
-            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions."
+            "description": "Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions. As a sub-agent always name it: a question without one goes to the user, not to the agent that started you."
           },
           "ticket": {
             "description": "The card this question concerns.",
@@ -264,6 +277,15 @@
             "maxLength": 80,
             "minLength": 1,
             "type": "string"
+          },
+          "preview": {
+            "description": "Optional markdown, up to 4000 characters, that a client may show under the option: what choosing it looks like, such as a code snippet or a text mockup. Not every client shows it: label and description must be enough to choose by.",
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recommended": {
             "description": "Marks the agent's preferred choice. At most one option per question.",
@@ -350,6 +372,10 @@
           "null"
         ]
       },
+      "keep_working": {
+        "description": "The agent goes on while the question is open; absent when its turn ends on it.",
+        "type": "boolean"
+      },
       "on_expiry": {
         "$ref": "#/definitions/AskExpiry"
       },
@@ -377,6 +403,10 @@
       },
       "status": {
         "$ref": "#/definitions/AskStatus"
+      },
+      "takes_files": {
+        "description": "An answer may carry files (`attachments`); absent when it may not.",
+        "type": "boolean"
       },
       "terminal": {
         "additionalProperties": true,

@@ -354,6 +354,7 @@ harness::ask::dismiss  asks
 harness::ask::list  asks
 harness::ask::open  asks
 harness::ask::relay  asks
+harness::ask::reply-to-child  asks
 harness::ask::withdraw  asks
 harness::autocompact::log  asks
 harness::autocompact::models  asks

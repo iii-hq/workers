@@ -204,6 +204,10 @@ fn default_prompt_teaches_asking_the_user() {
         "{name} never says where the answer to harness::ask arrives"
     );
     assert!(
+        normalized.contains("your turn ends (unless `keep_working` is set)"),
+        "{name} never says when an ask ends the turn and when it does not"
+    );
+    assert!(
         normalized.contains("do not also write the question in text"),
         "{name} lets the model repeat the question in text"
     );

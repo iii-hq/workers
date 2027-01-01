@@ -171,15 +171,39 @@ export function insertIntoComposer(
     composerId?: string
   } = {},
 ): void {
-  inserts.publish(
-    {
-      text,
-      inline: options.inline === true,
-      submit: options.submit === true,
-      ...(options.focus === false ? { focus: false } : {}),
-    },
-    options.composerId ?? composerTarget(),
-  )
+  const target = options.composerId ?? composerTarget()
+  const insert = {
+    text,
+    inline: options.inline === true,
+    submit: options.submit === true,
+    ...(options.focus === false ? { focus: false } : {}),
+  }
+  if (target && standIns.get(target)?.insert(insert)) return
+  inserts.publish(insert, target)
+}
+
+/** What stands in for a composer. Each answers whether it took what came;
+ *  what it leaves goes to the composer. */
+export interface ComposerStandIn {
+  insert: (insert: ComposerInsert) => boolean
+  attach: (files: File[]) => boolean
+}
+
+const standIns = new Map<string, ComposerStandIn>()
+
+/**
+ * Be asked first about everything other surfaces hand to this composer, while
+ * what is written in it is not the message (the answer to a question). Asked
+ * before the bus, so nothing is held back for whichever composer comes next.
+ */
+export function standInForComposer(
+  composerId: string,
+  standIn: ComposerStandIn,
+): () => void {
+  standIns.set(composerId, standIn)
+  return () => {
+    if (standIns.get(composerId) === standIn) standIns.delete(composerId)
+  }
 }
 
 /** Listen for inserts; with `composerId`, only the ones addressed to it. */
@@ -223,7 +247,9 @@ const attachments = bufferedBus<File[]>()
 /** Hand files to the composer as attachments; buffered like inserts. */
 export function attachToComposer(files: File[], composerId?: string): void {
   if (files.length === 0) return
-  attachments.publish(files, composerId ?? composerTarget())
+  const target = composerId ?? composerTarget()
+  if (target && standIns.get(target)?.attach(files)) return
+  attachments.publish(files, target)
 }
 
 export function onComposerAttach(

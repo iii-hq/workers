@@ -35,8 +35,10 @@ import {
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { startChatDrag } from '@/lib/chat-drag'
 import {
   isAttentionActivity,
   rowActivity,
@@ -67,8 +69,8 @@ interface ConversationRowProps {
   pinned?: boolean
   onTogglePin?: () => void
   /**
-   * Drag to rearrange (pinned chats): the row is draggable, and `dropEdge`
-   * draws where a dragged row would land.
+   * Drag to rearrange (pinned chats), beside the drag into a chat every row
+   * has. `dropEdge` draws where a dragged row would land.
    */
   reorder?: {
     dragging: boolean
@@ -209,6 +211,16 @@ export function ConversationRow({
       : draft.title.trim() && draft.title.trim() !== conversation.title
         ? onRename(draft.title.trim())
         : undefined
+  // A long press on a phone opens or scrolls, and has no chat beside the list.
+  const touch = useMediaQuery('(pointer: coarse)')
+  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
+    // React also brings up drags begun in the row's own dialog and menu.
+    if (event.target !== event.currentTarget) return
+    reorder?.onDragStart(event)
+    // After `reorder`, which allows only its move: a chat takes a copy.
+    event.dataTransfer.effectAllowed = reorder ? 'copyMove' : 'copy'
+    startChatDrag(event.dataTransfer, conversation.id)
+  }
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: row hosts nested menu/caret/pin <button>s; using a real <button> here would nest interactive elements.
@@ -243,8 +255,8 @@ export function ConversationRow({
       data-attention={attention || undefined}
       data-dragging={reorder?.dragging || undefined}
       data-drop={reorder?.dropEdge}
-      draggable={reorder ? !renaming : undefined}
-      onDragStart={reorder?.onDragStart}
+      draggable={!renaming && (reorder !== undefined || !touch)}
+      onDragStart={handleDragStart}
       onDragOver={reorder?.onDragOver}
       onDrop={reorder?.onDrop}
       onDragEnd={reorder?.onDragEnd}

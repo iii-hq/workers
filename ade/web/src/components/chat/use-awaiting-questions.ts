@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { ChatBackend } from '@/lib/backend/types'
+import type { AskCardState, ChatBackend } from '@/lib/backend/types'
 import { type QuestionCardRef, questionCardsIn } from '@/lib/chat-activity'
 import type { Message } from '@/types/chat'
 
@@ -7,7 +7,10 @@ import type { Message } from '@/types/chat'
 export type AwaitingQuestion = Pick<
   QuestionCardRef,
   'messageId' | 'questionId' | 'header' | 'title' | 'questionCount' | 'turnId'
->
+> & {
+  /** Its agent waits and can't be told of a dismissal. */
+  needsAnswer?: boolean
+}
 
 export interface AwaitingQuestionsOptions {
   backend: Pick<ChatBackend, 'askStates' | 'onAskChanged'>
@@ -48,7 +51,9 @@ export function useAwaitingQuestions({
     return -1
   }, [messages])
   const cardKey = cards.map((card) => card.questionId).join('\n')
-  const [known, setKnown] = useState<ReadonlyMap<string, boolean> | null>(null)
+  const [known, setKnown] = useState<ReadonlyMap<string, AskCardState> | null>(
+    null,
+  )
   const { askStates, onAskChanged } = backend
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new card or a turn boundary is the re-read trigger.
@@ -80,11 +85,16 @@ export function useAwaitingQuestions({
 
   const waiting = useMemo(
     () =>
-      cards.filter(
-        (card) =>
-          !dismissed?.has(card.questionId) &&
-          (known?.get(card.questionId) ?? card.index > lastUserIndex),
-      ),
+      cards
+        .filter((card) => {
+          const state = known?.get(card.questionId)
+          const waits = state ? state !== 'settled' : card.index > lastUserIndex
+          return waits && !dismissed?.has(card.questionId)
+        })
+        .map((card) => ({
+          ...card,
+          needsAnswer: known?.get(card.questionId) === 'needs-answer',
+        })),
     [cards, known, lastUserIndex, dismissed],
   )
   // One array per distinct answer, so the list's effects only re-run when
@@ -92,20 +102,29 @@ export function useAwaitingQuestions({
   const key = waiting
     .map(
       (card) =>
-        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}`,
+        `${card.messageId}\u0000${card.questionId}\u0000${card.header}\u0000${card.title}\u0000${card.needsAnswer}`,
     )
     .join('\n')
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by content.
   return useMemo(
     () =>
       waiting.map(
-        ({ messageId, questionId, header, title, questionCount, turnId }) => ({
+        ({
           messageId,
           questionId,
           header,
           title,
           questionCount,
           turnId,
+          needsAnswer,
+        }) => ({
+          messageId,
+          questionId,
+          header,
+          title,
+          questionCount,
+          turnId,
+          needsAnswer,
         }),
       ),
     [key],

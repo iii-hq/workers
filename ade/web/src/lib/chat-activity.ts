@@ -77,10 +77,6 @@ function acceptedAskDetails(message: Message): Record<string, unknown> | null {
     : null
 }
 
-function isAcceptedAsk(message: Message): boolean {
-  return acceptedAskDetails(message) !== null
-}
-
 /** One question card in the transcript: its row and the harness's id for it. */
 export interface QuestionCardRef {
   /** The function-call message the card renders in. */
@@ -145,7 +141,8 @@ export function questionCardsIn(
 /**
  * Whether the transcript ends on the agent's question: the latest call is an
  * accepted `harness::ask` and nothing the person (or an observer) said came
- * after it. Only the model's closing words and reasoning may follow. The
+ * after it. Only the model's closing words and reasoning may follow. An
+ * agent that goes on without the answer (`keep_working`) ends on none. The
  * card is up from here on, while the turn may still be winding down (an
  * agent such as claude-code finishes its own step after the ask), before
  * the harness projects `awaiting answer`.
@@ -155,7 +152,8 @@ export function endsOnQuestion(messages: readonly Message[]): boolean {
     const message = messages[index]
     if (message.role === 'assistant' || message.role === 'thought') continue
     if (message.role === 'system' && message.kind !== 'observer-fired') continue
-    return isAcceptedAsk(message)
+    const ask = acceptedAskDetails(message)
+    return ask !== null && ask.keep_working !== true
   }
   return false
 }

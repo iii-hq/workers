@@ -279,7 +279,7 @@ export function attachmentIdOf(
  * bytes are here. Other files, and pictures still being fetched, show
  * nothing beyond the chip.
  */
-function AttachmentPreview({
+export function AttachmentPreview({
   attachment,
   children,
 }: {

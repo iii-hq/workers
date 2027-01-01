@@ -733,6 +733,19 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
             }
         }
     }
+    // Nor has one whose question is still open: the answer continues it.
+    if let ChildTurn::Iii(ended) = &record {
+        match crate::turn_loop::child_awaits_answer(deps, ended).await {
+            Ok(true) => return Err(stop("the child waits for an answer")),
+            Ok(false) => {}
+            Err(error) => {
+                return Err(DeliverResult::stopped(
+                    "store",
+                    format!("child question read failed: {error}"),
+                ));
+            }
+        }
+    }
     let ending = match record.ending(deps).await {
         Ok(ending) => ending,
         Err(error) => {
@@ -800,7 +813,40 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
             "a failures-only report on a success or a parent done waiting",
         ));
     }
-    Ok(Value::String(text(first, child, &ending)))
+    let mut said = text(first, child, &ending);
+    if let ChildTurn::Iii(_) = &record {
+        said.push_str(
+            &crate::ask_store::closed_note(deps, child, &ending.turn_id, end.ended_at).await,
+        );
+    }
+    Ok(Value::String(said))
+}
+
+/// The deadline of report `b` when it is due while its child, or one further
+/// down that the child waits for, waits for an answer: another term, since the
+/// child cannot end before it. `None` for any other binding.
+pub(crate) async fn renewed_deadline(
+    deps: &Deps,
+    b: &Binding,
+) -> Result<Option<i64>, HarnessError> {
+    let waited_for = |b: &Binding| {
+        let unfired = mode(b).is_some() && b.fires == 0;
+        child_of(b).filter(|_| unfired).map(str::to_string)
+    };
+    let store = deps.bindings().await;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut left: Vec<String> = waited_for(b).into_iter().collect();
+    while let Some(child) = left.pop() {
+        if !seen.insert(child.clone()) {
+            continue;
+        }
+        if crate::ask_store::holds_child(deps, &child).await? {
+            return Ok(Some(AgentMessage::now_ms() + EXPIRY_MS));
+        }
+        let owned = store.list_for_owner(&child).await?;
+        left.extend(owned.iter().filter_map(waited_for));
+    }
+    Ok(None)
 }
 
 /// Deliver an ending an observer missed: the child ended for good after the report was
@@ -964,6 +1010,14 @@ async fn close_if_parked(
     if matches!(
         crate::functions::delete_session_tree::guard_owner(deps, session_id).await,
         Ok(Some(_))
+    ) {
+        return;
+    }
+    // A child with an open question goes on with its answer, and what closes the
+    // question without one ends it.
+    if !matches!(
+        crate::turn_loop::child_awaits_answer(deps, record).await,
+        Ok(false)
     ) {
         return;
     }

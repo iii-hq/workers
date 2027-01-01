@@ -1182,9 +1182,10 @@ pub struct QueuedMessage {
     pub sender: Option<crate::calling_chat::Sender>,
     /// How the message reached the session: `direct` is a person (or a
     /// client acting as one), `notification` an observer or system notice,
-    /// `invoked-agent` a sub-agent's opening task. Absent on rows parked by
-    /// a harness that predates the field. The console hides every row that
-    /// is not `direct` from the person's queued-messages strip.
+    /// `invoked-agent` a sub-agent's opening task or its parent agent's
+    /// answer. Absent on rows parked by a harness that predates the field. The
+    /// console hides every row that is not `direct` from the person's
+    /// queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
     /// When a person's own message was queued, in ms; absent on any other row.

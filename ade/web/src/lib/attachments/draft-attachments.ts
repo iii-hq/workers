@@ -201,6 +201,18 @@ export function removedStoredAttachmentIds(
 }
 
 /**
+ * A chip that an undo brings back to the draft. Its stored copy was released
+ * when it was removed, so it goes in as a new file and is stored again. One
+ * whose bytes never came back keeps its id: there is nothing to store.
+ */
+export function restoredDraftAttachment(chip: Attachment): Attachment {
+  if (!chip.file || !chip.attachmentId) return chip
+  const { attachmentId, ...unstored } = chip
+  void attachmentId
+  return unstored
+}
+
+/**
  * Release the stored bytes of every chip the user removed from the composer.
  * Fire-and-forget from the caller's point of view: a failure leaves an orphan
  * in the store, which is a leak and not a broken draft, so it is logged in
