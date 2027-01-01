@@ -1,0 +1,17 @@
+/* Rows out of sight cost nothing: 500 of them scroll like 20. */
+.item-list-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3.5rem;
+}
+
+/* A service's label in its own colour, mixed with the ink: any colour at all
+   has to stay readable, in the light and in the dark. */
+.item-label {
+  background: color-mix(in srgb, var(--label) 10%, transparent);
+  color: color-mix(in srgb, var(--label) 30%, var(--color-ink));
+}
+
+:where(.dark, [data-theme="dark"]) .item-label {
+  background: color-mix(in srgb, var(--label) 15%, transparent);
+  color: color-mix(in srgb, var(--label) 45%, var(--color-ink));
+}

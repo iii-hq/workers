@@ -91,6 +91,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { WhenItemOpens } from '@/lib/open-item'
 import {
   deleteSession,
   setSessionDraft,
@@ -938,6 +939,12 @@ export function ChatAside({
 
   // The engine side chat on screen (or opening): the pane's side-chat view.
   const sideOpen = engine && (openId !== null || opening)
+  // On a phone both lie above the page that opens; words typed there stay.
+  const makeWay = () => {
+    onSheetOpenChange(false)
+    if (openId && ctx.getDraftText(openId)?.trim()) setOpenId(null)
+    else if (sideOpen) leaveSideChat()
+  }
   const sectionIds = useContextSections().map((section) => section.id)
   const allFolded = allGroupsFolded(useFoldedGroups(), sectionIds)
   const foldAll = (engine ? !sideOpen : tab === 'context') ? (
@@ -1346,7 +1353,7 @@ export function ChatAside({
 
   if (phone) {
     return (
-      <>
+      <WhenItemOpens value={makeWay}>
         <PhonePanel
           open={sheetOpen}
           onOpenChange={onSheetOpenChange}
@@ -1386,7 +1393,7 @@ export function ChatAside({
           </SideChatPage>
         ) : null}
         {sideExtras}
-      </>
+      </WhenItemOpens>
     )
   }
 

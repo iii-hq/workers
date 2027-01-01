@@ -58,6 +58,7 @@ import {
   useNewChatMode,
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
+import { useOpenItemsHere } from '@/lib/open-item'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
@@ -74,6 +75,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
+import { DiffsSection } from './DiffsSection'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
@@ -171,6 +173,7 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const [{ openItemsHere }, setOpenItems] = useOpenItemsHere()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -343,6 +346,8 @@ export function ConsoleSettingsTab({
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
+
+      <DiffsSection />
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}
@@ -554,6 +559,21 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.openItems}
+            label="Open pull requests and issues here"
+            description="A click on one opens it beside the chat, where a service you are signed in at has it. Cmd or Ctrl and a click opens the website."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Open pull requests and issues here"
+                checked={openItemsHere}
+                onCheckedChange={(openItemsHere) =>
+                  setOpenItems({ openItemsHere })
+                }
+              />
             }
           />
         </SettingsList>

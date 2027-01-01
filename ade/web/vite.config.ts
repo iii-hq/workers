@@ -76,6 +76,16 @@ export default defineConfig({
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // A page that loads later shares much with the start. By itself the
+        // bundler then cuts the start into a file for each set of pages that
+        // share a part, and every visit has to fetch them all.
+        codeSplitting: { groups: [{ name: 'start', tags: ['$initial'] }] },
+      },
+    },
+  },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined

@@ -56,6 +56,20 @@ export const Created: Story = {
   args: { oldFile: { name: 'src/main.rs', contents: '' } },
 }
 
+/** Too many changed lines for the full diff: quick, plain, and it says so. */
+export const Rewritten: Story = {
+  args: {
+    oldFile: {
+      name: 'src/main.rs',
+      contents: Array.from({ length: 1500 }, (_, i) => `old ${i}\n`).join(''),
+    },
+    newFile: {
+      name: 'src/main.rs',
+      contents: Array.from({ length: 1500 }, (_, i) => `new ${i}\n`).join(''),
+    },
+  },
+}
+
 export const Collapsed: Story = { args: { collapsed: true } }
 
 /** Callers supplying their own review row hide Pierre's file header. */

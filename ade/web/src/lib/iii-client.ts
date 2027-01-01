@@ -79,6 +79,9 @@ export interface ObserverOptions {
   max_in_flight?: number
 }
 
+/** Calls reach the target only while it is `active`. */
+export type ObserverState = ReturnType<ISdk['observe']>['state']
+
 export interface CallOptions {
   timeoutMs?: number
   namespace?: string
@@ -158,12 +161,14 @@ export interface IiiClient {
    *     `foo::${client.browserId}`,
    *   )
    * The observer stays pending until its function registers, so observing a
-   * source whose worker is absent never fails here.
+   * source whose worker is absent never fails here. `onState` hears when it
+   * is active, refused, or its worker is away.
    */
   observe(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void
   addConnectionStateListener(
     handler: (state: IIIConnectionState) => void,
@@ -464,6 +469,7 @@ export function wrapSdk(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
@@ -489,6 +495,7 @@ export function wrapSdk(
       options,
     )
     if (field) projections.set(handle.id, field)
+    if (onState) handle.onStateChange(onState)
     let active = true
     const disposeObserver = () => {
       if (!active) return
