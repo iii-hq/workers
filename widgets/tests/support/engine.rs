@@ -1,0 +1,123 @@
+//! An iii of the test's own, and this worker on it.
+
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{IIIClient, InitOptions, register_worker};
+use serde_json::json;
+use tempfile::TempDir;
+
+use super::app::call;
+
+/// A process that ends with the test.
+pub struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `name`: iii takes one worker of a name.
+pub fn connect(url: &str, name: &str) -> Arc<IIIClient> {
+    let metadata = WorkerMetadata {
+        name: name.to_string(),
+        ..WorkerMetadata::default()
+    };
+    let options = InitOptions {
+        metadata: Some(metadata),
+        ..InitOptions::default()
+    };
+    Arc::new(register_worker(url, options))
+}
+
+pub async fn until<F: Future<Output = bool>>(what: &str, mut is: impl FnMut() -> F) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !is().await {
+        assert!(Instant::now() < deadline, "{what} took too long");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+pub struct Engine {
+    pub url: String,
+    _process: Process,
+    _folder: TempDir,
+}
+
+/// `None`: there is no engine to test with here. CI has one.
+pub async fn engine() -> Option<Engine> {
+    let binary = std::env::var_os("III_ENGINE_BIN");
+    let binary = binary.unwrap_or_else(|| "iii".into());
+    let runs = Command::new(&binary).arg("--version").output();
+    if !runs.is_ok_and(|ran| ran.status.success()) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI has an iii engine: III_ENGINE_BIN"
+        );
+        eprintln!("skipped, for there is no iii engine here (III_ENGINE_BIN)");
+        return None;
+    }
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("config.yaml");
+    let workers = format!(
+        "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+    );
+    std::fs::write(&config, workers).unwrap();
+    let process = Command::new(&binary)
+        .args(["--no-update-check", "--config"])
+        .arg(&config)
+        .current_dir(folder.path())
+        .env("HOME", folder.path())
+        .env("III_TELEMETRY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let url = format!("ws://127.0.0.1:{port}");
+    let engine = Engine {
+        _process: Process(process.unwrap()),
+        _folder: folder,
+        url,
+    };
+    let probe = connect(&engine.url, "test-probe");
+    until("the engine", async || {
+        call(&probe, "engine::functions::list", json!({}))
+            .await
+            .is_ok()
+    })
+    .await;
+    probe.shutdown_async().await;
+    Some(engine)
+}
+
+/// This worker, as it is installed: its own process on `url`.
+pub async fn widgets(url: &str, folder: &TempDir) -> Process {
+    let process = Command::new(env!("CARGO_BIN_EXE_widgets"))
+        .args(["--url", url, "--data-dir"])
+        .arg(folder.path())
+        .env("RUST_LOG", "warn")
+        .stdout(Stdio::null())
+        .spawn();
+    let process = Process(process.unwrap());
+    let probe = connect(url, "test-probe");
+    until("the widgets worker", async || {
+        let ask = json!({ "function_ids": ["widget::feed", "widgets::write"] });
+        let known = call(&probe, "engine::functions::info", ask).await;
+        known.is_ok_and(|known| {
+            let known = known["functions"].as_array().unwrap();
+            known.iter().all(|one| one.get("error").is_none())
+        })
+    })
+    .await;
+    probe.shutdown_async().await;
+    process
+}

@@ -19,6 +19,7 @@ import { type Line, Lines, line, part, Tabs } from '../lines'
 import { showAt } from '../links'
 import { named } from '../names'
 import { More, NoRows, paged } from '../paged'
+import { dots, joined } from '../parts'
 import { useRemind } from '../remind'
 import { place } from '../when'
 
@@ -26,11 +27,11 @@ import { place } from '../when'
 function under(it: LaterItem): string {
   const where = laterPlace(it)
   const of = it.person
-    ? [firstName(it.person.display_name), where].filter(Boolean).join(', ')
+    ? joined(', ', firstName(it.person.display_name), where)
     : it.gone
       ? where
       : 'Reminder to yourself'
-  return [it.says, of].filter(Boolean).join(' · ')
+  return dots(it.says, of)
 }
 
 export function LaterPage() {
@@ -50,7 +51,7 @@ export function LaterPage() {
         line(it.id, named(laterWords(it)), {
           subtitle: under(it),
           subtitleTone: it.due && !it.done ? 'warning' : 'faint',
-          who: it.person?.display_name ?? '',
+          person: it.person,
           icon: it.person ? null : it.gone ? 'flag' : 'timer',
           to: { conversation: it.conversation ?? '' },
         }),

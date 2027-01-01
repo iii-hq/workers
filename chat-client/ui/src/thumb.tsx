@@ -1,7 +1,6 @@
 /** A file or a link in a list of them: a small picture or its kind, its name, who sent it, and what can be done. */
 
 import { IconButton, ImageViewer, ListItem } from '@iii-dev/console-ui'
-import { formatBytes } from '@iii-dev/console-ui/format'
 import { ArrowRight, Download, Globe, MessageSquareText } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, SentItem } from './api'
@@ -10,6 +9,7 @@ import { FileGlyph, MAX_PICTURE } from './files'
 import { readLink } from './links'
 import { say } from './say'
 import { useScreen } from './screen'
+import { sizeOf } from './size'
 import { firstName } from './telling'
 import { content, isPicture, save } from './transfer'
 
@@ -94,7 +94,7 @@ function Viewer({
         </>
       }
       alt={file.name}
-      description={formatBytes(file.size)}
+      description={sizeOf(file.size)}
       onOpenChange={(open) => !open && onClose()}
       open
       src={url}
@@ -136,7 +136,7 @@ export function SentRow({ item: it }: { item: SentItem }) {
   }
   const sent = `${firstName(it.person.display_name)}, ${when.short(it.at)}`
   const about = file
-    ? `${sent} · ${progress === null ? formatBytes(file.size) : `${Math.round(progress * 100)}%`}`
+    ? `${sent} · ${progress === null ? sizeOf(file.size) : `${Math.round(progress * 100)}%`}`
     : to
       ? sent
       : `${it.host} · ${sent}`

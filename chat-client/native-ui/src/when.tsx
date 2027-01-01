@@ -18,6 +18,7 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { act, type Choices, call, type Moment, type Purpose } from './api'
+import { joined } from './parts'
 
 /** Where a clock says 9:00 AM. The app does not tell how the device writes the time. */
 const TWELVE = /^(en|en-(us|ca|au|nz|in|ph)|hi(-in)?|es-(mx|co|us)|ar(-eg|-sa)?|ko(-kr)?)$/i
@@ -134,7 +135,7 @@ function MomentPage(props: { params: JsonObject }) {
     const now = read()
     if (!now) return ''
     if (now.passed) return 'That time has passed.'
-    return [ask.says.replace('{when}', now.words), ask.note].filter(Boolean).join(' ')
+    return joined(' ', ask.says.replace('{when}', now.words), ask.note)
   }
   const choose = async () => {
     const asked = read()

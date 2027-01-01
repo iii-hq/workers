@@ -6,6 +6,7 @@
 //!
 //! One file per group, each with its `register`. Here is what they share.
 
+mod agent;
 mod command;
 mod conversation;
 mod draft;
@@ -22,6 +23,8 @@ mod search;
 mod section;
 mod share;
 mod team;
+mod thing;
+mod voice;
 mod when;
 
 use std::future::Future;
@@ -75,10 +78,7 @@ fn add<I, O, Fut>(
             let (run, state) = (run.clone(), state.clone());
             async move {
                 if own && by_agent() {
-                    return Err(coded(ChatError::new(
-                        "PERSON_ONLY",
-                        "Only the person can do this, on their own screen. Ask them to open Team chat.",
-                    )));
+                    return Err(coded(person_only()));
                 }
                 run(state, input).await.map_err(coded)
             }
@@ -90,7 +90,7 @@ fn add<I, O, Fut>(
     );
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -115,17 +115,33 @@ fn yes() -> bool {
     true
 }
 
+fn person_only() -> ChatError {
+    ChatError::new(
+        "PERSON_ONLY",
+        "Only the person can do this, on their own screen. Ask them to open Team chat.",
+    )
+}
+
 /// Who may read this person's private messages, and which team this is: never an agent's to decide. A line with a
-/// command is what the person typed; an agent has a function for each of them.
+/// command is what the person typed; an agent has a function for each of them. Nor may one listen to the person, or say
+/// who may.
 fn persons_own(id: &str) -> bool {
     let name = id.strip_prefix("chat-client::").unwrap_or(id);
-    ["setup::", "machine::", "recovery::", "team::", "command::"]
-        .iter()
-        .any(|group| name.starts_with(group))
+    let groups = [
+        "setup::",
+        "machine::",
+        "recovery::",
+        "team::",
+        "command::",
+        "voice::",
+    ];
+    groups.iter().any(|group| name.starts_with(group))
         || matches!(
             name,
             // Nor whether the person is at their machine.
             "person::verify" | "person::trust" | "presence::set"
+                // What an agent wrote waits for the person, and which words an agent gets is theirs to say.
+                | "held::send" | "held::drop" | "agent::give"
         )
 }
 
@@ -143,12 +159,25 @@ fn from_the_harness(metadata: &Value) -> bool {
 }
 
 fn from_a_session(baggage: &str) -> bool {
-    baggage.split(',').any(|member| {
+    session_in(baggage).is_some()
+}
+
+/// The chat of the harness that the baggage of a call names.
+fn session_in(baggage: &str) -> Option<String> {
+    baggage.split(',').find_map(|member| {
         let entry = member.split(';').next().unwrap_or_default();
-        entry
-            .split_once('=')
-            .is_some_and(|(key, value)| key.trim() == "iii.session.id" && !value.trim().is_empty())
+        let (key, value) = entry.split_once('=')?;
+        let value = percent_encoding::percent_decode_str(value.trim()).decode_utf8_lossy();
+        (key.trim() == "iii.session.id" && !value.is_empty()).then(|| value.into_owned())
     })
+}
+
+/// The chat of the harness that this call comes from. What the harness says itself counts first.
+fn session_of_call() -> Option<String> {
+    let call = iii_sdk::current_invocation()?;
+    let stamp = call.metadata.as_ref();
+    let stamp = stamp.and_then(|m| m["__harness_session"].as_str().map(str::to_owned));
+    stamp.or_else(|| call.baggage.as_deref().and_then(session_in))
 }
 
 /// Where the person who asks is, so that a day begins when theirs does.
@@ -240,6 +269,21 @@ fn the_message(session: &Session, id: &str) -> Res<crate::store::Message> {
         .ok_or_else(|| missing("such message"))
 }
 
+/// The words of a private conversation go to another worker only when the person knows it. `what` says to them where
+/// they go. An agent can not say it for them.
+fn leaves(session: &Session, message: &crate::store::Message, sure: bool, what: &str) -> Res<()> {
+    if session.conversation(&message.conversation)?.kind == Kind::Open {
+        return Ok(());
+    }
+    if by_agent() {
+        return Err(person_only());
+    }
+    if sure {
+        return Ok(());
+    }
+    Err(ChatError::new("LEAVES_PRIVATE", what))
+}
+
 /// The thread something is written in, by any message of it: an answer to a reply goes to the same thread.
 fn thread(session: &Session, message: Option<&String>) -> Res<Option<String>> {
     message
@@ -270,6 +314,9 @@ pub fn register(chat: &Arc<Chat>) {
     draft::register(chat);
     schedule::register(chat);
     preview::register(chat);
+    thing::register(chat);
+    voice::register(chat);
+    agent::register(chat);
     command::register(chat);
     when::register(chat);
 }
@@ -289,6 +336,11 @@ mod tests {
             "person::trust",
             "presence::set",
             "command::run",
+            "voice::begin",
+            "voice::agree",
+            "held::send",
+            "held::drop",
+            "agent::give",
         ] {
             assert!(persons_own(&format!("chat-client::{id}")), "{id}");
         }
@@ -299,6 +351,9 @@ mod tests {
             "prefs::set",
             "message::send",
             "thread::get",
+            "held::offer",
+            "held::list",
+            "agent::list",
         ] {
             assert!(!persons_own(&format!("chat-client::{id}")), "{id}");
         }
@@ -309,6 +364,8 @@ mod tests {
         assert!(from_a_session("a=b, iii.session.id=s_1;x=y"));
         assert!(!from_a_session("iii.session.id="));
         assert!(!from_a_session("iii.message.id=m"));
+        let id = session_in("iii.session.id=chat%2D1;p=1,a=b");
+        assert_eq!(id.as_deref(), Some("chat-1"));
         assert!(from_the_harness(&json!({ "__harness_session": "s_1" })));
         assert!(!from_the_harness(&json!({ "other": 1 })));
         assert!(!from_the_harness(&json!("text")));
