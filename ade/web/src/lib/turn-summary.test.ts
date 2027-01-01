@@ -48,6 +48,7 @@ describe('changedFilesFromCalls', () => {
         additions: 6,
         deletions: 4,
         kind: 'write',
+        uncertain: false,
       },
       {
         path: '/repo/old.txt',
@@ -55,6 +56,7 @@ describe('changedFilesFromCalls', () => {
         additions: 0,
         deletions: 0,
         kind: 'delete',
+        uncertain: false,
       },
     ])
   })
@@ -75,6 +77,7 @@ describe('changedFilesFromCalls', () => {
         additions: 3,
         deletions: 1,
         kind: 'write',
+        uncertain: false,
       },
     ])
   })
@@ -119,33 +122,50 @@ describe('changedFilesFromCalls', () => {
     expect(files).toMatchObject([{ path: '/a', additions: 1 }])
   })
 
-  const cutOff = (error: unknown) => ({
-    output: { error: { details: { error } } },
+  const failed = (details: unknown) => ({ output: { error: { details } } })
+  const unknown = failed({
+    error: { code: null, message: 'connection lost' },
+    effect_unknown: true,
   })
   it.each([
     ['still runs', { running: true }],
-    ['was stopped', cutOff('cancelled')],
-    ['was interrupted by a restart', cutOff('interrupted')],
-    [
-      'ran into its time limit',
-      cutOff({
-        code: null,
-        message: 'shell::fs::write: invocation timed out',
-      }),
-    ],
-    [
-      'ran into the time limit of a worker in between',
-      cutOff({ code: 'TIMEOUT', message: 'shell::fs::write: timed out' }),
-    ],
-    [
-      'lost its connection',
-      cutOff({
-        code: null,
-        message: 'shell::fs::write: iii is not connected',
-      }),
-    ],
-  ])('counts a call that %s, as it may have written', (_, over) => {
-    expect(changedFilesFromCalls([{ ...written, ...over }])).toHaveLength(1)
+    ['lost its connection', unknown],
+    ['was stopped', failed({ error: 'cancelled', effect_unknown: true })],
+    ['was interrupted in an old chat', failed({ error: 'interrupted' })],
+    ['was stopped in an old chat', failed({ error: 'cancelled' })],
+    ['timed out in an old chat', failed({ error: { code: 'TIMEOUT' } })],
+  ])('marks a file uncertain without counts when a call %s', (_, over) => {
+    expect(changedFilesFromCalls([{ ...written, ...over }])).toMatchObject([
+      { path: '/a', uncertain: true, additions: 0, deletions: 0 },
+    ])
+  })
+
+  it('ignores an unsent call and never infers a write from error text', () => {
+    const refused = failed({
+      error: { code: null, message: 'shell::fs::write: invocation timed out' },
+    })
+    expect(
+      changedFilesFromCalls([
+        { ...written, ...refused },
+        { ...written, ...failed({ error: 'not_dispatched' }) },
+        { ...written, ...failed({ error: { code: 'cancelled' } }) },
+        { ...written, ...failed({ error: 'timeout', effect_unknown: false }) },
+        { ...written, functionCallId: 'never-started' },
+      ]),
+    ).toEqual([])
+  })
+
+  it('keeps only confirmed changes in either order, even after a possible delete', () => {
+    const removed = { ...call('shell::fs::rm', { path: '/a' }), ...unknown }
+    const edit = { ...call('shell::fs::sed', { path: '/a' }), ...unknown }
+    for (const calls of [
+      [removed, edit, written],
+      [written, edit, removed],
+    ]) {
+      expect(changedFilesFromCalls(calls)).toMatchObject([
+        { kind: 'write', uncertain: false, additions: 1, deletions: 0 },
+      ])
+    }
   })
 
   const answered = (details: unknown) => ({

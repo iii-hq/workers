@@ -448,19 +448,22 @@ async fn resolve_unboxed(
                 kind: crate::policy::CallKind::Call,
                 namespace: checkpoint.namespace.clone(),
             };
-            let Some(raw) = crate::turn_loop::invoke_unless_stopped(
+            let raw = match crate::turn_loop::invoke_unless_stopped(
                 deps, &engine, &policy, &record, &call, &arguments,
             )
             .await
-            else {
-                // The stop waits for this session's lock to end the turn. If it
-                // cannot, the step this resumes sees the same signal.
-                crate::turn_loop::append_stopped(&session, &mut record, &call).await?;
-                let turn_resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await?;
-                return Ok(FunctionResolveResponse {
-                    resolved: true,
-                    turn_resumed,
-                });
+            {
+                Ok(raw) => raw,
+                Err(stop) => {
+                    // The stop waits for this session's lock to end the turn. If it
+                    // cannot, the step this resumes sees the same signal.
+                    crate::turn_loop::append_stopped(&session, &mut record, &call, stop).await?;
+                    let turn_resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+                    return Ok(FunctionResolveResponse {
+                        resolved: true,
+                        turn_resumed,
+                    });
+                }
             };
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
             let post_outcome = deps

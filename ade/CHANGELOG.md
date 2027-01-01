@@ -213,8 +213,8 @@
   shows, so an answer that comes late, when the call was answered elsewhere or waits for something
   else by then, changes nothing. The card says so, and "approve always" then stores no rule. An open
   confirmation closes when another request takes its place.
-- **The files under a reply are the ones that changed.** An edit that failed or was refused is no
-  longer listed there with its line counts, nor is the part of a batch that didn't go through.
+- **A file under a reply says “may have changed”** when the only edits were cut short. Line
+  counts include only confirmed edits, leaving out refusals and failed parts of a batch.
 - The approve, deny and always commands answer the row of the chat you last clicked or focused, also
   when it is in a group of calls. While that row waits for no answer, because it is a message, a
   group's header or an answered call, they are off: click or focus the waiting call first. When you

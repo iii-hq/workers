@@ -2638,18 +2638,9 @@ async fn finish_step(
                     .await;
             }
 
-            // Per-call checkpoint: skip done/pending, recover an interrupted
-            // call.
-            match record.calls.get(&call.id).map(|c| c.state) {
-                Some(CallState::Done) | Some(CallState::Pending) => continue,
-                Some(CallState::Dispatched) => {
-                    append_unreturned(&session, &mut record, call, interrupted_result()).await?;
-                    let eid = record_entry_id(&record, &call.id);
-                    mark_done(&mut record, &call.id, &eid);
-                    crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-                    continue;
-                }
-                _ => {}
+            let checkpoint = record.calls.get(&call.id);
+            if checkpoint.is_some_and(|c| c.state != CallState::Dispatched) {
+                continue;
             }
 
             // A call still named `agent_call` here means plan_calls found
@@ -2737,6 +2728,18 @@ async fn finish_step(
             } else {
                 policy.offers_in(&namespace, &call.function_id)
             };
+            // A rebuilt checkpoint has no function id. A malformed or
+            // policy-denied call could never have reached dispatch. A saved
+            // dispatch still counts even if today's policy would refuse it.
+            if let Some(checkpoint) = checkpoint
+                && (checkpoint.function_id.is_some() || permitted)
+            {
+                append_unreturned(&session, &mut record, call, interrupted_result()).await?;
+                let eid = record_entry_id(&record, &call.id);
+                mark_done(&mut record, &call.id, &eid);
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                continue;
+            }
             if !permitted {
                 let functions = deps.functions().await;
                 let did_you_mean =
@@ -3318,9 +3321,9 @@ async fn finish_step(
             let raw = match invoke_unless_stopped(deps, &engine, &policy, &record, call, &eff_args)
                 .await
             {
-                Some(raw) => raw,
-                None => {
-                    append_stopped(&session, &mut record, call).await?;
+                Ok(raw) => raw,
+                Err(stop) => {
+                    append_stopped(&session, &mut record, call, stop).await?;
                     record.abort = true;
                     return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
                         .await;
@@ -5596,24 +5599,41 @@ fn interrupted_result() -> call::ResultData {
                 .to_string(),
         )],
         is_error: true,
-        details: json!({ "error": "interrupted" }),
+        details: json!({ "error": "interrupted", "effect_unknown": true }),
     }
 }
 
-/// The result of a call `harness::stop` cut off before its target returned.
-/// The engine cannot reach the worker running it, so the text tells the model
-/// the effects are unknown, not undone.
-fn stopped_result(call: &policy::PlannedCall) -> call::ResultData {
-    let msg = format!(
-        "{} was stopped by the user before it returned. Its result was discarded and it may \
-         still be running on its worker: do not assume it completed, and do not assume its \
-         side effects were undone.",
-        call.function_id
-    );
-    call::ResultData {
-        content: vec![ContentBlock::text(msg.clone())],
-        is_error: true,
-        details: json!({ "error": "cancelled", "cancelled_by": "user", "message": msg }),
+#[derive(Debug)]
+pub(crate) enum DispatchStop {
+    BeforeDispatch,
+    InFlight,
+}
+
+impl DispatchStop {
+    fn result(self, function_id: &str) -> call::ResultData {
+        let (error, msg) = match self {
+            Self::BeforeDispatch => (
+                "not_dispatched",
+                format!("{function_id} was stopped by the user before it was sent. Nothing ran."),
+            ),
+            Self::InFlight => (
+                "cancelled",
+                format!(
+                    "{function_id} was stopped by the user before it returned. Its result was \
+                     discarded and it may still be running on its worker: do not assume it \
+                     completed, and do not assume its side effects were undone."
+                ),
+            ),
+        };
+        let mut details = json!({ "error": error, "cancelled_by": "user", "message": msg });
+        if matches!(self, Self::InFlight) {
+            details["effect_unknown"] = json!(true);
+        }
+        call::ResultData {
+            content: vec![ContentBlock::text(msg)],
+            is_error: true,
+            details,
+        }
     }
 }
 
@@ -5622,15 +5642,16 @@ pub(crate) async fn append_stopped(
     session: &SessionClient,
     record: &mut TurnRecord,
     call: &policy::PlannedCall,
+    stop: DispatchStop,
 ) -> Result<(), HarnessError> {
-    append_unreturned(session, record, call, stopped_result(call)).await?;
+    append_unreturned(session, record, call, stop.result(&call.function_id)).await?;
     let entry_id = record_entry_id(record, &call.id);
     mark_done(record, &call.id, &entry_id);
     Ok(())
 }
 
 /// Invoke a call's target for a caller that holds the session's lock, unless
-/// `harness::stop` fires first (`None`).
+/// `harness::stop` fires first.
 ///
 /// An engine dispatch is raced against the stop: a target that never returns
 /// would otherwise hold the session lock `harness::stop` waits on until the
@@ -5644,7 +5665,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
     record: &'a TurnRecord,
     call: &'a policy::PlannedCall,
     arguments: &'a Value,
-) -> futures_util::future::BoxFuture<'a, Option<call::ResultData>> {
+) -> futures_util::future::BoxFuture<'a, Result<call::ResultData, DispatchStop>> {
     Box::pin(async move {
         use crate::functions::observe;
         let implicit = crate::clients::engine::resolve_namespace(&call.function_id, None);
@@ -5672,7 +5693,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
                 )
             })
             .await;
-            return Some(raw);
+            return Ok(raw);
         }
         let dispatch = {
             let (deps, engine, policy) = (deps.clone(), engine.clone(), policy.clone());
@@ -5697,33 +5718,29 @@ pub(crate) fn invoke_unless_stopped<'a>(
     })
 }
 
-/// Run one engine dispatch unless `harness::stop` fires first (`None`). The
-/// dispatch runs in its own task, spawned on first poll so an already-fired
-/// stop never starts it. A stop detaches that task instead of dropping it: the
-/// engine has no cancel primitive, and the task still clears the dispatch
-/// witness session-tree deletion waits on once the target replies. A dropped
-/// sender (turn signals cleared) is not a stop.
+/// Once spawned, the task can still dispatch after a stop. It stays alive
+/// to clear the deletion witness when the target replies. Clearing the
+/// turn's signals without sending a stop lets the task finish as usual.
 async fn dispatch_unless_stopped<F>(
     mut stop: tokio::sync::watch::Receiver<bool>,
     dispatch: F,
-) -> Option<call::ResultData>
+) -> Result<call::ResultData, DispatchStop>
 where
     F: std::future::Future<Output = call::ResultData> + Send + 'static,
 {
     use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
+    if *stop.borrow() {
+        return Err(DispatchStop::BeforeDispatch);
+    }
     // Carry the step's OTel context into the task (the router::chat idiom) so
     // the target's span still nests under the turn's trace.
-    let detached = async move {
-        tokio::spawn(dispatch.with_context(Context::current()))
-            .await
-            .unwrap_or_else(|error| {
-                call::invocation_error_result(None, format!("dispatch task failed: {error}"))
-            })
-    };
+    let task = tokio::spawn(dispatch.with_context(Context::current()));
     tokio::select! {
         biased;
-        Ok(_) = stop.wait_for(|fired| *fired) => None,
-        raw = detached => Some(raw),
+        Ok(_) = stop.wait_for(|fired| *fired) => Err(DispatchStop::InFlight),
+        raw = task => Ok(raw.unwrap_or_else(|error| {
+            call::invocation_error_result(None, format!("dispatch task failed: {error}"))
+        })),
     }
 }
 
@@ -10551,7 +10568,9 @@ mod tests {
             .await
             .expect("a stop must settle a dispatch that never returns")
             .unwrap();
-        assert!(out.is_none());
+        let stopped = out.unwrap_err().result("test::hold");
+        assert_eq!(stopped.details["error"], "cancelled");
+        assert_eq!(stopped.details["effect_unknown"], true);
         reply.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), finished)
             .await
@@ -10569,7 +10588,9 @@ mod tests {
             dispatched("ran")
         })
         .await;
-        assert!(out.is_none());
+        let stopped = out.unwrap_err().result("test::hold");
+        assert_eq!(stopped.details["error"], "not_dispatched");
+        assert!(stopped.details.get("effect_unknown").is_none());
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
     }
@@ -10579,7 +10600,7 @@ mod tests {
     async fn without_a_stop_the_dispatch_result_comes_back() {
         let (_stop, rx) = tokio::sync::watch::channel(false);
         let out = dispatch_unless_stopped(rx, async { dispatched("ok") }).await;
-        assert!(out.is_some_and(|raw| !raw.is_error));
+        assert!(out.is_ok_and(|raw| !raw.is_error));
 
         let (stop, rx) = tokio::sync::watch::channel(false);
         drop(stop);
@@ -10588,6 +10609,6 @@ mod tests {
             dispatched("ok")
         })
         .await;
-        assert!(out.is_some(), "a dropped sender is not a stop");
+        assert!(out.is_ok(), "a dropped sender is not a stop");
     }
 }

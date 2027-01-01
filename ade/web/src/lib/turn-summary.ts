@@ -13,6 +13,7 @@ export interface ChangedFile {
   additions: number
   deletions: number
   kind: 'write' | 'delete'
+  uncertain: boolean
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -39,11 +40,7 @@ export function fileName(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path
 }
 
-interface Tally {
-  additions: number
-  deletions: number
-  kind: ChangedFile['kind']
-}
+type Tally = Omit<ChangedFile, 'path' | 'name'>
 
 /** Whether an entry of a result, or the whole of it, says nothing was done. */
 function changedNothing(result: unknown): boolean {
@@ -55,63 +52,79 @@ function changedNothing(result: unknown): boolean {
   )
 }
 
-/** Codes of a call that was cut off: it may have done its work all the same
- *  (`OUTCOME_UNKNOWN_REMOTE_CODES` in harness/src/clients/engine.rs, and the
- *  harness's `stopped_result` and `interrupted_result`). */
-const CUT_OFF = new Set([
-  'interrupted',
-  'cancelled',
+/** Older transcripts have only the harness or engine error code. */
+const LEGACY_CUT_OFF = new Set([
   'invocation_stopped',
   'invocation_error',
   'timeout',
   'engine_restart',
 ])
-/** The SDK's own words for the same, which come without a code. */
-const CUT_OFF_WORDS =
-  /(?:^|: )(?:invocation timed out|iii is not connected|websocket error)/i
 
-/** Whether a call failed or was refused, not merely cut off. */
-function didFail(call: FunctionCallMessage): boolean {
+type FileEffect = 'none' | 'uncertain' | 'certain'
+
+function fileEffect(call: FunctionCallMessage): FileEffect {
+  if (call.pendingApproval) return 'none'
   const output = record(call.output)
-  if (!output || !('error' in output)) return call.failed === true
-  const cause = record(record(output.error)?.details)?.error
-  const code = record(cause)?.code ?? cause
-  if (typeof code === 'string') return !CUT_OFF.has(code.toLowerCase())
-  const message = record(cause)?.message
-  return typeof message !== 'string' || !CUT_OFF_WORDS.test(message)
+  if (output && 'error' in output) {
+    const details = record(record(output.error)?.details)
+    if (details && 'effect_unknown' in details)
+      return details.effect_unknown === true ? 'uncertain' : 'none'
+    const cause = details?.error
+    if (cause === 'interrupted' || cause === 'cancelled') return 'uncertain'
+    const code = record(cause)?.code ?? cause
+    return typeof code === 'string' && LEGACY_CUT_OFF.has(code.toLowerCase())
+      ? 'uncertain'
+      : 'none'
+  }
+  if (call.failed) return 'none'
+  if (call.running) return 'uncertain'
+  // A stopped turn can leave calls in the reply that never got a result.
+  if (call.functionCallId && !call.resultEntryId && call.output === undefined)
+    return 'none'
+  return 'certain'
 }
 
 /**
- * Files changed by a reply's calls, merged by path, newest-first in order
- * of first appearance. A call that failed or was refused does not count, one
- * that was cut off does, and of a batch the entries that went through. Line
- * counts come from the arguments the agent sent (content inserted, ranges
- * removed), so they are exact for the coder and
- * shell writers and conservative (1/1) for pattern replacements.
+ * Merge by path in order of first appearance. Only confirmed changes
+ * contribute line counts. Pattern replacements count as one line each way.
  */
 export function changedFilesFromCalls(
   calls: readonly FunctionCallMessage[],
 ): ChangedFile[] {
   const byPath = new Map<string, Tally>()
-  const bump = (
-    path: unknown,
-    additions: number,
-    deletions: number,
-    kind: ChangedFile['kind'] = 'write',
-  ) => {
-    if (typeof path !== 'string' || !path.trim()) return
-    const current = byPath.get(path) ?? { additions: 0, deletions: 0, kind }
-    current.additions += additions
-    current.deletions += deletions
-    if (kind === 'delete') current.kind = 'delete'
-    byPath.set(path, current)
-  }
-
   for (const call of calls) {
-    if (call.pendingApproval || didFail(call)) continue
+    const effect = fileEffect(call)
+    if (effect === 'none') continue
     const input = unwrapped(call.input)
     const output = unwrapped(call.output)
     if (!input || changedNothing(output)) continue
+
+    const bump = (
+      path: unknown,
+      additions: number,
+      deletions: number,
+      kind: ChangedFile['kind'] = 'write',
+    ) => {
+      if (typeof path !== 'string' || !path.trim()) return
+      const current = byPath.get(path)
+      if (effect === 'uncertain') {
+        if (!current) {
+          byPath.set(path, {
+            additions: 0,
+            deletions: 0,
+            kind,
+            uncertain: true,
+          })
+        }
+      } else if (!current || current.uncertain) {
+        byPath.set(path, { additions, deletions, kind, uncertain: false })
+      } else {
+        current.additions += additions
+        current.deletions += deletions
+        if (kind === 'delete') current.kind = 'delete'
+      }
+    }
+
     // A batch answers in the order it was asked.
     const results = Array.isArray(output?.results) ? output.results : []
     const wentThrough = (_: unknown, index: number) =>

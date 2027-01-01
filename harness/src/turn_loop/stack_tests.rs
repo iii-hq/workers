@@ -443,8 +443,9 @@ async fn a_redelivered_step_with_a_dispatched_call_closes_it_and_does_not_regene
     assert_eq!(result.next_step, Some(2));
     assert!(
         calls.iter().any(|(f, data)| f == "session::append"
-            && data.to_string().contains("call_hold")
-            && data.to_string().contains("\"interrupted\"")),
+            && data["message"]["function_call_id"] == "call_hold"
+            && data["message"]["details"]["error"] == "interrupted"
+            && data["message"]["details"]["effect_unknown"] == true),
         "the call closes with interrupted_result: {calls:?}"
     );
     assert_eq!(turn["calls"]["call_hold"]["state"], "done");
@@ -561,6 +562,25 @@ async fn a_stale_record_closes_the_calls_without_a_result_as_interrupted() {
     assert!(interrupted(&calls, "call_b"), "{calls:?}");
     assert_eq!(turn["calls"]["call_a"]["entry_id"], "e_t1_call_a", "{turn}");
     assert_eq!(turn["calls"]["call_b"]["state"], "done", "{turn}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rebuilt_checkpoint_does_not_make_an_unsent_call_uncertain() {
+    let mut reply = hold_reply_calling(&["done", "denied", "partial"]);
+    let calls = &mut reply["message"]["content"];
+    calls[1]["arguments"]["namespace"] = json!("zz-denied");
+    calls[2]["arguments"]["payload"] = json!({"_partial": true});
+    let (result, calls, _) = redeliver(json!({}), json!([reply, logged_result("done")])).await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    for id in ["denied", "partial"] {
+        let (_, data) = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["message"]["function_call_id"] == id)
+            .unwrap();
+        assert_eq!(data["message"]["is_error"], true);
+        assert!(data["message"]["details"].get("effect_unknown").is_none());
+    }
+    assert!(!calls.iter().any(|(f, _)| f == "test::hold"));
 }
 
 /// A record whose every logged result is `Done` but with no call in flight may
@@ -2275,6 +2295,39 @@ fn call_reply(function: &str) -> Value {
     reply
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recorded_error_keeps_the_dispatch_outcome() {
+    for (code, unknown) in [
+        ("timeout", true),
+        ("invocation_stopped", true),
+        ("invocation_failed", false),
+    ] {
+        let (result, calls, _) = run_on_engine_refusing_with(
+            json!({}),
+            json!([]),
+            Some(call_reply("test::hold")),
+            json!({}),
+            |function, _| function == "test::hold",
+            |_, _| false,
+            json!({"code": code, "message": "invocation timed out"}),
+            None,
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().next_step, Some(2));
+        let (_, data) = calls
+            .iter()
+            .find(|(f, data)| {
+                f == "session::append" && data["message"]["role"] == "function_result"
+            })
+            .unwrap();
+        let details = &data["message"]["details"];
+        assert_eq!(data["message"]["is_error"], true);
+        let marker = details.get("effect_unknown").cloned();
+        assert_eq!(marker, unknown.then_some(json!(true)), "{code}");
+    }
+}
+
 /// A pre_call hook that holds every call, and the engine's answer to
 /// `engine::functions::info` (`null`: no answer the harness can read).
 fn holding_hook(info: Value) -> Value {
@@ -2347,6 +2400,7 @@ async fn an_unregistered_function_is_refused_before_any_pre_call_hook() {
         .map(|(_, data)| &data["message"])
         .expect("the refusal is written");
     assert_eq!(refusal["is_error"], true, "{refusal}");
+    assert!(refusal["details"].get("effect_unknown").is_none());
     let text = refusal["content"][0]["text"].as_str().unwrap();
     assert!(
         text.starts_with("harness__agent__extend: no function with this id is registered"),

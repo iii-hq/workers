@@ -1052,7 +1052,7 @@ function ChangedFileChip({
   onOpen?: (path: string) => void
 }) {
   const Icon =
-    file.kind === 'delete'
+    file.kind === 'delete' && !file.uncertain
       ? Trash2
       : (FILE_CHIP_ICONS.find(([pattern]) => pattern.test(file.name))?.[1] ??
         FileIcon)
@@ -1063,11 +1063,16 @@ function ChangedFileChip({
           <Pressable
             className="chat-reply-chip"
             data-reply-file={file.path}
-            data-kind={file.kind}
+            data-kind={file.uncertain ? undefined : file.kind}
             onClick={() => onOpen?.(file.path)}
           >
             <Icon aria-hidden className="size-4 shrink-0 text-ink-faint" />
             <span className="chat-reply-chip__name">{file.name}</span>
+            {file.uncertain ? (
+              <span className="shrink-0 text-xs text-ink-faint">
+                may have changed
+              </span>
+            ) : null}
             {file.additions > 0 ? (
               <span className="chat-reply-chip__stat" data-sign="plus">
                 +{file.additions}
@@ -1116,6 +1121,8 @@ function ReplyFooter({
     ? changedFiles
     : changedFiles.slice(0, VISIBLE_FILE_CHIPS)
   const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
+  const fileLabel = (file: ChangedFile) =>
+    file.uncertain ? `${file.path} (may have changed)` : file.path
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
   const open = openFile ? (path: string) => void openFile({ path }) : undefined
@@ -1255,7 +1262,7 @@ function ReplyFooter({
             }
           />
           <TooltipContent side="top">
-            {folded.map((f) => f.path).join('\n')}
+            {folded.map(fileLabel).join('\n')}
           </TooltipContent>
         </Tooltip>
       ) : null}

@@ -339,6 +339,8 @@
   pipe, a batch, a schedule, a queued message, a bridge or a plain `iii call` in iii's shell. So an
   agent can no longer set the default model, change the Chat settings, or create, change or delete
   a chat project when asked to. Reading them stays as it was, and so do the other settings entries.
+- When a call times out, loses its connection or is cut short after dispatch, its result
+  says `details.effect_unknown: true`. Check what it changed before trying again.
 - **What a chat holds is changed by a person.** An agent's call is refused in every chat and every
   mode, its own chat included, with no card, and the refusal says to ask the person: every
   `session::*` function but its reads and its events (so also `session::store::*`, and a function
