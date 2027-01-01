@@ -613,7 +613,8 @@ export function PaneTabStrip({
             }}
             style={{ '--pane-tab-shift': `${shift}px` } as CSSProperties}
             className={cn(
-              'group/pane-tab relative flex w-44 min-w-28 shrink cursor-pointer select-none items-center gap-2 border-r border-edge pr-1 pl-3 font-inter text-body whitespace-nowrap translate-x-(--pane-tab-shift) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
+              // Clipped: a finger's wider close would count as more row to scroll.
+              'group/pane-tab relative flex w-44 min-w-28 shrink overflow-x-clip cursor-pointer select-none items-center gap-2 border-r border-edge pr-1 pl-3 font-inter text-body whitespace-nowrap translate-x-(--pane-tab-shift) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
               active
                 ? // The tab on show is the page's own surface, so it opens
                   // into it: no foot line under it.
