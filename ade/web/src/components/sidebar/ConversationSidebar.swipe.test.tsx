@@ -142,14 +142,15 @@ it('returns a waiting chat to its place when the person cancels a long swipe', a
   expect(document.querySelector('[role="alertdialog"]')).toBeNull()
 })
 
-it('explains why a long swipe cannot archive a working chat and closes it', async () => {
+it('does not move a working chat, however long the swipe', async () => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
   render([chat('Alpha', { status: 'working' }), chat('Beta')])
   const before = order()
   await swipe('Alpha', 200)
-  await vi.waitFor(() =>
-    expect(host.textContent).toContain('Not archived: “Alpha” still works'),
+  expect(row('Alpha')?.closest('.row-swipe')?.hasAttribute('data-armed')).toBe(
+    false,
   )
+  await act(async () => new Promise((done) => setTimeout(done, 400)))
   await backInPlace(before)
 })
 
