@@ -619,7 +619,9 @@ do not inherit it.
 
 With `backend: {provider: worker, worker: <name>}`, a new vault secret's value
 is kept by that worker instead of in `vault.json`: a password manager, a cloud
-secret manager, anything a worker can reach. `secrets` keeps the record (name,
+secret manager, anything a worker can reach.
+[`onepassword`](https://github.com/iii-hq/workers/tree/main/onepassword)
+keeps them in a 1Password vault. `secrets` keeps the record (name,
 `consumers`, `hint`, `fingerprint`, last resolver), so `secret://NAME`, every
 `secrets::*` function, the consumer check, `secrets::on-changed` and the
 Console's key forms work as before. `get` and `list` show the worker as

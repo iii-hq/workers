@@ -158,7 +158,8 @@ SHARED_TEST_SUPPORT = {
     # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
     # chat-client's run those, identity and chat-server.
     "rbac-proxy/": ("identity", "chat-client"),
-    "secrets/": ("identity", "chat-client"),
+    # onepassword's runs it too.
+    "secrets/": ("identity", "chat-client", "onepassword"),
     "identity/Cargo.toml": ("chat-client",),
     "identity/src/": ("chat-client",),
     "chat-server/Cargo.toml": ("chat-client",),

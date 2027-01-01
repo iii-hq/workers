@@ -448,3 +448,16 @@ def test_a_draft_selects_no_heavy_job(
     assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
     assert ready["rust"] and ready["crates"] and ready["integration_changed"]
     assert not any(value for key, value in draft.items() if key not in light | {"any"})
+
+
+@pytest.mark.parametrize("path", ["secrets/src/main.rs"])
+def test_the_workers_onepassword_s_end_to_end_test_starts_run_onepassword(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "onepassword" in payload["changed_workers"]
+    assert "onepassword" not in payload["source_changed"]

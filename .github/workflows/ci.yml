@@ -2109,6 +2109,31 @@ jobs:
           WORKER: ${{ matrix.worker }}
         run: python3 .github/scripts/unused_deps.py knip --directory "$WORKER"
 
+      # onepassword: its end-to-end test keeps a secret behind the real secrets
+      # worker, on an engine it starts itself. Without both it is skipped.
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        if: matrix.worker == 'onepassword'
+        with:
+          toolchain: 1.97.1
+      - name: Install pinned iii engine and build secrets (onepassword)
+        if: matrix.worker == 'onepassword'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          cargo build --locked --manifest-path secrets/Cargo.toml --bin secrets
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SECRETS_BIN=$GITHUB_WORKSPACE/secrets/target/debug/secrets"
+            echo "III_E2E_REQUIRE=1"
+          } >> "$GITHUB_ENV"
+
       - name: Run tests
         if: hashFiles(format('{0}/tests/**', matrix.worker)) != ''
         working-directory: ${{ matrix.worker }}

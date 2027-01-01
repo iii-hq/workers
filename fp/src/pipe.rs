@@ -547,6 +547,15 @@ fn forbidden_unprefixed_step(
              deny on them",
         );
     }
+    // Any worker can keep the values for the secrets worker, as `<worker>::secrets::get`, `put` and `delete`
+    // (`onepassword` does). Such a `get` answers the value, where `secrets::get` has a hint. So with a name in front
+    // these are never the reads below, not even behind the name of a machine.
+    if whole && function_id.contains("::secrets::") {
+        return Some(
+            "a keeper answers the secrets worker alone — only secrets::list/get/status/detect are \
+             supported in a pipe",
+        );
+    }
     if function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id) {
         return Some(
             "only secrets::list/get/status/detect are supported in a pipe — other secrets \
@@ -1635,6 +1644,8 @@ pub(crate) mod tests {
             ("oauth::anthropic::login", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
+            ("onepassword::secrets::get", "the secrets worker alone"),
+            ("made-up-keeper::secrets::get", "the secrets worker alone"),
             ("identity::member::invite", "for a person to say"),
             ("identity-iii-cloud::token", "for a person to say"),
             ("chat-client::message::send", "call it from the turn"),
@@ -2056,6 +2067,7 @@ pub(crate) mod tests {
             "secrets::import",
             "secrets::on-config-change",
             "secrets::on-changed",
+            "onepassword::secrets::get",
             "identity::team::setup",
             "identity::member::invite",
             "identity::member::remove",
@@ -2256,6 +2268,25 @@ pub(crate) mod tests {
         assert_eq!(forbidden_step("my-identity::join", true), None);
     }
 
+    /// The secrets worker's own reads have hints. Under any other name the same words are a keeper's, and a value.
+    #[test]
+    fn a_step_reads_hints_of_secrets_and_asks_no_keeper() {
+        for gate in [false, true] {
+            for read in SECRETS_READS {
+                assert_eq!(forbidden_step(read, gate), None, "{read}");
+            }
+            for keeper in ["onepassword::", "made-up-keeper::", "laptop::", "a::b::"] {
+                for function in ["get", "put", "delete", "list", "status", "detect"] {
+                    let id = format!("{keeper}secrets::{function}");
+                    let reason = forbidden_step(&id, gate).unwrap_or_else(|| panic!("{id}"));
+                    assert!(reason.contains("a keeper answers"), "{id}: {reason}");
+                }
+            }
+        }
+        // Another worker whose name ends alike is none of this.
+        assert_eq!(forbidden_step("my-secrets::list", true), None);
+    }
+
     #[test]
     fn a_step_sees_that_the_chat_is_up_and_says_nothing_in_it() {
         for prefix in ["", "laptop::", "a::b::"] {
@@ -2297,10 +2328,6 @@ pub(crate) mod tests {
                 "session::get-attachment",
                 "session::list-attachments",
                 "session::read-attachment",
-                "secrets::list",
-                "secrets::get",
-                "secrets::status",
-                "secrets::detect",
                 "router::models::list",
                 "router::models::get",
                 "router::models::budget",

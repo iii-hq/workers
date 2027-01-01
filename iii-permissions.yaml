@@ -101,6 +101,10 @@ rules:
   - '!secrets::form::on-changed'
   - secrets::form::ask
   - secrets::form::readers
+  # onepassword keeps the secrets worker's values and answers it alone.
+  # onepassword::status names no item and no value and stays at the default.
+  - '!onepassword::secrets::*'
+  - '!onepassword::on-config-change'
   # chat-client: who may read a person's private messages (machines, keys, the
   # recovery code, the team) is that person's to say; the worker refuses an
   # agent's call by itself, too. Reading and writing messages has no rule, so it
