@@ -619,6 +619,7 @@ class Graph:
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, reviews=[t for t in talk if t['__typename'] == 'PullRequestReview'], closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
             commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=bool(i.get('queue')), isInMergeQueue=bool(i.get('queue')),
+            viewerMergeBodyText=i.get('merge_bodies', {}),
             mergeQueueEntry={'position': i['queue'], 'state': 'QUEUED'} if i.get('queue') else None,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i['mergeSha'], 'oid': demo_work.oid(i['mergeSha']), 'parents': [{'oid': demo_work.BEFORE_MERGE}]} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED' or 'merge_state' in i, viewerCanUpdateBranch=i['state'] == 'OPEN' and bool(i.get('behind')) and self.writes(),
@@ -922,6 +923,8 @@ def carry_out(graph, query, variables, host='github.com'):
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
             args = {k: fill(x) for k, x in args.items()}
+            if name == 'viewerMergeBodyText':
+                v = v.get(args['mergeType'], '')
             v = v(**args) if name in ('search', 'nodes', 'repository', 'issueOrPullRequest', 'pullRequest', 'ref', 'object', 'node', 'file') and callable(v) and obj.get('__call__') else v() if callable(v) else v
             if isinstance(v, list) and inside and CONNECTION & set(names(inside)):
                 v = connection(v, name, args)

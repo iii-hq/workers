@@ -1,0 +1,8 @@
+query($owner: String!, $name: String!, $number: Int!, $method: PullRequestMergeMethod!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state baseRefName mergeStateStatus headRefOid isMergeQueueEnabled
+      viewerMergeBodyText(mergeType: $method)
+    }
+  }
+}

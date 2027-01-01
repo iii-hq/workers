@@ -1,5 +1,5 @@
 {
-  "description": "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. Whether a person is asked first depends on the chat's permissions.",
+  "description": "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. without_agent_credits removes whole agent credit lines from merge and squash messages, also with auto. It defaults to the repository setting. A rebase or merge queue ignores it. Whether a person is asked first depends on the chat's permissions.",
   "function_id": "github::pr::merge",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -71,6 +71,13 @@
       "repo": {
         "description": "Target repository, \"owner/name\".",
         "type": "string"
+      },
+      "without_agent_credits": {
+        "description": "Remove agent credit lines from the merge or squash message. Defaults to the repository setting, or false when it is unavailable.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [
@@ -84,8 +91,15 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
+    "description": "`github::pr::merge` response.",
     "properties": {
+      "agent_credits_removed": {
+        "description": "True when agent credit lines were removed from the message sent to gh.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "note": {
         "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
         "type": [
@@ -106,7 +120,7 @@
       "output",
       "unchanged"
     ],
-    "title": "TextResponse",
+    "title": "MergeResponse",
     "type": "object"
   }
 }

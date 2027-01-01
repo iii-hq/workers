@@ -3,6 +3,7 @@
 //! golden-tested in `tests/schemas.rs`.
 
 pub mod actions;
+mod agent_credits;
 pub mod attention;
 pub mod comments;
 pub mod commits;
@@ -10,6 +11,7 @@ pub mod gist;
 pub mod info;
 pub mod issue;
 pub mod lines;
+mod merge_message;
 pub mod passthrough;
 pub mod people;
 pub mod pr;
@@ -317,10 +319,12 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
 fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     let cell = cell.clone();
     let emitter = emitter.clone();
+    let client = iii.clone();
     iii.register_function(
         pr::MERGE_ID,
         RegisterFunction::new_async(move |mut req: pr::MergeRequest| {
             let cell = cell.clone();
+            let client = client.clone();
             let emitter = emitter.clone();
             async move {
                 let args = pr::merge_args(&req);
@@ -339,13 +343,18 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                         }
                         req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
                         pulls::takes_message(&req)?;
-                        writes::may_go_in(&cfg, &req).await?;
+                        let clean = merge_message::enabled(&client, &req).await;
+                        let pull = writes::may_go_in(&cfg, &req, clean).await?;
+                        let removed = pull.is_some_and(|p| merge_message::apply(&mut req, &p));
                         let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
                             .await
                             .map_err(Error::from)?;
                         crate::items::wrote(&args, &out.stdout);
                         let out = expect_ok(pr::MERGE_ID, out, OK)?;
-                        Ok::<_, Error>(TextResponse::of(&out))
+                        Ok::<_, Error>(pr::MergeResponse {
+                            text: TextResponse::of(&out),
+                            agent_credits_removed: removed.then_some(true),
+                        })
                     },
                 )
                 .await
@@ -909,7 +918,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<pr::ViewRequest, ValueResponse>(pr::VIEW_ID, pr::VIEW_DESC),
         spec::<pr::CreateRequest, TextResponse>(pr::CREATE_ID, pr::CREATE_DESC),
         spec::<pr::EditRequest, TextResponse>(pr::EDIT_ID, pr::EDIT_DESC),
-        spec::<pr::MergeRequest, TextResponse>(pr::MERGE_ID, pr::MERGE_DESC),
+        spec::<pr::MergeRequest, pr::MergeResponse>(pr::MERGE_ID, pr::MERGE_DESC),
         spec::<pr::CommentRequest, TextResponse>(pr::COMMENT_ID, pr::COMMENT_DESC),
         spec::<pr::ReviewRequest, TextResponse>(pr::REVIEW_ID, pr::REVIEW_DESC),
         spec::<pr::DiffRequest, DiffResponse>(pr::DIFF_ID, pr::DIFF_DESC),

@@ -2,7 +2,7 @@
 //! (request → argv) so tests assert them without spawning anything.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::lines::LineComment;
 use super::{argv, push_bool, push_each, push_opt};
@@ -25,7 +25,7 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, labels, assignees, or milestone. Labels and people are added and taken off one by one, so nobody else's change is lost.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. Whether a person is asked first depends on the chat's permissions.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. head_sha is required: the commit you have read, card.pr.head_sha of github::item. With a newer one the call fails with head_moved, with another branch than base with base_moved, and nothing is merged; while GitHub is still working out whether it can go in, and without auto, with merge_unknown: call again in a moment. auto merges now when nothing is missing, or later by itself once requirements pass, with whatever people with write access push until then; github::pr::disable-auto-merge stops it. On a branch with a merge queue it goes into the queue, or, while required checks are missing, auto-merge is turned on, also without auto. commit_title and commit_body are the message of the commit it becomes. without_agent_credits removes whole agent credit lines from merge and squash messages, also with auto. It defaults to the repository setting. A rebase or merge queue ignores it. Whether a person is asked first depends on the chat's permissions.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
@@ -278,6 +278,19 @@ pub struct MergeRequest {
     pub commit_title: Option<String>,
     /// The rest of that message.
     pub commit_body: Option<String>,
+    /// Remove agent credit lines from the merge or squash message. Defaults
+    /// to the repository setting, or false when it is unavailable.
+    pub without_agent_credits: Option<bool>,
+}
+
+/// `github::pr::merge` response.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MergeResponse {
+    #[serde(flatten)]
+    pub text: super::TextResponse,
+    /// True when agent credit lines were removed from the message sent to gh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_credits_removed: Option<bool>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {

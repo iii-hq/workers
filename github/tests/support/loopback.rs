@@ -26,6 +26,7 @@ pub struct Engine {
     answers: Arc<Mutex<HashMap<String, Value>>>,
     registered: Arc<Mutex<Vec<String>>>,
     calls: Mutex<u64>,
+    pub remove_agent_credits: Mutex<Option<bool>>,
 }
 
 impl Engine {
@@ -39,6 +40,7 @@ impl Engine {
             answers: Arc::default(),
             registered: Arc::default(),
             calls: Mutex::new(0),
+            remove_agent_credits: Mutex::new(None),
         });
         let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
         let accepting = engine.clone();
@@ -111,14 +113,20 @@ impl Engine {
                     .lock()
                     .unwrap()
                     .push(frame["id"].as_str().unwrap().to_string()),
-                // No other worker is there: its config is its seed.
+                // The harness is optional. Other workers are absent.
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
-                    let answer = json!({
+                    let mut answer = json!({
                         "type": "invocationresult",
                         "invocation_id": frame["invocation_id"],
                         "function_id": frame["function_id"],
                         "error": { "code": "function_not_found", "message": "not here" },
                     });
+                    if frame["function_id"] == "harness::repositories::settings"
+                        && let Some(remove) = *self.remove_agent_credits.lock().unwrap()
+                    {
+                        answer.as_object_mut().unwrap().remove("error");
+                        answer["result"] = json!({ "remove_agent_credits": remove });
+                    }
                     let _ = ws.send(Message::Text(answer.to_string().into())).await;
                 }
                 _ => {}

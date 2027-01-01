@@ -316,12 +316,12 @@ item and every write may use it, lists and refreshes stop there and answer
 
 ## Test it
 
-Read the two files beside this page in the worker's own tests, and run them on
+Read the files beside this page in the worker's own tests, and run them on
 its real answers over a stand-in for the service. They are plain JSON, and
 nothing in them is about one service or one language: `acme/shop` stands for any
 place, and the hosts for those that are connected.
 
-| In `vectors.json` | What the test does |
+| Case in `vectors.json` or separate file | What the test does |
 |---|---|
 | `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer, with `format` checked), and the others, which a schema can't say |
 | `wrong` | Takes a real answer of the function in `in` and changes it at `at` (a JSON Pointer): `put` a value, `copy` one from there, or `take` it out. Exactly the rule in `breaks` has to refuse it, so a test that lost a rule fails |
@@ -333,6 +333,7 @@ place, and the hosts for those that are connected.
 | `waits_for` | Brings `item` about at the stand-in, with its branch behind where it says so, and compares `waits_for` with `word` |
 | `failures` | Reads a list, brings `given` about, and asks again |
 | `observers` | Asks its own filter whether an observer with `args` hears of `event` |
+| [`agent-credits.json`](items-for-pages/agent-credits.json) | Removes agent credit lines from a merge or squash `message` and compares the whole text with `result` |
 
 Leave out a case only for what the service doesn't have, and say so beside it.
 `github/src/items/vectors.rs` and `format_tests.rs` are one way to do it.
