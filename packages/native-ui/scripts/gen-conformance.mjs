@@ -802,6 +802,21 @@ export const FLOWS = [
       await h.press('send-4')
     },
   },
+  {
+    name: 'catalog12-pieces',
+    app: 'catalog12-pieces',
+    description:
+      'Catalogue 12: a Page with something right after its title (titleEnd, slot 5), a Mosaic (37) whose four items come by one listSplice, with its rules (17, 18), its words for what arrived (21) and three templates in slots 1, 2 and 3: a FileFace (69) bound to the item, a label on a black Band (ground, 19) and the buttons of the first piece; its empty and its footer in 4 and 5. A FileFace alone has no template around it. select ["orders.csv"] of the Mosaic sets lead (20) to it and sends no item; a press on Open in the actions of that item is an item event (3); open ["orders.csv"] says the same without a button; longPress [key] only writes a line in the log. One item more, before the others, is a listSplice of that item alone.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.select('wall', 'orders.csv')
+      await h.itemPress('wall', 'orders.csv', 'open')
+      await h.emit('wall', 'open', ['kyoto.png'])
+      await h.emit('wall', 'longPress', ['harbour.mp3'])
+      await h.press('new')
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns, long ones of numbers in full lines. */

@@ -54,6 +54,14 @@ export interface Env {
   width: number
   height: number
   /**
+   * The app sends files of the person's itself to an address of this
+   * worker's: `filesTo` on a node takes what is dropped there, and
+   * `iii.openUrl` of such an address with `?upload=files` or `?upload=folder`
+   * lets them choose. A computer's; false on a phone and on an iii app older
+   * than catalogue 12, where a button for it isn't shown.
+   */
+  sendsFiles: boolean
+  /**
    * The hinge, for a page laid out on both sides of it; null when the device
    * is flat, has none, or it isn't inside the box. Catalogue 7: an older iii
    * app does not send it, and it stays null.
@@ -368,7 +376,9 @@ export interface PickedFile {
    * known to be there, or begins again when `target` isn't the same. **A
    * piece may come twice**: the function looks at `$offset` and takes once
    * what it has. It goes on when the person leaves
-   * the page. `invalid` once it was all sent, or dropped; `busy` while it is
+   * the page; one that begins with only messages of the worker in the Chat
+   * needs what a call of `fn` needs there, else `forbidden`.
+   * `invalid` once it was all sent, or dropped; `busy` while it is
    * being sent; `unreadable` when the file changed or is gone; `cancelled`
    * when it was dropped meanwhile.
    */
@@ -396,7 +406,8 @@ export interface Files {
    * Lets the person choose, in the system's own way: photos, the camera and
    * files on a phone or a tablet, the system's dialog on a computer. Within
    * 5 s of a touch of theirs on a page, one that `iii.mic.start` would take
-   * too, and used up the same: else `forbidden`, and always from a widget.
+   * too, and used up the same: else `forbidden`, and always from a widget
+   * or a message of the Chat.
    * Nothing is sent: that is each file's `sendTo`. Nothing chosen: both lists
    * are empty, no error. `busy` while the person is choosing already, `quota`
    * when the app keeps too many files of this worker (40, or 1 GiB: send or
@@ -442,7 +453,8 @@ export interface Iii {
    * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
    * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
    * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
-   * message both, within 5 s of a touch on it.
+   * message both, within 5 s of a touch on it. With `iii.env.sendsFiles`, a folder's address with `?upload=files` or
+   * `?upload=folder` lets the person choose what the app then sends there.
    */
   openUrl(url: string): Promise<boolean>
   /**
@@ -509,6 +521,7 @@ const ENV_DEFAULTS: Env = {
   width: 0,
   height: 0,
   hinge: null,
+  sendsFiles: false,
   catalog: 1,
 }
 type EnvKey = keyof Env

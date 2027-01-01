@@ -176,3 +176,62 @@ describe('several files of one answer', () => {
     expect(h.opened).toEqual(['iii://storage/press/b.pdf'])
   })
 })
+
+describe('in the bundle that has Storage’s pages', () => {
+  const answers = (asked: Asked[] = []) => ({
+    'storage::readForMessage': (a: unknown) => {
+      asked.push(a as Asked)
+      return part(a as Asked)
+    },
+    'storage::headObject': () => ({
+      size: 9,
+      etag: '"e"',
+      last_modified: '2026-12-30T18:00:00Z',
+      content_type: 'image/png',
+    }),
+    'storage::listObjects': () => ({ objects: [], common_prefixes: [], next_cursor: null }),
+    'storage::latestObjects': () => ({ objects: [], next_cursor: null, buckets: [] }),
+    'storage::listBuckets': () => ({ buckets: [] }),
+  })
+  const withPages = (more: object = {}) =>
+    createTestHost({ bundle: inject('screens'), ns: 'storage', calls: answers(), ...more })
+  const opens = async (h: TestHost, puts: ReturnType<typeof put>[], ...presses: (string | number)[]) => {
+    await h.mountMessage('file', puts)
+    for (const at of presses.length ? presses : ['open']) await h.press(at)
+    // The root is under it, as when the person opens Storage first.
+    return h.deck.slice(1).map(({ name, params }) => ({ name, params }))
+  }
+
+  it('is the same message', async () => {
+    const [one, other] = [await host(), await withPages()]
+    expect(other.ready.messages).toEqual(one.ready.messages)
+  })
+
+  it('stays small', () => {
+    // The size at which the build warns.
+    expect(inject('screensBytes')).toBeLessThan(128 * 1024)
+  })
+
+  it('opens the page of the file, the folder or the bucket', async () => {
+    const h = await withPages()
+    expect(await opens(h, [put('postcards/may #1.png')])).toEqual([
+      { name: 'file', params: { bucket: 'shop', key: 'postcards/may #1.png' } },
+    ])
+    expect(h.find('picture')).toBeTruthy()
+    expect(h.opened).toEqual([])
+    expect(await opens(await withPages(), [put('a b/x.pdf'), put('a b/y.pdf')])).toEqual([
+      { name: 'folder', params: { bucket: 'shop', prefix: 'a b/' } },
+    ])
+    expect(await opens(await withPages(), [put('x.pdf'), put('a/y.pdf')])).toEqual([
+      { name: 'bucket', params: { bucket: 'shop' } },
+    ])
+  })
+
+  it('goes to the app’s own Storage where the app doesn’t draw the pages', async () => {
+    const h = await withPages({ autoInit: false })
+    const app = h as unknown as { _enqueue(entry: unknown): void; initInfo(): object }
+    app._enqueue([1, { ...app.initInfo(), catalog: 10 }])
+    expect(await opens(h, [put('mug.png')])).toEqual([])
+    expect(h.opened).toEqual(['iii://storage/shop/mug.png'])
+  })
+})

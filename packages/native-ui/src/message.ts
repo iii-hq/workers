@@ -22,6 +22,7 @@ import {
 } from 'solid-js'
 import type { Instance } from './app'
 import { Message } from './components'
+import { CATALOG_VERSION } from './generated/catalog'
 import * as LIMITS from './generated/limits'
 import { messageSupport, mounts } from './runtime/message-support'
 import { type ElementNode, setPageRoot } from './runtime/tree'
@@ -58,6 +59,13 @@ export interface MessageOptions<P extends JsonObject = JsonObject> {
    * reads a conversation.
    */
   reads?: readonly string[]
+  /**
+   * The lowest catalogue the view needs, 10 or more. Default: the one
+   * `defineApp` says. A worker whose pages ask for a newer one says the
+   * message's own here, or an iii app that can't draw the pages wouldn't show
+   * the message either.
+   */
+  catalog?: number
   /**
    * What the view needs of one call, as plain JSON; null leaves the call
    * out, and it keeps its row. One answer is one message: its calls come out as a list
@@ -144,7 +152,10 @@ function declare(messages: readonly unknown[], appCatalog: number): MessageDecla
     for (const key of ['params', 'text', 'view'] as const) {
       if (typeof m[key] !== 'function') fail(where, `has no ${key}`)
     }
-    const catalog = Math.max(appCatalog, MESSAGE_CATALOG)
+    const catalog = m.catalog ?? Math.max(appCatalog, MESSAGE_CATALOG)
+    if (!Number.isInteger(catalog) || catalog < MESSAGE_CATALOG || catalog > CATALOG_VERSION) {
+      fail(where, `catalog is a version from ${MESSAGE_CATALOG} to ${CATALOG_VERSION}, got ${catalog}`)
+    }
     return { id: m.id, of, when, catalog, ...(reads.length ? { reads } : {}) }
   })
 }

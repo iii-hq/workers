@@ -10,8 +10,8 @@ use storage::configuration;
 use storage::events::dispatcher::EngineDispatcher;
 use storage::events::latest_changed;
 use storage::handlers::{
-    AppState, buckets, copy_object, delete_object, delete_objects, get_object, head_object,
-    latest_objects, list_buckets, list_objects, move_object, multipart, parse_request,
+    AppState, buckets, copy_object, delete_object, delete_objects, find_objects, get_object,
+    head_object, latest_objects, list_buckets, list_objects, move_object, multipart, parse_request,
     presign_post, presign_url, put_object, read_for_message, schema_of, test_bucket, thumbnail,
     upload,
 };
@@ -341,6 +341,23 @@ async fn run() -> Result<()> {
             .request_format(schema_of::<latest_objects::LatestObjectsReq>())
             .description(
                 "The newest files of every bucket (or of `buckets`), newest first: what arrived last, or what you made last. listObjects goes by key and cannot answer that. It answers within two seconds with what is known: the first question about a bucket reads it (up to 50,000 files unless configured), and until that ends its `state` is `reading` and newer files may still turn up, so ask again; `refresh: true` reads again now. Files put or deleted through this worker show at once; ones somebody else sent straight to a cloud bucket, at the next reading. An object with `rest` stands for `rest.files` more, older ones of the folder `rest.prefix`; list them with listObjects. `buckets` counts each bucket's files and first-level folders, or says in `error` why it could not be read. Page with `before` = `next_cursor`. Show the person each object's `uri`.",
+            ),
+        );
+    }
+    {
+        let st = state.clone();
+        iii.register_function(
+            "storage::findObjects",
+            RegisterFunction::new_async(move |req: serde_json::Value| {
+                let st = st.clone();
+                async move {
+                    let req: find_objects::FindObjectsReq = parse_request(req)?;
+                    find_objects::handle(&st, req).await.map_err(Error::Handler)
+                }
+            })
+            .request_format(schema_of::<find_objects::FindObjectsReq>())
+            .description(
+                "Find files and folders of one bucket by name. Every word of `text` is somewhere in the path, one of them in the name itself; capitals and accents do not count, and what is inside a file is not looked at. No provider searches, so the bucket's list is gone through: a call works for about a second and answers what it found, and `next_cursor` is null only at the end of the bucket. An empty answer with a `next_cursor` found nothing yet, not nothing: go on with `cursor` = `next_cursor`. `deeper` says that folders more than 64 deep have the words too; those are not named. Ask once for each bucket. Show the person each object's `uri`.",
             ),
         );
     }
