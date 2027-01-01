@@ -32,6 +32,8 @@ export interface Summary {
   status: string
   priority: string
   assignee: string | null
+  /** On a team's board, whose agent the assignee is; `user` for one's own. */
+  assignee_owner?: string | null
   labels: string[]
   pills: Pill[]
   order: number
@@ -53,6 +55,18 @@ export interface Summary {
   /** The tickets it comes after, in the order they were set, without the deleted ones; `after_ids` has those too. */
   after: Tie[]
   after_ids: string[]
+  /** The board it is on (absent = this machine's). */
+  board?: Which
+}
+
+/** This machine's board, or its team's. */
+export type Which = 'local' | 'team'
+
+/** Who is working on a ticket now (`kanban::ticket::claim`). */
+export interface Claim {
+  by: string
+  owner: string | null
+  at: string
 }
 
 /** One thing done means, and how it is known to be so. */
@@ -116,6 +130,8 @@ export interface Comment {
   parent_id: string | null
   body: string
   author: string
+  /** Whose agent `author` is, on a team's board. */
+  owner?: string | null
   created_at: string
   /** Set on a question an agent asked. */
   question: Ask | null
@@ -131,6 +147,8 @@ export interface OpenAsk extends Ask {
   id: string
   ticket_id: string
   author: string
+  /** On a team's board, whose agent asks: only their machine can hand it the answer. */
+  owner?: string | null
 }
 
 /** One question's answer, as `kanban::question::answer` takes it. */
@@ -153,6 +171,7 @@ export interface Activity {
   seq: number
   type: string
   actor: string
+  owner?: string | null
   at: string
   changes: Change[]
   comment_id: string | null
@@ -161,6 +180,7 @@ export interface Activity {
 export interface Ticket extends Summary {
   description: string
   created_by: string
+  claim?: Claim | null
   comments: Comment[]
   activity: Activity[]
   parent: Brief | null
@@ -176,10 +196,72 @@ export interface Ticket extends Summary {
   activity_total: number
 }
 
+/** Who a ticket can go to: an agent profile and, on a team's board, a person. */
 export interface Agent {
   id: string
   name: string
   color: string | null
+  person?: boolean
+  /** Left the team: old tickets still show the name, and nothing new goes to them. */
+  gone?: boolean
+}
+
+/** The team's board of this machine, on another engine. */
+export interface Remote {
+  host: string
+  /** One's name there, once it said so. */
+  user: string | null
+  connected: boolean
+  /** Why it is not connected, once that is known, and what kind of reason. */
+  error: string | null
+  code: string | null
+}
+
+export interface Person {
+  /** What a ticket's `assignee` is for them: `user` for oneself. */
+  id: string
+  /** What the worker calls them; `label` is for people to read. */
+  name: string
+  label: string
+  you: boolean
+  host: boolean
+  admin: boolean
+  connected: boolean
+  active: boolean
+}
+
+/** Who works on a board (`kanban::member::list`). `team` false: only oneself. */
+export interface People {
+  team: boolean
+  admin: boolean
+  /** Where the team knows accounts: the link for whoever has one, with no secret in it. */
+  link: string | null
+  people: Person[]
+  /** `anyone`: a link that lets in whoever has it, `used` times so far; its name is empty. */
+  invites: { id: string; name: string; anyone: boolean; used: number; expires_at: string }[]
+}
+
+export type NoticeKind = 'assigned' | 'question' | 'mention' | 'reply' | 'comment'
+
+/** Something that asks for one's attention, on either board. */
+export interface Notice {
+  id: string
+  kind: NoticeKind
+  key: string
+  title: string
+  text: string
+  by: string
+  owner: string | null
+  at: string
+  read: boolean
+  board: Which
+}
+
+export interface Inbox {
+  notices: Notice[]
+  unread: number
+  /** Why the team's are missing. */
+  team_error: string | null
 }
 
 export interface Project {
@@ -243,6 +325,8 @@ export interface Links {
 /** A `kanban::on-change` delivery (args `ticket: summary`): a card, or an event that names no ticket. */
 export interface ChangeEvent {
   event: string
+  /** The board it happened on (absent = this machine's). */
+  board?: Which
   at: string
   ticket: Summary | null
   /** The status this write moved the ticket from, when its activity says so. */
@@ -255,6 +339,8 @@ export interface ChangeEvent {
 
 export const CHANGE_FN = 'kanban::on-change'
 export const CONFIG_EVENT = 'config.updated'
+/** Called for each change that asks for one's attention. */
+export const NOTICE_FN = 'kanban::on-notice'
 /** A project, a release or a milestone changed. */
 export const PLAN_EVENT = 'plan.updated'
 /** Somebody began or stopped working on a ticket. */
@@ -285,6 +371,7 @@ export function summaryOf(raw: Raw): Summary | null {
     status: raw.status,
     priority: str(raw.priority),
     assignee: strOrNull(raw.assignee),
+    assignee_owner: strOrNull(raw.assignee_owner),
     labels: strings(raw.labels),
     pills: arr(raw.pills)
       .map(obj)
@@ -306,6 +393,7 @@ export function summaryOf(raw: Raw): Summary | null {
       ? { met: raw.criteria.filter((c) => obj(c)?.met === true).length, total: raw.criteria.length }
       : { met: countOf(obj(raw.criteria)?.met), total: countOf(obj(raw.criteria)?.total) },
     plan: planOf(raw.plan),
+    ...(raw.board === 'team' ? { board: 'team' as const } : {}),
     after,
     after_ids: Array.isArray(raw.after_ids) ? strings(raw.after_ids) : after.map((t) => t.id),
   }
@@ -390,6 +478,7 @@ function commentOf(raw: Raw): Comment | null {
     parent_id: strOrNull(raw.parent_id),
     body: str(raw.body),
     author: str(raw.author, 'user') || 'user',
+    owner: strOrNull(raw.owner),
     created_at: str(raw.created_at),
     question: askOf(raw.question),
     answer: answer
@@ -419,6 +508,7 @@ export function openAsk(comment: Comment, ticketId: string): OpenAsk | null {
     id: comment.id,
     ticket_id: ticketId,
     author: comment.author,
+    owner: comment.owner ?? null,
   }
 }
 
@@ -429,6 +519,7 @@ function activityOf(raw: Raw): Activity | null {
     seq: num(raw.seq),
     type: raw.type,
     actor: str(raw.actor, 'user') || 'user',
+    owner: strOrNull(raw.owner),
     at: str(raw.at),
     changes: arr(raw.changes)
       .map(obj)
@@ -451,6 +542,7 @@ export function ticketOf(v: unknown): Ticket | null {
   const comments = each(raw.comments, commentOf)
   const parent = obj(raw.parent)
   const progress = obj(raw.progress)
+  const claim = obj(raw.claim)
   const activity = each(raw.activity, activityOf)
   const waited_by = Array.isArray(raw.waited_by) ? tiesOf(raw.waited_by) : null
   return {
@@ -459,6 +551,7 @@ export function ticketOf(v: unknown): Ticket | null {
     open_questions: openIn(comments).length,
     description: str(raw.description),
     created_by: str(raw.created_by, 'user') || 'user',
+    claim: claim?.by ? { by: str(claim.by), owner: strOrNull(claim.owner), at: str(claim.at) } : null,
     comments,
     activity,
     parent: parent ? briefOf(parent) : null,
@@ -479,6 +572,82 @@ export function agentsOf(v: unknown): Agent[] {
       ? { id: raw.id, name: str(raw.name) || raw.id, color: strOrNull(raw.color) }
       : null,
   )
+}
+
+/** A name made of one lowercase word (`ana`) reads as a name. */
+const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
+export function peopleOf(v: unknown): People {
+  const raw = obj(v) ?? {}
+  return {
+    team: raw.team === true,
+    admin: raw.admin === true,
+    link: strOrNull(raw.team_link),
+    people: each(raw.people, (p) => {
+      if (typeof p.id !== 'string' || !p.id) return null
+      const name = str(p.name) || p.id
+      const shown = str(p.display_name) || name
+      return {
+        id: p.id,
+        name,
+        label: shown === name ? capital(name) : shown,
+        you: p.you === true,
+        host: p.host === true,
+        admin: p.admin === true,
+        connected: p.connected === true,
+        active: p.active !== false,
+      }
+    }),
+    invites: each(raw.invites, (i) =>
+      typeof i.id === 'string' && i.id
+        ? {
+            id: i.id,
+            name: str(i.name),
+            anyone: i.anyone === true,
+            used: typeof i.used === 'number' ? i.used : 0,
+            expires_at: str(i.expires_at),
+          }
+        : null,
+    ),
+  }
+}
+
+export function remoteOf(v: unknown): Remote | null {
+  const raw = obj(obj(v)?.remote)
+  if (!raw) return null
+  return {
+    host: str(raw.host),
+    user: strOrNull(raw.user),
+    connected: raw.connected === true,
+    error: strOrNull(raw.error),
+    code: strOrNull(raw.code),
+  }
+}
+
+const KINDS: readonly string[] = ['assigned', 'question', 'mention', 'reply', 'comment']
+
+export function inboxOf(v: unknown): Inbox {
+  const raw = obj(v) ?? {}
+  return {
+    unread: num(raw.unread),
+    team_error: strOrNull(raw.team_error),
+    notices: each(raw.notices, (n) =>
+      typeof n.id === 'string' && n.id && typeof n.ticket_key === 'string' && n.ticket_key
+        ? {
+            id: n.id,
+            kind: (KINDS.includes(str(n.kind)) ? n.kind : 'comment') as NoticeKind,
+            key: n.ticket_key,
+            title: str(n.ticket_title),
+            text: str(n.text),
+            by: str(n.by, 'user') || 'user',
+            owner: strOrNull(n.owner),
+            at: str(n.at),
+            read: n.read === true,
+            board: n.board === 'team' ? 'team' : 'local',
+          }
+        : null,
+    ),
+  }
 }
 
 /** Who leads a run of an agent kit: what tells it from a project, as in the worker's overview (`kind: "run"`). */
@@ -642,8 +811,9 @@ export function linksOf(v: unknown): Links {
 export function changeOf(v: unknown): ChangeEvent | null {
   const raw = obj(v)
   if (!raw || typeof raw.event !== 'string') return null
+  const board: Which = raw.board === 'team' ? 'team' : 'local'
   if (WITHOUT_TICKET.includes(raw.event))
-    return { event: raw.event, at: str(raw.at), ticket: null, from: null, comment: null, activity: null }
+    return { event: raw.event, board, at: str(raw.at), ticket: null, from: null, comment: null, activity: null }
   const ticketRaw = obj(raw.ticket)
   const ticket = ticketRaw && summaryOf(ticketRaw)
   if (!ticket) return null
@@ -652,6 +822,7 @@ export function changeOf(v: unknown): ChangeEvent | null {
   const status = activity?.at === str(raw.at) ? activity.changes.find((c) => c.field === 'status') : undefined
   return {
     event: raw.event,
+    board,
     at: str(raw.at),
     ticket,
     from: status ? strOrNull(status.from) : null,
@@ -663,6 +834,8 @@ export function changeOf(v: unknown): ChangeEvent | null {
 // ── Calls ───────────────────────────────────────────────────────────────────
 
 export const CALL_TIMEOUT_MS = 30_000
+/** Joining a team this machine was removed from takes the server a while. */
+const JOIN_TIMEOUT_MS = 90_000
 /** Rows of each column in the first board read, and per page after. */
 export const FIRST_PAGE = 50
 export const NEXT_PAGE = 100
@@ -670,15 +843,44 @@ export const NEXT_PAGE = 100
 const ASKS_PAGE = 200
 const MOST_ASKS = 1000
 
+/** The board calls are about. */
+let about: Which = 'local'
+export const setBoard = (which: Which): void => {
+  about = which
+}
+
+/**
+ * What no board is named for: what is of this machine whichever one is on screen, the search by key, which looks on
+ * both, and what is of one ticket, project or milestone, which goes where that is. A page of its own, a widget on Home
+ * and a write that the person left behind don't follow the board on screen.
+ */
+const UNNAMED =
+  /^((agent|inbox|team|config|milestone|overview)::|ticket::(lookup|get|update|move|delete|restore|links|criterion)$|(question::answer|comment::create|project::agents)$)/
+/** The lists that answer for both boards unless told which one. */
+const OF_BOTH = /^(project::list|release::list|member::.*)$/
+
+/** The payload with the board it is about: a call that names none is about this machine's. */
+function onBoard(fn: string, payload: JsonObject, which: Which): JsonObject {
+  if (UNNAMED.test(fn)) return payload
+  if (which === 'team') return { ...payload, board: 'team' }
+  return OF_BOTH.test(fn) ? { ...payload, board: 'local' } : payload
+}
+
 /**
  * Calls `kanban::<fn>` with an explicit timeout, and settles at that timeout
  * on its own too: the UI state behind a call must recover even when the host
  * does not enforce it. A late answer is dropped.
  */
-function call(fn: string, payload: JsonObject = {}): Promise<unknown> {
+function call(
+  fn: string,
+  fields: JsonObject = {},
+  which: Which = about,
+  timeoutMs = CALL_TIMEOUT_MS,
+): Promise<unknown> {
+  const payload = onBoard(fn, fields, which)
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), CALL_TIMEOUT_MS)
-    iii.call(`kanban::${fn}`, payload, { timeoutMs: CALL_TIMEOUT_MS }).then(
+    const timer = setTimeout(() => reject(new IiiError('timeout', "The engine didn't answer in time")), timeoutMs)
+    iii.call(`kanban::${fn}`, payload, { timeoutMs }).then(
       (value) => {
         clearTimeout(timer)
         resolve(value)
@@ -708,15 +910,15 @@ const zoned = (): JsonObject => (iii.env.timeZone === refusedZone ? {} : { zone:
 export const zoneOfDays = (): string => (iii.env.timeZone === refusedZone ? 'Etc/UTC' : iii.env.timeZone)
 
 /** An answer whose days are the person's. */
-async function inZone(fn: string, payload: JsonObject): Promise<unknown> {
+async function inZone(fn: string, payload: JsonObject, which: Which = about): Promise<unknown> {
   const theirs = zoned()
   try {
-    return await call(fn, { ...payload, ...theirs })
+    return await call(fn, { ...payload, ...theirs }, which)
   } catch (err) {
     // Of several that went at once each is told no: all of them ask again.
     if (!theirs.zone || !(err instanceof Error) || !/\bzone must be\b/.test(err.message)) throw err
     refusedZone = str(theirs.zone)
-    return call(fn, payload)
+    return call(fn, payload, which)
   }
 }
 
@@ -733,13 +935,43 @@ export interface AgentsChange {
 }
 
 export const kanban = {
-  /** Every project, or one with its chart; `agents`: as it would be with that many. */
-  /** `before`: what it said last; what it says again is the very same object. */
-  overview: async (project: string | null, agents?: number, before?: Overview): Promise<Overview> => {
-    const read = overviewOf(
-      await inZone('overview::get', { ...(project ? { project } : {}), ...(agents ? { agents } : {}) }),
-      before,
-    )
+  /** The team's board of this machine; null without one. */
+  remote: () => call('config::info').then(remoteOf),
+  people: (which?: Which) => call('member::list', {}, which).then(peopleOf),
+  /**
+   * The link to send: for one person, and it works once, or without a name for whoever has it. An older worker makes
+   * only the invite in it.
+   */
+  invite: async (name: string | null, which: Which) => {
+    const made = obj(await call('member::invite', name ? { name } : {}, which))
+    const invite = str(made?.link) || str(made?.invite)
+    if (!invite) throw new Error("The kanban worker didn't return the invite")
+    return invite
+  },
+  /** A member, or an open invite by its id. */
+  removeMember: (who: string, which: Which) => call('member::remove', { who }, which).then(peopleOf),
+  /** `name` only with an invite for anybody, and empty lets the engine offer its own user's. */
+  join: (invite: string, name?: string) =>
+    call('team::join', name ? { invite, name } : { invite }, about, JOIN_TIMEOUT_MS),
+  inbox: () => call('inbox::list', { limit: 50 }).then(inboxOf),
+  markRead: (what: { ids: string[] } | { up_to: string }) => call('inbox::read', what),
+  /**
+   * Every project, or one with its chart; `agents`: as it would be with that many. `before`: what it said last; what it
+   * says again is the very same object.
+   */
+  overview: async (
+    project: string | null,
+    agents?: number,
+    before?: Overview,
+    which: Which = about,
+  ): Promise<Overview> => {
+    // One project says which board it is on by itself.
+    const of: JsonObject = project
+      ? { project, ...(agents ? { agents } : {}) }
+      : which === 'team'
+        ? { board: which }
+        : {}
+    const read = overviewOf(await inZone('overview::get', of), before)
     if (!read) throw new Error("The kanban worker's answer can't be read")
     ahead = read.now - Date.now()
     return read
@@ -764,7 +996,7 @@ export const kanban = {
     str(obj(await call('milestone::get', { milestone: id }))?.description),
   /** The project of a milestone, whether or not it is archived. */
   projectOfMilestone: async (id: string): Promise<string | null> =>
-    strOrNull(obj(await call('milestone::get', { milestone: id }))?.project_id),
+    strOrNull(obj(await call('milestone::get', { milestone: id }, 'local'))?.project_id),
   /** The person says it is met, or not any more: they need no proof, whoever else does. */
   criterion: (id: string, criterion: string, met: boolean) =>
     call('ticket::criterion', { id, criterion, met, actor: 'user' }),
@@ -788,10 +1020,12 @@ export const kanban = {
     if (!ticket) throw new Error(`No ticket matches ${id}`)
     return ticket
   },
-  /** The key of the ticket `key` names, a deleted one too, or null when there is none. */
-  lookup: async (key: string) => {
+  /** The ticket `key` names, a deleted one too, and the board it is on, or null when there is none. */
+  lookup: async (key: string): Promise<{ key: string; board: Which } | null> => {
     const found = arr(obj(await call('ticket::lookup', { keys: [key], include_deleted: true }))?.tickets)
-    return strOrNull(obj(found[0])?.key)
+    const ticket = obj(found[0])
+    const known = strOrNull(ticket?.key)
+    return known ? { key: known, board: ticket?.board === 'team' ? 'team' : 'local' } : null
   },
   links: (id: string) => call('ticket::links', { id }).then(linksOf),
   agents: () => call('agent::list').then(agentsOf),
@@ -830,7 +1064,8 @@ export const kanban = {
     if (!OUTCOMES.includes(outcome)) throw new Unsaid("The kanban worker didn't say how the question ended")
     return outcome as Outcome
   },
-  projects: () => call('project::list', { include_archived: true }).then((v) => projectsOf(obj(v)?.projects)),
+  projects: (which?: Which) =>
+    call('project::list', { include_archived: true }, which).then((v) => projectsOf(obj(v)?.projects)),
   releases: () => call('release::list').then((v) => releasesOf(obj(v)?.releases)),
   create: (payload: JsonObject) => written('ticket::create', payload),
   update: (id: string, patch: JsonObject) => written('ticket::update', { id, ...patch }),
@@ -875,4 +1110,11 @@ export function listen(
     off()
   }
   return Object.assign(leave, { ready })
+}
+
+/** Hears that something asks for one's attention; the inbox says what. */
+export function listenNotices(handler: () => void): Unsubscribe {
+  const off = iii.on(NOTICE_FN, {}, handler)
+  off.ready.catch((err: unknown) => iii.reportError(err))
+  return () => off()
 }

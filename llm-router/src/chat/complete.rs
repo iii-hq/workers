@@ -21,9 +21,10 @@ pub fn make_complete(
     pipeline: Arc<ChatPipeline>,
 ) -> impl Fn(ChatCall) -> BoxFuture<'static, Result<CompleteResponse, Error>> + Send + Sync + 'static
 {
-    move |call: ChatCall| {
+    move |mut call: ChatCall| {
         let (iii, pipeline) = (iii.clone(), pipeline.clone());
         Box::pin(async move {
+            crate::small::resolve(&pipeline, &mut call).await?;
             let channel = create_router_channel(&iii).await?;
             let mut reader = channel.reader;
             let mut chat_task = {

@@ -70,8 +70,11 @@ same caller-supplied `request_id`.
 | Function | Purpose |
 |---|---|
 | `router::chat` | Stream a turn into the caller's channel; returns the turn summary. |
-| `router::complete` | Non-streaming convenience over the same pipeline; returns the final message. |
+| `router::complete` | Non-streaming convenience over the same pipeline; returns the final message. Takes the model `small` (see [The small model](#the-small-model)). |
 | `router::abort` | Cancel an in-flight turn by `request_id`. |
+| `router::title` | A title for any text, by a small model: `{kind, text, scope?, previous_title?}` → `{title, model, usage?}`, one line of at most 60 characters, never empty. See [Titles and drafts](#titles-and-drafts). |
+| `router::draft` | A draft of a short text, by a small model, in the person's style: `{kind, text, scope?, instructions?, previous?, change?}` → `{text, model, usage?}`. |
+| `router::kinds` | The kinds of text `router::draft` knows: `{}` → `{kinds[{id, label, worker, running, settings}], refused[{id, function, worker, problem}], complete}`. |
 | `router::route` | Read-only routing preview: `{model, provider?}` → `{provider, candidates}`, same rules and error codes as `router::chat`. Pin the result as the explicit `provider` on the chat call when you need the provider before streaming. |
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
@@ -90,7 +93,7 @@ same caller-supplied `request_id`.
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
 `supports`, `router::provider::list`); everything else is denied to in-run
-agents — see [Security model](#security-model).
+agents or waits for the person — see [Security model](#security-model).
 
 ### Error conventions
 
@@ -245,6 +248,268 @@ Cache-aware providers put their prefix marker on the boundary block
 entry. The digest is a routing hint, never evidence of a hit — read
 `usage.cache_read` for that.
 
+## The small model
+
+A short job, such as naming a text, doesn't need the model of the chat. Call
+`router::complete` with `model: "small"` and no `provider`, and the first
+usable model of `small_models` answers. The response names the real `provider`
+and `model`.
+
+`small_models` in the [router's entry](#configuration) is a list of
+preferences, best first:
+
+| Entry | Means |
+|---|---|
+| `gpt-6-luna` | that model from every provider that has it |
+| `openai-codex::gpt-6-luna` | that model from this provider only |
+| `antigravity::default` | the default model of this provider |
+| `default` | the default model of every provider |
+
+A name ignores a `vendor/` prefix and a date at the end, and reads `.` as `-`,
+so `gpt-6-luna` is `codex/gpt-6-luna` too. Only a provider that is running and
+has its key, or a sign-in of its own, counts. For a model several providers
+have, one with its own sign-in (a subscription) goes before one paid by an API
+key.
+
+The router can't see whether a provider's own sign-in still works. After a
+sign-out or an expired login the provider still counts while its models are
+listed, and `small` fails until you sign in again or take the provider out of
+`small_models`.
+
+Nobody outside the list is asked. Without the setting the built-in order
+counts: GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Antigravity's
+default model, then every provider's default model. That one can be a large
+model that costs more. Leave `default` out, and only what you list gets a text;
+`[]` means no small model at all.
+
+- With `local_only: true` it is the first model of a provider that runs on this
+  machine.
+- When none is usable, the call fails with `router/no_model`.
+- Only one model is asked. When it fails, the call fails; the next one of the
+  list is not tried.
+- The choice doesn't look at `response_format`. For structured output, list only
+  models that support it, or the call fails with
+  `router/structured_output_unsupported`.
+- `small` has this meaning in `router::complete` alone, not in `router::chat`,
+  `router::route`, `router::count_tokens` or `router::models::*`. With a
+  `provider`, or as `provider::small`, it is the literal name of a model.
+- A router from before this sends `small` to its default provider as a model
+  name.
+
+## Titles and drafts
+
+`router::title` and `router::draft` write the short texts of a whole project
+with a small model: a title for any text, and drafts such as a commit message
+or an email, in the person's style. Any worker can ask for one, without a
+conversation and without choosing a model, and can add kinds of text of its
+own. A draft is only returned; sending it stays the person's decision.
+
+```bash
+iii call router::title kind=note text="Call the dentist on Monday, the crown on the left side came off again"
+```
+
+```json
+{ "title": "Dentist for loose crown", "model": "openai-codex::codex/gpt-6-luna" }
+```
+
+```bash
+iii call router::draft kind=greeting instructions="Two warm sentences to a new colleague" text="Ana joins the team on Monday, she did the maps at her last job"
+```
+
+```json
+{ "text": "Welcome, Ana! …", "model": "openai-codex::codex/gpt-6-luna" }
+```
+
+`scope` says where a text belongs, as a list from general to specific, such as
+`["project:prj_1", "repo:owner/name"]`. The names are up to the callers. See
+[Settings for texts](#settings-for-texts) for what it changes.
+
+`usage` is what was reported for the call: `input`, `output`, `cache_read`,
+`cache_write` and `cost_usd`, as far as they are known, added up over every
+answer that was read, unusable ones and those of models that failed included.
+It is left out when nothing was reported, and an error carries none.
+
+The functions store nothing and change nothing, so a call can be repeated. One
+call takes up to 105 seconds, so give it a timeout of 120 seconds.
+
+### Titles
+
+`kind` says what the text to name is, as one short lowercase word such as
+`capture`, `note` or `email`. It goes into the prompt; there is no list of
+allowed kinds. Only `chat`, the first message of a chat with an agent, has
+rules of its own. A text over 8,000 characters keeps its start and its end.
+
+With `previous_title`, the title a conversation has now, `text` is that
+conversation in USER and ASSISTANT sections. The model is told to keep the
+title when it still fits, so the answer can be the same one. Of a conversation
+over 8,000 characters only the end is read.
+
+### Drafts
+
+`kind` says what to write, as the id of a kind. A kind that no running worker
+brings is refused with `router/unknown_kind`, unless the call has
+`instructions` that say what to write. When its `writing_kind` is invalid, it
+is refused even then. `text` is the material, such as a diff, notes or a
+conversation; over the limit of the kind, 60,000 characters when it names none,
+it keeps its start and its end. `instructions` are extra rules for this one
+call.
+
+`previous` is a draft to change. `change` says how: `shorter`, or `again` for
+another version. Without `change`, the draft is changed to follow
+`instructions`.
+
+### Add a kind of text
+
+A worker adds a kind by putting `writing_kind` into the metadata of a function
+it registers anyway:
+
+```json
+{
+  "writing_kind": {
+    "id": "commit",
+    "label": "Commit message",
+    "instructions": "First line: an imperative summary of at most 72 characters. Then, if needed, a blank line and why.",
+    "max_input_chars": 60000
+  }
+}
+```
+
+`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and
+`instructions` are required. Optional are `template`, a text whose structure a
+draft follows unless the person's style, instructions or template say
+otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of
+the material is read. A draft over `max_chars` is cut and ends with `…`; one
+ASCII word, such as a branch name, is cut without the mark. A field that
+doesn't exist is refused, so that a misspelled limit isn't missing without a
+word: `router::kinds` names such a declaration under `refused` with what is
+wrong. Unless another function brings the kind, a draft of it fails with
+`router/unknown_kind` and the same reason, also with `instructions`.
+
+The router lists the functions at most every 15 seconds, and sooner when a
+draft needs a kind it doesn't know yet, so nothing has to be registered again
+when either side restarts. When two functions bring the same kind, the one
+whose id sorts first counts. `title` and `chat` are built in and can't be
+replaced. A declaration that loses is under `refused` too, with what holds its
+id.
+
+While a kind's worker is stopped, `router::kinds` lists the kind with
+`running: false` if it has saved settings. A draft of it then needs
+`instructions`; its settings still count. When the engine doesn't answer,
+`complete` is `false`: the list is the last one it gave, and a draft of a kind
+that isn't in it fails with `router/no_model`, also with `instructions`.
+
+### Which model writes
+
+1. The chosen model, when there is one: `writing.model`, or the model that the
+   settings of the kind or the scope name. It is looked up in the catalog like
+   an entry of `small_models`. Written as `provider::model`, it is asked as you
+   typed it even when the catalog lacks it; a bare name or `provider::default`
+   that matches no usable provider is skipped.
+2. The models of `small_models`, in order.
+
+Nobody else is asked. With an empty `small_models` only the chosen model gets a
+text, for example to keep every text on a local model.
+
+At most six models are asked for one text, each for at most 40 seconds per
+answer; a slower one is ended, so that it doesn't go on costing. If it can't
+be, it may still be writing, so nobody else is asked and the call ends with
+`router/no_model`. Otherwise the next one is asked when a model fails, takes
+too long or runs out of output tokens. A model that answers without a usable
+text is asked once more, and then the call ends with `router/bad_answer`.
+
+### Errors of title and draft
+
+The error's `code` says what to do:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `router/no_model` | Nothing could write now: no model is set up, a provider is down, a limit is used up, it took too long, every model ran out of output tokens, the engine didn't list the kinds, or the router started with invalid settings, which the message then names | Try again later, a limited number of times |
+| `router/bad_answer` | A model answered twice, without a usable text | Keep your own title, or let the person write |
+| `router/invalid_request` | `text` is empty, `kind` is malformed, or `change` comes without `previous` | Fix the call |
+| `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
+
+An older router doesn't have the functions: the engine answers
+`function_not_found`. Treat it like `router/no_model`.
+
+### Settings for texts
+
+They are the block `writing` of the [router's entry](#configuration). The
+router's settings page has no fields for them, nor for `small_models`: change
+them with `configuration::set`, which replaces the whole entry, or in the
+entry's YAML file, `./config/llm-router.yaml`. There they go under the line
+`value:` that the file already has; keep its other lines.
+`iii call configuration::get id=llm-router` shows what counts. A change applies
+to the next call.
+
+The engine replaces `${NAME}` in every setting with that environment variable,
+also in a style, a rule or a template. When the variable is unset and has no
+default (`${NAME:default}`), the router can't read its settings: it keeps the
+previous ones, and doesn't start the next time. To keep the literal text
+`${NAME}`, write `${NAME:${NAME}}`, which works while no such variable is set.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `model` | `null` | The model that writes, as `provider::model`, or any other entry `small_models` can have. Empty follows `small_models` |
+| `thinking` | `low` | `default` (the model's own), `minimal`, `low`, `medium`, `high` or `xhigh` |
+| `title_instructions` | empty | Your own rules for titles, such as "Always in English". They win over the built-in ones. `kinds.title.instructions` wins over them |
+| `style` | empty | Your style for every text, such as "Plain words, no exclamation marks" |
+| `kinds` | `{}` | Per kind: `model`, `thinking`, `instructions`, `template`, `max_chars` |
+| `scopes` | `{}` | Per scope: `style`, `model`, `thinking`, and `kinds` as above |
+
+Every field can be left out. What counts is decided field by field: the kind's
+setting before the general one, and a scope's before both. Of several scopes in
+a call, the last one that has a setting wins; within a scope, the setting of
+the kind does. What no setting says comes from the worker that brings the kind.
+
+```yaml
+value:
+  small_models: [gpt-6-luna, claude-haiku-5-5]
+  writing:
+    style: Plain words, no exclamation marks
+    kinds:
+      commit:
+        instructions: Use Conventional Commits
+    scopes:
+      repo:owner/name:
+        kinds:
+          commit:
+            model: claude-code::claude-haiku-5-5
+```
+
+`router::title` uses the settings of the kind `title`, whatever the text is,
+and never writes more than 60 characters. For `chat`, those of the kind `chat`
+come first.
+
+`small_models` and `writing` decide who gets a text, so an invalid value never
+falls back to a default. A field that doesn't exist inside `writing` is invalid
+too.
+
+- **While the router runs**, `configuration::set` refuses the value. An edit of
+  the YAML file is ignored: the engine logs a warning, the last valid settings
+  stay, and the next time the router registers its entry they replace the edit
+  in the file.
+- **When the engine starts with it in the file**, the router starts and chats
+  work. `router::title` and `router::draft` fail with `router/no_model` and name
+  the field, `router::kinds` does when `writing` is the invalid one, and so does
+  the model `small` when `small_models` is. Until the value is corrected, no
+  other change of the entry reaches the router either, such as a new provider
+  key. A valid entry applies at once, without a restart.
+
+Any other invalid setting of the entry, such as `smal_models`, stops the
+router's start, with `SCHEMA_INVALID` and the reason in its log.
+
+### Privacy
+
+The text goes to the provider of each model that is asked, and to no provider
+outside `small_models` and the models that `writing` names: its `model`, and
+those of its `kinds` and `scopes`. The router keeps the text out of its errors,
+and out of its logs at the normal level (`info`).
+
+Traces do hold the text. The router records what `router::title` and
+`router::draft` get and answer, as it does for every completion, and so do the
+worker that calls them and the provider's worker. A worker that runs with
+`III_DISABLE_TRACE_PAYLOADS=1` records none of its calls' inputs and outputs.
+
 ## Configuration
 
 All operator configuration lives in the engine's `llm-router` configuration
@@ -264,6 +529,8 @@ request handlers never poll `configuration::get`.
     }
   },
   "routing_heuristics": [{ "pattern": "^gpt-", "provider": "openai" }],
+  "small_models": ["gpt-6-luna", "default"],
+  "writing": { "style": "Plain words, no exclamation marks" },
   "settings": {
     "stream_timeout_ms": 1500000,
     "idle_timeout_ms": 120000,
@@ -272,6 +539,9 @@ request handlers never poll `configuration::get`.
   }
 }
 ```
+
+`small_models` is [the small model](#the-small-model)'s order and `writing` the
+[settings for texts](#settings-for-texts). The fields of `settings`:
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -387,13 +657,14 @@ file. In-run agents may only **read** the catalog and provider list:
 - **Allowed:** `router::models::list`, `router::models::get`,
   `router::models::supports`, `router::provider::list`.
 - **Denied to agents:** the chat/spend surface (`router::chat`,
-  `router::complete`, `router::abort`, `router::route`), the whole
+  `router::complete`, `router::abort`, `router::route`, `router::title`,
+  `router::draft`), the whole
   provider/credential protocol (`router::provider::resolve` / `register` /
   `update_credential`, `router::models::reconcile`),
   `router::provider::check`, and direct `provider::*` calls.
 - **No rule there, so the person is asked:** `router::speak`,
   `router::transcribe`, `router::transcribe_live`, `router::talk`,
-  `router::talk::options` and `router::voices::list`.
+  `router::talk::options`, `router::voices::list` and `router::kinds`.
 
 Worker-to-worker calls bypass the agent gate, so the harness, context-manager,
 and provider workers reach the full surface — only in-run agents are
@@ -867,6 +1138,35 @@ cancellation, abort, restart recovery, registration token gating, paste-a-key
 discovery (literal keys, `secret://` and `env://` references, against a fake
 `secrets` worker), and event delivery end to end.
 
+`tests/writing_e2e/run-tests.sh` runs titles and drafts on a real iii engine
+with the real `state` and `provider-openai` workers, built from this
+repository. Only the model's HTTP server is made up, to answer with a used-up
+limit, a refusal or a cut-off answer on demand. It needs no key.
+
+`tests/writing_prompts` has fixed cases for the prompts of titles and drafts,
+to be written by a real model: four languages, code identifiers, a planted
+instruction, your own rules, a template and more. Branch names and stash
+messages are tried with the rules `ide` brings:
+`tests/writing_prompts/kinds/ide.json` holds them, and a test of `ide` fails
+when it says something else. Run them before and after a change to a prompt.
+`run.sh` starts an engine of its own with the released `llm-router` and
+`provider-anthropic`, and makes about 190 short calls:
+
+```bash
+ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh
+```
+
+Each case is written three times, and the run fails when fewer than 90 % of the
+texts pass the checks of their case. The checks are plain code, such as the
+length or a word that must or must not be there, so they don't say whether a
+title is a good one. The script runs them a second time without the editorial
+rules, and that has to fail: if it passes, the cases don't notice the rules. CI
+does this every Monday with a fixed model (`router-writing-prompts.yml`), and
+the result is in the run's summary. For another provider, run the test itself on
+an engine that has it: `III_URL`, `III_NAMESPACE` and
+`WRITING_MODEL=<provider::model>`, then
+`cargo test --test writing_prompts -- --ignored --nocapture`.
+
 To run the worker locally against an engine:
 
 ```bash
@@ -877,3 +1177,9 @@ cargo run -- --url ws://127.0.0.1:49134
 environment variable when the flag is not set. `--config` is accepted per
 the standard worker CLI but ignored with a warning — operator config lives
 in the engine's `llm-router` configuration entry (see Configuration above).
+
+## License
+
+Apache-2.0. The rules for titles and drafts and the built-in order of small
+models are adapted from T3 Code (MIT); see
+[NOTICE](https://github.com/iii-hq/workers/blob/main/llm-router/NOTICE).

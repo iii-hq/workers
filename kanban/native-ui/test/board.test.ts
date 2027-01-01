@@ -151,8 +151,10 @@ describe('the header', () => {
     expect((host.menus.at(-1) as unknown as { actions: { label: string }[] }).actions.map((a) => a.label)).toEqual([
       'New ticket',
       'Filters',
+      'Inbox',
       'Releases',
       'Projects',
+      'Team',
       'Refresh',
     ])
   })
@@ -296,7 +298,10 @@ describe('the board', () => {
       ...['ticket.created', 'ticket.updated', 'ticket.moved', 'ticket.deleted', 'ticket.restored', 'ticket.progress'],
       ...['comment.created', 'config.updated', 'plan.updated', 'working.updated'],
     ]
-    expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary', events }, filters: {} }])
+    expect(subs).toEqual([
+      { fn: 'kanban::on-change', args: { ticket: 'summary', events }, filters: {} },
+      { fn: 'kanban::on-notice', args: {}, filters: {} },
+    ])
     expect(boardReads(host)).toEqual([{ limit: 50 }])
     expect(callsOf(host, 'question::list')).toEqual([{ state: 'open', limit: 200 }])
     // A phone: a lane per page, the work first, the backlog and what was canceled last.
@@ -440,7 +445,7 @@ describe('the board', () => {
     fake.add({ title: 'While away', status: 'backlog' })
     await host.env({ visible: true })
     await host.settle()
-    expect(host.subscriptions.size).toBe(1)
+    expect(host.subscriptions.size).toBe(2)
     expect(keysOf(host, 'backlog')).toEqual(['KAN-5', 'KAN-6'])
     const reads = callsOf(host, 'board::get').length
     await host.env({ online: false })

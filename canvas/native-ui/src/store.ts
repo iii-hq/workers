@@ -24,6 +24,7 @@ import {
   type News,
   obj,
   type Pictures,
+  picturesCame,
   readChange,
   readListing,
   readPictures,
@@ -266,9 +267,12 @@ function follow(): () => void {
     const changed = iii.on(FN.onChange, {}, (payload) => {
       const change = readChange(payload)
       if (!change) return
+      if (change.what === 'pictures' && !ofPictures) {
+        ofPictures = true
+        picturesCame()
+      }
       for (const handler of [...changeHandlers]) handler(change.id, change.what)
       stale = true
-      ofPictures ||= change.what === 'pictures'
       // The first of several is not kept waiting by the ones after it.
       soon ??= setTimeout(() => {
         soon = undefined
@@ -322,7 +326,7 @@ export function useCanvases(): void {
 
 const [pictures, setPictures] = createSignal<Pictures | null>(null)
 
-/** The browser that makes them, once somebody asked for it; null before that. */
+/** The browser that makes them, once somebody asked for it and heard; null before that. */
 export { pictures }
 
 /** Between two looks at an install. */
@@ -337,8 +341,9 @@ async function askPictures(payload: JsonObject): Promise<void> {
     if (said.state === 'ready' && before?.state === 'installing') setFollowed((n) => n + 1)
   } catch (e) {
     if (payload.install) setPictures({ state: 'missing', progress: null, why: why(e) })
-    // One look that fails says nothing of what is on its way: the next one is as near.
-    else if (before) setPictures({ ...before })
+    // One look that fails says nothing of what is known by now, from another one too: the next one is as near. While
+    // nothing is, it says that there is none.
+    else setPictures((now) => ({ ...(now ?? { state: 'missing', progress: null, why: null }) }))
   }
 }
 

@@ -1,12 +1,12 @@
 {
-  "description": "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`). Requires confirm=true.",
+  "description": "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`); with a node guard, only the routes on the ports it names. Requires confirm=true.",
   "function_id": "tailscale::serve::reset",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "confirm": {
         "default": false,
-        "description": "Must be `true`: every Serve and Funnel route on this node is removed.",
+        "description": "Must be `true`: every Serve and Funnel route on this node is removed (with a node guard, those on the ports it names).",
         "type": "boolean"
       }
     },

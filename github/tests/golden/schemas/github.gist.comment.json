@@ -1,0 +1,96 @@
+{
+  "description": "Comment on a gist the token can read, by id, another user's public gist included. Returns the new comment.",
+  "function_id": "github::gist::comment",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "body": {
+        "description": "Comment body (markdown).",
+        "type": "string"
+      },
+      "id": {
+        "description": "Gist id (hex).",
+        "pattern": "^[0-9a-fA-F]{1,64}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "body",
+      "id"
+    ],
+    "title": "CommentRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "GistComment": {
+        "description": "One comment on a gist.",
+        "properties": {
+          "author_association": {
+            "description": "The author's relation to the gist (OWNER, NONE, …).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatar_url": {
+            "description": "The author's avatar.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "description": "Comment body (markdown).",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "When the comment was written (ISO 8601).",
+            "type": "string"
+          },
+          "id": {
+            "description": "Comment id: the `comment_id` of github::gist::comment::edit and ::delete.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "description": "When the comment last changed (ISO 8601).",
+            "type": "string"
+          },
+          "user": {
+            "description": "The author's login; null for a deleted account.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "body",
+          "created_at",
+          "id",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::comment` and `github::gist::comment::edit` response.",
+    "properties": {
+      "value": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/GistComment"
+          }
+        ],
+        "description": "The comment."
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "CommentResponse",
+    "type": "object"
+  }
+}

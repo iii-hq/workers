@@ -97,17 +97,21 @@ impl RenderGuard {
 
 /// The owner keeps the render guard until disposal finishes, even when
 /// the caller goes away while Chromium is still creating the context.
+///
+/// A launch of its own leaves a `chromium_provider` about half of the time:
+/// the rest is for the browser's own Chromium to start and draw.
 pub async fn render(
     sessions: &Arc<Sessions>,
     timeout_ms: u64,
     prepare: impl FnOnce() -> Result<Job, String>,
 ) -> Result<(Rendered, u64), String> {
+    let provider_until = tokio::time::Instant::now() + Duration::from_millis(timeout_ms / 2);
     sessions
         .render_slots
         .run(timeout_ms, |permit| async move {
             let job = prepare()?;
             let bytes = job.pdf.len() as u64;
-            let rendered = render_page(sessions, job, permit).await?;
+            let rendered = render_page(sessions, job, permit, provider_until).await?;
             Ok((rendered, bytes))
         })
         .await
@@ -126,8 +130,9 @@ async fn render_page(
     sessions: &Arc<Sessions>,
     job: Job,
     permit: slots::Permit,
+    provider_until: tokio::time::Instant,
 ) -> Result<Rendered, String> {
-    let (shared, active) = sessions.render_browser().await?;
+    let (shared, active) = sessions.render_browser(provider_until).await?;
     let opener = shared.clone();
     let renderer = shared.clone();
     let guard = RenderGuard::reserve(permit)?;

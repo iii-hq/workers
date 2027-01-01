@@ -143,7 +143,7 @@ pub async fn run_step(deps: &LandDeps, job_id: &str) -> Result<StepResult, WErro
                     )
                     .await;
                 }
-                let st = ops::status(wt, git_t).await?;
+                let st = ops::settled_status(wt, git_t).await?;
                 if !st.clean() {
                     return block(deps, &mut job, codes::DIRTY, "dirty", None, None).await;
                 }
@@ -294,7 +294,7 @@ pub async fn run_step(deps: &LandDeps, job_id: &str) -> Result<StepResult, WErro
                     ops::find_checkout_of_branch(repo, &job.target_branch, git_t).await?
                 {
                     let checkout_dir = Path::new(&checkout.path);
-                    let st = ops::status(checkout_dir, git_t).await?;
+                    let st = ops::settled_status(checkout_dir, git_t).await?;
                     if !st.clean() {
                         return block(
                             deps,

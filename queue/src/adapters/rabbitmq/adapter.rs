@@ -68,6 +68,7 @@ use crate::adapter::{
     Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
 use crate::config::broker_address;
+use crate::stamp::Stamp;
 use crate::store::{Counted, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
@@ -1558,6 +1559,20 @@ fn in_order_of_giving_up(dead: &mut [Value]) {
     dead.sort_by_key(|dead| dead["failed_at"].as_u64());
 }
 
+/// The header of a function queue's message with the conversation that queued
+/// it, as JSON.
+const STAMP_HEADER: &str = "iii-stamp";
+
+fn stamp_in(headers: &lapin::types::FieldTable) -> anyhow::Result<Option<Stamp>> {
+    match headers.inner().get(STAMP_HEADER) {
+        None => Ok(None),
+        Some(lapin::types::AMQPValue::LongString(stamp)) => {
+            Ok(Some(serde_json::from_slice(stamp.as_bytes())?))
+        }
+        Some(other) => anyhow::bail!("it is no text: {other:?}"),
+    }
+}
+
 /// The headers the broker writes on a message each time it dead-letters it.
 const BROKER_DEATHS: [&str; 3] = ["x-death", "x-first-death-", "x-last-death-"];
 
@@ -1698,6 +1713,7 @@ impl QueueAdapter for RabbitMQAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
+        stamp: Option<Stamp>,
     ) {
         // Topic fanout publishes one message to every bound subscriber queue, so
         // the priority is resolved once here from the adapter-level
@@ -1709,7 +1725,8 @@ impl QueueAdapter for RabbitMQAdapter {
         }
         let priority = priority_from_data(&data, self.config.priority_field.as_deref());
         let job = Job::new(topic, data, self.config.max_attempts, traceparent, baggage)
-            .with_priority(priority);
+            .with_priority(priority)
+            .with_stamp(stamp);
 
         if let Err(e) = self.topology.setup_topic(topic).await {
             tracing::error!(
@@ -2039,6 +2056,7 @@ impl QueueAdapter for RabbitMQAdapter {
         baggage: Option<String>,
         namespace: Option<String>,
         priority: Option<u8>,
+        stamp: Option<Stamp>,
     ) -> anyhow::Result<()> {
         self.ensure_connected()?;
         let names = FnQueueNames::new(queue_name);
@@ -2068,6 +2086,14 @@ impl QueueAdapter for RabbitMQAdapter {
             headers.insert(
                 "namespace".into(),
                 lapin::types::AMQPValue::LongString(namespace.as_str().into()),
+            );
+        }
+        // A retry and a redrive copy the headers.
+        if let Some(stamp) = &stamp {
+            let stamp = serde_json::to_string(stamp)?;
+            headers.insert(
+                STAMP_HEADER.into(),
+                lapin::types::AMQPValue::LongString(stamp.into()),
             );
         }
 
@@ -2224,6 +2250,22 @@ impl QueueAdapter for RabbitMQAdapter {
                             },
                         );
 
+                        let stamp = match headers.map_or(Ok(None), stamp_in) {
+                            Ok(stamp) => stamp,
+                            // Without it the call would be one that no
+                            // conversation asked for.
+                            Err(e) => {
+                                tracing::error!(error = %e, "Failed to parse the stamp of a function queue message");
+                                let _ = delivery
+                                    .nack(BasicNackOptions {
+                                        requeue: false,
+                                        ..Default::default()
+                                    })
+                                    .await;
+                                continue;
+                            }
+                        };
+
                         let attempt = headers
                             .and_then(|h| h.inner().get("x-attempt"))
                             .and_then(|v| match v {
@@ -2260,6 +2302,7 @@ impl QueueAdapter for RabbitMQAdapter {
                             traceparent,
                             baggage,
                             namespace,
+                            stamp,
                         };
 
                         if tx.send(msg).await.is_err() {

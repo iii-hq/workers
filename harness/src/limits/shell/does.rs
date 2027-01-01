@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use super::line::{Command, Line, Word, after_prefixes, is_assignment, program};
 use super::programs::{Runs, what_it_runs};
-use super::{CALLS, ENGINE_VARIABLES, is_iii, opened, subcommands, texts};
+use super::{CALLS, Call, ENGINE_VARIABLES, is_iii, loosely, opened, subcommands, texts};
 
 /// Lines handed on inside lines handed on. Past this the name counts as hidden.
 const DEEPEST: usize = 8;
@@ -31,6 +31,8 @@ pub struct Does {
     /// The name of a command in it, or in a text it gives to a program that may
     /// run it, is known only when it runs.
     pub unnamed: bool,
+    /// The calls it writes, as [`loosely`] reads them.
+    pub made: Vec<Call>,
     left: usize,
 }
 
@@ -56,6 +58,7 @@ impl Does {
             uses: false,
             engine: false,
             unnamed: false,
+            made: Vec::new(),
             left: MOST,
         };
         does.line(text, 0, false);
@@ -206,8 +209,10 @@ impl Does {
         let (name, args) = (&words[0], &words[1..]);
         let args: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
         let call = |word: &str| CALLS[..2].contains(&word);
+        let mut calls = false;
         if is_iii(&name.text) {
-            let calls = subcommands(args.iter().copied()).any(call)
+            calls = subcommands(args.iter().copied()).any(call)
+                || args.first() == Some(&"t")
                 || args
                     .windows(2)
                     .any(|pair| pair[0] == "t" && pair[1].contains("::"));
@@ -215,12 +220,15 @@ impl Does {
                 args.as_slice(),
                 ["-h" | "--help" | "-v" | "--version"] | ["help", ..]
             );
-            self.calls |= calls;
             self.uses |= !calls && !help;
         } else if name.hidden || name.text.to_ascii_lowercase().ends_with("iii") {
             // A copy of the command line, a link to it, a variable with it.
-            self.calls |= matches!(args.as_slice(),
+            calls = matches!(args.as_slice(),
                 [call, id, ..] if CALLS.contains(call) && id.contains("::"));
+        }
+        self.calls |= calls;
+        if calls && let Some(at) = args.iter().position(|arg| CALLS.contains(arg)) {
+            self.made.extend(loosely(&args[at + 1..]));
         }
     }
 

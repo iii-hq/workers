@@ -11,9 +11,17 @@ export interface EngineUiState {
   list: boolean
   add: boolean
   remove: EngineChoice | null
+  /** The engine whose "Trust this engine" was pressed, to confirm. */
+  trust: EngineChoice | null
 }
 
-let state: EngineUiState = { list: false, add: false, remove: null }
+const CLOSED: EngineUiState = {
+  list: false,
+  add: false,
+  remove: null,
+  trust: null,
+}
+let state = CLOSED
 const listeners = new Set<() => void>()
 
 function set(patch: Partial<EngineUiState>) {
@@ -38,11 +46,13 @@ export const engineUi = {
   closeAdd: () => set({ add: false }),
   askRemove: (choice: EngineChoice) => set({ remove: choice }),
   closeRemove: () => set({ remove: null }),
+  askTrust: (choice: EngineChoice) => set({ trust: choice }),
+  closeTrust: () => set({ trust: null }),
   /** Test seam. */
-  reset: () => set({ list: false, add: false, remove: null }),
+  reset: () => set(CLOSED),
 }
 
 /** Whether any engine dialog is up (overlays step aside for it). */
 export function engineDialogOpen(s: EngineUiState): boolean {
-  return s.list || s.add || s.remove !== null
+  return s.list || s.add || s.remove !== null || s.trust !== null
 }

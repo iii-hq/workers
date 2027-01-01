@@ -15,7 +15,7 @@ const FREE: [&str; 6] = [
     "home::undo",
     "home::show",
 ];
-const REFUSED: [&str; 11] = [
+const REFUSED: [&str; 14] = [
     "home::import",
     "home::here",
     "home::on-engine-change",
@@ -26,6 +26,9 @@ const REFUSED: [&str; 11] = [
     "home::chat::harnesses",
     "home::chat::talk",
     "home::chat::on-changed",
+    "home::context::get",
+    "home::context::set",
+    "home::context::on-changed",
     "home::state::compare-and-set",
 ];
 /// A deny would keep agents from observing them.

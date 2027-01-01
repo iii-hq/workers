@@ -144,6 +144,7 @@ port: 49200                       # the public RBAC port
 engine_url: ws://127.0.0.1:49134  # the trusted internal engine listener (optional)
 expose_worker_internals: false    # strip pid/ip/metrics from engine::workers::* results
 middleware_function_id: my-project::middleware-function
+# page_function_id: my-project::page  # what a browser that opens / sees (see A page for browsers)
 rbac:
   auth_function_id: my-project::auth-function
   # loopback_auth: {}        # a local project without an auth function: admits
@@ -414,6 +415,24 @@ takes effect on the next connection. One exception: a reload that makes the
 proxy call a new middleware, auth or hook id closes the open sessions that may
 register that id (close 1012), since one may hold it already; they reconnect
 under the new ids.
+
+### A page for browsers: `page_function_id`
+
+People open the address of a proxy in a browser too, from an invite or by
+mistake, and get `426`. With `page_function_id`, a `GET` of `/` that asks for no
+WebSocket calls that function with `{}`, and it answers the page:
+
+```json
+{ "status_code": 200, "headers": { "content-type": "text/html; charset=utf-8" }, "body": "<!doctype html>…" }
+```
+
+`status_code` is 200 and `headers` are none when left out. Anybody who reaches
+the port gets the page, before any authentication, so put nothing in it that is
+not for everybody; the function is told nothing of the visitor. The WebSocket at
+`/` is as before, every other path is still a `404`, `/` has to be exposed, and no
+session can register the function's id. `identity::invite-page` of the
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity) worker is such
+a function.
 
 ### Ending sessions: `session_max_age_ms`
 

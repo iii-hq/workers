@@ -1,0 +1,106 @@
+{
+  "function_id": "harness::outside::call",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "arguments": {
+        "default": null
+      },
+      "by": {
+        "description": "What makes the call, by one name for one thing at one version (`widget:<id>@<version>`). A yes is good for the name that asked only.",
+        "type": "string"
+      },
+      "function_id": {
+        "type": "string"
+      },
+      "may_ask": {
+        "default": false,
+        "description": "Somebody is there to ask. Without it, what would be asked about is refused as `would_ask`.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "yes": {
+        "default": null,
+        "description": "The `ask_id` of this very call, once the person said yes to it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "by",
+      "function_id",
+      "session_id"
+    ],
+    "title": "CallRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Outcome": {
+        "enum": [
+          "done",
+          "failed",
+          "refused",
+          "asks"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "ask_id": {
+        "description": "`asks`: what `harness::outside::asked` and `answer` take.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code": {
+        "description": "`refused`: `no_conversation`, `another_harness`, `side_chat`, `no_turn`, `not_allowed`, `would_ask`, `gate_away`, `yes_gone`. `failed`: the function's own, when it gave one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "duration_ms": {
+        "description": "How long the function took, when it ran.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "expires_ms": {
+        "description": "`asks`: until when, in epoch ms.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "message": {
+        "description": "`refused` and `failed`: why.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "outcome": {
+        "$ref": "#/definitions/Outcome"
+      },
+      "value": {
+        "description": "`done`: what the function answered."
+      }
+    },
+    "required": [
+      "outcome"
+    ],
+    "title": "CallResponse",
+    "type": "object"
+  }
+}

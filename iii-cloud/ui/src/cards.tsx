@@ -7,17 +7,21 @@ import { useRecord, useStatusSnapshot } from './hub'
 import {
   CALL_IDS,
   CONNECTION_LABEL,
+  deployableCheck,
   deployRows,
   deviceLabel,
   duration,
   envSlug,
   isFailedDeploy,
+  locksDeploy,
   needsAction,
   PAGE_ID,
   peopleToDecide,
   planHeld,
   planLine,
+  plural,
   runLine,
+  runWaits,
   sha7,
   unwrapDetails,
 } from './model'
@@ -102,12 +106,21 @@ function connectView(c: Connection): CardView {
 function checkView(c: Check, env: string): CardView {
   const lines: Line[] = []
   const decide = peopleToDecide(c)
+  // The Check page's own words and count: a problem here is one that locks Deploy, and what only the local run lacks
+  // is said as that. The two never say "2 problems" and "nothing locks Deploy" of one check.
+  const open = deployableCheck(c)
+  const here = c.problems.filter((p) => p.source === 'check_here' && locksDeploy(p)).length
+  const waits = runWaits(c)
   lines.push({ tone: c.plan.blocking ? 'alert' : 'ok', text: planLine(c) })
   if (!c.ready) {
-    lines.push({
-      tone: c.here.problems ? 'alert' : 'ok',
-      text: `Checks on this machine: ${c.here.problems} ${c.here.problems === 1 ? 'problem' : 'problems'}`,
-    })
+    if (here)
+      lines.push({
+        tone: 'alert',
+        text: `Checks on this machine: ${plural(here, 'problem')} ${here === 1 ? 'locks' : 'lock'} Deploy`,
+      })
+    if (c.run) lines.push({ tone: c.run.status === 'failed' ? 'alert' : 'live', text: runLine(c.run) })
+    else if (waits) lines.push({ tone: 'warn', text: `Local run: waits for ${waits.what}` })
+    else if (open) lines.push({ tone: 'warn', text: 'Local run: not run yet' })
     if (decide) lines.push({ tone: 'warn', text: `${decide} ${decide === 1 ? 'needs' : 'need'} your decision` })
   } else if (c.run) {
     lines.push({ tone: c.run.status === 'passed' ? 'ok' : 'alert', text: runLine(c.run) })
@@ -123,7 +136,11 @@ function checkView(c: Check, env: string): CardView {
       { label: 'commit', value: sha7(c.commit) },
       { label: 'took', value: took },
     ],
-    chip: c.ready ? { tone: 'success', label: 'Ready' } : { tone: 'danger', label: 'Not ready' },
+    chip: c.ready
+      ? { tone: 'success', label: 'Ready' }
+      : open
+        ? { tone: 'warning', label: 'Plan passed' }
+        : { tone: 'danger', label: 'Not ready' },
     lines,
     action: c.ready
       ? c.run

@@ -9,7 +9,7 @@ use tracing_subscriber::filter::{EnvFilter, filter_fn};
 use tracing_subscriber::prelude::*;
 
 use tailscale::config::WorkerConfig;
-use tailscale::{configuration, functions, manifest, ui};
+use tailscale::{configuration, functions, guard, manifest, ui};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -115,8 +115,8 @@ async fn serve() -> Result<()> {
     let config = configuration::fetch_config(&iii)
         .await
         .map_err(anyhow::Error::msg)
-        .context("loading tailscale configuration")?
-        .into_shared();
+        .context("loading tailscale configuration")?;
+    let config = guard::at_start(config).into_shared();
 
     functions::register_all(&iii, config.clone());
     configuration::observe_config_changes(&iii, config);

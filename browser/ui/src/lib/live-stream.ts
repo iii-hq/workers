@@ -1,7 +1,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 
 /**
- * The WebRTC live view's viewer side (`live_view: webrtc` in the worker).
+ * The WebRTC live view's viewer side (`live_video` in the worker).
  *
  * The worker only signals: `browser::stream::start` returns the offer of
  * a peer connection inside the worker's Chromium, which captures the tab at

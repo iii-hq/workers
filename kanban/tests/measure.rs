@@ -100,7 +100,14 @@ async fn three_thousand_tickets() {
             n += 1;
             let at = next_at(board, 0);
             let words = format!("Running the tests, {n} of 96");
-            set_plan(board, "t-1500", None, Some(Some(&words)), "qa", &at)
+            Ok(set_plan(
+                board,
+                "t-1500",
+                None,
+                Some(Some(&words)),
+                "qa",
+                &at,
+            )?)
         };
         println!("  plans.json of {} KB", plans.len() / 1024);
         println!(
@@ -129,6 +136,7 @@ async fn the_overview_of_three_thousand_tickets() {
     let moment = || Moment {
         calendar: Calendar::new(now, zone(given.as_deref()).unwrap()),
         workers: who_works(&board, &context, &sessions),
+        person: Default::default(),
     };
     println!("  who works, 10 sessions: {:.1} ms", median!(20, moment()));
     let told = |name: &str, spent: f64, size: usize| {
@@ -177,6 +185,7 @@ fn five_thousand_tickets_that_come_after_others() {
     let moment = Moment {
         calendar: Calendar::new(instant(AT).unwrap(), zone(None).unwrap()),
         workers: Vec::new(),
+        person: Default::default(),
     };
     for many in [0, 3] {
         let mut board: Board = serde_json::from_value(world::big(4, 5000)).unwrap();

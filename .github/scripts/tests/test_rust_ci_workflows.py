@@ -537,21 +537,15 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
         "ci.yml", "build.yml", "_worker-e2e.yml",
         "database-e2e.yml", "rbac-proxy-e2e.yml", "ide-e2e.yml",
         "storage-e2e.yml", "browser-scrapling-e2e.yml", "judge-e2e.yml",
-        "mesh-e2e.yml",
+        "mesh-e2e.yml", "router-writing-e2e.yml", "router-writing-prompts.yml",
     }
 
 
-def test_workers_with_real_engine_tests_get_an_engine_before_they_run() -> None:
+def test_slack_gets_an_engine_before_its_observer_tests() -> None:
     steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
     names = [step.get("name") for step in steps]
-    install = next(
-        step for step in steps
-        if str(step.get("name")).startswith("Install pinned iii engine (iii-cloud")
-    )
-    assert re.findall(r"matrix\.worker == '([^']+)'", install["if"]) == [
-        "iii-cloud", "harness", "slack",
-    ]
-    assert "&&" not in install["if"]
+    install = named_step(steps, "Install pinned iii engine for Slack observer tests")
+    assert install["if"] == "matrix.worker == 'slack'"
     assert 'echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"' in install["run"]
     assert names.index(install["name"]) < names.index("Run tests")
     assert "slack" not in named_step(steps, "Run tests")["if"]

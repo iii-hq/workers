@@ -1,6 +1,6 @@
 # app-skills
 
-Claude Code skills for building on iii and for bringing an agent's work to the **iii app**, and **iii base**, an agent
+Skills for building on iii and for bringing an agent's work to the **iii app**, and **iii base**, an agent
 profile that hands work to Claude Code, Codex and other harnesses as sub-agents. `iii-backend` teaches a Claude Code
 agent how to build a backend from the registry's workers, and `iii-cloud-deploy` how to take it to iii cloud with the
 person; the other three teach an agent running on the engine's machine how to put what it made where the app shows
@@ -13,6 +13,7 @@ it.
 | [`iii-storage`](skills/claude-code/iii-storage/SKILL.md) | Uploads a file to the engine's storage and gives the user an `iii://storage/<bucket>/<key>` link, which opens the file in the app's Storage when tapped in the app's terminal or chat, and a signed download link valid for 24 hours. |
 | [`iii-database`](skills/claude-code/iii-database/SKILL.md) | Reads and changes the engine's databases through its `database` worker, so writes show up in the app's Database (an open table says "Table changed", the connection's Logs list each query), and saves queries as `.sql` files in the connection's queries folder, which the app lists under Queries. |
 | [`iii-native-ui`](skills/claude-code/iii-native-ui/SKILL.md) | Gives a worker its own native screen in the app: the app (TSX with the iii native UI SDK) and its tests, the `<ns>::native-ui` function that serves it, hot reload, and a check of the descriptor and the bundle exactly as the app reads them. |
+| [`native-ui`](skills/native-ui.md) | The same for agents that call functions (iii's own): a screen that holds at every width, written with `coder::*`, seen and used with `ui-simulator::*`, and added to the project with `compose::add` on the person's yes. An iii skill only: Claude Code has `iii-native-ui`. |
 
 The skills are plain Markdown: the exact `iii`, `jq`, `curl`, `git` and `pnpm` commands to run, and for
 `iii-native-ui` the files to write; no scripts. `iii-backend` is a design guide: it runs nothing and points to the
@@ -41,8 +42,11 @@ engine's machine), and also as an iii skill, like any kit skill. An older iii-di
   with the person's yes, never in the project's compose file. Docker only for the optional run on this machine.
 - The worker each other skill uses, already running on the engine: `storage`, with at least one bucket, for
   `iii-storage`; `database`, with a connection the user set up, for `iii-database`. `iii-native-ui` needs none: the
-  worker is the user's own. The kit installs **no worker** (`workers: {}`): installing it never changes a project's
-  compose file. When the worker is missing, the skill says so and stops.
+  worker is the user's own. When the worker is missing, the skill says so and stops.
+- The kit brings **one worker**, `ui-simulator`: installing the kit adds it to the project's compose file. It draws a
+  worker's screen with the iii app's own code, without a display and without calling the worker, for macOS and Linux. On a
+  computer it has no build for, the kit installs without it (iii-directory with `worker_no_build`; an older one refuses the
+  kit) and the skills say that nobody has seen the screen.
 
 ## How a skill finds the engine
 

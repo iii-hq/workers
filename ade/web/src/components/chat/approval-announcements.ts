@@ -13,7 +13,7 @@ export const actionRequiredText = (
     : `Action required: approve or deny ${inNamespace(functionId, namespace)}.`
 
 export const approvedAlwaysText = (functionId: string, namespace?: string) =>
-  `approved always this session: ${inNamespace(functionId, namespace)}`
+  `approved always in the chat that made the call: ${inNamespace(functionId, namespace)}`
 
 /** Filesystem-access outcome ("allowed /x for this session") plus the call's
  * namespace. A folder decision is not per namespace, so the namespace names
