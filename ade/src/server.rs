@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
-use tower_http::compression::{CompressionLayer, DefaultPredicate};
+use tower_http::compression::{CompressionLayer, CompressionLevel, DefaultPredicate};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use iii_sdk::IIIClient;
@@ -197,16 +197,21 @@ pub fn router(state: AppState) -> Router {
 /// Gzip for every answer the browser can take it for and that gets smaller:
 /// pictures and web fonts are compressed already, and below about a kilobyte
 /// the answer fits one packet either way. The sockets pass through untouched.
+///
+/// Level 4, not the usual 6: every request compresses anew, and on a network
+/// that is faster than this the time counts more than the last 2% of the size.
 fn compression() -> CompressionLayer<impl Predicate> {
-    CompressionLayer::new().compress_when(
-        DefaultPredicate::new()
-            .and(SizeAbove::new(1024))
-            // Covers woff2; a .ttf is plain and does get smaller.
-            .and(NotForContentType::const_new("font/woff"))
-            .and(NotForContentType::const_new("application/font-woff"))
-            .and(NotForContentType::const_new("audio/"))
-            .and(NotForContentType::const_new("video/")),
-    )
+    CompressionLayer::new()
+        .quality(CompressionLevel::Precise(4))
+        .compress_when(
+            DefaultPredicate::new()
+                .and(SizeAbove::new(1024))
+                // Covers woff2; a .ttf is plain and does get smaller.
+                .and(NotForContentType::const_new("font/woff"))
+                .and(NotForContentType::const_new("application/font-woff"))
+                .and(NotForContentType::const_new("audio/"))
+                .and(NotForContentType::const_new("video/")),
+        )
 }
 
 /// Whether `If-None-Match` names `hash`. The comparison is the weak one the
@@ -218,7 +223,8 @@ fn matches_etag(headers: &HeaderMap, hash: &str) -> bool {
     headers
         .get_all(header::IF_NONE_MATCH)
         .iter()
-        .filter_map(|value| value.to_str().ok())
+        // Lossy: another tag in the same line may hold more than ASCII.
+        .map(|value| String::from_utf8_lossy(value.as_bytes()))
         .any(|value| value.trim() == "*" || value.contains(&tag))
 }
 
@@ -306,6 +312,8 @@ async fn ui_asset_handler(
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, &etag)
             .header(header::CACHE_CONTROL, cache_control)
+            // The full answer gets it from `compression`, an empty one doesn't.
+            .header(header::VARY, "accept-encoding")
             .body(axum::body::Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
@@ -618,6 +626,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_tag_is_found_beside_one_that_is_not_ascii() {
+        let mut headers = HeaderMap::new();
+        let value = HeaderValue::from_bytes(b"\"caf\xe9\", W/\"abc\"").unwrap();
+        headers.insert(header::IF_NONE_MATCH, value);
+        assert!(matches_etag(&headers, "abc"));
+        assert!(!matches_etag(&headers, "caf"));
+    }
+
     #[tokio::test]
     async fn what_gets_smaller_is_sent_compressed() {
         use std::io::Read;
@@ -642,6 +659,16 @@ mod tests {
         // A cache must not hand the compressed copy to who can't read it.
         assert_eq!(vary.unwrap(), "accept-encoding");
         assert!(body.len() * 10 < script.len(), "{} bytes", body.len());
+        let hash = ui.serve("state/page.js").unwrap().2;
+        let tag = format!("W/\"{hash}\"");
+        for ask in [
+            &[gzip[0], ("if-none-match", tag.as_str())][..],
+            &[("if-none-match", tag.as_str())],
+        ] {
+            let unchanged = get_response(router(state.clone()), "/ui/state/page.js", ask).await;
+            assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(unchanged.headers()[header::VARY], "accept-encoding");
+        }
         let mut plain = String::new();
         flate2::read::GzDecoder::new(&body[..])
             .read_to_string(&mut plain)
