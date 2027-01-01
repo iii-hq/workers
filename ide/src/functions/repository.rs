@@ -3,19 +3,27 @@
 //! can hold a password or a token, so it stays in here: no answer, error or log
 //! has it.
 
-use std::path::Path;
+mod below;
+
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use self::below::Below;
 use super::scm::fail;
+use super::workspace;
+use crate::config::ShellConfig;
+use crate::path::canonicalize_with_fallback;
 
 pub const REPOSITORY_FN_ID: &str = "shell::scm::repository";
 /// Git couldn't be asked. Not that there is no repository.
 pub const CODE_GIT_FAILED: &str = "GIT_FAILED";
+pub const CODE_FOLDER_GONE: &str = "FOLDER_GONE";
 /// The page waits for 5 seconds.
 const TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -23,6 +31,9 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 pub struct RepositoryRequest {
     /// Absolute path of a folder.
     pub path: String,
+    /// Look for checkouts below a folder outside any repository.
+    #[serde(default)]
+    pub below: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -38,9 +49,13 @@ pub struct RepositoryResponse {
     /// folder, or whose name isn't made of letters, digits, `.`, `_` and `-`, is
     /// left out.
     pub remotes: Vec<Remote>,
+    /// Only on request. Empty for a folder in a repository: what is inside isn't
+    /// its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub below: Option<Below>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Remote {
     /// Such as `origin` or `upstream`.
     pub name: String,
@@ -50,16 +65,60 @@ pub struct Remote {
     pub host: String,
 }
 
-pub async fn repository(folder: &Path) -> Result<RepositoryResponse, Error> {
-    let remotes = tokio::time::timeout(TIMEOUT, remotes(folder))
+pub async fn repository(
+    req: RepositoryRequest,
+    cfg: Arc<ShellConfig>,
+) -> Result<RepositoryResponse, Error> {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    tokio::time::timeout_at(deadline, lookup(req, cfg, deadline))
         .await
-        .map_err(|_| fail(CODE_GIT_FAILED, "git took too long"))??;
+        .map_err(|_| fail(CODE_GIT_FAILED, "git took too long"))?
+}
+
+fn folder(path: &str, cfg: &ShellConfig) -> Result<PathBuf, Error> {
+    workspace::canonical_workspace_dir(path, cfg).map_err(|error| {
+        // S211 also hides protected folders. Never say whether those exist.
+        if error.code == "S211"
+            && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && canonicalize_with_fallback(Path::new(path))
+                .is_ok_and(|p| !workspace::is_denylisted(&p, cfg))
+        {
+            return fail(CODE_FOLDER_GONE, "folder no longer exists");
+        }
+        fail(CODE_GIT_FAILED, "folder could not be read")
+    })
+}
+
+async fn lookup(
+    req: RepositoryRequest,
+    cfg: Arc<ShellConfig>,
+    deadline: tokio::time::Instant,
+) -> Result<RepositoryResponse, Error> {
+    let check = cfg.clone();
+    let folder = tokio::task::spawn_blocking(move || folder(&req.path, &check))
+        .await
+        .map_err(|_| fail(CODE_GIT_FAILED, "folder check failed"))??;
+    let remotes = remotes(&folder).await?;
     let origin = remotes.iter().find(|remote| remote.name == "origin");
+    let below = if !req.below {
+        None
+    } else if !remotes.is_empty() || is_in_repository(&folder).await? {
+        // Even a checkout with no remotes owns everything inside it.
+        Some(Below::default())
+    } else {
+        Some(below::read(folder, cfg, deadline).await?)
+    };
     Ok(RepositoryResponse {
         repository: origin.map(|remote| remote.repository.clone()),
         host: origin.map(|remote| remote.host.clone()),
         remotes,
+        below,
     })
+}
+
+async fn is_in_repository(folder: &Path) -> Result<bool, Error> {
+    let found = git(folder, &["rev-parse", "--git-dir"], 128).await?;
+    Ok(found.is_some())
 }
 
 /// Empty when there is none, also for a folder that is in no repository.
@@ -69,6 +128,10 @@ async fn remotes(folder: &Path) -> Result<Vec<Remote>, Error> {
     if git(folder, &names, 1).await?.is_none() {
         return Ok(Vec::new());
     }
+    listed_remotes(folder).await
+}
+
+async fn listed_remotes(folder: &Path) -> Result<Vec<Remote>, Error> {
     // Git writes out a short form from `url.<base>.insteadOf` by itself.
     let listed = git(folder, &["remote", "-v"], 1).await?;
     Ok(listed
@@ -251,7 +314,7 @@ mod tests {
         }
     }
 
-    fn git_in(dir: &Path, args: &[&str]) {
+    pub(super) fn git_in(dir: &Path, args: &[&str]) {
         let done = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -261,8 +324,22 @@ mod tests {
         assert!(done.success());
     }
 
+    pub(super) fn request(dir: &Path, below: bool) -> RepositoryRequest {
+        RepositoryRequest {
+            path: dir.to_string_lossy().into_owned(),
+            below,
+        }
+    }
+
+    pub(super) async fn read(dir: &Path, below: bool) -> serde_json::Value {
+        let result = repository(request(dir, below), Arc::default())
+            .await
+            .unwrap();
+        serde_json::to_value(result).unwrap()
+    }
+
     async fn answer(dir: &Path) -> serde_json::Value {
-        serde_json::to_value(repository(dir).await.unwrap()).unwrap()
+        read(dir, false).await
     }
 
     #[tokio::test]
@@ -331,7 +408,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_folder_that_is_gone_is_a_failure_and_not_no_repository() {
-        let error = repository(Path::new("/nowhere/at/all")).await.unwrap_err();
-        assert!(matches!(error, Error::Remote { code, .. } if code == CODE_GIT_FAILED));
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let error = repository(request(&gone, false), Arc::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Remote { code, .. } if code == CODE_FOLDER_GONE));
     }
 }

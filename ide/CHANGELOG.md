@@ -101,7 +101,9 @@
   it. Prune, on the rail, drops every worktree whose folder is gone at once.
 - **`shell::scm::repository` tells every remote of a folder**, not only `origin`:
   `remotes: [{ name, repository, host }]`. In a fork that has the repository its
-  pull requests are in. Never an address, as before.
+  pull requests are in. Never an address, as before. With `below: true` it
+  also reports remotes of checkouts under a folder outside a repository, and
+  a missing folder now gives `FOLDER_GONE`.
 - **Commit panel in Source control.** The view becomes a commit panel
   with Commit, Stash and History tabs. Commit lists every uncommitted change
   (HEAD → working copy) in Changes and Unversioned files groups with a tick
