@@ -7,20 +7,22 @@
  * ellipsized), and a close ✕ that appears on hover and on the active tab. A
  * sleeping tab (page closed, tab kept) dims and keeps its icon, a moon when
  * it has none; an incognito tab is dark with the hat-and-glasses glyph. A
- * raised hand marks a tab that waits for a person.
+ * raised hand marks a tab that waits for a person, a small robot or speech
+ * bubbles one that a sub-agent or a side chat of this chat opened.
  * Middle-click closes, arrows step the selection, `+` opens a tab.
  */
 
 import { IconButton } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { Globe, Hand, HatGlasses, LoaderCircle, Moon, Plus, X } from '@iii-workers/icons'
+import { Bot, Globe, Hand, HatGlasses, LoaderCircle, MessagesSquare, Moon, Plus, X } from '@iii-workers/icons'
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
 import type { BrowserSessionInfo } from '../lib/browser'
 import { cn } from '../lib/cn'
+import type { ChatTab } from './chat-tabs'
 
 interface TabStripProps {
-  tabs: BrowserSessionInfo[]
+  tabs: ChatTab[]
   selectedId: string | null
   starting: boolean
   /** Tabs with a load in flight (started from this pane). */
@@ -30,6 +32,10 @@ interface TabStripProps {
   onSelect: (sessionId: string) => void
   onClose: (sessionId: string) => void
   onNew: () => void
+  /** Whose tab it is, when the chat itself did not open it. */
+  noteOf?: (tab: ChatTab) => string | null
+  /** At the strip's end, outside the tab list and its keys. */
+  end?: ReactNode
 }
 
 function hostOf(url: string): string {
@@ -86,6 +92,8 @@ export function TabStrip({
   onSelect,
   onClose,
   onNew,
+  noteOf,
+  end,
 }: TabStripProps) {
   // Roving selection: arrows move to the neighbouring tab, Delete closes.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -108,14 +116,15 @@ export function TabStrip({
   }
 
   return (
-    <div
-      className="br-ui-tabstrip"
-      role="tablist"
-      aria-label="browser tabs"
-      onKeyDown={onKeyDown}
-    >
-      <div className="br-ui-tabstrip-scroll">
+    <div className="br-ui-tabstrip">
+      <div
+        className="br-ui-tabstrip-scroll"
+        role="tablist"
+        aria-label="browser tabs"
+        onKeyDown={onKeyDown}
+      >
         {tabs.map((tab) => {
+          const note = noteOf?.(tab) ?? null
           const active = tab.session_id === selectedId
           const asleep = tab.active === false
           const loading = loadingIds?.has(tab.session_id) === true
@@ -127,6 +136,7 @@ export function TabStrip({
             tab.url,
             tab.incognito ? 'Incognito — nothing is saved' : null,
             asleep ? 'Asleep — select to load the page again' : null,
+            note,
           ]
             .filter(Boolean)
             .join('\n')
@@ -141,6 +151,7 @@ export function TabStrip({
               title={hint}
               className={cn(
                 'br-ui-tab',
+                note && !tab.part && 'is-elsewhere',
                 active && 'is-active',
                 asleep && 'is-asleep',
                 tab.incognito && 'is-incognito',
@@ -175,6 +186,11 @@ export function TabStrip({
                   />
                 )}
               </span>
+              {tab.part ? (
+                <span className="br-ui-tab-part" role="img" aria-label={note ?? undefined}>
+                  {tab.part === 'sub-agent' ? <Bot size={16} /> : <MessagesSquare size={16} />}
+                </span>
+              ) : null}
               <span className="br-ui-tab-title">{label}</span>
               <IconButton
                 label={`close ${label}`}
@@ -201,6 +217,7 @@ export function TabStrip({
           <Plus size={16} aria-hidden />
         </IconButton>
       </div>
+      {end}
     </div>
   )
 }

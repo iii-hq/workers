@@ -43,6 +43,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { useReportPaneChat } from '@/lib/chats-on-screen'
 import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
@@ -200,6 +201,7 @@ export function ChatPanel({
     ? conversationId
     : (displayedConversation?.id ?? activeId)
 
+  useReportPaneChat(paneKey, displayedId)
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)

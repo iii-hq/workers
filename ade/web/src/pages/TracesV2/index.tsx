@@ -14,7 +14,7 @@ import {
 } from '@iii-dev/traces-ui'
 import { Traces } from '@iii-workers/icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { useFunctionCallRenderers } from '@/components/function-call/renderer-registry'
 import { PageHeader } from '@/components/ui/PageChrome'
 import {
@@ -25,13 +25,20 @@ import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeTraceFocus } from '@/lib/trace-focus'
 import { requestChatMessageFocus } from '@/lib/trace-links'
+import { opensOnly } from '@/lib/traces-ask'
 import type { PageCommandsApi } from '@/types/injectable-ui'
+import { AgentFilterLine } from './AgentFilterLine'
+import { useAgentFilter } from './agent-filter'
 
 const source = createEngineTraceSource(getIiiClient)
 
 export interface TracesV2Props {
   /** mount with a trace's detail already expanded (stories/deep links) */
   initialTraceId?: string
+  /** The chat this panel belongs to; null for one that every chat shows. */
+  chatId?: string | null
+  /** The panel is on screen. */
+  visible?: boolean
   /** Close the hosting pane — the header's standard ✕ when present. */
   onRequestClose?: () => void
   /** The pane's command registrar: the page's verbs and keys. */
@@ -40,6 +47,8 @@ export interface TracesV2Props {
 
 export function TracesV2({
   initialTraceId,
+  chatId = null,
+  visible = true,
   onRequestClose,
   commands,
 }: TracesV2Props) {
@@ -61,9 +70,19 @@ export function TracesV2({
   // Outside the app shell (Storybook) there is no chat: no session scope,
   // no follow toggle, no "open the chat" link.
   const conversationsCtx = useConversationsCtxOptional()
-  const active = conversationsCtx?.active ?? null
-  const activeId = conversationsCtx?.activeId ?? null
   const conversations = conversationsCtx?.conversations
+  const records = conversationsCtx?.conversationRecords ?? conversations
+  // A chat's own panel knows that chat only, also while another one beside it is
+  // used, or runs.
+  const own = useMemo(
+    () =>
+      chatId === null
+        ? null
+        : (records?.find((row) => row.id === chatId) ?? { id: chatId }),
+    [chatId, records],
+  )
+  const active = own ?? conversationsCtx?.active ?? null
+  const activeId = chatId ?? conversationsCtx?.activeId ?? null
   const openConversation = conversationsCtx?.openConversation
   const open = useCallback(
     (link: TraceChatLink) => {
@@ -82,26 +101,68 @@ export function TracesV2({
   const sessions = useMemo(
     (): TracesSessions | undefined =>
       conversationsCtx
-        ? { active, activeId, sessions: conversations ?? [], open }
+        ? {
+            active,
+            activeId,
+            sessions: own ? [own] : (conversations ?? []),
+            open,
+          }
         : undefined,
-    [conversationsCtx, active, activeId, conversations, open],
+    [conversationsCtx, active, activeId, own, conversations, open],
   )
 
+  const rootRef = useRef<HTMLDivElement>(null)
+  const agent = useAgentFilter(chatId, visible, rootRef)
+  /** The button that was pressed goes: the panel keeps the focus. */
+  const answer = (act: () => void) => () => {
+    act()
+    rootRef.current?.focus()
+  }
+
+  // An agent's search runs only while somebody can see that it is one.
+  if (agent.on && !visible) return null
   return (
-    <TracesView
-      source={source}
-      settings={settings}
-      functionCallRenderers={renderers}
-      sessions={sessions}
-      subscribeFocus={subscribeTraceFocus}
-      commands={commands}
-      initialTraceId={initialTraceId}
-      // learn-iii-traces: tour anchor (workers/learn-iii) — a selector,
-      // not styling. Do not remove.
-      className="learn-iii-traces font-inter"
-      header={
-        <PageHeader icon={<Traces />} title="Traces" onClose={onRequestClose} />
-      }
-    />
+    // biome-ignore lint/a11y/noStaticElementInteractions: only listens for where the focus is
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      onFocus={agent.onFocus}
+      onPointerDownCapture={agent.onTouched}
+      onTouchMoveCapture={agent.onTouched}
+      className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+    >
+      <TracesView
+        key={agent.round}
+        source={source}
+        settings={settings}
+        functionCallRenderers={renderers}
+        sessions={sessions}
+        subscribeFocus={subscribeTraceFocus}
+        commands={commands}
+        initialTraceId={initialTraceId}
+        initialState={agent.initialState}
+        onStateChange={agent.onStateChange}
+        canSaveViews={!agent.on || opensOnly(agent.on)}
+        // learn-iii-traces: tour anchor (workers/learn-iii) — a selector,
+        // not styling. Do not remove.
+        className="learn-iii-traces font-inter"
+        header={
+          <>
+            <PageHeader
+              icon={<Traces />}
+              title="Traces"
+              onClose={onRequestClose}
+            />
+            <AgentFilterLine
+              on={agent.on}
+              offer={agent.offer}
+              onShow={answer(agent.show)}
+              onBack={answer(agent.goBack)}
+              onDecline={answer(agent.decline)}
+            />
+          </>
+        }
+      />
+    </div>
   )
 }

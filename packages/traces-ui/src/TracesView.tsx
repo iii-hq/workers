@@ -82,7 +82,6 @@ import { useTraceFilters } from './hooks/useTraceFilters'
 import { GROUP_SAMPLE_LIMIT, useTraceGroups } from './hooks/useTraceGroups'
 import { useTraceViews } from './hooks/useTraceViews'
 import { type TracesHost, TracesProvider, useTraceSource } from './host'
-import { turnTracesFor } from './lib/followTurn'
 import {
   defaultLabelAttribute,
   FUNCTION_GROUP_BY,
@@ -110,10 +109,12 @@ import {
 } from './lib/tracesViews'
 import { traceSpanGroupKey } from './lib/traceTimelineFilters'
 import {
+  toMs,
   toWaterfallData,
   type VisualizationSpan,
   type WaterfallData,
 } from './lib/traceTransform'
+import type { TracesViewState } from './lib/viewState'
 import { Cell } from './ui/Cell'
 import { EmptyState } from './ui/EmptyState'
 import { ErrorBoundary } from './ui/ErrorBoundary'
@@ -146,6 +147,8 @@ function rowIdOf(target: EventTarget | null): string | null {
     null
   )
 }
+
+const NO_SPANS = 'no span data available for this trace'
 
 // Sentinel a superseded trace seed throws to abandon its own page sweep.
 const superseded = new Error('trace seed superseded')
@@ -196,6 +199,12 @@ export interface TracesCommands {
 export interface TracesViewProps extends TracesHost {
   /** mount with a trace's detail already expanded (stories/deep links) */
   initialTraceId?: string
+  /** Start as the page stood before (`onStateChange`), read once. */
+  initialState?: TracesViewState
+  /** Hears how the page stands once a person has changed something. */
+  onStateChange?: (state: TracesViewState) => void
+  /** False while the filters aren't the person's own: they can't be saved. */
+  canSaveViews?: boolean
   /** Rendered above the activity strip (a pane header, a title bar). */
   header?: ReactNode
   /** On the page's root element. */
@@ -229,6 +238,9 @@ export function TracesView({
 
 function TracesPage({
   initialTraceId,
+  initialState,
+  onStateChange,
+  canSaveViews,
   header,
   className,
   sessions,
@@ -250,21 +262,45 @@ function TracesPage({
     }),
     [isPaused, online],
   )
-  const [searchQuery, setSearchQuery] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [restored] = useState(initialState)
+  /** Somebody chose something here, now or when the page was open before. */
+  const [touched, setTouched] = useState(restored !== undefined)
+  const touch = useCallback(() => setTouched(true), [])
+  /** The filters differ from the saved view the page came back with. Says so
+   *  while that view can't be read yet, and keeps it from replacing them. */
+  const [ownFilters, setOwnFilters] = useState(restored?.modified ?? false)
+
+  const [searchQuery, setSearchQuery] = useState(restored?.search ?? '')
+  const [debouncedSearch, setDebouncedSearch] = useState(restored?.search ?? '')
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const handleSearchChange = useCallback((value: string) => {
-    setSearchQuery(value)
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
-    searchTimerRef.current = setTimeout(() => setDebouncedSearch(value), 300)
-  }, [])
+  const handleSearchChange = useCallback(
+    (value: string) => {
+      touch()
+      setSearchQuery(value)
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = setTimeout(() => setDebouncedSearch(value), 300)
+    },
+    [touch],
+  )
 
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null)
+  /** What a person did last: opened this trace, or closed one (null).
+   *  Undefined while the page opens traces by itself. */
+  const [pickedTrace, setPickedTrace] = useState(restored?.trace)
   const rootRef = useRef<HTMLElement>(null)
   const [selectedSpan, setSelectedSpan] = useState<VisualizationSpan | null>(
     null,
   )
-  const [activeView, setActiveView] = useState<ViewType>('timeline')
+  const [activeView, setActiveView] = useState<ViewType>(
+    restored?.detail ?? 'timeline',
+  )
+  const handleViewChange = useCallback(
+    (view: ViewType) => {
+      touch()
+      setActiveView(view)
+    },
+    [touch],
+  )
   const [waterfallData, setWaterfallData] = useState<WaterfallData | null>(null)
 
   // The clicked span is a snapshot; live rebuilds (streamed finals replacing
@@ -289,13 +325,33 @@ function TracesPage({
 
   const {
     filters: filterState,
-    updateFilter,
-    resetFilters,
+    updateFilter: applyFilter,
+    resetFilters: clearFilters,
     replaceFilters,
     getApiParams,
     validationWarnings,
     clearValidationWarnings,
-  } = useTraceFilters()
+  } = useTraceFilters(restored && applyViewConfig(restored.list))
+  const updateFilter = useCallback<typeof applyFilter>(
+    (key, value) => {
+      // The page turns pages by itself, too, and they are not kept. A field
+      // that is left hands in what it had.
+      const same =
+        JSON.stringify(filterState[key] ?? null) ===
+        JSON.stringify(value ?? null)
+      if (!same && key !== 'page' && key !== 'pageSize') {
+        touch()
+        if (restored) setOwnFilters(true)
+      }
+      applyFilter(key, value)
+    },
+    [applyFilter, filterState, restored, touch],
+  )
+  const resetFilters = useCallback(() => {
+    touch()
+    if (restored) setOwnFilters(true)
+    clearFilters()
+  }, [clearFilters, restored, touch])
 
   // ── Automatic session scope ──
   // The trace list FOLLOWS the host's active session: selecting one scopes
@@ -308,7 +364,7 @@ function TracesPage({
   const activeConversation = sessions?.active ?? null
   const activeSessionId = sessions?.activeId ?? null
   const [scopeDismissedFor, setScopeDismissedFor] = useState<string | null>(
-    null,
+    restored?.allSessionsFor ?? null,
   )
   const sessionScope =
     activeConversation &&
@@ -316,6 +372,11 @@ function TracesPage({
     activeConversation.id !== scopeDismissedFor
       ? activeConversation.id
       : null
+
+  const showAllSessions = useCallback(() => {
+    touch()
+    setScopeDismissedFor(sessionScope)
+  }, [sessionScope, touch])
 
   const filterParams = useMemo(
     () => withSessionScope(getApiParams(), sessionScope),
@@ -362,6 +423,7 @@ function TracesPage({
   // ── Saved views (persisted in the host's settings) ──
   const {
     views,
+    isFetching: viewsFetching,
     available: viewsAvailable,
     activeViewId,
     setActiveViewId,
@@ -369,7 +431,7 @@ function TracesPage({
     updateView,
     renameView,
     deleteView,
-  } = useTraceViews()
+  } = useTraceViews(restored?.viewId, touched && onStateChange !== undefined)
 
   // ── Detail-view span filter (hidden span groups + workers) ──
   // One selection shared by the timeline AND waterfall tabs, persisted in
@@ -377,35 +439,56 @@ function TracesPage({
   const spanFilter = useSpanFilterSelection()
 
   const activeSavedView = views.find((v) => v.id === activeViewId) ?? null
+  const appliedInitialViewRef = useRef(restored?.viewId === null)
+  // Whether the settings were read since this page opened, not only taken from
+  // what another page had read before.
+  const [settingsRead, setSettingsRead] = useState(!viewsFetching)
+  if (!settingsRead && !viewsFetching) setSettingsRead(true)
+  // Until the view a page came back with is read, only its own filters tell.
+  const viewUnread =
+    !activeSavedView || (restored !== undefined && !settingsRead)
   const activeViewModified = useMemo(
     () =>
-      activeSavedView
-        ? !viewConfigEquals(captureViewConfig(filterState), activeSavedView)
-        : false,
-    [activeSavedView, filterState],
+      viewUnread
+        ? activeViewId !== null && ownFilters
+        : !viewConfigEquals(captureViewConfig(filterState), activeSavedView),
+    [activeSavedView, activeViewId, filterState, ownFilters, viewUnread],
   )
 
   const handleSelectView = useCallback(
     (view: SavedView | null) => {
+      touch()
       setActiveViewId(view?.id ?? null)
       if (view) replaceFilters(applyViewConfig(view))
       else resetFilters()
+      setOwnFilters(false)
     },
-    [setActiveViewId, replaceFilters, resetFilters],
+    [setActiveViewId, replaceFilters, resetFilters, touch],
   )
 
   // Re-apply the remembered view once its definition arrives after a page
   // load — filters are still pristine at that point, so this can't clobber
-  // anything the user already changed.
-  const appliedInitialViewRef = useRef(false)
+  // anything the user already changed. A page that came back shows its own
+  // filters until then, so it can wait for the view as it is saved now.
   useEffect(() => {
+    if (ownFilters) appliedInitialViewRef.current = true
     if (appliedInitialViewRef.current) return
+    if (restored && viewsFetching) return
     if (!activeViewId || views.length === 0) return
     appliedInitialViewRef.current = true
     const view = views.find((v) => v.id === activeViewId)
     if (view) replaceFilters(applyViewConfig(view))
-    else setActiveViewId(null)
-  }, [activeViewId, views, replaceFilters, setActiveViewId])
+    // One that was deleted since: the filters it left stay.
+    else if (!restored) setActiveViewId(null)
+  }, [
+    activeViewId,
+    views,
+    viewsFetching,
+    ownFilters,
+    replaceFilters,
+    setActiveViewId,
+    restored,
+  ])
 
   const hideFunction = useCallback(
     (functionId: string) => {
@@ -795,7 +878,7 @@ function TracesPage({
         const wf = rebuildDetail(traceId)
         if (wf) setIsLoadingSpans(false)
         if (!wf && !silent) {
-          setSpansError('no span data available for this trace')
+          setSpansError(NO_SPANS)
         }
       } catch (err) {
         if (stale() || err === superseded) return
@@ -924,12 +1007,51 @@ function TracesPage({
     [loadTraceSpans, captureScrollAnchor],
   )
 
+  /** A person opens a trace, or closes the open one. */
+  const pickTrace = useCallback(
+    (traceId: string | null) => {
+      touch()
+      setPickedTrace(traceId)
+      selectTrace(traceId)
+    },
+    [selectTrace, touch],
+  )
+
   const toggleTrace = useCallback(
     (traceId: string) => {
-      selectTrace(traceId === selectedTraceIdRef.current ? null : traceId)
+      pickTrace(traceId === selectedTraceIdRef.current ? null : traceId)
     },
-    [selectTrace],
+    [pickTrace],
   )
+
+  const viewState = useMemo(
+    (): TracesViewState => ({
+      list: captureViewConfig(filterState),
+      viewId: activeViewId,
+      ...(activeViewModified ? { modified: true as const } : {}),
+      search: searchQuery,
+      detail: activeView,
+      ...(pickedTrace === undefined ? {} : { trace: pickedTrace }),
+      ...(scopeDismissedFor ? { allSessionsFor: scopeDismissedFor } : {}),
+    }),
+    [
+      filterState,
+      activeViewId,
+      activeViewModified,
+      searchQuery,
+      activeView,
+      pickedTrace,
+      scopeDismissedFor,
+    ],
+  )
+  // Coming back is no change: the host has that state.
+  const keptRef = useRef(restored && JSON.stringify(viewState))
+  useEffect(() => {
+    const state = JSON.stringify(viewState)
+    if (!touched || state === keptRef.current) return
+    keptRef.current = state
+    onStateChange?.(viewState)
+  }, [onStateChange, touched, viewState])
 
   // ── Hold live changes while the user is reading ──
   // A live newest-first list that inserts rows the moment they arrive is
@@ -1111,25 +1233,43 @@ function TracesPage({
   // that started before that moment are not "new work" to jump to: right
   // after mount the feed is still landing, and the chat's latest turn would
   // otherwise read as unseen and replace the trace that was asked for.
-  const focusedAtRef = useRef<number | null>(null)
+  // The same goes for a trace that was opened, or closed, before the page left.
+  const focusedAtRef = useRef<number | null>(
+    restored?.trace === undefined ? null : Date.now(),
+  )
+  // Following switched on again asks for the turn at work, whenever it began.
+  const following = followTurns && !isPaused
+  // Not when the settings say so for the first time: nobody switched it then.
+  const wasFollowingRef = useRef({ following, settingsRead })
+  useEffect(() => {
+    const was = wasFollowingRef.current
+    if (following && !was.following && was.settingsRead)
+      focusedAtRef.current = null
+    wasFollowingRef.current = { following, settingsRead }
+  }, [following, settingsRead])
   const allSpansRef = useRef(allSpans)
   allSpansRef.current = allSpans
   const openFollowedTrace = useCallback(
     (traceId: string | null) => {
       const focusedAt = focusedAtRef.current
-      if (traceId && focusedAt !== null && activeSessionId) {
-        const start = turnTracesFor(allSpansRef.current, activeSessionId).get(
-          traceId,
+      // By the trace's first span: a turn still at work has newer ones, too.
+      if (
+        focusedAt !== null &&
+        allSpansRef.current.some(
+          (span) =>
+            span.trace_id === traceId &&
+            toMs(span.start_time_unix_nano) < focusedAt,
         )
-        if (start !== undefined && start < focusedAt) return
-      }
+      )
+        return
       flushPendingTraces()
+      setPickedTrace(undefined)
       selectTrace(traceId)
     },
-    [flushPendingTraces, selectTrace, activeSessionId],
+    [flushPendingTraces, selectTrace],
   )
   useFollowLiveTurn({
-    enabled: followTurns && !isPaused,
+    enabled: following,
     activeSessionId,
     spans: allSpans,
     selectedTraceId,
@@ -1160,6 +1300,13 @@ function TracesPage({
     selectTrace(initialTraceId)
   }, [initialTraceId, selectTrace])
 
+  const seededForRef = useRef<string | null>(null)
+
+  // The trace that was open when the page was here before. One the engine no
+  // longer has is no error: the page opens as if none had been picked.
+  const restoredTraceRef = useRef(initialTraceId ? undefined : restored?.trace)
+  const [checking, setChecking] = useState<string | null>(null)
+
   // Opening traces beside a conversation is almost always a question about
   // THAT conversation, so the newest turn of the running chat (else the
   // active one — see `sessionSeed`) opens with the pane. Once per active
@@ -1168,7 +1315,6 @@ function TracesPage({
   // `sessionSeedRef` is the deep-link / `@trace` hold; `seededForRef` the
   // chat the seed has already run (or stood down) for.
   const sessionSeedRef = useRef(false)
-  const seededForRef = useRef<string | null>(null)
   const conversations = sessions?.sessions
   // A string, so a store change that leaves the order alone (a streamed
   // token) does not re-run the seed.
@@ -1181,9 +1327,14 @@ function TracesPage({
   // started, now and on every later request.
   const onFocus = (traceId: string) => {
     focusedAtRef.current = Date.now()
+    restoredTraceRef.current = undefined
     sessionSeedRef.current = true
     initialAppliedRef.current = true
-    if (traceId !== selectedTraceIdRef.current) selectTrace(traceId)
+    if (traceId !== selectedTraceIdRef.current) pickTrace(traceId)
+    else {
+      touch()
+      setPickedTrace(traceId)
+    }
   }
   const onFocusRef = useRef(onFocus)
   onFocusRef.current = onFocus
@@ -1197,7 +1348,11 @@ function TracesPage({
     // Something is open already — clicked before the list landed, or a turn
     // the follow toggle opened: it stays, and this chat counts as seeded so
     // a later list refresh cannot replace it.
-    if (selectedTraceIdRef.current !== null) {
+    // One that was open before the page left is about to open again, and one
+    // that was closed stays closed.
+    if (selectedTraceId !== null || restoredTraceRef.current !== undefined) {
+      if (restoredTraceRef.current === null)
+        restoredTraceRef.current = undefined
       seededForRef.current = activeSessionId
       return
     }
@@ -1211,6 +1366,7 @@ function TracesPage({
     selectTrace(traceId)
   }, [
     activeSessionId,
+    selectedTraceId,
     seedOrder,
     allSpans,
     traceGroups,
@@ -1218,13 +1374,33 @@ function TracesPage({
     selectTrace,
   ])
 
+  // After the seed: in one commit with it, these have the last word.
+  useEffect(() => {
+    const traceId = restoredTraceRef.current
+    if (!traceId) return
+    restoredTraceRef.current = undefined
+    setChecking(traceId)
+    selectTrace(traceId)
+  }, [selectTrace])
+  useEffect(() => {
+    if (!checking || selectedTraceId !== checking) return
+    if (waterfallData) setChecking(null)
+    // Any other error is shown, and can be tried again.
+    if (spansError !== NO_SPANS) return
+    setChecking(null)
+    focusedAtRef.current = null
+    setPickedTrace(undefined)
+    seededForRef.current = null
+    selectTrace(null)
+  }, [checking, selectedTraceId, waterfallData, spansError, selectTrace])
+
   // Esc walks back out: span panel first, then the expanded detail. A
   // pane-scoped command when the host offers one, so it only fires while
   // this pane has the focus; the raw listener stays for older hosts.
   const back = useCallback(() => {
     if (selectedSpan) setSelectedSpan(null)
-    else selectTrace(null)
-  }, [selectedSpan, selectTrace])
+    else pickTrace(null)
+  }, [selectedSpan, pickTrace])
   useEffect(() => {
     if (commands || !selectedTraceId) return
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1288,14 +1464,14 @@ function TracesPage({
   // current page — timeline-strip clicks, deep links). The left accent
   // border continues the selected row's marker.
   const viewSwitcher = (
-    <ViewSwitcher currentView={activeView} onViewChange={setActiveView} />
+    <ViewSwitcher currentView={activeView} onViewChange={handleViewChange} />
   )
   const traceDetail =
     selectedTraceId !== null ? (
       <div className="mx-2 my-1.5 overflow-hidden rounded-xl bg-card ring-1 ring-card-edge">
         {isLoadingSpans && (
           <TraceDetailSkeleton
-            onClose={() => selectTrace(null)}
+            onClose={() => pickTrace(null)}
             chatLink={chatLink}
             onOpenMessage={handleOpenMessage}
           />
@@ -1322,7 +1498,7 @@ function TracesPage({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => selectTrace(null)}
+                onClick={() => pickTrace(null)}
               >
                 Close
               </Button>
@@ -1334,7 +1510,7 @@ function TracesPage({
             <TraceHeader
               data={waterfallData}
               traceId={selectedTraceId}
-              onClose={() => selectTrace(null)}
+              onClose={() => pickTrace(null)}
               onSpanClick={setSelectedSpan}
               chatLink={chatLink}
               onOpenMessage={handleOpenMessage}
@@ -1405,7 +1581,7 @@ function TracesPage({
           render={
             <button
               type="button"
-              onClick={() => setScopeDismissedFor(sessionScope)}
+              onClick={showAllSessions}
               aria-label="show all sessions"
               className="mr-1 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
@@ -1480,6 +1656,7 @@ function TracesPage({
                     views={views}
                     activeViewId={activeViewId}
                     activeModified={activeViewModified}
+                    canSave={canSaveViews}
                     onSelectView={handleSelectView}
                     onSaveNew={(name) => {
                       void saveView(name, captureViewConfig(filterState)).then(
@@ -1621,8 +1798,7 @@ function TracesPage({
                           sessionScope
                             ? {
                                 label: 'show all sessions',
-                                onClick: () =>
-                                  setScopeDismissedFor(sessionScope),
+                                onClick: showAllSessions,
                               }
                             : undefined
                         }
@@ -1784,7 +1960,7 @@ function TracesPage({
                     traceData={waterfallData}
                     onClose={() => setSelectedSpan(null)}
                     onNavigateToSpan={setSelectedSpan}
-                    onNavigateToTrace={selectTrace}
+                    onNavigateToTrace={pickTrace}
                   />
                 </div>
               </>

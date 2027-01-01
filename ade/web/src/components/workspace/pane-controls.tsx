@@ -29,6 +29,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { Pressable } from '@/components/ui/Pressable'
 import { bindingsFor, hoverTitle } from '@/lib/keybindings/registry'
@@ -70,6 +71,27 @@ const EDGE_NEAR_PX = 48
 const SCHEMATIC_MAX = 3
 /** Keyboard resize step, as a fraction of the container width. */
 const KEY_STEP = 0.02
+
+/** The way back from an expanded pane, in a row of its own: not every page has
+    a header, and nothing may cover the ones that do. */
+export function ExpandedPaneBar({
+  count,
+  onShowAll,
+}: {
+  count: number
+  onShowAll: () => void
+}) {
+  const key = bindingsFor('panel.full')[0]
+  return (
+    <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-xs text-ink-faint">
+      <span>1 of {count} panels</span>
+      <Button variant="quiet" size="sm" onClick={onShowAll}>
+        Show all panels
+        {key ? <KeyCombo binding={key} /> : null}
+      </Button>
+    </div>
+  )
+}
 
 interface PanelDragHandleProps {
   index: number
@@ -281,6 +303,8 @@ export function ResizeHandle({
       className={cn(
         'relative hidden w-1.5 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none sm:block',
         'after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:transition-colors',
+        // Easier to grab than it is wide: 12 px, over the panes' edges.
+        'before:absolute before:inset-y-0 before:-inset-x-0.75 before:z-10',
         disabled && 'pointer-events-none cursor-default',
         motionState === 'entering' &&
           'workspace-panel-divider-enter pointer-events-none',

@@ -93,6 +93,7 @@
   first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- The divider between two panels is easier to grab: 12 px instead of 6, and it looks the same.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
   `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
   chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left
@@ -128,6 +129,40 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch
+  chats and it leaves with it, switch back and the same panel is there, at its width. Two chats side
+  by side each have their own. "Show in every chat" in the pane menu keeps a panel whichever chat is
+  on screen. Panels already open stay in every chat. A worker page joins in with `belongsTo:
+  'chat'`; every other page stays shared. `tabs.follow_chat: false` in the `console` configuration
+  switches it off.
+- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser, the
+  IDE or any page registered with `belongsTo: 'chat'`, called from a chat, opens it as that chat's panel and leaves every other chat and the
+  active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
+  a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
+  For such a panel the answer has no `tab_id` and no `column`. A sub-agent's panel is its own and
+  stands beside the chat it is part of too.
+- **A page you close beside a chat stays closed.** Where a sub-agent or a side chat had the same page
+  open, its copy came up in the place of the one you closed; and closing a sub-agent's page beside
+  the chat took it from the sub-agent. Now it keeps the page, and a line above the message box says
+  so ("Researcher has IDE open"): one click brings it back beside the chat.
+- **Whose panel is it?** With two chats side by side, a panel that belongs to one of them has that
+  chat's name above it. A sub-agent's shown beside its chat has both: its chat's and its own.
+- **A panel can fill the workspace and go back.** Alt+Shift+E (⌃⌘E on a Mac), "Expand panel" in the
+  pane menu or the palette. The others stay open behind it, at their widths; the same key, "Show
+  all panels" above it, or going to one of them brings them back.
+- **The key that fills the workspace with a panel works with none open, too.** With only the chat on
+  screen, Alt+Shift+E (⌃⌘E on a Mac) opens the panel you closed last and fills the workspace with
+  it, or an empty one where you pick a page. The same key then shows the chat beside it.
+- **Traces comes back the way you left it, per chat.** Turn "Show in every chat" off for a Traces
+  panel and it is that chat's: its filters, search, time range, saved view, tab and the trace you
+  opened are there again when you return to the chat, also after a reload, and it lists that chat's
+  traces while another chat beside it is in use. Two chats can each have their own.
+- **An agent opens its chat's Traces with a filter.** `ade::workspace::open { screen: "traces",
+  traces: { status: "error", last_minutes: 60 } }` opens Traces beside the chat that calls, with
+  what the agent wants to point at: `search` or `operation`, `status`, `last_minutes`,
+  `trace_id`. The page says "Filtered by the agent" and what is filtered for as long as any of it is
+  on, and "Back to yours" brings your own filters back. In a panel you are using, or after you
+  changed or turned down an earlier one, it only offers the filter. A page in front stays there. The Traces every chat shows never changes.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -279,6 +314,9 @@
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - The context pane names a sub-agent once when its title is its display name.
+- **"Last hour" in Traces goes on listing new traces.** A time range stopped at the moment it was
+  picked, so under a "Live" badge nothing that started later was ever listed until you picked it
+  again.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.

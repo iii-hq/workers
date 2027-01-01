@@ -10,6 +10,10 @@ export const DESKTOP_POINTER_QUERY = '(hover: hover) and (pointer: fine)'
 /** The single-column phone layout: everything below the `sm` breakpoint. */
 export const MOBILE_LAYOUT_QUERY = '(max-width: 639px)'
 
+/** One workspace panel at a time. In rem, as the columns' own styles are, so a
+    larger browser font turns both at once. */
+export const SINGLE_PANEL_QUERY = '(width < 40rem)'
+
 /** Wide enough for the chat header's account chip (chat-projects D138): wider than 768. */
 export const WIDE_HEADER_QUERY = '(min-width: 769px)'
 

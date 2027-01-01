@@ -246,6 +246,33 @@ describe('createTabUiStateSaver', () => {
       expect(states.map((s) => s.expanded)).toEqual([['a', 'b'], ['c']])
     }))
 
+  it('is waited for by a pane that comes right back, which then reads the newest', () =>
+    withFakeTimers(async () => {
+      let stored: Record<string, unknown> = { root: '/old' }
+      let written = () => {}
+      const host = {
+        iii: {
+          call: async (id: string, payload: { state: Record<string, unknown> }) => {
+            if (id === UI_STATE_GET_FN) return { state: stored }
+            await new Promise<void>((done) => {
+              written = done
+            })
+            stored = payload.state
+            return {}
+          },
+        },
+      } as never
+      const saver = createTabUiStateSaver(host, 'pane-back')
+      saver.save({ root: '/new', open: [], active: null, expanded: [] })
+      saver.dispose()
+      const loaded = loadTabUiState(host, 'pane-back')
+      await vi.advanceTimersByTimeAsync(0)
+      written()
+      expect((await loaded)?.root).toBe('/new')
+      // Another pane waits for nobody.
+      expect((await loadTabUiState(host, 'pane-other'))?.root).toBe('/new')
+    }))
+
   it('keeps trying on the next change after a failed write, whatever the failure', () =>
     withFakeTimers(async () => {
       const run = async (failure: string) => {

@@ -10,12 +10,12 @@ const NO_SETTINGS_KEY = ['traces-ui', 'no-settings'] as const
  */
 export function useStoredSettings() {
   const settings = useTracesSettings()
-  const { data, isLoading } = useQuery<TracesSettingsValue | null>({
+  const { data, isLoading, isFetching } = useQuery<TracesSettingsValue | null>({
     queryKey: settings?.queryKey ?? NO_SETTINGS_KEY,
     queryFn: () => (settings ? settings.read() : null),
     enabled: settings !== undefined,
     staleTime: 30_000,
     retry: 1,
   })
-  return { settings, data, isLoading }
+  return { settings, data, isLoading, isFetching }
 }

@@ -62,6 +62,8 @@ import {
   refreshProviderModels,
   retryXaiModels,
 } from '@/lib/models-catalog'
+import { publishSessionParents } from '@/lib/session-parents'
+import { parentSessionIdOf } from '@/lib/sessions/parent'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
 import type { ModelOption } from '@/types/chat'
@@ -438,6 +440,20 @@ export function ConversationsProvider({
   })
   // A `@session(id=…)` pill anywhere in the tab opens its chat through this.
   useEffect(() => setMentionSessionOpener(openConversation), [openConversation])
+  // The workspace, above this provider, draws a chat's sub-agents' and side
+  // chats' panels beside it.
+  const records = api.conversationRecords ?? api.conversations
+  useEffect(
+    () =>
+      publishSessionParents(
+        records.map(({ id, parentId, sessionMetadata, createdAt }) => ({
+          id,
+          parent: parentSessionIdOf(sessionMetadata) ?? parentId,
+          since: createdAt,
+        })),
+      ),
+    [records],
+  )
   // Those pills show the chat's title as it is now, so a rename reaches them.
   useEffect(
     () =>

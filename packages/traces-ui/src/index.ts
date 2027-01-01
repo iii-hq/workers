@@ -32,6 +32,8 @@ export {
   useTraceSource,
 } from './host'
 export type { TraceChatLink } from './lib/traceChatLink'
+export { viewConfigEquals } from './lib/tracesViews'
+export { parseTracesViewState, type TracesViewState } from './lib/viewState'
 export {
   type TracesCommand,
   type TracesCommands,

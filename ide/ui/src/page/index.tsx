@@ -116,6 +116,7 @@ import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
 import { dirname, isUnder } from './paths'
+import { keepComparisons, withKeptComparisons } from './kept-comparisons'
 import { createTabUiStateSaver, loadTabUiState, type TabUiState, type TerminalDock } from './persist'
 import {
   EMPTY_ROOT_MEMORY,
@@ -407,14 +408,20 @@ export function ShellExplorerPage({
   // Unsaved buffers outlive the page (another workspace tab shown): kept
   // under this pane and its folder, they rejoin once the pane is back on
   // that folder (`withKeptEdits`), dirty marks and all.
-  useEffect(() => () => keepUnsavedEdits(paneKey, rootRef.current, cacheRef.current), [paneKey])
+  useEffect(
+    () => () => {
+      keepUnsavedEdits(paneKey, rootRef.current, cacheRef.current)
+      keepComparisons(paneKey, rootRef.current, tabsRef.current)
+    },
+    [paneKey],
+  )
   const withKeptEdits = useCallback(
     (folder: string, base: TabsState): TabsState => {
       const rejoined = rejoinKeptEdits(takeUnsavedEdits(paneKey, folder), cacheRef.current, base)
       setDirtyPaths((previous) =>
         previous.size === 0 && rejoined.dirty.size === 0 ? previous : rejoined.dirty,
       )
-      return rejoined.tabs
+      return withKeptComparisons(paneKey, folder, rejoined.tabs)
     },
     [paneKey],
   )
@@ -500,9 +507,13 @@ export function ShellExplorerPage({
   const activeCompare = tabVisible && activeTab?.target.kind === 'compare' ? activeTab.target : null
 
   // ── unsaved work ──
+  // Until the folder is open nobody knows: what was unsaved when the pane left
+  // rejoins then (`withKeptEdits`), and the mark it left stays till that.
+  const settled = root !== null
   useEffect(() => {
+    if (!settled) return
     setDirty?.(dirtyPaths.size === 0 ? false : dirtyPaths.size === 1 ? [...dirtyPaths][0] : true)
-  }, [dirtyPaths, setDirty])
+  }, [dirtyPaths, setDirty, settled])
   useEffect(() => {
     if (dirtyPaths.size === 0) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()

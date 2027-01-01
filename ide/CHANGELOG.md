@@ -234,6 +234,11 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- The IDE page says itself that it belongs to its chat (`belongsTo`). Before, the
+  ADE knew it by name.
+- An IDE panel that leaves the screen with its chat and comes back has its branch
+  comparisons again, shows the tabs it had last even when it comes right back, and
+  counts as unsaved all the while if it was.
 - **Generate writes commit messages in your style.** With no
   `commit_messages.model` set, `router::draft` writes them with the router's
   small model instead of the chat's, and the style and the settings for the

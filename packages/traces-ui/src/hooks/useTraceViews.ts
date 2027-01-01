@@ -12,7 +12,7 @@
 // unreachable); callers hide the views UI instead of erroring.
 
 import { useMutation } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { TracesSettingsValue } from '../host'
 import {
   DEFAULT_VIEW_ID,
@@ -29,6 +29,8 @@ import { useStoredSettings } from './useStoredSettings'
 export interface UseTraceViewsReturn {
   views: TracesView[]
   isLoading: boolean
+  /** The views shown are a kept copy, and newer ones are being read. */
+  isFetching: boolean
   /** False when the host keeps no settings, or its store is unreachable. */
   available: boolean
   activeViewId: string | null
@@ -39,8 +41,13 @@ export interface UseTraceViewsReturn {
   deleteView: (id: string) => Promise<void>
 }
 
-export function useTraceViews(): UseTraceViewsReturn {
-  const { settings, data, isLoading } = useStoredSettings()
+export function useTraceViews(
+  /** The view to start with instead of the stored pointer's. */
+  initialViewId?: string | null,
+  /** Stay on the view shown now, whatever another page selects. */
+  hold = false,
+): UseTraceViewsReturn {
+  const { settings, data, isLoading, isFetching } = useStoredSettings()
 
   const available = data !== null && data !== undefined
   const views = available ? parseViews(data) : []
@@ -49,7 +56,7 @@ export function useTraceViews(): UseTraceViewsReturn {
   // a slow write (or an unreachable settings store) never lags the
   // dropdown. `undefined` = no local choice yet.
   const [chosenViewId, setChosenViewId] = useState<string | null | undefined>(
-    undefined,
+    initialViewId,
   )
   const storedViewId = available ? parseActiveViewId(data) : undefined
   // No pointer recorded (fresh engine): default to the seeded sessions
@@ -59,6 +66,12 @@ export function useTraceViews(): UseTraceViewsReturn {
     storedViewId === undefined && available ? DEFAULT_VIEW_ID : storedViewId
   const activeViewId =
     chosenViewId === undefined ? (serverViewId ?? null) : chosenViewId
+  useEffect(() => {
+    if (hold && available)
+      setChosenViewId((chosen) =>
+        chosen === undefined ? activeViewId : chosen,
+      )
+  }, [hold, available, activeViewId])
 
   // One mutation funnel through the shared writer: the transform is applied
   // optimistically, rebased on the freshest server value when its turn
@@ -147,6 +160,7 @@ export function useTraceViews(): UseTraceViewsReturn {
   return {
     views,
     isLoading,
+    isFetching,
     available,
     activeViewId,
     setActiveViewId,

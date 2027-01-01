@@ -261,8 +261,9 @@ export function buildFilterParams(
       params.end_time = filters.startTime
       warnings.timeRangeSwapped = true
     } else {
+      // Every range the page has is "the last hour", counted from when it was
+      // picked: what starts after that belongs to it, too.
       params.start_time = filters.startTime
-      params.end_time = filters.endTime
     }
   } else {
     if (filters.startTime != null) params.start_time = filters.startTime

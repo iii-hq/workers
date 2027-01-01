@@ -103,6 +103,14 @@ visited pages, back/forward stack) and come back after a worker restart.
   the optional `ttl_ms` it was opened with elapses: not while a person has it
   or was asked for something there, nor in the two minutes after. The console
   opens tabs with no lifetime.
+- **Whose tab it is.** Beside a chat the console page shows the tabs that were
+  opened for that chat (`conversation_id`) and keeps the others, with a count,
+  under **All tabs**. It never lands on another chat's tab by itself. A tab of a
+  sub-agent or a side chat is theirs: the chat they are part of shows it among
+  its own, marked, and beside the sub-agent only its own tabs show. While the
+  page can't find out what a chat is part of, it says so and asks again. This
+  decides what is shown, not what is allowed: every caller can still list, use
+  and close every tab.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,

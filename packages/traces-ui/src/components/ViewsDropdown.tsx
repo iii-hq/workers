@@ -35,6 +35,8 @@ interface ViewsDropdownProps {
   activeViewId: string | null
   /** Live state diverges from the active view's snapshot. */
   activeModified: boolean
+  /** False: the filters on screen can't be put into a view now. */
+  canSave?: boolean
   onSelectView: (view: TracesView | null) => void
   onSaveNew: (name: string) => void
   onUpdateActive: () => void
@@ -48,6 +50,7 @@ export function ViewsDropdown({
   views,
   activeViewId,
   activeModified,
+  canSave = true,
   onSelectView,
   onSaveNew,
   onUpdateActive,
@@ -128,13 +131,16 @@ export function ViewsDropdown({
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => openDialog('save')}>
+            <DropdownMenuItem
+              disabled={!canSave}
+              onClick={() => openDialog('save')}
+            >
               Save current as view…
             </DropdownMenuItem>
             {activeView && (
               <>
                 <DropdownMenuItem
-                  disabled={!activeModified}
+                  disabled={!activeModified || !canSave}
                   onClick={onUpdateActive}
                 >
                   Update “{activeView.name}”
