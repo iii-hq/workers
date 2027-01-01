@@ -418,11 +418,14 @@ async fn a_conversation_with_limits_does_not_move() {
         "not_switchable",
         "What this chat may do was set where it started",
     );
-    let refused = format!("{:?}", refusal(&stack, "acp-two").await);
-    assert!(
-        refused.contains(code) && refused.contains(text),
-        "{refused}"
-    );
+    // iii's own agent doesn't take it over either.
+    for target in ["acp-two", "iii"] {
+        let refused = format!("{:?}", refusal(&stack, target).await);
+        assert!(
+            refused.contains(code) && refused.contains(text),
+            "{target}: {refused}"
+        );
+    }
     untouched(&stack);
 }
 
