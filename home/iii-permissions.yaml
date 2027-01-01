@@ -14,6 +14,8 @@ rules:
   # Home's own chat: which it is, who runs it and what it may do is the
   # person's, and what it tells its apps is theirs.
   - '!home::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!home::context::*'
   # home::on-changed and home::on-show have no rule: a deny would keep agents
   # from observing them too, and they carry nothing to hide.
   # Looking at Home and arranging it are free: every change can be undone, and

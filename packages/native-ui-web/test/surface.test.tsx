@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 /** Catalogue 7 in the browser: what a Canvas says and draws, the small pieces, a page of its own size, files that go out. */
 import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type CallHandler, catalog, HostError, type Json, typesByName } from '../src/host'
 import { ALL_COMPONENTS } from '../src/render/components'
+import { NativeUiStill } from '../src/render/still'
 import { createInlineVm } from './helpers'
 import { type Rendered, renderApp } from './render-helpers'
 
@@ -51,10 +53,12 @@ const Said = () => <Text testTag="said">{said().join(' | ')}</Text>
 ${body}
 `
 const show = async (body: string, options: Parameters<typeof renderApp>[1] = {}, imports = '') => {
-  r = await renderApp(app(body, imports), { calls: { 'test::file': file }, ...options })
+  r = await renderApp(app(body, imports), { calls: { 'test::file': file }, ownPages: true, ...options })
   expect(r.host.tree.violations).toEqual([])
   return r
 }
+/** The host's notes that it keeps an app's pages to their labels. */
+const kept = () => r.host.logs.filter((entry) => entry.text.includes('ownPages'))
 const said = () => r.byTag('said').textContent?.split(' | ').filter(Boolean) ?? []
 const point = (el: Element, type: string, [clientX, clientY]: number[], more: object = {}) =>
   act(async () => {
@@ -324,6 +328,22 @@ describe('Canvas', () => {
     expect(canvas.querySelector('iframe')).toBeNull()
   })
 
+  it('keeps the board’s picture when the host doesn’t say its pages are its own', async () => {
+    await show(CANVAS, { ownPages: undefined })
+    const canvas = r.byTag('canvas')
+    await soon(() => expect(canvas.querySelector('[data-board="cart"] img')).not.toBeNull())
+    expect(kept()).toHaveLength(0)
+    act(() => r.byTag('play').click())
+    await wait(200)
+    await soon(() => expect(canvas.dataset.moving).toBeUndefined())
+    expect(canvas.querySelectorAll('iframe, .nui-canvas-page')).toHaveLength(0)
+    expect(asked.map((a) => a.path)).toEqual(['b.png'])
+    expect(placeOf(canvas.querySelector('[data-board="cart"]'))).toEqual([0, 0, 100, 200])
+    expect(canvas.querySelector('[data-board="cart"] img')).not.toBeNull()
+    expect(canvas.querySelectorAll('.nui-canvas-pin')).toHaveLength(1)
+    expect(kept()).toHaveLength(1)
+  })
+
   it('goes to a board that starts to play too small to read, no larger than its page, and leaves it to the person', async () => {
     await show(`
       const [playing, play] = createSignal(null)
@@ -570,6 +590,33 @@ describe('HtmlView', () => {
     await soon(() => expect(said()).toEqual(["unsupported: image/png can't be shown"]))
     expect(r.byTag('page').textContent).toBe("Can't be shown here")
   })
+
+  it('is its label, and reads no file, when the host doesn’t say its pages are its own', async () => {
+    await show(
+      `defineApp({ catalog: 7, pages: { root: () => <Page>
+        <HtmlView testTag="given" label="A report" html="<p>Hi</p>" onReady={() => told('ready')} />
+        <HtmlView testTag="read" label="Cart" src={file('cart.html')} cover={file('a.png')} onReady={() => told('ready')} /><Said /></Page> } })`,
+      { ownPages: undefined },
+    )
+    await wait(50)
+    expect(r.container.querySelector('iframe')).toBeNull()
+    expect([r.byTag('given').textContent, r.byTag('read').textContent]).toEqual(['A report', 'Cart'])
+    expect(asked).toEqual([])
+    expect(said()).toEqual([])
+    expect(kept()).toHaveLength(1)
+  })
+
+  it('is its page in a still only when the still is told that its pages are its own', () => {
+    const tree = { type: 'HtmlView', id: 1, props: { label: 'A report', html: '<p>Hi</p>' } }
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    act(() => root.render(<NativeUiStill tree={tree} />))
+    expect(container.querySelector('iframe')).toBeNull()
+    expect(container.textContent).toBe('A report')
+    act(() => root.render(<NativeUiStill tree={tree} ownPages />))
+    expect(container.querySelector('iframe')?.title).toBe('A report')
+    act(() => root.unmount())
+  })
 })
 
 describe('files that go out', () => {
@@ -788,24 +835,23 @@ describe('files that go out', () => {
 })
 
 describe('what this host does not draw', () => {
-  it('is some of what catalogue 5 added, and Video', () => {
+  it('is some of what catalogue 5 added, Video, what the messages of the Chat are made of, and faces of files', () => {
     const missing = [...typesByName.keys()].filter((name) => !ALL_COMPONENTS[name])
+    const messages = ['Band', 'Crew', 'Head', 'Message', 'Places']
+    const files = ['FileFace', 'FileView', 'Mosaic']
     expect(missing.sort()).toEqual(
-      [
-        ...['Countdown', 'DataGrid', 'Dial', 'Diff', 'Flow', 'Slider', 'TimePicker'],
-        ...['Treemap', 'ValueView', 'Video'],
-      ].sort(),
+      [...messages, ...files, 'DataGrid', 'Dial', 'Diff', 'Flow', 'TimePicker', 'Treemap', 'ValueView', 'Video'].sort(),
     )
   })
 
   it('says so in its place, and logs a prop that a type got later', async () => {
     r = await renderApp(
       app(
-        `defineApp({ catalog: 7, pages: { root: () => <Page><Slider testTag="slider" label="Rate" value={1} /><Divider now /></Page> } })`,
-        ', Divider, Slider',
+        `defineApp({ catalog: 7, pages: { root: () => <Page><TimePicker testTag="time" value="09:00" /><Divider now /></Page> } })`,
+        ', Divider, TimePicker',
       ),
     )
-    expect(r.byTag('slider').textContent).toBe('Slider: only in the iii app')
+    expect(r.byTag('time').textContent).toBe('TimePicker: only in the iii app')
     expect(r.host.logs.map((l) => l.text)).toContain(
       'Divider.now is not drawn in the browser preview: the iii app draws it',
     )
