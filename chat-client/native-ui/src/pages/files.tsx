@@ -15,7 +15,7 @@ const share = (message: string, f: { id: string; name: string; mime: string }) =
 const save = (message: string, f: { id: string; name: string; mime: string }) =>
   act(async () => iii.ui.toast(`Saved: ${(await iii.saveFile(sent(message, f))).path}`, 'success'))
 
-export async function openFile(m: Message, f: File) {
+export async function openFile(m: { id: string }, f: File) {
   if (isPicture(f)) {
     void iii.nav.push('picture', { message: m.id, id: f.id, name: f.name, mime: f.mime, size: f.size })
     return

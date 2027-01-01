@@ -23,6 +23,7 @@ use crate::ids;
 use crate::policy;
 use crate::prompt;
 use crate::spawn_worktree::{self, SpawnWorktree};
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -103,26 +104,30 @@ pub async fn spawn_from_turn(
     // A child another harness runs (chat-harnesses H32): same link, guards
     // and report, through that harness's turn path.
     if let Some(harness) = crate::delegation::foreign_harness(&req) {
-        return crate::delegation::spawn(
-            deps,
-            &cfg,
-            &req,
-            harness,
-            &parent_link,
-            parent,
-            reuses_existing,
-        )
+        return boxed(|| {
+            crate::delegation::spawn(
+                deps,
+                &cfg,
+                &req,
+                harness,
+                &parent_link,
+                parent,
+                reuses_existing,
+            )
+        })
         .await
         .map_err(|e| is_error(e.code(), e.to_string()));
     }
-    seed_child(
-        deps,
-        &cfg,
-        &req,
-        Some(&parent_link),
-        Some(parent),
-        reuses_existing,
-    )
+    boxed(|| {
+        seed_child(
+            deps,
+            &cfg,
+            &req,
+            Some(&parent_link),
+            Some(parent),
+            reuses_existing,
+        )
+    })
     .await
     .map_err(|e| is_error(e.code(), e.to_string()))
 }
@@ -2923,6 +2928,7 @@ mod tests {
 
     fn resolved_agent(name: &str, icon: Option<SubagentIcon>) -> crate::agents::ResolvedAgent {
         crate::agents::ResolvedAgent {
+            iiis_words: false,
             identity: crate::types::turn::AgentIdentity {
                 id: name.to_lowercase(),
                 name: Some(name.to_string()),

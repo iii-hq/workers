@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
+use iii_sdk::protocol::observe_codes;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
     Call, CallRequest, Capture, IIIClient, InitOptions, Observed, ObserverHandle, ObserverOptions,
@@ -674,8 +675,13 @@ async fn a_run_that_ends_while_its_observer_is_added_reaches_it_once() {
                 "test::race",
                 ObserverOptions::default().max_fires(1),
             );
-            let ((), handle) = tokio::join!(finalize, observed);
-            handle.expect("the run observer is accepted");
+            let ((), observed) = tokio::join!(finalize, observed);
+            match observed {
+                Ok(_) => {}
+                // Accepted too: it had its one fire before `ready()` saw it active.
+                Err(error) if error.code() == Some(observe_codes::MAX_FIRES) => {}
+                Err(error) => panic!("the run observer is refused: {error}"),
+            }
         }));
     }
     for task in tasks {
