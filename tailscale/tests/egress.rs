@@ -269,6 +269,46 @@ async fn a_route_signs_in_takes_its_exit_node_and_only_then_carries_traffic() {
 }
 
 #[tokio::test]
+async fn a_backup_going_offline_and_back_changes_only_the_list_once_each_time() {
+    let names = ["home", "Hub", "100.64.0.2", "missing", "twin"];
+    let rig = rig(OnDown::FailOver, &names).await;
+    let peers = |online| {
+        [
+            ("home", true, true),
+            ("hub", online, false),
+            ("twin", true, false),
+            ("twin", false, false),
+        ]
+    };
+    bring_up(&rig, &peers(true)).await;
+    let before = status(&rig);
+    assert!(before.up);
+    assert_eq!(
+        json!(before.exit_nodes),
+        json!([
+            {"name": "home", "online": true},
+            {"name": "Hub", "online": true},
+            {"name": "100.64.0.2", "online": true},
+            {"name": "missing", "online": null},
+            {"name": "twin", "online": null}
+        ])
+    );
+    let mut offline = before.clone();
+    offline.exit_nodes[1].online = Some(false);
+    offline.exit_nodes[2].online = Some(false);
+
+    let published = rig.events.lock().unwrap().len();
+    for online in [false, true] {
+        write_status(&rig.dir, &peers(online)).await;
+        rig.egress.tick().await;
+        rig.egress.tick().await;
+    }
+    assert_eq!(status(&rig), before);
+    let events = rig.events.lock().unwrap();
+    assert_eq!(&events[published..], &[offline, before]);
+}
+
+#[tokio::test]
 async fn a_repeated_state_gets_a_new_id_but_a_repeated_delivery_keeps_it() {
     let mut config = WorkerConfig::default();
     let mut route = RouteConfig {
@@ -844,28 +884,20 @@ async fn a_route_whose_settings_change_goes_down_before_it_comes_back() {
     assert!(status(&rig).up);
 
     let mut changed = (**rig.config.load()).clone();
-    changed
-        .egress
-        .routes
-        .get_mut("home")
-        .unwrap()
-        .expect_addresses = vec!["198.51.100.7".into()];
+    let route = changed.egress.routes.get_mut("home").unwrap();
+    route.exit_nodes.push("hub".into());
     rig.config.store(Arc::new(changed));
+    let restarting = json!([{"name": "home", "online": null}, {"name": "hub", "online": null}]);
+    assert_eq!(json!(status(&rig).exit_nodes), restarting);
     rig.egress.tick().await;
 
-    let events = rig.events.lock().unwrap().clone();
-    let last_up = events.iter().rposition(|e| e.up).unwrap();
-    let down = events
+    let events = rig.events.lock().unwrap();
+    let reason = "the route's settings changed; it is starting again";
+    let restarted = events
         .iter()
-        .skip(last_up.saturating_sub(1))
-        .find(|e| !e.up);
-    let restarted = events.iter().any(|e| {
-        !e.up && e.reason.as_deref() == Some("the route's settings changed; it is starting again")
-    });
-    assert!(
-        restarted,
-        "the restart is published as down first: {down:?}"
-    );
+        .find(|e| !e.up && e.reason.as_deref() == Some(reason))
+        .expect("the restart is published as down first");
+    assert_eq!(json!(restarted.exit_nodes), restarting);
 }
 
 #[tokio::test]
@@ -1047,6 +1079,7 @@ async fn a_node_that_must_sign_in_again_is_down_before_it_does() {
     let state = status(&rig);
     assert!(!state.up);
     assert_eq!(state.exit_node.name, "home", "still the route's exit node");
+    assert_eq!(state.exit_nodes[0].online, None);
     assert!(closed(&mut open).await, "the open connection was cut");
     assert!(!gate_forwards(rig.port).await);
 }
@@ -1567,6 +1600,7 @@ async fn a_crashed_daemon_takes_the_route_down_and_is_started_again() {
     let _taken = take(port).await;
     let down = tick_until(&rig, 50, |state| !state.up && !state.daemon).await;
     assert!(down.reason.unwrap().contains("the route's daemon"));
+    assert_eq!(down.exit_nodes[0].online, None);
     // It still reports the node running and its exit node in use, so the route comes back.
     tick_until(&rig, 50, |state| state.up).await;
     assert_ne!(daemon_gone::pid(&rig.dir).unwrap(), pid);
@@ -1591,6 +1625,10 @@ async fn a_removed_route_stops_its_daemon_and_frees_its_port() {
         "{last:?}"
     );
     assert_eq!(last.reason.as_deref(), Some("the route was removed"));
+    assert_eq!(
+        json!(last.exit_nodes),
+        json!([{"name": "home", "online": null}])
+    );
 }
 
 #[tokio::test]
@@ -1603,7 +1641,12 @@ async fn a_route_has_joined_once_its_node_ran_and_not_before() {
     rig.egress.tick().await;
     assert!(!routes::list(&rig.egress, ListInput {}).routes[0].joined);
     report(&rig, &[("home", true, true)]).await;
-    assert!(routes::list(&rig.egress, ListInput {}).routes[0].joined);
+    let routes = routes::list(&rig.egress, ListInput {}).routes;
+    assert!(routes[0].joined);
+    assert_eq!(
+        routes[0].state.as_ref().unwrap().exit_nodes,
+        status(&rig).exit_nodes
+    );
 }
 
 #[tokio::test]
@@ -1853,12 +1896,17 @@ async fn a_gate_closed_and_opened_between_two_passes_is_published_as_down_then_u
     write_status(&rig.dir, &[("home", true, true)]).await;
     bus_told(&rig, told + 2).await;
     assert!(!status(&rig).up);
+    assert_eq!(status(&rig).exit_nodes[0].online, Some(true));
+    assert_eq!(rig.events.lock().unwrap().len(), published);
+    rig.egress.tick().await;
     rig.egress.tick().await;
     assert!(status(&rig).up, "{:?}", status(&rig));
 
     assert_eq!(ups_since(&rig, published), [false, true]);
     let events = rig.events.lock().unwrap();
     let down = &events[published];
+    assert_eq!(down.exit_nodes[0].online, Some(true));
+    assert_eq!(down.exit_nodes, events[published + 1].exit_nodes);
     assert!(
         down.reason.as_deref().unwrap().contains("gate is closed"),
         "{down:?}"
@@ -1899,6 +1947,13 @@ async fn another_name_goes_on(probe_seconds: u64) {
     .unwrap();
     assert!(state.up, "{state:?}");
     assert_eq!(state.exit_node.name, "100.64.0.1");
+    assert_eq!(
+        json!(state.exit_nodes),
+        json!([
+            {"name": "home", "online": true},
+            {"name": "100.64.0.1", "online": true}
+        ])
+    );
     for _ in 0..3 {
         rig.egress.tick().await;
         assert!(status(&rig).up, "{:?}", status(&rig));

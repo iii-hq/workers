@@ -87,6 +87,25 @@
         ],
         "type": "object"
       },
+      "ListedExitNode": {
+        "properties": {
+          "name": {
+            "description": "The name as given in the route's settings.",
+            "type": "string"
+          },
+          "online": {
+            "description": "Whether the route's node sees it online, or null if status is unavailable or the name does not identify exactly one peer.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "Listening": {
         "description": "Whether the worker holds a route's gate ports and accepts on them now.",
         "properties": {
@@ -116,7 +135,7 @@
             "$ref": "#/definitions/Cause"
           }
         ],
-        "description": "What caused the last change."
+        "description": "What caused the last change to the route's availability or choice of exit node."
       },
       "confined": {
         "description": "That daemon cannot connect past its exit node, whatever state its node is in: it runs under the kernel's rules (`confined` in the route's settings). Those can still change unless the route is `locked`.",
@@ -137,6 +156,13 @@
           }
         ],
         "description": "The exit node the route uses or is waiting for."
+      },
+      "exit_nodes": {
+        "description": "All exit nodes in the order the route lists them.",
+        "items": {
+          "$ref": "#/definitions/ListedExitNode"
+        },
+        "type": "array"
       },
       "http_proxy": {
         "description": "The route's HTTP proxy, when it has one.",
@@ -185,6 +211,7 @@
       "daemon",
       "event_id",
       "exit_node",
+      "exit_nodes",
       "listening",
       "proxy",
       "route",
@@ -280,6 +307,25 @@
         ],
         "type": "object"
       },
+      "ListedExitNode": {
+        "properties": {
+          "name": {
+            "description": "The name as given in the route's settings.",
+            "type": "string"
+          },
+          "online": {
+            "description": "Whether the route's node sees it online, or null if status is unavailable or the name does not identify exactly one peer.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "Listening": {
         "description": "Whether the worker holds a route's gate ports and accepts on them now.",
         "properties": {
@@ -309,7 +355,7 @@
             "$ref": "#/definitions/Cause"
           }
         ],
-        "description": "What caused the last change."
+        "description": "What caused the last change to the route's availability or choice of exit node."
       },
       "confined": {
         "description": "That daemon cannot connect past its exit node, whatever state its node is in: it runs under the kernel's rules (`confined` in the route's settings). Those can still change unless the route is `locked`.",
@@ -330,6 +376,13 @@
           }
         ],
         "description": "The exit node the route uses or is waiting for."
+      },
+      "exit_nodes": {
+        "description": "All exit nodes in the order the route lists them.",
+        "items": {
+          "$ref": "#/definitions/ListedExitNode"
+        },
+        "type": "array"
       },
       "http_proxy": {
         "description": "The route's HTTP proxy, when it has one.",
@@ -378,6 +431,7 @@
       "daemon",
       "event_id",
       "exit_node",
+      "exit_nodes",
       "listening",
       "proxy",
       "route",

@@ -154,6 +154,8 @@ Observe `tailscale::egress::on-changed` when something must react as an egress
 route goes down or comes back: pause a job that sends through it, or tell a
 person. It saves polling `egress::status`, also after `egress::use`: a switch
 usually returns with the route still down, and the event says when it is up.
+To watch backups while the route stays up, compare `exit_nodes` across
+events and treat `online: null` as unknown.
 Before a single request, `egress::status` is enough.
 
 Register the target function, then observe the event for the route you use:

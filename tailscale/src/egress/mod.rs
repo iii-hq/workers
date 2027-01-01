@@ -74,7 +74,9 @@ pub struct RouteState {
     pub listening: Listening,
     /// The exit node the route uses or is waiting for.
     pub exit_node: ExitNodeState,
-    /// What caused the last change.
+    /// All exit nodes in the order the route lists them.
+    pub exit_nodes: Vec<ListedExitNode>,
+    /// What caused the last change to the route's availability or choice of exit node.
     pub cause: Cause,
     /// Unix seconds since `up` last changed.
     pub since: u64,
@@ -110,9 +112,10 @@ pub enum Cause {
     Outside,
 }
 
-/// What `step` knew about a change, for its cause.
+/// What `step` learned from the route and its daemon.
 #[derive(Default, Clone, Copy)]
-struct Hint {
+struct Hint<'a> {
+    status: Option<&'a Status>,
     outside: bool,
     by_hand: bool,
     probe_failed: bool,
@@ -155,6 +158,28 @@ pub struct ExitNodeState {
     pub online: bool,
     /// Whether the route's node uses it now.
     pub in_use: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListedExitNode {
+    /// The name as given in the route's settings.
+    pub name: String,
+    /// Whether the route's node sees it online, or null if status is unavailable or the name does
+    /// not identify exactly one peer.
+    pub online: Option<bool>,
+}
+
+fn listed_exit_nodes(route: &RouteConfig, status: Option<&Status>) -> Vec<ListedExitNode> {
+    route
+        .exit_nodes
+        .iter()
+        .map(|name| ListedExitNode {
+            name: name.clone(),
+            online: status
+                .and_then(|s| decide::find_peer(s, name))
+                .map(|peer| peer.online),
+        })
+        .collect()
 }
 
 /// An egress route's state when it changed.
@@ -397,6 +422,13 @@ impl Egress {
         let mut state = self.states.read().unwrap().get(route).cloned()?;
         if let Some(config) = self.settings().egress.routes.get(route) {
             state.listening = self.listening(route, config);
+            // A settings edit can be visible before the pass has replaced the old daemon.
+            let names = state.exit_nodes.iter().map(|node| &node.name);
+            if names.ne(&config.exit_nodes)
+                || (state.daemon && !self.daemons.lock().unwrap().contains(route))
+            {
+                state.exit_nodes = listed_exit_nodes(config, None);
+            }
         }
         if state.up && (!state.listening.socks || state.listening.http == Some(false)) {
             state.up = false;
@@ -579,6 +611,9 @@ impl Egress {
                     state.went_down();
                     state.daemon = false;
                     state.confined = false;
+                    for node in &mut state.exit_nodes {
+                        node.online = None;
+                    }
                     state.listening.socks = false;
                     state.listening.http = state.listening.http.map(|_| false);
                     state.reason = Some("the route was removed".to_string());
@@ -596,6 +631,7 @@ impl Egress {
                     state.daemon = false;
                     state.confined = false;
                     state.went_down();
+                    state.exit_nodes = listed_exit_nodes(&settings.egress.routes[name], None);
                     state.reason =
                         Some("the route's settings changed; it is starting again".to_string());
                     self.emit_change(state.clone());
@@ -1003,6 +1039,7 @@ impl Egress {
             up,
             reason,
             Hint {
+                status: Some(&status),
                 outside,
                 by_hand: by_hand.is_some(),
                 probe_failed,
@@ -1414,7 +1451,7 @@ impl Egress {
         exit_node: Option<ExitNodeState>,
         up: bool,
         reason: Option<String>,
-        hint: Hint,
+        hint: Hint<'_>,
     ) {
         let exit_node = exit_node.unwrap_or_else(|| ExitNodeState {
             name: route.exit_nodes[0].clone(),
@@ -1426,6 +1463,9 @@ impl Egress {
         if !up && let Some(behind) = self.gates.lock().unwrap().get(name) {
             behind.gate.shut();
         }
+        let daemon = self.daemons.lock().unwrap().contains(name);
+        // The HTTP proxy may have forced a restart after we read the daemon.
+        let exit_nodes = listed_exit_nodes(route, hint.status.filter(|_| daemon));
         let mut states = self.states.write().unwrap();
         // The gate closed after the last pass and opens again in this one: whatever went through
         // the route was cut, so that is published before the route is up again.
@@ -1470,7 +1510,6 @@ impl Egress {
             Some(_) if hint.outside => Cause::Outside,
             Some(p) => p.cause,
         };
-        let daemon = self.daemons.lock().unwrap().contains(name);
         let next = RouteState {
             route: name.to_string(),
             up,
@@ -1483,6 +1522,7 @@ impl Egress {
                 .then(|| format!("http://127.0.0.1:{}", route.http_port)),
             listening: self.listening(name, route),
             exit_node,
+            exit_nodes,
             cause,
             since,
         };

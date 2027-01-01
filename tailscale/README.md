@@ -225,7 +225,7 @@ Removing a route stops its node and keeps its state folder. The node stays in th
 
 ### Observing events
 
-`tailscale::egress::on-changed` carries the route's state whenever it changes, including when the route goes down, switches exit nodes or reports a different reason. It takes no observer arguments. Filter on `input.route`, `input.up` or `input.cause`. Observe first, then read `tailscale::egress::status` once because earlier changes are not replayed. A change during that read can reach you both ways. Compare the states and skip any `event_id` you have already handled.
+`tailscale::egress::on-changed` carries the route's state whenever it changes, including when the route goes down, switches exit nodes or reports a different reason. A backup changing its `online` status also triggers an event, and `exit_nodes` gives each configured `name` in order with `online` set to `null` when the route's node cannot tell. It takes no observer arguments. Filter on `input.route`, `input.up` or `input.cause`. Observe first, then read `tailscale::egress::status` once because earlier changes are not replayed. A change during that read can reach you both ways. Compare the states and skip any `event_id` you have already handled.
 
 ## Run from source with compose
 
