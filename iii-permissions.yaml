@@ -130,6 +130,9 @@ rules:
   - mcp::linear::whoami
   - mcp::linear::extract_images
   - mcp::linear::instructions
+  # mcp-server: where MCP clients from outside call in. The harness, fp and
+  # code-runner refuse it to agents whatever a policy says.
+  - '!mcp-server::handler'
   # acp-client. Its probe starts agent processes, and an agent must not drive
   # another agent's turns: that agent runs with its own permissions. The
   # harness, fp and code-runner refuse these whatever a policy says.
@@ -275,6 +278,8 @@ rules:
   - '!database::testConnection'
   - '!database::mention::search'
   - '!database::mention::get'
+  # The message of the Chat, for the iii app alone.
+  - '!database::native-ui'
   - '!judge::on-config-change'
   - '!judge-semif::on-config-change'
   - '!judge-semif::on-judge-config-change'
@@ -299,6 +304,9 @@ rules:
   - '!storage::saveBucket'
   - '!storage::deleteBucket'
   - '!storage::testBucket'
+  # The message of the Chat and the files it draws, for the iii app alone.
+  - '!storage::native-ui'
+  - '!storage::readForMessage'
   # harness: deny-by-default for in-run agents (harness.md § Agent exposure).
   # send/run let a model start arbitrary turns outside any max_turns guard;
   # compact rewrites a session's history (the console's control plane);
@@ -406,12 +414,19 @@ rules:
   - '!harness::limits::get'
   - '!harness::limits::forget'
   - '!harness::limits::always'
+  # A call made for a conversation while no turn makes it (a widget its agent
+  # wrote), and the person's yes to it. The harness, code-runner and fp refuse
+  # these to an agent whatever a policy says.
+  - '!harness::outside::*'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
   # Usage over a window (chat-ux W1.9) names every conversation's title and
   # cost; the person reads it on the settings page, agents never do.
   - '!harness::metrics::usage'
+  # What each worker knows of a conversation, any one that is asked about, for
+  # the pane beside it in the iii app.
+  - '!harness::context-widgets'
   # Autocompact (chat-projects phase 3): the settings page's models with
   # their limits and the engine's log of automatic compactions, which names
   # every conversation's title; the person reads them, agents never do.
@@ -873,6 +888,8 @@ rules:
   # Home's own chat: which it is, who runs it and what it may do is the
   # person's, and what it tells its apps is theirs.
   - '!home::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!home::context::*'
   - home::get
   - home::look
   - home::widgets
@@ -882,6 +899,29 @@ rules:
   # palette: what the person chose in a palette is theirs to say. Its search
   # shows titles and lines of chats, and asks as session::search does.
   - '!palette::picked'
+  # widgets: agents write widgets in their own conversation; what one does
+  # later is its conversation's to allow.
+  # The iii app's: it opens a widget to draw it, says where the person keeps it
+  # and what went wrong on their screen. A pass of widgets::open is what the
+  # calls of a widget go with.
+  - '!widgets::open'
+  - '!widgets::keep'
+  - '!widgets::report'
+  # What this worker observes with.
+  - '!widgets::on-event'
+  - '!widgets::on-conversation-deleted'
+  # What a widget's own script reaches, by the app and with its pass.
+  - '!widget::*'
+  # widgets::on-change has no rule: a deny would keep agents from observing it
+  # too, and it carries nothing to hide. A call, which would make an event up,
+  # asks.
+  # A widget does nothing by being written: each call it makes later goes by the
+  # rules of its conversation, and one that changes something waits for a touch.
+  - widgets::guide
+  - widgets::write
+  - widgets::read
+  - widgets::list
+  - widgets::remove
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,

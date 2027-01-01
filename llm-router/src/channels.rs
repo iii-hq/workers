@@ -28,6 +28,9 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::chat::relay::{CallerGone, FrameSink, ReadEvent, RelayRead, RouterChannel};
 
+/// How the SDK says that nobody reads a stream any more.
+const READER_LEFT: &str = "its reader left";
+
 enum SinkMsg {
     Frame(String),
     Close,
@@ -76,6 +79,7 @@ fn spawn_writer_forwarder(iii: IIIClient, r: StreamChannelRef) -> Arc<SdkSink> {
     let closed_for_task = closed.clone();
     tokio::spawn(async move {
         let mut writer: Option<OutputStream> = None;
+        let mut write_failed = false;
         while let Some(msg) = rx.recv().await {
             if writer.is_none() {
                 match open_output(&iii, &r) {
@@ -90,8 +94,12 @@ fn spawn_writer_forwarder(iii: IIIClient, r: StreamChannelRef) -> Arc<SdkSink> {
             let Some(output) = writer.as_ref() else { break };
             match msg {
                 SinkMsg::Frame(m) => {
-                    if output.send_text(&m).await.is_err() {
+                    if let Err(error) = output.send_text(&m).await {
+                        // Its reader left (a stop, a chat that ended), or the
+                        // connection broke: the frames after this one are lost.
+                        tracing::info!(channel_id = %r.channel_id, %error, "router stream: a frame was not written");
                         closed_for_task.store(true, Ordering::SeqCst);
+                        write_failed = true;
                         break;
                     }
                 }
@@ -99,7 +107,17 @@ fn spawn_writer_forwarder(iii: IIIClient, r: StreamChannelRef) -> Arc<SdkSink> {
             }
         }
         if let Some(output) = writer {
-            let _ = output.close().await;
+            match output.close().await {
+                Ok(()) => {}
+                Err(_) if write_failed => {}
+                // After every ordinary answer, since the relay stops reading at
+                // the last frame, and after a stop. The SDK has this error for a
+                // stream it could not open, too, and only its text tells them apart.
+                Err(Error::StreamClosed(why)) if why.ends_with(READER_LEFT) => {}
+                Err(error) => {
+                    tracing::info!(channel_id = %r.channel_id, %error, "router stream: closing the write end failed");
+                }
+            }
         }
     });
     Arc::new(SdkSink { tx, closed })
@@ -162,6 +180,7 @@ async fn create_pipe_refs(iii: &IIIClient) -> Result<(StreamChannelRef, StreamCh
 /// Mint a fresh router-owned iii channel for one provider attempt.
 pub async fn create_router_channel(iii: &IIIClient) -> Result<RouterChannel, Error> {
     let (writer_ref, reader_ref) = create_pipe_refs(iii).await?;
+    let channel_id = reader_ref.channel_id.clone();
     let input = InputStream::from_ref(reader_ref, iii)?;
 
     // reader: a pump task forwards the text frames into an mpsc the relay
@@ -180,7 +199,15 @@ pub async fn create_router_channel(iii: &IIIClient) -> Result<RouterChannel, Err
                         }
                     }
                     Some(Ok(ChannelItem::Binary(_))) => {}
-                    _ => break, // closed or errored -> sender drops -> EOF
+                    // Cancelled on this side: the relay has read the last frame
+                    // and its handler returned before this task saw it.
+                    Some(Err(Error::StreamClosed(_))) => break,
+                    Some(Err(error)) => {
+                        // The relay sees the sender drop, as at a clean end.
+                        tracing::warn!(channel_id, %error, "router stream: reading an answer failed");
+                        break;
+                    }
+                    None => break, // closed -> sender drops -> EOF
                 },
                 _ = cancel_pump.notified() => {
                     input.cancel().await;

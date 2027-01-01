@@ -820,7 +820,12 @@ describe('footer', () => {
         canImport
         progress={{ done: 0, total: 0, title: '' }}
         summary={null}
-        continueIn={{ name: 'Claude Code', checked, onChange: noop }}
+        continueIn={{
+          name: 'Claude Code',
+          openElsewhere: 'Type /bg there first.',
+          checked,
+          onChange: noop,
+        }}
         {...handlers}
       />,
     )
@@ -935,11 +940,24 @@ describe('mergePages', () => {
 
   it('keeps a conversation once when a history that is being written shifts onto the next page', () => {
     const merged = mergePages(
-      { ...page(['a', 'b'], '2'), skipped: 1 },
-      { ...page(['b', 'c'], null), skipped: 2 },
+      {
+        ...page(['a', 'b'], '2'),
+        skipped: 1,
+        skipped_histories: [{ id: 'x', reason: 'No messages' }],
+      },
+      {
+        ...page(['b', 'c'], null),
+        skipped: 2,
+        // `x` shifted onto this page, as `b` did.
+        skipped_histories: [
+          { id: 'x', reason: 'No messages' },
+          { id: 'y', reason: 'No messages' },
+        ],
+      },
     )
     expect(merged.conversations.map((c) => c.id)).toEqual(['a', 'b', 'c'])
     expect(merged.next_cursor).toBeNull()
-    expect(merged.skipped).toBe(3)
+    expect(merged.skipped).toBe(2)
+    expect(merged.skipped_histories?.map((h) => h.id)).toEqual(['x', 'y'])
   })
 })
