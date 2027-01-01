@@ -712,6 +712,38 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog10-message',
+    app: 'catalog10-message',
+    description:
+      'Catalogue 10, a message of the Chat: ready carries the declaration of "kept" (of two functions, when done, catalog 10, and reads: the function of its picture) while the app declares 1. The host mounts it for the calls of one answer ([6, inst, "kept", {calls: [{fn, input, output, state}]}, {kind: "message", w: 660, h: 480, session: "s1"}]): the root is a Message (43) whose text (16) is the words, over an Image and a Band (7). One call more is [11, inst, {calls}], which changes the text and adds an Image in place; a third call says nothing (its input has no key): left (17) is [2], and its row stays. Another width is [10, inst, {w, h}]. Open asks openUrl for an address of its own worker, answered without a question. A second message whose view throws is a Message with its text and an empty body, after a reportError that isn\'t fatal; a third, whose call says nothing, has neither, and left is [0].',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      const put = (key, size) => ({ fn: 'demo::put', input: { bucket: 'shop', key }, output: { size } })
+      const inst = await h.mountMessage('kept', [put('mug.png', 48_210)])
+      const two = [put('mug.png', 48_210), { ...put('cap.png', 9_100), fn: 'demo::finish' }]
+      await h.setMessageCalls(inst, two)
+      await h.setMessageCalls(inst, [...two, { fn: 'demo::put', input: { bucket: 'shop' }, output: {} }])
+      await h.resizeMessage(inst, 300)
+      await h.press('open')
+      await h.mountMessage('kept', [put('broken', 1)])
+      await h.mountMessage('kept', [{ fn: 'demo::put', input: {}, output: {} }])
+    },
+  },
+  {
+    name: 'catalog10-pieces',
+    app: 'catalog10-pieces',
+    description:
+      "Catalogue 10, the pieces of a message beside Band: a Head (8) with no title (the host puts the worker's name), its code (18) and a Button in slot 0; Places (9) with three titles (16) and at (17) 0, the second Text on it with other words for the last picture (still, 24); a Crew (91) whose items (17) have labels, one active and one pending. The Head's press asks openUrl for an address of the worker's own. select [2] of Places calls demo::move, and its answer moves at to 2, changes the second Text in place, and gives the Crew another label (16) and other items.",
+    host: { ns: 'demo', ...HOST },
+    calls: { 'demo::move': () => ({}) },
+    async run(h) {
+      const output = { key: 'ACME-23', title: 'Gift cards at checkout', status: 'todo' }
+      await h.mountMessage('ticket', [{ fn: 'demo::move', input: { key: 'ACME-23' }, output }])
+      await h.press('head')
+      await h.select('places', 2)
+    },
+  },
+  {
     name: 'catalog11-files',
     app: 'catalog11-files',
     description:
@@ -757,7 +789,7 @@ export const FLOWS = [
   },
 ]
 
-/** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
+/** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns, long ones of numbers in full lines. */
 export function formatJson(value, indent = '') {
   const inner = `${indent}  `
   if (Array.isArray(value)) {
@@ -766,6 +798,7 @@ export function formatJson(value, indent = '') {
       const line = oneLine(value)
       if (indent.length + line.length <= 116) return line
     }
+    if (value.every((v) => typeof v === 'number')) return `[\n${filled(value, inner)}\n${indent}]`
     return `[\n${value.map((v) => inner + formatJson(v, inner)).join(',\n')}\n${indent}]`
   }
   if (value && typeof value === 'object') {
@@ -774,6 +807,18 @@ export function formatJson(value, indent = '') {
     return `{\n${keys.map((k) => `${inner}${JSON.stringify(k)}: ${formatJson(value[k], inner)}`).join(',\n')}\n${indent}}`
   }
   return JSON.stringify(value)
+}
+
+/** Numbers one after another, as many as a line of 120 columns has room for. */
+function filled(numbers, indent) {
+  const lines = ['']
+  numbers.forEach((n, i) => {
+    const word = i < numbers.length - 1 ? `${n},` : `${n}`
+    const line = lines[lines.length - 1]
+    if (line && indent.length + line.length + 1 + word.length > 120) lines.push(word)
+    else lines[lines.length - 1] = line ? `${line} ${word}` : word
+  })
+  return lines.map((line) => indent + line).join('\n')
 }
 
 const isFlat = (a) =>

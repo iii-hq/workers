@@ -46,6 +46,7 @@ const FORBIDDEN: &[&str] = &[
     "storage::saveBucket",
     "storage::deleteBucket",
     "storage::getBucket",
+    "storage::readForMessage",
     "voice::choices::check",
     "voice::choices::set",
     "voice::choices::remove",

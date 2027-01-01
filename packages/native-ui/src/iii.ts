@@ -183,6 +183,7 @@ export interface ShareHostFile {
 }
 
 export interface Clipboard {
+  /** Puts words on it. A message of the Chat does within 5 s of a touch on it, else `forbidden`. */
   writeText(text: string): Promise<void>
   /**
    * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
@@ -435,7 +436,12 @@ export interface Iii {
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
   readonly clipboard: Clipboard
-  /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
+  /**
+   * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
+   * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
+   * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
+   * message both, within 5 s of a touch on it.
+   */
   openUrl(url: string): Promise<boolean>
   /**
    * The system's own sheet for sharing. It resolves when the sheet is shown,
@@ -910,8 +916,11 @@ export const iii: Iii = {
     },
   },
   openUrl(url) {
-    if (!URL_SCHEMES.test(String(url))) {
-      return Promise.reject(new IiiError('forbidden', `openUrl only opens http, https and mailto URLs (not ${url})`))
+    const own = `iii://${iii.app.ns}/`
+    if (!URL_SCHEMES.test(String(url)) && !String(url).startsWith(own)) {
+      return Promise.reject(
+        new IiiError('forbidden', `openUrl only opens http, https and mailto URLs, and ${own}… (not ${url})`),
+      )
     }
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },

@@ -11,6 +11,7 @@ import { EVENTS } from './generated/events'
 import type {
   AvatarProps,
   BadgeProps,
+  BandProps,
   BlocksProps,
   BoxProps,
   ButtonProps,
@@ -23,12 +24,14 @@ import type {
   ColumnProps,
   CompareProps,
   CountdownProps,
+  CrewProps,
   DialProps,
   DiffProps,
   DividerProps,
   EmptyStateProps,
   FlowProps,
   GaugeProps,
+  HeadProps,
   HeatGridProps,
   HtmlViewProps,
   IconButtonProps,
@@ -38,9 +41,11 @@ import type {
   ListDetailProps,
   ListRowProps,
   MarkdownProps,
+  MessageProps,
   MeterProps,
   PageProps,
   PinProps,
+  PlacesProps,
   ProgressProps,
   RemoteScreenProps,
   RingProps,
@@ -318,6 +323,27 @@ function defaultOf(node: ElementNode, tag: number): unknown {
 export const Column = /* @__PURE__ */ make<ColumnProps>('Column')
 export const Row = /* @__PURE__ */ make<RowProps>('Row')
 export const Box = /* @__PURE__ */ make<BoxProps>('Box')
+
+/**
+ * A Column filled with the worker's own colour, its tile's (catalogue 10):
+ * what is in it is drawn in the ink of that colour. A Band in a Band is a
+ * shade deeper.
+ */
+export const Band = /* @__PURE__ */ make<BandProps>('Band')
+
+/**
+ * The first line of a message (catalogue 10): the worker's glyph, a title,
+ * what the thing is called there and one small control. In a Band it is in
+ * its ink.
+ */
+export const Head = /* @__PURE__ */ make<HeadProps>('Head')
+
+/**
+ * One thing in the place it is in, out of a few (catalogue 10): the
+ * children are the thing, on a sheet of the worker's colour in the place
+ * `at`. Move `at` when `onSelect` says that another was pressed.
+ */
+export const Places = /* @__PURE__ */ make<PlacesProps>('Places')
 export const Scroll = /* @__PURE__ */ make<ScrollProps>('Scroll')
 export const Spacer = /* @__PURE__ */ make<SpacerProps>('Spacer')
 export const Divider = /* @__PURE__ */ make<DividerProps>('Divider')
@@ -612,6 +638,12 @@ export const ListDetail = /* @__PURE__ */ make<ListDetailProps>('ListDetail')
  * which never scrolls.
  */
 export const Widget = /* @__PURE__ */ make<WidgetProps>('Widget')
+
+/**
+ * Catalogue 10: the root of a message of the Chat. `defineMessage` makes it
+ * around what its view gives: an app doesn't write it.
+ */
+export const Message = /* @__PURE__ */ make<MessageProps>('Message')
 export const Sheet = /* @__PURE__ */ make<SheetProps>('Sheet')
 export const RemoteScreen = /* @__PURE__ */ placed<RemoteScreenProps>('RemoteScreen', 'region', 'onRegion')
 
@@ -663,6 +695,9 @@ export const Ring = /* @__PURE__ */ make<RingProps>('Ring')
 
 /** Where something is between its start, the day it is due and the day it will land (catalogue 8). */
 export const Road = /* @__PURE__ */ make<RoadProps>('Road')
+
+/** An i for each thing, done, going on or to come, on one line (catalogue 10): checks, or the runs of a day. */
+export const Crew = /* @__PURE__ */ make<CrewProps>('Crew')
 
 /**
  * A board of tiles that arranges itself by its width (catalogue 8): the

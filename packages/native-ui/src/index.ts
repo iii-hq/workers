@@ -152,6 +152,17 @@ export {
   type ListProps,
   type ListSource,
 } from './list'
+export {
+  defineMessage,
+  type MessageCall,
+  type MessageDeclaration,
+  type MessageDefinition,
+  type MessageHandle,
+  type MessageOptions,
+  type Surface,
+  useMessage,
+  useSurface,
+} from './message'
 export { regionAround } from './region'
 export type {
   Binding,

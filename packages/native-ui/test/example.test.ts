@@ -1116,7 +1116,12 @@ describe('examples/catalog8', () => {
   const out = join(pkg, 'examples/catalog8/dist/catalog8.js')
   let source = ''
   beforeAll(async () => {
-    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog8/src/app.tsx'), outfile: out, ns: 'catalog8' })
+    const r = await buildNativeUi({
+      entry: join(pkg, 'examples/catalog8/src/app.tsx'),
+      outfile: out,
+      ns: 'catalog8',
+      shortChildren: true,
+    })
     expect(r.warnings).toEqual([])
     expect(r.ready?.catalog).toBe(8)
     expect(r.widgets.map((w) => w.id)).toEqual(['far', 'lands', 'milestone', 'done'])

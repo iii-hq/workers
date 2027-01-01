@@ -2,10 +2,12 @@
 version: 1
 
 rules:
-  # Console asset delivery and the reload sinks are engine plumbing, never
+  # Console asset delivery, the message of the Chat and the reload sinks are
+  # engine plumbing, never
   # agent-callable. The reload handlers re-fetch the authoritative value and
   # ignore their payload; the denies close the surface anyway.
   - '!database::ui-content'
+  - '!database::native-ui'
   - '!database::on-config-change'
   - '!database::on-secret-change'
   # Connection management is the human's call, made from a connection editor

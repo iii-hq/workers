@@ -800,6 +800,8 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::picture"
                 // The names a widget's settings offer in the iii app.
                 | "queue::options"
+                // The files a message of the Chat draws, in parts.
+                | "storage::readForMessage"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -2294,6 +2296,8 @@ pub(crate) mod tests {
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
             ("queue::native-ui", "console UI"),
+            ("storage::native-ui", "console UI"),
+            ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),

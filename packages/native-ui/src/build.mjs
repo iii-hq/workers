@@ -462,6 +462,11 @@ export function widgetsFileOf(outfile) {
   return outfile.replace(/(\.[cm]?js)?$/, '.widgets.json')
 }
 
+/** `native.js` → `native.messages.json`: the message declarations the worker's descriptor carries. */
+export function messagesFileOf(outfile) {
+  return outfile.replace(/(\.[cm]?js)?$/, '.messages.json')
+}
+
 /**
  * Builds `entry` into `outfile`; `failBytes` is the limit of an app that is
  * really bigger than `limits.bundleFailBytes`; `dropTestTags` leaves out
@@ -469,12 +474,14 @@ export function widgetsFileOf(outfile) {
  * fewer bytes; `dropUnusedTypes` leaves out the tables of the components
  * that aren't in it; `shareStrings` writes a string that is there many
  * times once. Resolves with
- * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
+ * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile,
+ * messages, messagesFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
  * them), their declarations go in `widgetsFile` next to the bundle, for
  * the worker's descriptor (`NativeUi::widgets` in the Rust crate); without
- * widgets that file is removed.
+ * widgets that file is removed. Its messages go in `messagesFile` in the
+ * same way (`NativeUi::messages`).
  */
 export async function buildNativeUi({
   entry,
@@ -518,17 +525,22 @@ export async function buildNativeUi({
     const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke, failBytes, checkIcons })
     await writeAtomic(target, source)
     const widgets = ready?.widgets ?? []
-    let widgetsFile = null
-    if (ready) {
-      const file = widgetsFileOf(target)
-      if (widgets.length) {
-        await writeAtomic(file, `${JSON.stringify(widgets, null, 2)}\n`)
-        widgetsFile = file
-      } else await rm(file, { force: true })
+    const messages = ready?.messages ?? []
+    /** Writes `list` beside the bundle, or takes its file away; without the smoke run nobody knows, and it stays. */
+    const beside = async (file, list) => {
+      if (!ready) return null
+      if (list.length) {
+        await writeAtomic(file, `${JSON.stringify(list, null, 2)}\n`)
+        return file
+      }
+      await rm(file, { force: true })
+      return null
     }
+    const widgetsFile = await beside(widgetsFileOf(target), widgets)
+    const messagesFile = await beside(messagesFileOf(target), messages)
     const sha256 = createHash('sha256').update(source, 'utf8').digest('hex')
     for (const w of warnings) log.warn(`native-ui: ${w}`)
-    return { outfile: target, bytes, sha256, warnings, ready, widgets, widgetsFile }
+    return { outfile: target, bytes, sha256, warnings, ready, widgets, widgetsFile, messages, messagesFile }
   }
 
   if (!watch) return finish(await esbuild.build(options))

@@ -31,7 +31,7 @@ the run's summary). To pick the version yourself, bump `version` in
 
 | Entry | What |
 |---|---|
-| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`, `Widget`), `createList`, `List` and `itemHandler`, `defineWidget`, `param` and `useWidget`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
+| `@iii-dev/native-ui` | `defineApp`, the components (`Column` … `RemoteScreen`, `Widget`), `createList`, `List` and `itemHandler`, `defineWidget`, `param` and `useWidget`, `defineMessage`, `useMessage` and `useSurface`, the `iii` capability object, the hooks, `parseUrl`, `IiiError`, and the Solid primitives an app needs |
 | `@iii-dev/native-ui/renderer` | The `solid-js/universal` renderer the JSX compiles against (the build wires it; apps never import it) |
 | `@iii-dev/native-ui/build` | `buildNativeUi`: TSX → one IIFE bundle, with size limits, a smoke run and `--watch` |
 | `@iii-dev/native-ui/testing` | `createTestHost`: the bundle in `quickjs-emscripten` with the device VM's globals, driven like the app drives it |
@@ -128,6 +128,7 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `endLabels`, `ticks`, `highlight` and `values`, `HeatGrid.cell` and `ink`, a
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
+`catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself),
 `catalog: 11` for catalogue 11 (`iii.files`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
@@ -1447,11 +1448,153 @@ const ask = async (step: number) => {
 }
 ```
 
+### Messages of the Chat (catalogue 10)
+
+A worker can draw what the Chat shows where one of its functions ran, in place
+of the row of the call. It hangs on the call, not on the agent: it is there
+with every harness, also when an agent runs `iii call <fn>` in its shell, and
+no agent has to learn it.
+
+```tsx
+import { Band, Button, Column, defineApp, defineMessage, Icon, iii, Image, Row, Text, useMessage } from '@iii-dev/native-ui'
+
+const report = defineMessage({
+  id: 'report',                                    // ^[a-z][a-z0-9-]{0,31}$
+  of: ['reports::render'],                         // 1–32 functions of this worker, each in one message only
+  reads: ['reports::cover'],                       // what the view calls or shows before anybody touches it
+  when: 'done',                                    // the default; 'started' draws it from a call's first moment
+  params: ({ input, output }) => {                 // a call → what the view needs of it; null leaves it out
+    const made = output as { id?: string; pages?: number } | null
+    return made?.id ? { id: made.id, name: String(input.name), pages: made.pages ?? 0 } : null
+  },
+  text: (all) => (all.length === 1 ? `Made ${all[0].name}` : `Made ${all.length} reports`),
+  view: () => {
+    const m = useMessage<typeof report>()
+    const first = () => m.items()[0]
+    return (
+      <Column gap={0}>
+        <Image file={{ fn: 'reports::cover', payload: { id: first().id } }} aspect={1.6} fit="cover" />
+        <Band padding={16}>
+          <Row gap={12} align="center">
+            <Icon name="file-text" />
+            <Text role="strong" weight={1}>{first().name}</Text>
+            <Button kind="primary" onPress={() => iii.openUrl(`iii://reports/${first().id}`)}>Open</Button>
+          </Row>
+        </Band>
+      </Column>
+    )
+  },
+})
+
+defineApp({ messages: [report], pages: { root: Root } })
+```
+
+- **One answer, one message.** All the calls of its functions that the agent
+  made in one answer are one message, where the first of them was. `params`
+  runs on each, in order, and `items()` has what it made of them: the ones that
+  came out the same are there once, and what stays keeps its object, so a
+  `For` draws only what is new. To keep the last of each thing, use
+  `lastPerKey(items, (i) => i.id)`. A call that failed is never given, and one
+  that `params` left out isn't in the message: their rows stay beside it.
+- **`params({ fn, input, output, state })`** runs in the worker's VM. A string
+  longer than `limits.maxMessageValueChars` (8,192) is cut there, so the bytes
+  of a file never come; `output` is null while the call runs, and when the app
+  has no whole answer. Answer plain JSON, and expect any field to be missing:
+  an agent asks what it likes, and an old conversation has old answers.
+- **`text(items)`** is the message in words, at most
+  `limits.maxMessageTextChars` (500): what is found, copied and read aloud, and
+  what is shown when the view can't be: it threw, the worker left the engine.
+  Without words the plain rows of the calls come back, as when `params` makes
+  nothing of any of them.
+- **`view`** gives what is inside the frame. The host draws the frame, 16 dp
+  corners that cut the body and the card's colour under it, and nothing else:
+  the padding is yours. A message is 300 to 660 dp wide and as tall as its
+  body, up to `limits.maxMessageHeight` (480), where it is cut: end a longer
+  one in a button that opens the rest. Nothing in it scrolls. It takes another
+  height at once when it is given other calls, else at most once a second, and
+  never under a finger, so animate nothing that moves the conversation.
+- **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
+  `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
+  width(), session? }`, with `place` `'message'` or `'dashboard'`.
+- **`Band`** is a Column in the worker's own colour, with that colour's ink on it: text, icons and buttons need nothing
+  said. The colour is the bright one the worker has in the dark theme, and its ink black, in the light theme too; only
+  a worker whose mark has no colour gets the theme's own ink. A `primary` Button in it is filled with the ink, its
+  words white on black, never the worker's colour; the others are a wash of the ink. `tone="muted"` is read on every
+  colour, `faint` isn't: keep it for signs. One Band in another is a shade deeper. Give the reader one, at the foot.
+- **`Head`** is the first line of a message that is about a thing with a name: the worker's glyph on its tile, a title
+  (the worker's name without one), the `code` the thing has there (`ACME-23`), a link with `onPress`, and room for one
+  small control. It brings its own height and padding.
+- **`Places`** is one thing in the place it is in, out of a few, as a ticket in its column: `titles`, `at`, and as
+  children what stands there, on a sheet of the worker's colour. `onSelect(index)` makes the other places buttons;
+  move `at` when the worker's answer came, and the sheet goes there.
+- **`Crew`** is an i for each thing, done, going on or to come: the checks of a pull request with their names
+  (`items`), or the runs of a day over a line with its hours (`axis`).
+- **A `Video` plays in a message**, and one without a `poster` shows its key frame nearest to 1 s: once the message
+  has been on screen for a moment, the app reads the file up to there and its index, `limits.maxCoverBytes` (6 MiB) at
+  most, and keeps the frame. When none comes there is a dark box with the file's type, `MP4`. Give `seconds` and `poster` when the
+  worker has them: then nothing is read before the play button. A file larger than `limits.maxFileBytes` (100 MiB) can't
+  play here: show its name and a way to open it.
+- **It shows what the call said, and nothing more.** A conversation may be read by more people than the worker's own
+  page, so what a message draws, says and copies comes from the input and the output that `params` was given. `reads`
+  is for that same object as it is now (the checks of the pull request that was made), not for more about it, its
+  neighbours or its owner. What a call was told to keep out of a conversation isn't in its answer either: never go and
+  fetch it.
+- **By itself it changes nothing.** A message starts because somebody reads a
+  conversation, maybe an old one, so nobody has pressed anything. What the view
+  calls and shows by itself is named in `reads`; the rest waits for a touch, and
+  one counts for 5 s:
+
+  ```tsx
+  reads: ['reports::get', 'reports::cover'],       // what it calls and shows by itself; these only read
+  ```
+
+  Name only functions that change nothing, and start no work: the app takes your
+  word for it. The function of an `Image`'s `file`, a `Compare`'s two, a
+  `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
+  it as it draws: left out, the picture fails with `forbidden` (the test host
+  reports a violation). The play button is a touch.
+  - **A file is judged by its message.** The app knows which message a piece is
+    in: it counts what that message declares, and a touch on it, whatever else of
+    the worker's is open.
+  - **A call is judged by the worker.** There is one script for all the views of a
+    worker, and a request doesn't say which of them asked. So `iii.call` has the
+    `reads` of all its messages, a touch on one of them lets it call the rest, and
+    while a page or a widget of the worker's is open nothing waits. Don't count
+    on that: a view that calls what it doesn't name in `reads` fails as soon as it is
+    alone.
+  - **A page saves as somebody writes, not only as it closes.** Once a message of the
+    worker's was drawn, what a page calls in `onCleanup` goes out only if somebody
+    touched it, or wrote in it, in the 5 s before it closed.
+  - `iii.clipboard.writeText` waits for a touch as a call does.
+  - A `RemoteScreen` isn't drawn in a message.
+- **What it may ask** is what a widget may (below), and one thing more: a link.
+  Within 5 s of a touch on it `iii.openUrl` asks and opens the web, as in a
+  page, and `iii.openUrl('iii://<ns>/…')`, an address of the worker's own, opens
+  where the iii app shows it, without a question (from a widget too). It answers
+  false where there is no place for it. `iii.nav.push` opens a page of the
+  worker's.
+- **It lives while it is seen.** At most four are live in a conversation; the
+  others are their last picture, and the VM stops 30 s after the last one left
+  the screen. Keep nothing in it that isn't in the calls or in `iii.storage`.
+  The picture stays in the conversation: a text that a person asked to see for a
+  moment, an e-mail address behind a button, has other words for it there,
+  `<Text text={address} still="Hidden" />`.
+- **The declarations** go in `ready.messages`, and the build writes them next
+  to the bundle (`dist/native.messages.json`) for the worker's descriptor
+  (`NativeUi::messages`). A worker may have messages and no page anybody opens:
+  leave `.app(…)` out there. An iii app of an older catalogue shows the rows of
+  the calls as ever.
+- **A worker whose UI takes the place of something built in** (Storage's, one
+  day) says so in its descriptor: `v: 2` and `replaces: 'storage'`. An iii app
+  that can't draw that UI yet has its messages and keeps what it has built in,
+  without a second Storage beside it; one from before catalogue 10 refuses
+  `v: 2` whole and stays as it was.
+
 ### Catalogue 11: the person's own photos and files
 
-Number 10 is kept for the messages a worker draws in the Chat, which come in a
-change of their own: nothing here is of 10, and an iii app says 11 only once it
-draws those too.
+10 is the messages a worker draws in the Chat (above). An iii app says a number
+only when it draws everything up to it, on that platform: 11 is these files and
+those messages.
 
 For an app of any catalogue too: ask `iii.env.catalog >= 11`. The person
 chooses in the system's own way, the script hears names, types and sizes, and
@@ -2135,6 +2278,18 @@ The catalogue 9 one:
 await host.drag('live', 'up')                      // a finger scrolls the page of a RemoteScreen: drag [way]
 ```
 
+The catalogue 10 ones, for messages of the Chat:
+
+```ts
+const m = await host.mountMessage('report', [      // the calls of one answer; { w: 300 } for a narrow one
+  { fn: 'reports::render', input: { name: 'May' }, output: { id: 'r1', pages: 4 } },
+])
+host.messageShows(m)                               // { shows: 'view' | 'text' | 'rows', text, left: [2] }
+await host.setMessageCalls(m, [ … ])               // the answer went on
+await host.resizeMessage(m, 300)
+await host.unmountMessage(m)
+```
+
 An app that asks `iii.env.catalog` is tested on both sides of it:
 `createTestHost({ bundle, catalog: 8 })` is an older iii app.
 
@@ -2293,7 +2448,9 @@ and what it is made of go, Tiles at a width; compare within 1e-6 too),
 `vectors/screen.json` (a RemoteScreen's catalogue 9, `remoteScreen` and
 `media.mark`: a finger's path and the ways it says, how high the foot is, the
 row it goes on from, its eight colours and when they are read, a mark's part
-and outline, and when one that is scrolled starts and stops) and
+and outline, and when one that is scrolled starts and stops),
+`vectors/message.json` (that of `message`: which calls of an answer are one
+message, when it may take another height, and what waits for a touch) and
 `vectors/files.json` (the person's files, `media.files` and `media.pieces`:
 what is left of a name, the type, what `accept` takes, the ways a phone offers,
 what a pick says of the files chosen, the placeholders filled, where the pieces
@@ -2303,7 +2460,8 @@ rules, and its first comment says what each key of them means. Surface's is
 [`src/surface.mjs`](src/surface.mjs), plain JS with no dependency, which a
 host's author may read or import (`@iii-dev/native-ui/surface`): it answers
 what a case that isn't in the file would. Parts' is
-[`src/parts.mjs`](src/parts.mjs) (`@iii-dev/native-ui/parts`), in the same way.
+[`src/parts.mjs`](src/parts.mjs) (`@iii-dev/native-ui/parts`), in the same way,
+and message's [`src/messages.mjs`](src/messages.mjs).
 
 ## The wire, as this SDK writes it
 
