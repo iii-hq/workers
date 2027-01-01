@@ -747,17 +747,20 @@ export function startUiLoader(
     return url.href
   }
 
-  /** A module whose push has not arrived yet still resolves unversioned;
-   *  the server 404s an unregistered path, so the import rejects. */
-  async function importAsset(path: string): Promise<unknown> {
+  /** Imports `path`, and counts a failure so that the next try gets its own address. */
+  async function importCounted(path: string, hash?: string) {
     try {
-      return await importModule(
-        await assetHref(path, modules.get(path), failures.get(path)),
-      )
+      return await importModule(await assetHref(path, hash, failures.get(path)))
     } catch (err) {
       failures.set(path, (failures.get(path) ?? 0) + 1)
       throw err
     }
+  }
+
+  /** A module whose push has not arrived yet still resolves unversioned;
+   *  the server 404s an unregistered path, so the import rejects. */
+  function importAsset(path: string): Promise<unknown> {
+    return importCounted(path, modules.get(path))
   }
 
   async function applyScript(path: string, hash: string) {
@@ -771,7 +774,7 @@ export function startUiLoader(
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(await assetHref(path, hash))
+      const mod = await importCounted(path, hash)
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
@@ -858,7 +861,7 @@ export function startUiLoader(
       if (!script) return
       const link = document.createElement('link')
       link.rel = 'modulepreload'
-      link.href = assetUrl(script.path, script.hash)
+      link.href = assetUrl(script.path, script.hash, failures.get(script.path))
       link.onload = next
       link.onerror = next
       links.push(link)
