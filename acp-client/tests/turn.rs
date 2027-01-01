@@ -890,6 +890,15 @@ fn the_note_says_how_to_link_a_chat() {
 }
 
 #[test]
+fn the_note_says_how_to_write_to_another_agent() {
+    let note = iii_cli_note(fast_run().turn_idle.unwrap(), None);
+    assert!(
+        note.contains(r#"iii call harness::tell --json '{"to": "#),
+        "{note}"
+    );
+}
+
+#[test]
 fn the_note_before_the_context_says_what_follows() {
     let idle = fast_run().turn_idle.unwrap();
     let plain = iii_cli_note(idle, None);

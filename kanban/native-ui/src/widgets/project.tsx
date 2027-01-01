@@ -92,18 +92,25 @@ function ProjectView() {
           <Text testTag="name" role="title" maxLines={2}>
             {p().name}
           </Text>
-          <Row align="end" gap={8}>
-            <Text testTag="done" role="display" size={52}>
-              {String(p().counts.done)}
-            </Text>
-            <Column weight={1} padding={[0, 0, 7, 0]}>
-              <Text role="strong" maxLines={1}>{`of ${p().counts.total} done`}</Text>
-            </Column>
-            <Column padding={[0, 0, 7, 0]}>
-              <Text testTag="ends" role="strong" maxLines={1}>
-                {endsSaid(p(), known().today)}
+          {/* One line while both fit. In a narrow pane, or with large letters, the day goes under the count. */}
+          <Row align="end" justify="spaceBetween" gap={8} wrap>
+            <Row align="end" gap={8}>
+              <Text testTag="done" role="display" size={52}>
+                {String(p().counts.done)}
               </Text>
-            </Column>
+              <Column align="start" padding={[0, 0, 7, 0]}>
+                <Text role="strong" maxLines={1}>{`of ${p().counts.total} done`}</Text>
+              </Column>
+            </Row>
+            <Show when={endsSaid(p(), known().today)}>
+              {(words: () => string) => (
+                <Column align="end" padding={[0, 0, 7, 0]}>
+                  <Text testTag="ends" role="strong" maxLines={1}>
+                    {words()}
+                  </Text>
+                </Column>
+              )}
+            </Show>
           </Row>
         </Column>
         <Row testTag="piles" align="end" gap={APART} padding={[12, EDGE, 14, EDGE]}>
