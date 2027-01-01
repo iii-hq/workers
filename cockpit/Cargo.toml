@@ -51,10 +51,15 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.28"
 
-# Release profile for published binaries: thin LTO with one codegen unit runs
-# faster than Cargo's default, and strip drops the symbol table for a smaller
-# download at no runtime cost.
+# Release profile for published binaries. Thin LTO with 16 codegen units, not one
+# as in other workers here: the release builds in 41 s instead of 89 s, and after
+# a change of one line in 22 s instead of 71 s (16 cores). What a person could feel
+# is the same within what two runs differ by, each binary in turn (medians): a
+# widget of 300 rows compiles in 4.3 ms, and one dashboard::apply on 1,200 widgets
+# with 200 changes kept takes some 100 ms. The four small widgets of tests/widgets
+# take 6.3 ms together instead of 6.2 ms. The binary has 17.6 MB instead of
+# 14.5 MB. strip drops the symbol table.
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = true
