@@ -899,7 +899,10 @@ pub async fn send(
                 &message,
                 &entry_id,
                 person,
-                sender.as_ref(),
+                Marks {
+                    sender: sender.as_ref(),
+                    ..Marks::default()
+                },
             )
             .await?
             .then_some(entry_id)
@@ -963,6 +966,7 @@ pub async fn send(
                 Marks {
                     origin: None,
                     sender: sender.as_ref(),
+                    at_once: false,
                 },
             )
             .await?;
@@ -1063,7 +1067,7 @@ pub(crate) async fn inject(
     session_id: &str,
     message: AgentMessage,
     entry_id: Option<&str>,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
 ) -> Result<super::send::StartOutcome, HarnessError> {
     let cfg = deps.cfg().await;
     let _guard = deps.locks.guard(session_id).await;
@@ -1078,12 +1082,7 @@ pub(crate) async fn inject(
     };
     // Not the transcript: an entry appended before a failed launch never ran.
     if let Some(id) = entry_id
-        && let Some(first) = crate::state::get_idem(
-            &deps.iii,
-            &launched_key(session_id, id),
-            cfg.session_timeout_ms,
-        )
-        .await?
+        && let Some(first) = launched(deps, session_id, id).await?
     {
         return Ok(outcome(first.turn_id, false, true));
     }
@@ -1093,7 +1092,17 @@ pub(crate) async fn inject(
         .as_ref()
         .filter(|record| record.status == TurnStatus::Running)
     {
-        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        if marks.at_once
+            && let Some(id) = entry_id
+            && steer_injected(deps, session_id, live, &message, id, marks).await?
+        {
+            mark_launched(deps, session_id, id, &live.turn_id).await;
+            return Ok(super::send::StartOutcome {
+                merged: true,
+                ..outcome(live.turn_id.clone(), false, false)
+            });
+        }
+        queue_notification(deps, session_id, message, entry_id, marks).await?;
         return Ok(outcome(live.turn_id.clone(), true, false));
     }
     let (route, stored) = super::harnesses::resolve_route(deps, None, Some(session_id)).await?;
@@ -1109,7 +1118,7 @@ pub(crate) async fn inject(
     }
     let mut previous = previous;
     if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
-        queue_notification(deps, session_id, message, entry_id, origin).await?;
+        queue_notification(deps, session_id, message, entry_id, marks).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
     let keyed = entry_id.is_some();
@@ -1135,16 +1144,33 @@ pub(crate) async fn inject(
         message,
         entry_id.clone(),
         opts,
-        Marks {
-            origin,
-            sender: None,
-        },
+        marks,
     )
     .await?;
     if keyed {
         mark_launched(deps, session_id, &entry_id, &turn_id).await;
     }
     Ok(outcome(turn_id, false, false))
+}
+
+/// [`steer_locked`] for a message no person wrote. A turn that waits on a
+/// card is left alone: only the person answers it.
+async fn steer_injected(
+    deps: &Deps,
+    session_id: &str,
+    live: &ExtTurnRecord,
+    message: &AgentMessage,
+    entry_id: &str,
+    marks: Marks<'_>,
+) -> Result<bool, HarnessError> {
+    if crate::ask_store::waits_on_worker(deps, session_id, &live.namespace).await? {
+        return Ok(false);
+    }
+    let route = super::harnesses::resolve_route(deps, None, Some(session_id)).await;
+    let Ok((super::harnesses::Route::Foreign(target), _)) = route else {
+        return Ok(false);
+    };
+    steer_locked(deps, &target, live, message, entry_id, false, marks).await
 }
 
 /// Start the task of a sub-agent an iii agent runs in `target`
@@ -1226,6 +1252,7 @@ pub(crate) async fn delegate(
         Marks {
             origin: Some(&origin),
             sender: None,
+            at_once: false,
         },
     )
     .await
@@ -1237,7 +1264,7 @@ async fn queue_notification(
     session_id: &str,
     message: AgentMessage,
     entry_id: Option<&str>,
-    origin: Option<&Value>,
+    marks: Marks<'_>,
 ) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // Keyed by the entry id, as iii's queue is: a repeat replaces its row.
@@ -1252,8 +1279,8 @@ async fn queue_notification(
         session_id: session_id.to_string(),
         message,
         entry_id,
-        origin: origin.cloned(),
-        sender: None,
+        origin: marks.origin.cloned(),
+        sender: marks.sender.cloned(),
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
@@ -1290,9 +1317,19 @@ fn launched_key(session_id: &str, entry_id: &str) -> String {
     format!("launched:{session_id}:{entry_id}")
 }
 
+/// What [`mark_launched`] noted of `entry_id`.
+pub(crate) async fn launched(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    crate::state::get_idem(&deps.iii, &launched_key(session_id, entry_id), timeout).await
+}
+
 /// Record that a notification's turn was launched, so a repeat of its entry
 /// id runs nothing new. Best effort, as a send's idempotency record is.
-async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &str) {
+pub(crate) async fn mark_launched(deps: &Deps, session_id: &str, entry_id: &str, turn_id: &str) {
     let record = IdemRecord {
         session_id: session_id.to_string(),
         turn_id: turn_id.to_string(),
@@ -1336,7 +1373,7 @@ async fn steer_locked(
     message: &AgentMessage,
     entry_id: &str,
     person: bool,
-    sender: Option<&Sender>,
+    marks: Marks<'_>,
 ) -> Result<bool, HarnessError> {
     if !record.steer || record.stopping || from_own_worker(target) {
         return Ok(false);
@@ -1353,7 +1390,7 @@ async fn steer_locked(
         "harness": record.harness,
         "user_entry_id": entry_id,
     });
-    let told = crate::sender_note::for_worker(message, sender);
+    let told = crate::sender_note::for_worker(message, marks.sender);
     let said = crate::said::put(deps, &record.session_id, &told, record.said, &mut payload).await;
     if person && record.limits.is_some() {
         payload["person"] = json!(true);
@@ -1380,11 +1417,13 @@ async fn steer_locked(
     }
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
-    let marks = Marks {
-        origin: None,
-        sender,
-    };
-    append_user(deps, &record.session_id, message, entry_id, marks).await?;
+    let written = append_user(deps, &record.session_id, message, entry_id, marks).await;
+    if marks.at_once && written.is_err() {
+        // Its agent sends it again when told it failed, and this one has it.
+        append_later(deps, &record.session_id, message, entry_id, marks);
+    } else {
+        written?;
+    }
     if said {
         crate::said::told(deps, &record.session_id).await;
     }
@@ -1425,6 +1464,9 @@ pub(crate) struct Marks<'a> {
     pub origin: Option<&'a Value>,
     /// The chat whose agent sent it ([`crate::calling_chat`]).
     pub sender: Option<&'a Sender>,
+    /// A notification that a running turn is offered at once, as it is a
+    /// person's message ([`steer_locked`]).
+    pub at_once: bool,
 }
 
 async fn append_user(
@@ -1448,6 +1490,46 @@ async fn append_user(
         )
         .await?;
     Ok(())
+}
+
+/// How long what the store would not take is left alone each time.
+pub(crate) const AGAIN_SECS: [u64; 10] = [1, 2, 5, 10, 30, 60, 60, 60, 60, 60];
+
+/// Write in the chat what its running turn took already, when the chat can be
+/// written again. Nothing of it reaches the agent from here.
+// ponytail: in-process, as the asks' retries; a restart before it is written
+// leaves the chat without the entry, which the agent has read.
+fn append_later(
+    deps: &Deps,
+    session_id: &str,
+    message: &AgentMessage,
+    entry_id: &str,
+    marks: Marks<'_>,
+) {
+    let (deps, message) = (deps.clone(), message.clone());
+    let (session_id, entry_id) = (session_id.to_string(), entry_id.to_string());
+    let (origin, sender) = (marks.origin.cloned(), marks.sender.cloned());
+    tokio::spawn(async move {
+        let marks = Marks {
+            origin: origin.as_ref(),
+            sender: sender.as_ref(),
+            at_once: true,
+        };
+        for wait in AGAIN_SECS {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            match append_user(&deps, &session_id, &message, &entry_id, marks).await {
+                Ok(()) => return,
+                Err(error) => {
+                    tracing::warn!(session_id, entry_id, %error, "a message its agent read is not in the chat yet");
+                }
+            }
+        }
+        tracing::error!(
+            session_id,
+            entry_id,
+            "an agent read a message the chat does not show"
+        );
+    });
 }
 
 /// Write the running record, mark the session working, announce the turn
@@ -2015,6 +2097,7 @@ pub(crate) async fn finalize_locked(
             Marks {
                 origin: row.origin.as_ref(),
                 sender: row.sender.as_ref(),
+                at_once: false,
             },
         )
         .await?;

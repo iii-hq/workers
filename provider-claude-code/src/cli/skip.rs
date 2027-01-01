@@ -414,6 +414,7 @@ pub(crate) mod tests {
             options: Default::default(),
             limited: false,
             auto_compact: None,
+            engine_url: None,
         }
     }
 
