@@ -7,12 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { ChatReading } from '@/hooks/use-chat-reading'
-import {
-  endedAt,
-  isUnread,
-  newsAt,
-  type ReadableChat,
-} from '@/lib/read-marks'
+import { endedAt, isUnread, newsAt, type ReadableChat } from '@/lib/read-marks'
 import type { Conversation } from '@/types/chat'
 
 /**

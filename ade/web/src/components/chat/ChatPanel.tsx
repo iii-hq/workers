@@ -790,12 +790,7 @@ export function ChatPanel({
     [showChat, visible, displayedId],
   )
   const wakeTime = useWakeTime(conversations)
-  const woken = useWokenChats(
-    conversations,
-    onScreen,
-    wakeTime,
-    reading.readAt,
-  )
+  const woken = useWokenChats(conversations, onScreen, wakeTime, reading.readAt)
   const asleep = useMemo(
     () => asleepChats(listedConversations, wakeTime),
     [listedConversations, wakeTime],
