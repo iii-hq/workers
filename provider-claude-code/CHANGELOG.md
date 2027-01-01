@@ -46,8 +46,9 @@
   worker talks to directly, instead of a background session it types into. When
   a turn ends and what Claude Code asks come from that process, no longer from
   its terminal's screen. A conversation keeps its Claude session when the
-  setting changes. Off by default (`background`); the README has what it does
-  not do yet.
+  setting changes. If the worker cannot check a project's MCP servers or the
+  settings for the start, it names the file to fix and starts nothing.
+  Off by default (`background`). The README has the file limits.
 - **A conversation shows the pictures of a result**, such as a screenshot Claude
   took or an image it read. Before, it said `[image]`. PNG, JPEG, GIF and WebP,
   about 3 MB in one result; another one still stands there as `[image]`.

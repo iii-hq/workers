@@ -95,8 +95,8 @@ pub(crate) enum Owner<'a> {
 
 #[derive(Debug)]
 pub enum EnsureError {
-    /// The folder is not trusted: what Claude Code said of it.
-    NotTrusted(String),
+    /// What Claude Code said, and what the stream checked for the trust card.
+    NotTrusted(String, Option<Vec<Value>>),
     Failed(String),
     /// Claude Code cannot run without permission questions here (`skip.rs`):
     /// the turn fails with `harness.skip_permissions_refused`.
@@ -266,11 +266,10 @@ impl Worker {
         cwd: &Path,
         model: Option<&str>,
         effort: Option<&str>,
-        skip: bool,
+        mut permission: Vec<String>,
     ) -> Vec<String> {
         // `--settings <file>` first, `harness.claude_args` and the skip flag
         // last (`delegated.rs`).
-        let mut permission = self.permission_flags(id, target, cwd, skip);
         let mut flags: Vec<String> = permission.drain(..2).collect();
         if let Some(model) = model {
             flags.extend(["--model".to_string(), model.to_string()]);
@@ -1062,14 +1061,14 @@ impl Worker {
             cwd_path,
             model.as_deref(),
             effort.as_deref(),
-            skipping,
+            self.permission_flags(id, &target, cwd_path, skipping),
         );
         // The mode the remaining rules give, after a removed mode rule, or in
         // place of the one a session that began in a terminal was left in:
         // never beside a mode the flags name already, nor beside the skip
         // flag (Claude Code then runs in bypass whatever the mode says).
         if !fits_mode || adopted {
-            flags = self.with_mode(id, flags);
+            flags = self.with_mode(flags, || self.restart_mode(id));
         }
         // With no flag only while a daemon holds what its start recorded:
         // one forgot it since, and the start that was to follow did not
@@ -1206,7 +1205,7 @@ impl Worker {
         };
         let (new_bg, new_claude) = match result {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
-            Ok(Started::NotTrusted(said)) => return Err(EnsureError::NotTrusted(said)),
+            Ok(Started::NotTrusted(said)) => return Err(EnsureError::NotTrusted(said, None)),
             Err(error) => {
                 self.keep_unnamed(id, delegated, &target, &error);
                 // Claude Code refused the flag (its warning not accepted,
@@ -1780,8 +1779,8 @@ impl Worker {
         let turn_id = match ensured {
             Ok(_) => turn_id.to_string(),
             // The prompt goes in the turn the trust card's answer opened.
-            Err(EnsureError::NotTrusted(_)) => {
-                match self.trust_then_start(id, turn_id, &want).await {
+            Err(EnsureError::NotTrusted(_, found)) => {
+                match self.ask_to_start(id, turn_id, &want, found).await {
                     Some(turn) => turn,
                     None => return,
                 }
@@ -1968,14 +1967,25 @@ impl Worker {
     /// The folder is not trusted yet: asks the person on a card, trusts it
     /// the way the terminal would, and starts Claude Code. Answers the turn
     /// that types the prompt once Claude Code runs, if any.
+    #[cfg(test)]
     pub(crate) async fn trust_then_start(
         self: &Arc<Self>,
         id: &str,
         turn_id: &str,
         want: &Want,
     ) -> Option<String> {
+        self.ask_to_start(id, turn_id, want, None).await
+    }
+
+    async fn ask_to_start(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        want: &Want,
+        found: Option<Vec<Value>>,
+    ) -> Option<String> {
         self.with(id, |s| s.owes_unsent = Some(want.clone()));
-        let turn = self.trust_and_start(id, turn_id, want).await;
+        let turn = self.trust_and_start(id, turn_id, want, found).await;
         self.with(id, |s| s.owes_unsent = None);
         turn
     }
@@ -1985,6 +1995,7 @@ impl Worker {
         id: &str,
         turn_id: &str,
         want: &Want,
+        found: Option<Vec<Value>>,
     ) -> Option<String> {
         let cwd = self.with(id, |s| s.cwd.clone()).unwrap_or_default();
         let question = format!(
@@ -1993,7 +2004,10 @@ impl Worker {
             crate::cli::util::random_hex(6)
         );
         let outside = self.outside_projects(&cwd).await;
-        let trust = crate::cli::folder::trust_object(&cwd, outside, now_ms());
+        let trust = match found {
+            Some(found) => crate::cli::folder::trust_with(&cwd, outside, now_ms(), found),
+            None => crate::cli::folder::trust_object(&cwd, outside, now_ms()),
+        };
         // Stopped (or replaced) during the lookups: the card is about a
         // message nobody waits for, and with no turn it would open a wake.
         if !self.turn_runs(id, turn_id) {
@@ -2100,7 +2114,7 @@ impl Worker {
                 }
                 turn
             }
-            Err(EnsureError::NotTrusted(said)) => {
+            Err(EnsureError::NotTrusted(said, _)) => {
                 fail(still_not_trusted(
                     &said,
                     &trusting,
@@ -4442,7 +4456,8 @@ mod tests {
                 let mut sess = crate::cli::sess::Sess::new(&id, "/w");
                 sess.delegated = delegated;
                 w.world().sessions.insert(id.clone(), sess);
-                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, false);
+                let permission = w.permission_flags(&id, &w.config, root.path(), false);
+                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, permission);
                 assert_eq!(flags[0], "--settings");
                 assert_eq!(
                     flags.iter().any(|f| f == III_NOTE),

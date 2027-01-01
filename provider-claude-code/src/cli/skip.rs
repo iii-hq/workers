@@ -254,6 +254,33 @@ pub fn refusal(config: &Config, cwd: &Path) -> Option<String> {
 }
 
 fn refusal_with(config: &Config, cwd: &Path, root: bool, managed: &[PathBuf]) -> Option<String> {
+    refusal_from(config, cwd, root, managed, |file| {
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    })
+}
+
+pub(crate) fn stream_refusal(
+    config: &Config,
+    cwd: &Path,
+    files: &crate::cli::link::files::Files,
+) -> Option<String> {
+    let managed = managed_files();
+    refusal_from(config, cwd, runs_as_root(), &managed, |file| {
+        if managed.iter().any(|path| path == file) {
+            serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+        } else {
+            files.get(file)
+        }
+    })
+}
+
+fn refusal_from(
+    config: &Config,
+    cwd: &Path,
+    root: bool,
+    managed: &[PathBuf],
+    read: impl Fn(&Path) -> Option<Value>,
+) -> Option<String> {
     if root {
         return Some(format!(
             "Claude Code refuses {FLAG} when it runs as root, and this worker runs Claude Code as root. {WHAT_TO_DO}"
@@ -265,10 +292,7 @@ fn refusal_with(config: &Config, cwd: &Path, root: bool, managed: &[PathBuf]) ->
         cwd.join(".claude/settings.local.json"),
     ]);
     for file in files {
-        let Some(settings) = std::fs::read(&file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
+        let Some(settings) = read(&file) else {
             continue;
         };
         if settings["permissions"]["disableBypassPermissionsMode"] == "disable" {
@@ -657,7 +681,7 @@ pub(crate) mod tests {
         match error {
             EnsureError::Refused(reason) => (true, reason),
             EnsureError::Failed(reason) => (false, reason),
-            EnsureError::NotTrusted(said) => panic!("not trusted: {said}"),
+            EnsureError::NotTrusted(said, _) => panic!("not trusted: {said}"),
             EnsureError::Behind => panic!("behind a card"),
             EnsureError::SignInHeld(_) | EnsureError::Stopped | EnsureError::SignInEnded(_) => {
                 panic!("a restart on a sign-in")

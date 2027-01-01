@@ -6,6 +6,7 @@
 //! off in the conversation's settings until the person has said yes. A yes the
 //! project brings along does not count.
 
+use super::files::{self, Files};
 use crate::cli::check::git;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -15,13 +16,6 @@ use std::path::Path;
 pub(crate) const OFF: &str = "disabledMcpjsonServers";
 const ON: &str = "enabledMcpjsonServers";
 const ALL_ON: &str = "enableAllProjectMcpServers";
-
-fn read(file: &Path) -> Option<Value> {
-    let bytes = std::fs::read(file).ok()?;
-    // Claude Code reads one with a byte order mark as well.
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    serde_json::from_slice(bytes).ok()
-}
 
 /// Where Claude Code keeps the answer given in a terminal, in the project.
 const LOCAL: &str = ".claude/settings.local.json";
@@ -51,32 +45,54 @@ pub(crate) struct Unanswered {
     pub local_counts: bool,
 }
 
-/// The names Claude Code would start in `folder` without a word: those of
-/// every `.mcp.json` from there up, but the ones the person allowed. `state` is
-/// the account's `.claude.json`, `settings` its `settings.json`; the third place
-/// is the folder's [`LOCAL`].
-pub(crate) fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unanswered {
-    let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
+/// What the start and, if needed, its trust card use.
+#[derive(Debug)]
+pub(crate) struct Scan {
+    pub files: Files,
+    pub off: Unanswered,
+    pub(super) trusted: bool,
+    pub(super) folder: std::path::PathBuf,
+}
+
+pub(super) fn scan(cwd: &Path, state: &Path, settings: &Path) -> Result<Scan, String> {
+    let folder = cwd.canonicalize().map_err(|_| {
+        format!(
+            "cannot open `{}`. Check the folder and try again.",
+            cwd.display()
+        )
+    })?;
+    let mut files = Files::default();
     let mut names = BTreeSet::new();
     for dir in folder.ancestors() {
-        let file = read(&dir.join(".mcp.json"));
+        let file = files::read(&dir.join(".mcp.json"), Some(dir), 1)?;
         if let Some(servers) = file.as_ref().and_then(|f| f["mcpServers"].as_object()) {
             names.extend(servers.keys().cloned());
         }
+        if dir == folder.as_path() {
+            files.keep(cwd.join(".mcp.json"), file);
+        }
     }
-    if names.is_empty() {
-        return Unanswered::default();
-    }
-    let own = read(state).and_then(|mut state| {
-        let project = state.get_mut("projects")?.get_mut(folder.to_str()?)?;
-        Some(project.take())
-    });
-    let local_counts = is_the_persons(&folder);
-    let local = read(&folder.join(LOCAL)).filter(|_| local_counts);
-    let answers = [own, read(settings), local];
-    for answer in answers.iter().flatten() {
+    let account = files::account(state)?.unwrap_or_default();
+    let trusted = super::trust::in_folder(&account, &folder);
+    let own = folder.to_str().and_then(|dir| account["projects"].get(dir));
+    let global = files::read(settings, None, 1)?;
+    let local_path = folder.join(LOCAL);
+    let (local, linked) = files::read_with_link(&local_path, Some(&folder), 1)?;
+    let team = ".claude/settings.json";
+    files.keep(
+        cwd.join(team),
+        files::read(&folder.join(team), Some(&folder), 1)?,
+    );
+    let local_counts = !names.is_empty() && !linked && is_the_persons(&folder);
+    let answers = [
+        own,
+        global.as_ref(),
+        local.as_ref().filter(|_| local_counts),
+    ];
+    for answer in answers.into_iter().flatten() {
         if answer[ALL_ON] == true {
-            return Unanswered::default();
+            names.clear();
+            break;
         }
         for name in answer[ON].as_array().into_iter().flatten() {
             if let Some(name) = name.as_str() {
@@ -84,10 +100,18 @@ pub(crate) fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unansw
             }
         }
     }
-    Unanswered {
+    files.keep(cwd.join(LOCAL), local);
+    files.keep(settings.to_path_buf(), global);
+    let off = Unanswered {
         names: names.into_iter().collect(),
         local_counts,
-    }
+    };
+    Ok(Scan {
+        files,
+        off,
+        trusted,
+        folder,
+    })
 }
 
 /// Turns `names` off in the conversation's `settings`, beside those that are.
@@ -128,6 +152,10 @@ pub(crate) fn left_out(off: &Unanswered) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn unanswered(folder: &Path, state: &Path, settings: &Path) -> Unanswered {
+        scan(folder, state, settings).unwrap().off
+    }
 
     fn write(file: &Path, content: &str) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -195,11 +223,10 @@ mod tests {
             );
         }
         let (_dir, [app, state, settings]) = project();
-        // What cannot be read allows nothing.
         write(&settings, "{ enabledMcpjsonServers");
-        assert_eq!(unanswered(&app, &state, &settings).names.len(), 2);
+        assert!(scan(&app, &state, &settings).is_err());
         write(&app.join(".mcp.json"), "{}");
-        assert!(unanswered(&app, &state, &settings).names.is_empty());
+        assert!(scan(&app, &state, &settings).is_err());
     }
 
     const YES: &str = r#"{"enableAllProjectMcpServers":true}"#;

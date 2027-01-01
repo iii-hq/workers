@@ -208,15 +208,6 @@ impl Worker {
             |field: fn(&Launch) -> &Option<String>| launch.as_ref().and_then(|l| field(l).clone());
         let model = start.want.model.clone().or_else(|| before(|l| &l.model));
         let effort = start.want.effort.clone().or_else(|| before(|l| &l.effort));
-        let flags = self.launch_flags(
-            id,
-            &target,
-            &cwd,
-            model.as_deref(),
-            effort.as_deref(),
-            skipping,
-        );
-        let skips = skip::in_flags(&flags);
         let moving = old_folder != start.folder;
         let open = self.links.get(id);
         if let Some(open) = open.as_ref().filter(|open| !open.ending()) {
@@ -270,7 +261,23 @@ impl Worker {
         if delegated && let Some(why) = delegated::folder_refusal(&cwd) {
             return Err(EnsureError::Failed(why));
         }
-        if skipping && let Some(why) = skip::refusal(&target, &cwd) {
+        let state = target.claude_state();
+        let checked = {
+            let folder = cwd.clone();
+            let account = state.clone();
+            let settings = target.config_dir.join("settings.json");
+            tokio::task::spawn_blocking(move || servers::scan(&folder, &account, &settings))
+                .await
+                .map_err(|_| {
+                    EnsureError::Failed(
+                        "could not check the project's MCP servers. Try again.".into(),
+                    )
+                })?
+                .map_err(EnsureError::Failed)?
+        };
+        self.still_wanted(id, &start)?;
+        let files = &checked.files;
+        if skipping && let Some(why) = skip::stream_refusal(&target, &cwd, files) {
             return Err(EnsureError::Refused(why));
         }
 
@@ -308,14 +315,9 @@ impl Worker {
                 s.tail_bytes = None;
             }
         });
-        let state = target.claude_state();
-        let yes = target.config_dir.join("settings.json");
-        let off = servers::unanswered(&cwd, &state, &yes);
-        let said = self.with(id, |s| {
-            std::mem::replace(&mut s.servers_off, off.names.clone())
-        });
+        let off = &checked.off;
         // What `iii call` in its shell sends with each call.
-        let defaults = self.call_defaults(id, &target, &cwd);
+        let defaults = self.stream_defaults(id, &target, &cwd, files);
         let (defaults, ended) = self.watching_stop(id, start.asking, defaults).await;
         if ended {
             return Err(EnsureError::Stopped);
@@ -324,8 +326,20 @@ impl Worker {
             .want
             .auto_compact
             .or(launch.as_ref().and_then(|l| l.auto_compact));
-        self.write_conversation_settings(id, None, &defaults, auto_compact)
+        self.write_settings_from(id, None, &defaults, auto_compact, Some(&checked))
             .map_err(|error| EnsureError::Failed(format!("the harness could not write the conversation's Claude Code settings ({error:#})")))?;
+        let permission = self.permission_flags_for(id, skipping, || {
+            delegated::mode_from(&target, &cwd, |path| files.get(path))
+        });
+        let flags = self.launch_flags(
+            id,
+            &target,
+            &cwd,
+            model.as_deref(),
+            effort.as_deref(),
+            permission,
+        );
+        let skips = skip::in_flags(&flags);
         let program = Program {
             claude: target.claude_bin.clone(),
             env: clean_env(&target),
@@ -333,19 +347,23 @@ impl Worker {
             state,
             options: Options {
                 session,
-                flags: self.with_mode(id, flags),
+                flags: self.with_mode(flags, || self.restart_mode_from(id, |path| files.get(path))),
             },
             limit: READY,
         };
         let launched_at = SystemTime::now();
         let (running, stopped) = self
-            .watching_stop(id, start.asking, process::start(&program))
+            .watching_stop(id, start.asking, process::start_checked(&program, &checked))
             .await;
         if stopped {
             // What started is dropped, and ends with that.
             return Err(EnsureError::Stopped);
         }
-        let running = running.map_err(|error| self.not_started(id, error, skipping, skips))?;
+        let running = running.map_err(|error| {
+            self.not_started(id, error, skipping, skips, || {
+                crate::cli::folder::found_in(&program.folder, |path| files.get(path))
+            })
+        })?;
 
         let mut launch = Launch {
             version: LAUNCH_VERSION,
@@ -387,8 +405,11 @@ impl Worker {
         self.end_children_stopped_before(id, launched_at, "Claude Code started again")
             .await;
         tracing::info!(session = %id, ?model, ?effort, skips, servers_off = off.names.len(), "Claude Code runs over the stream");
+        let said = self.with(id, |s| {
+            std::mem::replace(&mut s.servers_off, off.names.clone())
+        });
         if !off.names.is_empty() && said.as_ref() != Some(&off.names) {
-            self.notice(id, &servers::left_out(&off)).await;
+            self.notice(id, &servers::left_out(off)).await;
         }
         let ended = Ended {
             commands: if open.is_some() { commands } else { Vec::new() },
@@ -456,23 +477,34 @@ impl Worker {
     /// `flags` with the mode a background session of the conversation would
     /// start in, unless they say one, or a settings file asks for bypass: how
     /// far that one counts is Claude Code's to say.
-    pub(crate) fn with_mode(&self, id: &str, mut flags: Vec<String>) -> Vec<String> {
+    pub(crate) fn with_mode(
+        &self,
+        mut flags: Vec<String>,
+        mode: impl FnOnce() -> Option<String>,
+    ) -> Vec<String> {
         let named = flags
             .iter()
             .any(|flag| flag == MODE || flag.starts_with("--permission-mode="));
         if !named
             && !skip::in_flags(&flags)
-            && let Some(mode) = self.restart_mode(id)
+            && let Some(mode) = mode()
         {
             flags.extend([MODE.to_string(), mode]);
         }
         flags
     }
 
-    fn not_started(&self, id: &str, error: NotStarted, skipping: bool, skips: bool) -> EnsureError {
+    fn not_started(
+        &self,
+        id: &str,
+        error: NotStarted,
+        skipping: bool,
+        skips: bool,
+        found: impl FnOnce() -> Vec<Value>,
+    ) -> EnsureError {
         let why = match error {
             // The worker looked itself: Claude Code said nothing of it.
-            NotStarted::NotTrusted => return EnsureError::NotTrusted(String::new()),
+            NotStarted::NotTrusted => return EnsureError::NotTrusted(String::new(), Some(found())),
             NotStarted::NoHandshake(_, printed) if skips && skip::refused_text(&printed) => {
                 return skip::refusal_error(&printed, skipping, &self.config.claude_args);
             }

@@ -10,22 +10,22 @@ use std::path::{Component, Path, PathBuf};
 
 /// `state` is the `.claude.json` of the account the conversation runs on.
 pub fn trusted(state: &Path, folder: &Path) -> bool {
-    let Some(projects) = std::fs::read(state)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|mut state| state.get_mut("projects").map(Value::take))
-    else {
+    let Ok(Some(state)) = super::files::account(state) else {
         return false;
     };
-    let Ok(folder) = folder.canonicalize() else {
-        return false;
-    };
+    folder
+        .canonicalize()
+        .is_ok_and(|folder| in_folder(&state, &folder))
+}
+
+pub(super) fn in_folder(state: &Value, folder: &Path) -> bool {
+    let projects = &state["projects"];
     let project = folder
         .ancestors()
         .find(|dir| dir.join(".git").symlink_metadata().is_ok());
     let main = project.and_then(main_project);
     let above = folder.ancestors().skip(1).filter(|_| project.is_none());
-    [Some(folder.as_path()), project, main.as_deref()]
+    [Some(folder), project, main.as_deref()]
         .into_iter()
         .flatten()
         .chain(above)

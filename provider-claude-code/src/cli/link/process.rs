@@ -65,7 +65,24 @@ pub struct Running {
 
 /// Starts Claude Code in a folder the person trusts, and nowhere else.
 pub async fn start(launch: &Launch) -> Result<Running, NotStarted> {
-    if !trusted(&launch.state, &launch.folder) {
+    let allowed = trusted(&launch.state, &launch.folder);
+    start_if_trusted(launch, allowed).await
+}
+
+pub(super) async fn start_checked(
+    launch: &Launch,
+    scan: &super::servers::Scan,
+) -> Result<Running, NotStarted> {
+    if launch.folder.canonicalize().as_ref().ok() != Some(&scan.folder) {
+        return Err(NotStarted::NoProgram(
+            "the folder changed during startup".into(),
+        ));
+    }
+    start_if_trusted(launch, scan.trusted).await
+}
+
+async fn start_if_trusted(launch: &Launch, allowed: bool) -> Result<Running, NotStarted> {
+    if !allowed {
         return Err(NotStarted::NotTrusted);
     }
     let mut child = Command::new(&launch.claude)

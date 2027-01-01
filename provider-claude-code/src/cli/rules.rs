@@ -817,6 +817,14 @@ impl Worker {
     /// or the settings ask for bypass (left to them and to the skip flag),
     /// or a mode Claude Code would not take.
     pub fn restart_mode(&self, id: &str) -> Option<String> {
+        self.restart_mode_from(id, read_json)
+    }
+
+    pub(crate) fn restart_mode_from(
+        &self,
+        id: &str,
+        read: impl Fn(&Path) -> Option<Value>,
+    ) -> Option<String> {
         if args_mode(&self.config.claude_args).is_some() {
             return None;
         }
@@ -827,7 +835,7 @@ impl Worker {
         let config = self.config.on(folder.as_deref());
         let files: Vec<Option<Value>> = settings_files(&cwd, &config)
             .iter()
-            .map(|p| read_json(p))
+            .map(|p| read(p))
             .collect();
         let (_, ledger) = self.session_ledger(&owner);
         let mode = crate::cli::delegated::shown_mode(delegated, rules_mode(&ledger, &[], &files));

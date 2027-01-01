@@ -243,6 +243,31 @@ async fn a_background_conversation_goes_on_over_the_stream() {
     w.stop();
 }
 
+#[tokio::test]
+async fn a_bad_file_stops_the_start_and_the_chat_names_it() {
+    for name in [
+        "app/.mcp.json",
+        "app/.claude/settings.local.json",
+        "app/.claude/settings.json",
+        "slot/settings.json",
+        "slot/.claude.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"bad":"\ud800"}"#).unwrap();
+        send(&w, "t1", "bake").await;
+        let end = end_of(&w, "t1").await;
+        assert_eq!(end["status"], "failed", "{end}");
+        let why = end["reason"].as_str().unwrap();
+        assert!(why.contains(name) && why.contains("try again"), "{why}");
+        assert!(starts(&root).is_empty());
+        w.stop();
+    }
+}
+
 // Prevents: a command from the project's `.mcp.json` run without a question.
 #[tokio::test]
 async fn a_projects_new_mcp_server_stays_off_and_the_chat_says_so() {

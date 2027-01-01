@@ -789,6 +789,12 @@ off unless you set it.
   for this folder or another. A name in your own `settings.json` counts in every
   project. A yes goes by the server's name: it still counts when the project
   changes the command behind that name.
+- **If a file cannot be checked, Claude Code does not start.** The Chat names
+  the file to fix. Each `.mcp.json` from this folder up, this folder's
+  `.claude/settings.json` and `.claude/settings.local.json`, and your account's
+  `settings.json` must be readable JSON files of at most 1 MiB when present.
+  Your account's `.claude.json` can be up to 64 MiB. A project file may link
+  only inside its folder. Account files may link elsewhere.
 - **Cards, rules and accounts** work as with a background session.
 - **Another model or effort** counts from the next message on, in the same
   process: background commands and sub-agents go on.

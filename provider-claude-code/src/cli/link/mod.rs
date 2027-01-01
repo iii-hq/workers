@@ -35,6 +35,7 @@ pub(crate) mod asked;
 mod change;
 pub mod connection;
 pub mod failure;
+pub(crate) mod files;
 mod follow;
 pub(crate) mod left;
 pub mod message;
