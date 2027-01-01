@@ -22,6 +22,7 @@ fn moment() -> Moment {
     Moment {
         calendar,
         workers: Vec::new(),
+        person: Default::default(),
     }
 }
 

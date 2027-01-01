@@ -272,13 +272,7 @@ impl Worker {
         message: &str,
         question: Option<&str>,
     ) {
-        // A notice may quote a tool's input or the terminal: no hidden text,
-        // and none of Claude Code's sign-in words (`accounts.rs`).
-        let message = crate::cli::labels::sanitize(
-            &crate::cli::accounts::without_sign_in_words(message),
-            true,
-        );
-        let mut data = json!({ "reason": "info", "message": message });
+        let mut data = notice_data(message);
         if let Some(question) = question {
             data["question_id"] = json!(question);
         }
@@ -325,6 +319,15 @@ impl Worker {
     }
 }
 
+/// The `data` of a notice that says `message`. It may quote a tool's input
+/// or the terminal: no hidden text, and none of Claude Code's sign-in words
+/// (`accounts.rs`).
+pub(crate) fn notice_data(message: &str) -> Value {
+    let message =
+        crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
+    json!({ "reason": "info", "message": message })
+}
+
 /// Text without terminal colours and styles, and nothing around it.
 pub fn plain_text(text: &str) -> String {
     without_styles(text).trim().to_string()
@@ -338,7 +341,7 @@ pub fn without_styles(text: &str) -> String {
 
 /// `body` as a block of code, whatever it has: the fence is longer than any
 /// run of backticks in it.
-fn code_block(body: &str) -> String {
+pub(crate) fn code_block(body: &str) -> String {
     let runs = body.split(|c| c != '`').map(str::len);
     let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
     format!("{fence}\n{body}\n{fence}")

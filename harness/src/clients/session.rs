@@ -21,9 +21,48 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
+    /// Who sent the message, when no person at this chat did. Never part of
+    /// `origin`: such a message still counts as one sent to the chat.
+    #[serde(default)]
+    pub sender: Option<crate::calling_chat::Sender>,
     /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
+}
+
+/// In an entry's `origin`: only the person sees it. What the harness reads of
+/// a chat leaves it out, and so does all it gives a model.
+pub const PERSON_ONLY: &str = "person_only";
+
+/// Whether an entry, as session-manager answers it, is [`PERSON_ONLY`].
+pub fn is_person_only(item: &Value) -> bool {
+    item["origin"][PERSON_ONLY] == Value::Bool(true)
+}
+
+impl LoadedEntry {
+    /// One item of a page. None: only the person sees it, or it can't be read.
+    pub fn read(session_id: &str, item: Value) -> Option<Self> {
+        if is_person_only(&item) {
+            return None;
+        }
+        serde_json::from_value(item)
+            .inspect_err(
+                |error| tracing::warn!(session_id, %error, "skipping unparseable session entry"),
+            )
+            .ok()
+    }
+
+    /// An observer's notification or a child report, sent in the user role.
+    pub fn is_notification(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| origin["notification"] == Value::Bool(true))
+    }
+
+    /// Another chat's agent sent it, in the user role.
+    pub fn is_from_a_chat(&self) -> bool {
+        (self.sender.as_ref()).is_some_and(|sender| sender.session_id().is_some())
+    }
 }
 
 /// How much of each message [`SessionClient::messages_from`] asks for.
@@ -173,6 +212,9 @@ pub struct SessionSummary {
     /// predates it.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The harness it runs in; `None` or empty: iii's own.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
@@ -432,17 +474,23 @@ impl SessionClient {
         &self,
         wanted: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, SessionSummary>, HarnessError> {
+        Ok(self
+            .newest_roots()
+            .await?
+            .into_iter()
+            .filter(|summary| wanted.contains(&summary.session_id))
+            .map(|summary| (summary.session_id.clone(), summary))
+            .collect())
+    }
+
+    /// The newest [`ROOT_PAGE`] root sessions, the last updated first.
+    pub async fn newest_roots(&self) -> Result<Vec<SessionSummary>, HarnessError> {
         let payload = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
         let response = self.call("session::list", payload).await?;
         let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
             HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
         })?;
-        Ok(page
-            .sessions
-            .into_iter()
-            .filter(|summary| wanted.contains(&summary.session_id))
-            .map(|summary| (summary.session_id.clone(), summary))
-            .collect())
+        Ok(page.sessions)
     }
 
     /// Merge `patch` into the session's metadata on the server
@@ -790,6 +838,21 @@ impl SessionClient {
         parent_id: Option<&str>,
         origin: Option<&Value>,
     ) -> Result<String, HarnessError> {
+        self.append_from(session_id, message, entry_id, parent_id, origin, None)
+            .await
+    }
+
+    /// [`Self::append`] of a message `sender` sent. An older session-manager
+    /// drops the field.
+    pub async fn append_from(
+        &self,
+        session_id: &str,
+        message: &AgentMessage,
+        entry_id: Option<&str>,
+        parent_id: Option<&str>,
+        origin: Option<&Value>,
+        sender: Option<&crate::calling_chat::Sender>,
+    ) -> Result<String, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
             "message": message,
@@ -802,6 +865,9 @@ impl SessionClient {
         }
         if let Some(o) = origin {
             payload["origin"] = o.clone();
+        }
+        if let Some(sender) = sender {
+            payload["sender"] = json!(sender);
         }
         let resp = self.call("session::append", payload).await?;
         resp.get("entry_id")
@@ -902,24 +968,24 @@ impl SessionClient {
         Ok(resp.get("entry").filter(|entry| !entry.is_null()).cloned())
     }
 
-    /// The message stored as `entry_id`, image bytes included: `None` when
-    /// the session or the entry is unknown, or the entry is not a message.
-    pub async fn message(
+    /// The message stored as `entry_id`, image bytes included, with who sent
+    /// it when that is known: `None` when the session or the entry is unknown,
+    /// or the entry is not a message.
+    pub async fn sent_message(
         &self,
         session_id: &str,
         entry_id: &str,
-    ) -> Result<Option<AgentMessage>, HarnessError> {
+    ) -> Result<Option<(AgentMessage, Option<crate::calling_chat::Sender>)>, HarnessError> {
         let resp = self
             .call(
                 "session::get-message",
                 json!({ "session_id": session_id, "entry_id": entry_id }),
             )
             .await?;
-        Ok(resp
-            .get("entry")
-            .and_then(|entry| entry.get("message"))
-            .filter(|message| !message.is_null())
-            .and_then(|message| serde_json::from_value(message.clone()).ok()))
+        let entry = &resp["entry"];
+        let message = serde_json::from_value(entry["message"].clone()).ok();
+        let sender = serde_json::from_value(entry["sender"].clone()).ok();
+        Ok(message.map(|message| (message, sender)))
     }
 
     /// An entry's revision (0 when it is gone): every `update_message` moves it.
@@ -994,6 +1060,7 @@ impl SessionClient {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
+                .filter(|item| !is_person_only(item))
                 .filter_map(|item| serde_json::from_value(item.clone()).ok())
                 .collect();
             if crate::window::log_holds_successful_result(&page, function_id) {
@@ -1031,12 +1098,7 @@ impl SessionClient {
                 .cloned()
                 .unwrap_or_default();
             for item in arr {
-                match serde_json::from_value::<LoadedEntry>(item) {
-                    Ok(entry) => out.push(entry),
-                    Err(e) => {
-                        tracing::warn!(session_id, error = %e, "skipping unparseable session entry")
-                    }
-                }
+                out.extend(LoadedEntry::read(session_id, item));
             }
             match resp.get("next_cursor").and_then(Value::as_str) {
                 Some(next) if !next.is_empty() => {
@@ -1088,7 +1150,7 @@ impl SessionClient {
                         "session::messages returned no messages array for {session_id}"
                     ))
                 })?;
-            for item in messages {
+            for item in messages.iter().filter(|item| !is_person_only(item)) {
                 out.push(serde_json::from_value::<LoadedEntry>(item.clone()).map_err(
                     |error| {
                         HarnessError::Dependency(format!(
@@ -1157,12 +1219,7 @@ impl SessionClient {
                 .cloned()
                 .unwrap_or_default();
             for item in arr {
-                match serde_json::from_value::<LoadedEntry>(item) {
-                    Ok(entry) => out.push(entry),
-                    Err(e) => {
-                        tracing::warn!(session_id, error = %e, "skipping unparseable session entry")
-                    }
-                }
+                out.extend(LoadedEntry::read(session_id, item));
             }
             match resp.get("next_cursor").and_then(Value::as_str) {
                 Some(next) if !next.is_empty() => {

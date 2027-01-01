@@ -366,13 +366,26 @@ describe('register', () => {
   });
 });
 
+const calls: Array<[string, Record<string, unknown>]> = [
+  ['claude::run', { prompt: 'x' }],
+  ['claude::start', { prompt: 'x' }],
+  ['claude::task', { task: 'x' }],
+];
+
+describe('options outside the list', () => {
+  it.each(calls)('%s refuses one and starts nothing', async (fn, payload) => {
+    const fake = await registeredWorker();
+    queryMock.mockImplementation(scriptedQuery(fullTurn, { interrupted: false }) as never);
+    await expect(
+      fake.registered.get(fn)?.({ ...payload, session_id: 's1', options: { env: {} } }),
+    ).rejects.toThrow('env');
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(fake.state.size).toBe(0);
+  });
+});
+
 describe('a conversation another process has open', () => {
   const ran = { session_id: 'h', claude_session_id: 'cs-h', cwd: '', model: '', status: 'done' };
-  const calls: Array<[string, Record<string, unknown>]> = [
-    ['claude::run', { prompt: 'x' }],
-    ['claude::start', { prompt: 'x' }],
-    ['claude::task', { task: 'x' }],
-  ];
   const invoke = async (fake: FakeIii, fn: string, payload: Record<string, unknown>) =>
     (await fake.registered.get(fn)?.({ session_id: 'h', ...payload })) as Record<string, unknown>;
 
@@ -413,7 +426,6 @@ describe('a conversation another process has open', () => {
     fake.state.set('claude_sessions/odd', { ...ran, claude_session_id: 'cs-odd' });
     for (const payload of [
       { options: { forkSession: true } },
-      { options: { resume: 'cs-other' } },
       { session_id: 'new' },
       { session_id: 'odd' },
     ]) {

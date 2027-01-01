@@ -40,7 +40,8 @@ pub struct Ready {
     /// How far the install is, from 0 to 1. Missing: nobody can say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
-    /// In words for a person: why not, or why the last install didn't end.
+    /// In words for a person: why not, or why the last install failed.
+    /// `missing` without it: nobody tried to install one yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }

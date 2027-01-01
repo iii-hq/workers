@@ -29,7 +29,7 @@ pub(crate) fn answer(
         // `allow_always` could end the agent's asking about a later change
         // outside the folder.
         AutoAllow::Edits => permission::allow_once_option(params),
-        AutoAllow::Off => None,
+        AutoAllow::Off | AutoAllow::Chat => None,
     }
 }
 
@@ -140,7 +140,8 @@ pub(crate) fn allows(
 ) -> bool {
     match level {
         AutoAllow::All => true,
-        AutoAllow::Off => false,
+        // `Chat` is read as another level before a request is judged.
+        AutoAllow::Off | AutoAllow::Chat => false,
         AutoAllow::Edits => match params.pointer("/toolCall/kind").and_then(Value::as_str) {
             Some("read" | "search") => true,
             Some("edit" | "delete" | "move") => {

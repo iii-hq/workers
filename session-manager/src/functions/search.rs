@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use super::Deps;
 use crate::error::SessionError;
-use crate::search::{Range16, Snippet};
+use crate::search::{PullRequestHit, Range16, Snippet};
 use crate::types::{ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionStatus};
 
 pub const FUNCTION_ID: &str = "session::search";
@@ -28,8 +28,12 @@ pub const MAX_ROOT_DEPTH: usize = 8;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SearchRequest {
     /// Words to look for, in any order; each may be a word's start or carry
-    /// a typo. An empty query returns no hits. At most 256 characters and
-    /// 16 words; longer is `session/invalid_request`.
+    /// a typo. A query that is only a pull request (`#12`, `owner/repo#12`
+    /// or its GitHub link) finds the chats that created it, then those that
+    /// link it, then those that only write it out. A branch finds the chats
+    /// that were on it at their last turn, by its name or a start or part of
+    /// it. An empty query returns no hits. At most 256 characters and 16
+    /// words; longer is `session/invalid_request`.
     pub query: String,
     /// Default 20, at most 100.
     pub limit: Option<usize>,
@@ -63,7 +67,8 @@ pub enum Relation {
     SideChat,
 }
 
-/// Where a hit's words were found.
+/// Where a hit was found. More values may follow: read one you don't know as
+/// a plain hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchedIn {
@@ -71,6 +76,12 @@ pub enum MatchedIn {
     Title,
     /// Some or all words are in the messages.
     Content,
+    /// The query names a pull request this chat created or mentions:
+    /// `pull_request.source` says which.
+    PullRequest,
+    /// The query is this chat's branch, or a start or part of its name
+    /// (`branch`).
+    Branch,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -84,7 +95,16 @@ pub struct SearchHit {
     pub matched_in: MatchedIn,
     /// The matched words in `title`, UTF-16 code units `[start, end)`.
     pub title_ranges: Vec<Range16>,
-    /// The best-matching message, when the messages answered.
+    /// The pull request the query named, when this chat created or mentions
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestHit>,
+    /// The branch this chat's folder was on at its last turn, when the query
+    /// found the chat by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The best-matching message, when the messages answered; for a pull
+    /// request, the newest that links it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<Snippet>,
     /// The conversation this session belongs to: metadata
@@ -101,7 +121,7 @@ pub struct SearchHit {
     pub relation: Option<Relation>,
     /// How many of the session's messages hold every query word as a whole
     /// word or a word's start (typo matches are not counted); absent for a
-    /// title-only hit.
+    /// hit by title or branch alone or by pull request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_count: Option<u32>,
 }
@@ -165,9 +185,11 @@ pub fn root_of<'a>(
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SearchResponse {
-    /// Best first: title hits, then a message holding the phrase, then a
-    /// message holding every word, then looser hits; newest first within
-    /// each.
+    /// Best first: chats that created the pull request asked for, then chats
+    /// that link it; chats on the branch named; title hits; a message holding
+    /// the phrase, then chats on a branch with that start or part, then a
+    /// message holding every word, then looser hits; last, chats whose
+    /// branch holds the query's single word. Newest first within each.
     pub results: Vec<SearchHit>,
 }
 

@@ -16,7 +16,8 @@
 //!
 //! - **Observing.** An `observe` runs the operator's observer registration
 //!   hook, then needs the session to be allowed to call both its source and
-//!   its target (its own registrations are exempt). `engine::` targets are
+//!   its target (its own functions are exempt: the ones the engine
+//!   acknowledged, see [`Registration`]). `engine::` targets are
 //!   refused, and so are sources whose calls carry what the session's
 //!   discovery view hides. `engine::observers::list|get` are filtered like the
 //!   other discovery functions, and `engine::observers::dispose` reaches only
@@ -44,16 +45,88 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use uuid::Uuid;
 
 use crate::config::WorkerConfig;
 use crate::engine_overrides::{self, CatalogCache, OverrideOutcome};
 use crate::rbac::{self, DEFAULT_NAMESPACE, ProxySession};
+
+/// How long a session that may not register in `default` has to declare its
+/// namespace, and how long the registration hooks of the others wait for one
+/// to tell. Under the engine's own 5 s: past those the engine files the
+/// connection in `default`, and one before 0.28 keeps it there and answers a
+/// later declaration of another namespace with success.
+const DECLARATION_WINDOW: Duration = Duration::from_secs(4);
+
+/// The most a connection may send, in bytes, before its namespace is declared.
+/// The engine's own limit for the same wait.
+const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
+
+/// How long the engine may take to list the observers a `reattach` brought.
+const INHERITED_TIMEOUT_MS: u64 = 5_000;
+
+/// How long a frame waits for the engine to answer a registration it depends
+/// on.
+const REGISTRATION_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Frames that wait for the connection's namespace, in order: registrations,
+/// observes, and the calls of the functions among them.
+#[derive(Default)]
+struct Held {
+    frames: Vec<String>,
+    bytes: usize,
+    /// The bare ids of the held registrations.
+    ids: HashSet<String>,
+}
+
+/// What a connection said about itself on `engine::workers::register`, and
+/// what the engine answered. The namespace decides which functions are the
+/// connection's own, so nothing is taken from a declaration before the
+/// engine's answer: one it cannot read changes nothing there.
+#[derive(Default)]
+struct Declarations {
+    /// Forwarded and not answered, by the id the proxy gave each call.
+    in_flight: HashMap<Uuid, Declaration>,
+    /// The namespace of the first one the engine took. It keeps that one.
+    namespace: Option<String>,
+    /// The engine acknowledges this connection's registrations
+    /// (`functionregistered`): it declared `observe.v1`.
+    acknowledged: bool,
+    /// A `reattach` waiting for the declaration it goes out with.
+    reattach: Option<String>,
+    /// A `reattach` went out and the observers it brought are unchecked.
+    inherited: bool,
+    /// The engine refused a declaration that went out with a `reattach`. It
+    /// would still move the observers later, with nobody to check them.
+    broken: bool,
+}
+
+struct Declaration {
+    namespace: String,
+    acknowledged: bool,
+    /// The worker's own id for the call; `None` when it wants no answer.
+    asked: Option<Value>,
+}
+
+/// What the pump does before it reads another frame of the worker.
+#[derive(Debug, PartialEq)]
+pub enum Settled {
+    /// Handle these held frames.
+    Replay(Vec<String>),
+    /// Check what a `reattach` brought ([`Interceptor::refuse_inherited`]).
+    Inherited,
+    /// Close the connection.
+    Close,
+}
+
+/// The function a queue worker registers for the engine to queue calls with.
+const ENQUEUE_PROVIDER: &str = "engine::queue::enqueue";
 
 /// Worker → engine frame types the proxy forwards (after gating the ones it
 /// rewrites). Any other type is dropped.
@@ -98,7 +171,11 @@ pub const UPSTREAM_TYPES: &[&str] = &[
 /// `functionregistered` says `local_dispatch: true`, which the proxy decides
 /// per function (see [`Interceptor::on_function_registered`]): an in-process
 /// call never reaches the middleware.
-pub const SUPPORTED_FEATURES: &[&str] = &["observe.v1", "observe.v2", "local-dispatch.v1"];
+pub const SUPPORTED_FEATURES: &[&str] = &[OBSERVE_FEATURE, "observe.v2", "local-dispatch.v1"];
+
+/// The engine answers a connection's registrations (`functionregistered`)
+/// once it declared this feature.
+const OBSERVE_FEATURE: &str = "observe.v1";
 
 /// The frame types the iii protocol removed (0.25's binding messages), with
 /// what replaces each (the engine's `REMOVED_MESSAGES`). A worker that sends
@@ -140,6 +217,8 @@ const UNFILTERED_SOURCES: &[&str] = &[
     "engine::on-functions-changed",
     "engine::on-workers-changed",
     "engine::on-observers-changed",
+    // Its calls carry every queued call of a namespace.
+    ENQUEUE_PROVIDER,
 ];
 
 /// `RegistrationRejected.code` for a namespace the session may not declare.
@@ -165,6 +244,8 @@ pub enum DownstreamAction {
     /// with the second: a refused `observe`'s `unobserve`, then its refusal
     /// ([`Interceptor::refuse_observe`]).
     ForwardThenReply(String, String),
+    /// Send these frames to the engine, in order.
+    ForwardAll(Vec<String>),
     /// Silently drop (denied `RegisterFunction` — the engine does the same —
     /// and any frame type the proxy does not forward).
     Drop,
@@ -209,9 +290,19 @@ struct ObserverBook {
     /// stores nothing for a refused observe, and the next answer under the id
     /// is the next entry's.
     requested: HashMap<String, VecDeque<Requested>>,
-    /// Observers this connection created and the engine accepted, with the
-    /// same value.
-    created: HashMap<String, bool>,
+    /// Observers this connection created and the engine accepted.
+    created: HashMap<String, Created>,
+    /// Observers a `reattach` brought and the proxy had the engine dispose,
+    /// until the engine says so. The worker does not hear it: its SDK would
+    /// forget an observer that it is about to create again.
+    silenced: HashSet<String>,
+}
+
+/// An observer of this connection.
+struct Created {
+    /// Whether its activations carry the `Observed` envelope.
+    envelope: bool,
+    target: FnKey,
 }
 
 /// An `observe` of this connection that has no answer yet.
@@ -220,6 +311,7 @@ enum Requested {
     Forwarded {
         /// Whether its activations carry the `Observed` envelope.
         envelope: bool,
+        target: FnKey,
         /// An `unobserve` of the id followed it to the engine. The engine
         /// reads that `unobserve` after this `observe`, so it disposes the
         /// observer this `observe` creates (or ignores it, for a refused
@@ -243,6 +335,66 @@ struct InboundCall {
     caller: Option<Value>,
 }
 
+impl InboundCall {
+    /// The ids of the calls above this one that its caller names.
+    fn above(&self) -> impl Iterator<Item = &str> {
+        ["/invocation_id", "/parent/invocation_id"]
+            .into_iter()
+            .filter_map(|at| self.caller.as_ref()?.pointer(at)?.as_str())
+    }
+}
+
+/// The calls routed to a connection and not answered, by `invocation_id`.
+#[derive(Default)]
+struct Inbound {
+    calls: HashMap<String, InboundCall>,
+    /// How many of them are under each call above them.
+    above: HashMap<String, usize>,
+}
+
+impl Inbound {
+    fn insert(&mut self, id: String, call: InboundCall) {
+        self.remove(&id);
+        for above in call.above() {
+            *self.above.entry(above.to_string()).or_default() += 1;
+        }
+        self.calls.insert(id, call);
+    }
+
+    fn remove(&mut self, id: &str) -> Option<InboundCall> {
+        let call = self.calls.remove(id)?;
+        for above in call.above() {
+            if let Some(count) = self.above.get_mut(above) {
+                *count -= 1;
+                if *count == 0 {
+                    self.above.remove(above);
+                }
+            }
+        }
+        Some(call)
+    }
+
+    /// Whether `id` is one of these calls or one above them: another call
+    /// under it would end that one.
+    fn holds(&self, id: &str) -> bool {
+        self.calls.contains_key(id) || self.above.contains_key(id)
+    }
+}
+
+/// A function this connection registered.
+#[derive(Default)]
+struct Registration {
+    /// Only its host may call it, and the middleware runs on the control
+    /// connection, so this connection's calls to it skip the middleware, and
+    /// `functionregistered` keeps offering it `local_dispatch`.
+    private: bool,
+    /// Where the engine acknowledged it. `None` until then: the id may be
+    /// another worker's, and the engine about to say so.
+    namespace: Option<String>,
+    /// How many times it was sent and not answered yet.
+    unanswered: u32,
+}
+
 /// Per-connection interceptor state, shared (behind `Arc`) by both pump
 /// directions.
 pub struct Interceptor {
@@ -256,26 +408,25 @@ pub struct Interceptor {
     pub catalog: Arc<CatalogCache>,
     /// Boundaries derived for this connection by the auth function.
     pub session: Arc<ProxySession>,
-    /// Engine ids (prefixed where applicable) this session registered on this
-    /// connection — the own-vs-foreign discriminator for calls and for an
+    /// What this connection registered, by engine id (prefixed where
+    /// applicable): the own-vs-foreign discriminator for calls and for an
     /// observer's source and target.
-    registered_ids: Mutex<HashSet<String>>,
-    /// The engine ids among `registered_ids` registered `private: true`. Only
-    /// their host may call them, and the middleware runs on the control
-    /// connection, so this connection's calls to them skip the middleware,
-    /// and `functionregistered` keeps offering them `local_dispatch`.
-    private_ids: Mutex<HashSet<String>>,
-    /// The namespace this connection declared on `engine::workers::register`
-    /// (`None` until it does, which the engine treats as `default`). Its own
-    /// registrations live there, so an id is "own" only in this namespace.
-    connection_namespace: Mutex<Option<String>>,
-    /// `invocation_id → engine:: discovery fn` for results to rewrite.
-    pending_overrides: Mutex<HashMap<Uuid, String>>,
+    registered: Mutex<HashMap<String, Registration>>,
+    /// What it declared on `engine::workers::register`.
+    declarations: Mutex<Declarations>,
+    /// What waits for that.
+    held: Mutex<Held>,
+    /// Bumped at each answer of the engine to a registration or a declaration.
+    answers: watch::Sender<u64>,
+    /// The engine's id for this connection (`workerregistered`).
+    connection_id: Mutex<Option<String>>,
+    /// When the connection opened, for [`DECLARATION_WINDOW`].
+    opened: Instant,
     /// The observers this connection hosts and the ones it created.
     observers: Mutex<ObserverBook>,
     /// Calls the engine routed to this connection that it has not answered,
     /// by `invocation_id`: what a `caller` the worker asserts must name.
-    inbound: Mutex<HashMap<String, InboundCall>>,
+    inbound: Mutex<Inbound>,
     /// The removed frame types this connection was warned about.
     warned_removed: Mutex<HashSet<&'static str>>,
     /// Out-of-band channel for synthesized replies (text frames) produced by
@@ -301,12 +452,14 @@ impl Interceptor {
             config,
             catalog,
             session,
-            registered_ids: Mutex::new(HashSet::new()),
-            private_ids: Mutex::new(HashSet::new()),
-            connection_namespace: Mutex::new(None),
-            pending_overrides: Mutex::new(HashMap::new()),
+            registered: Mutex::new(HashMap::new()),
+            declarations: Mutex::new(Declarations::default()),
+            held: Mutex::new(Held::default()),
+            answers: watch::Sender::new(0),
+            connection_id: Mutex::new(None),
+            opened: Instant::now(),
             observers: Mutex::new(ObserverBook::default()),
-            inbound: Mutex::new(HashMap::new()),
+            inbound: Mutex::new(Inbound::default()),
             warned_removed: Mutex::new(HashSet::new()),
             reply_tx,
         }
@@ -354,21 +507,17 @@ impl Interceptor {
     /// private function refuses).
     async fn local_dispatch(&self, namespace: &str, engine_id: &str) -> bool {
         self.config.middleware_function_id.is_none()
-            || (self.is_own(namespace, engine_id).await
-                && self.private_ids.lock().await.contains(engine_id))
+            || self.is_own_private(namespace, engine_id).await
     }
 
     /// The namespace this connection's own registrations live in: the pin
-    /// for a pinned session, else the one it declared.
+    /// for a pinned session, else the one it declared and the engine took.
     async fn own_namespace(&self) -> String {
         if let Some(pin) = &self.session.registration_namespace {
             return pin.clone();
         }
-        self.connection_namespace
-            .lock()
-            .await
-            .clone()
-            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_string())
+        let declared = self.declarations.lock().await.namespace.clone();
+        declared.unwrap_or_else(|| DEFAULT_NAMESPACE.to_string())
     }
 
     /// The `engine::workers::register` frame that fixes a pinned session's
@@ -401,19 +550,80 @@ impl Interceptor {
     async fn resolve_target(&self, namespace: &str, function_id: &str) -> String {
         if self.prefix().is_some() && namespace == self.own_namespace().await {
             let candidate = self.apply_prefix(function_id);
-            if self.registered_ids.lock().await.contains(&candidate) {
+            if self.registered.lock().await.contains_key(&candidate) {
                 return candidate;
             }
         }
         function_id.to_string()
     }
 
-    /// Is `engine_id`, reached in `namespace`, a function this session
-    /// registered on this connection? The same id in another namespace is
-    /// somebody else's.
+    /// Is `engine_id`, reached in `namespace`, a function this connection
+    /// hosts? Only the engine knows: it acknowledged the registration there.
+    /// The same id in another namespace is somebody else's, and so may be an
+    /// id this connection asked for and has no answer for yet.
     async fn is_own(&self, namespace: &str, engine_id: &str) -> bool {
-        namespace == self.own_namespace().await
-            && self.registered_ids.lock().await.contains(engine_id)
+        self.registered
+            .lock()
+            .await
+            .get(engine_id)
+            .is_some_and(|r| r.namespace.as_deref() == Some(namespace))
+    }
+
+    async fn is_own_private(&self, namespace: &str, engine_id: &str) -> bool {
+        self.registered
+            .lock()
+            .await
+            .get(engine_id)
+            .is_some_and(|r| r.private && r.namespace.as_deref() == Some(namespace))
+    }
+
+    /// [`is_own`](Self::is_own), after the engine's answer to a registration
+    /// of `engine_id` it has not answered yet: a worker calls or observes a
+    /// function right after it registers it.
+    async fn becomes_own(&self, namespace: &str, engine_id: &str) -> bool {
+        self.answered(engine_id, |r| r.namespace.is_some() || r.unanswered == 0)
+            .await;
+        self.is_own(namespace, engine_id).await
+    }
+
+    /// Waits, for a while, until the registration of `engine_id` is as `ready`
+    /// says, or gone. The engine acknowledges nothing to a connection that did
+    /// not declare `observe.v1` (an SDK before 0.25), so there is nothing to
+    /// wait for there, and such a connection owns nothing here.
+    async fn answered(&self, engine_id: &str, ready: impl Fn(&Registration) -> bool) {
+        let mut answers = self.answers.subscribe();
+        let answered = async {
+            loop {
+                if self
+                    .registered
+                    .lock()
+                    .await
+                    .get(engine_id)
+                    .is_none_or(&ready)
+                {
+                    return;
+                }
+                {
+                    let declarations = self.declarations.lock().await;
+                    if !declarations.acknowledged && declarations.in_flight.is_empty() {
+                        return;
+                    }
+                }
+                if answers.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(REGISTRATION_ANSWER_TIMEOUT, answered).await;
+    }
+
+    /// Whether an observer of this connection may run `target`. An
+    /// activation runs it on the worker that hosts it and never crosses this
+    /// connection, so with a middleware, which would not see it, only a
+    /// function of this connection may be one.
+    async fn may_be_target(&self, target: &FnKey, own: bool) -> bool {
+        own || (self.config.middleware_function_id.is_none()
+            && self.allowed(&target.0, &target.1).await)
     }
 
     /// The engine id of a function this connection registered, named by the
@@ -469,7 +679,7 @@ impl Interceptor {
     async fn vouched_caller(&self, asserted: Option<&Value>) -> Option<Value> {
         let invocation_id = asserted?.get("invocation_id")?.as_str()?;
         let inbound = self.inbound.lock().await;
-        let call = inbound.get(invocation_id)?;
+        let call = inbound.calls.get(invocation_id)?;
         let mut caller = json!({
             "function_id": call.function_id,
             "invocation_id": invocation_id,
@@ -511,34 +721,55 @@ impl Interceptor {
             return DownstreamAction::Drop;
         }
 
+        if self.must_wait(&ty, &v).await {
+            return self.hold(&ty, &v, text).await;
+        }
+
         match ty.as_str() {
             "registerfunction" => self.on_register_function(v).await,
             "unregisterfunction" => {
                 // `id` is a function id; the engine re-prefixes it on
                 // unregister via resolve_registration_id, so the proxy must too.
-                if let Some(id) = v.get("id").and_then(Value::as_str) {
-                    let engine_id = self.apply_prefix(id);
-                    self.registered_ids.lock().await.remove(&engine_id);
-                    self.private_ids.lock().await.remove(&engine_id);
-                    let key = (self.own_namespace().await, engine_id.clone());
-                    self.observers
-                        .lock()
-                        .await
-                        .hosted
-                        .retain(|_, function| *function != key);
-                    v["id"] = Value::String(engine_id);
-                }
-                DownstreamAction::Forward(v.to_string())
+                let Some(id) = v.get("id").and_then(Value::as_str) else {
+                    return DownstreamAction::Forward(v.to_string());
+                };
+                let engine_id = self.apply_prefix(id);
+                // After the answer to its registration: one that arrives later
+                // would pass for the answer to a next registration of the id.
+                self.answered(&engine_id, |r| r.unanswered == 0).await;
+                let own = self.own_namespace().await;
+                let namespace = match self.registered.lock().await.remove(&engine_id) {
+                    Some(Registration {
+                        namespace: Some(own),
+                        ..
+                    }) => own,
+                    _ => own,
+                };
+                v["id"] = Value::String(engine_id.clone());
+                self.on_unregistered((namespace, engine_id), v.to_string())
+                    .await
             }
             "invokefunction" => self.on_invoke(v).await,
             "invocationresult" => {
                 // The answer to a call routed here: its caller stops being
                 // one a later frame may name. Correlation is by
-                // invocation_id. `matched` and `delivered` pass through: the
+                // invocation_id, and the engine takes an answer from any
+                // connection, so only the first answer to a call routed here
+                // passes. `matched` and `delivered` pass through: the
                 // engine evaluates the observers of the call, among the
                 // active observers of the function this connection hosts.
-                if let Some(id) = v.get("invocation_id").and_then(Value::as_str) {
-                    self.inbound.lock().await.remove(id);
+                let answered = match v
+                    .get("invocation_id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                {
+                    // `inbound` has the id as the engine writes it.
+                    Some(id) => self.inbound.lock().await.remove(&id.to_string()),
+                    None => None,
+                };
+                if answered.is_none() {
+                    tracing::debug!("dropping the answer to a call not routed to this connection");
+                    return DownstreamAction::Drop;
                 }
                 DownstreamAction::Forward(v.to_string())
             }
@@ -564,8 +795,8 @@ impl Interceptor {
             "observerack" => self.on_observer_ack(v).await,
             "invocationsobserved" => self.on_invocations_observed(v).await,
             "localinvocationstats" => self.on_local_invocation_stats(v).await,
-            // RegisterService is engine-internal; `Reattach` carries the
-            // connection's own token. Both pass through unchanged.
+            "reattach" => self.on_reattach(text).await,
+            // RegisterService is engine-internal: it passes through unchanged.
             _ => DownstreamAction::Forward(v.to_string()),
         }
     }
@@ -624,26 +855,29 @@ impl Interceptor {
             tracing::warn!("refusing to register {SESSION_PROBE_ID}: the proxy answers it itself");
             return DownstreamAction::Drop;
         }
-        // The middleware resolves in the namespace of the call it wraps, and a
-        // pinned session's own namespace is its pin: hosting the id there would
-        // hand that session's calls, with their context, to the session.
+        // Whoever hosts one of these ids answers for the proxy: it admits
+        // clients, or gets the calls and the context of other sessions. In any
+        // namespace: the middleware resolves in the one of the call it wraps.
         // The ids are those of the snapshot taken at the upgrade: a reload
         // that makes the proxy call another id closes the session (`proxy.rs`).
-        if self.session.registration_namespace.is_some()
-            && self.config.called_ids().contains(&Some(engine_id.as_str()))
-        {
-            tracing::warn!(
-                "refusing to register {engine_id} in a pinned namespace: the proxy calls it"
-            );
+        if self.config.called_ids().contains(&Some(engine_id.as_str())) {
+            tracing::warn!("refusing to register {engine_id}: the proxy calls it");
             return DownstreamAction::Drop;
         }
-        self.registered_ids.lock().await.insert(engine_id.clone());
+        // The engine hands whoever hosts it every queued call of its namespace.
+        if engine_id == ENQUEUE_PROVIDER {
+            tracing::warn!("refusing to register {engine_id}: the engine calls it");
+            return DownstreamAction::Drop;
+        }
         {
-            let mut private_ids = self.private_ids.lock().await;
-            if is_private(&v) {
-                private_ids.insert(engine_id.clone());
-            } else {
-                private_ids.remove(&engine_id);
+            // An id this connection hosts stays its own when it registers it
+            // again.
+            let mut registered = self.registered.lock().await;
+            let registration = registered.entry(engine_id.clone()).or_default();
+            registration.private = is_private(&v);
+            // The engine does not acknowledge an HTTP function.
+            if v.get("invocation").is_none_or(Value::is_null) {
+                registration.unanswered += 1;
             }
         }
         v["id"] = Value::String(engine_id);
@@ -756,10 +990,17 @@ impl Interceptor {
         }
         // Observing a function reads every call of it, so it takes what
         // calling it takes, in the namespace each one is reached in.
-        for (namespace, engine_id) in [(&source_ns, &source), (&target_ns, &target)] {
-            let permitted =
-                self.is_own(namespace, engine_id).await || self.allowed(namespace, engine_id).await;
-            if !permitted {
+        let target_key = (target_ns.clone(), target.clone());
+        let own_target = self.becomes_own(&target_ns, &target).await;
+        for (namespace, engine_id, own) in [
+            (
+                &source_ns,
+                &source,
+                self.becomes_own(&source_ns, &source).await,
+            ),
+            (&target_ns, &target, own_target),
+        ] {
+            if !own && !self.allowed(namespace, engine_id).await {
                 let remediation = rbac::remediation(&self.session, engine_id);
                 return self
                     .refuse_observe(
@@ -769,6 +1010,19 @@ impl Interceptor {
                     )
                     .await;
             }
+        }
+        if !self.may_be_target(&target_key, own_target).await {
+            return self
+                .refuse_observe(
+                    &id,
+                    "FORBIDDEN",
+                    &format!(
+                        "function '{target}' cannot be an observer's target here: \
+                         the middleware would not see its calls; observe with a function \
+                         of your own and call '{target}' from it"
+                    ),
+                )
+                .await;
         }
 
         v["source"]["function_id"] = Value::String(source);
@@ -783,9 +1037,121 @@ impl Interceptor {
             .or_default()
             .push_back(Requested::Forwarded {
                 envelope,
+                target: target_key,
                 unobserved: false,
             });
         DownstreamAction::Forward(v.to_string())
+    }
+
+    /// Forwards `frame`, the unregistration of `function`. The id is free from
+    /// here on, so the observers of this connection that run it go too, unless
+    /// they may run whoever registers it next.
+    async fn on_unregistered(&self, function: FnKey, frame: String) -> DownstreamAction {
+        let stays = self.may_be_target(&function, false).await;
+        let mut frames = vec![frame];
+        let mut book = self.observers.lock().await;
+        book.hosted.retain(|_, hosted| *hosted != function);
+        if !stays {
+            book.created.retain(|id, created| {
+                let gone = created.target == function;
+                if gone {
+                    frames.push(unobserve_frame(id));
+                }
+                !gone
+            });
+            for (id, queue) in book.requested.iter_mut() {
+                for requested in queue.iter_mut() {
+                    if let Requested::Forwarded {
+                        target, unobserved, ..
+                    } = requested
+                        && *target == function
+                        && !*unobserved
+                    {
+                        *unobserved = true;
+                        frames.push(unobserve_frame(id));
+                    }
+                }
+            }
+            if frames.len() > 1 {
+                tracing::info!(
+                    function_id = %function.1,
+                    observers = frames.len() - 1,
+                    "disposing the observers whose target this worker unregistered: \
+                     only a function of its own may be their target"
+                );
+            }
+        }
+        DownstreamAction::ForwardAll(frames)
+    }
+
+    /// `reattach`: the engine moves the observers of the worker's previous
+    /// connection to this one, and checks them against a session only, which
+    /// the proxy's connections do not have. The grants or the middleware may
+    /// be others now, so the proxy checks them itself, once the engine moved
+    /// them: when it takes this connection's declaration. The frame goes out
+    /// with that declaration, so that a worker cannot have the observers
+    /// moved without one. The SDKs send it first on a reconnect.
+    async fn on_reattach(&self, text: &str) -> DownstreamAction {
+        let mut declarations = self.declarations.lock().await;
+        if declarations.namespace.is_some() || !declarations.in_flight.is_empty() {
+            tracing::debug!("dropping a reattach sent after `engine::workers::register`");
+        } else {
+            declarations.reattach = Some(text.to_string());
+        }
+        DownstreamAction::Drop
+    }
+
+    /// The `unobserve`s of the observers a `reattach` brought that this
+    /// session may not create. One that runs a function of this worker goes
+    /// too: nothing is registered yet, and the worker's replay creates it
+    /// again. `None` when they cannot be read: the connection must close.
+    pub async fn refuse_inherited(&self) -> Option<Vec<String>> {
+        let connection = self.connection_id.lock().await.clone()?;
+        let mut request = CallRequest::new(
+            "engine::observers::list",
+            json!({ "worker": connection.as_str() }),
+        );
+        request.timeout_ms = Some(INHERITED_TIMEOUT_MS);
+        let list = match self.iii.call(request).await {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the observers of a reattached worker");
+                return None;
+            }
+        };
+        let hooked = self
+            .config
+            .rbac
+            .on_observer_registration_function_id
+            .is_some();
+        let mut refused = Vec::new();
+        let mut silenced = HashSet::new();
+        for observer in list.get("observers")?.as_array()? {
+            let text = |at: &str| observer.pointer(at).and_then(Value::as_str);
+            let (Some(id), Some(source_ns), Some(source), Some(target_ns), Some(target)) = (
+                text("/id"),
+                text("/namespace"),
+                text("/function_id"),
+                text("/target/namespace"),
+                text("/target/function_id"),
+            ) else {
+                return None;
+            };
+            let target = (target_ns.to_string(), target.to_string());
+            let own = self.is_own(&target.0, &target.1).await;
+            let kept = !hooked
+                && !target.1.starts_with("engine::")
+                && observable_through_proxy(source)
+                && (self.is_own(source_ns, source).await || self.allowed(source_ns, source).await)
+                && self.may_be_target(&target, own).await;
+            if !kept {
+                refused.push(unobserve_frame(id));
+                silenced.insert(id.to_string());
+            }
+        }
+        self.observers.lock().await.silenced = silenced;
+        self.declarations.lock().await.inherited = false;
+        Some(refused)
     }
 
     async fn observer_hook_input(
@@ -971,6 +1337,21 @@ impl Interceptor {
             return self.reply_session_probe(inv_id, &v);
         }
 
+        // The answer to a call routed here is recognised by its id. A call of
+        // this worker's own under that id would be one it may answer itself.
+        // Under the id of the call that led to it, it would end that call.
+        if let Some(id) = inv_id
+            && self.inbound.lock().await.holds(&id.to_string())
+        {
+            return self.reply_invoke_error(
+                &function_id,
+                inv_id,
+                &v,
+                "FORBIDDEN",
+                "this invocation_id is the one of a call routed to this worker, or of its caller",
+            );
+        }
+
         // A call through an observer (`iii.call({ observer, payload })`).
         let observer_call: Option<Option<String>> = v
             .get("activation")
@@ -1019,22 +1400,57 @@ impl Interceptor {
 
         // Access resolution (forbidden > scoped grant > allowed > carve-out >
         // expose > deny), in the call's namespace.
-        let own = self.is_own(&namespace, &target).await;
-        let permitted = own || self.allowed(&namespace, &target).await;
-        if !permitted {
+        let allowed = self.allowed(&namespace, &target).await;
+        // Whose function it is matters for one the session may not call, and
+        // for the middleware.
+        let own = (!allowed || self.config.middleware_function_id.is_some())
+            && self.becomes_own(&namespace, &target).await;
+        if !own && !allowed {
             return self.deny_invoke(&function_id, inv_id, &v);
+        }
+
+        // The queue provider's own function, which the engine calls for a
+        // queued call it has checked. Called directly it queues any function,
+        // with no check that this session may call it.
+        if target == ENQUEUE_PROVIDER {
+            return self.reply_invoke_error(
+                &function_id,
+                inv_id,
+                &v,
+                "FORBIDDEN",
+                &format!("function '{function_id}' may not be called through rbac-proxy"),
+            );
         }
 
         // An engine:: call reaches the trusted listener as is: queued, it would
         // run later on the queue worker's own connection, as that worker. Only
-        // a direct call (no action, or void) goes through.
-        if target.starts_with("engine::") && !is_direct_call(&v) {
+        // a direct call (no action, or void) goes through. With
+        // `rbac.direct_calls_only` that holds for every function.
+        if (target.starts_with("engine::") || self.config.rbac.direct_calls_only)
+            && !is_direct_call(&v)
+        {
             return self.reply_invoke_error(
                 &function_id,
                 inv_id,
                 &v,
                 "FORBIDDEN",
                 &format!("function '{function_id}' may only be called directly through rbac-proxy"),
+            );
+        }
+
+        // The engine writes the caller's connection id (`_caller_worker_id`)
+        // into object data only, and decodes an array into the function's
+        // fields by position. As an array, a declaration would carry a name,
+        // a namespace and a connection id nothing here has read.
+        if target.starts_with("engine::") && v.get("data").is_some_and(Value::is_array) {
+            return self.reply_invoke_error(
+                &function_id,
+                inv_id,
+                &v,
+                "FORBIDDEN",
+                &format!(
+                    "function '{function_id}' takes an object through rbac-proxy, not an array"
+                ),
             );
         }
 
@@ -1046,27 +1462,9 @@ impl Interceptor {
             return self.on_dispose_observer(v, &function_id, inv_id).await;
         }
 
-        // Discovery functions: record the override so the result is filtered,
-        // then forward (already gated above).
-        if engine_overrides::is_discovery(&target) {
-            match inv_id {
-                Some(id) => {
-                    self.pending_overrides
-                        .lock()
-                        .await
-                        .insert(id, target.clone());
-                }
-                None => tracing::warn!(
-                    function_id = %target,
-                    "discovery call with no invocation_id — result cannot be filtered (worker discards a void result anyway)"
-                ),
-            }
-            v["function_id"] = Value::String(target);
-            return DownstreamAction::Forward(v.to_string());
-        }
-
-        // Other engine:: calls (carve-out infra + any exposed engine fn):
-        // forward unchanged. Middleware never wraps engine:: (engine parity).
+        // Other engine:: calls (discovery, whose results are filtered on the
+        // way back, carve-out infra and any exposed engine fn): forward
+        // unchanged. Middleware never wraps engine:: (engine parity).
         if target.starts_with("engine::") {
             v["function_id"] = Value::String(target);
             return DownstreamAction::Forward(v.to_string());
@@ -1075,7 +1473,7 @@ impl Interceptor {
         // A private function answers its host only, and the middleware runs
         // on the control connection: this connection's own private functions
         // are called directly.
-        if own && self.private_ids.lock().await.contains(&target) {
+        if own && self.is_own_private(&namespace, &target).await {
             v["function_id"] = Value::String(target);
             return DownstreamAction::Forward(v.to_string());
         }
@@ -1203,11 +1601,19 @@ impl Interceptor {
             }
         }
 
-        // The engine keeps the last namespace a worker declared; a declaration
-        // without one leaves it unchanged.
-        if let Some(namespace) = declared {
-            *self.connection_namespace.lock().await = Some(namespace);
+        // Past the window the connection is in `default`, or on its way there.
+        if self.waits_for_declaration()
+            && self.opened.elapsed() >= DECLARATION_WINDOW
+            && (self.session.must_declare_namespace()
+                || declared
+                    .as_deref()
+                    .is_some_and(|ns| ns != DEFAULT_NAMESPACE))
+            && self.declarations.lock().await.namespace.is_none()
+        {
+            tracing::warn!("this session declared its namespace too late; closing the connection");
+            return DownstreamAction::Close(Vec::new());
         }
+
         if let Some(data) = v.get_mut("data").and_then(Value::as_object_mut) {
             retain_supported_features(data);
             // The name carries `rbac-proxy:` and the session prefix: a proxied
@@ -1220,7 +1626,168 @@ impl Interceptor {
                 *name = self.session.proxied_worker_name(name);
             }
         }
-        DownstreamAction::Forward(v.to_string())
+        // The proxy waits for the engine's answer, and a `void` call (how the
+        // SDKs declare) has none: ask for one. Under an id of its own, so that
+        // two declarations under one id cannot pass for each other.
+        let id = Uuid::new_v4();
+        let declaration = Declaration {
+            namespace: declared.unwrap_or_else(|| DEFAULT_NAMESPACE.to_string()),
+            acknowledged: v
+                .pointer("/data/features")
+                .and_then(Value::as_array)
+                .is_some_and(|features| features.iter().any(|f| f == OBSERVE_FEATURE)),
+            asked: is_awaited_call(&v).then(|| v["invocation_id"].clone()),
+        };
+        v["invocation_id"] = Value::String(id.to_string());
+        if let Some(frame) = v.as_object_mut() {
+            frame.remove("action");
+        }
+        let mut declarations = self.declarations.lock().await;
+        declarations.in_flight.insert(id, declaration);
+        match declarations.reattach.take() {
+            Some(reattach) => {
+                declarations.inherited = true;
+                DownstreamAction::ForwardAll(vec![reattach, v.to_string()])
+            }
+            None => DownstreamAction::Forward(v.to_string()),
+        }
+    }
+
+    /// The engine's answer to a declaration. The worker gets it under its own
+    /// id, if it asked for one.
+    async fn on_declaration_answer(&self, mut v: Value) -> UpstreamAction {
+        let mut declarations = self.declarations.lock().await;
+        let Some(declaration) = v
+            .get("invocation_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .and_then(|id| declarations.in_flight.remove(&id))
+        else {
+            return UpstreamAction::Forward(v.to_string());
+        };
+        if v.pointer("/result/success") == Some(&Value::Bool(true)) {
+            declarations.namespace.get_or_insert(declaration.namespace);
+            declarations.acknowledged |= declaration.acknowledged;
+        } else {
+            let answer = v.get("error").or(v.get("result")).map(Value::to_string);
+            tracing::warn!(
+                answer = answer.as_deref().unwrap_or("none"),
+                "the engine refused what this worker declared on `engine::workers::register`"
+            );
+            declarations.broken |= declarations.inherited && declarations.namespace.is_none();
+        }
+        drop(declarations);
+        self.answers.send_modify(|n| *n += 1);
+        match declaration.asked {
+            Some(id) => {
+                v["invocation_id"] = id;
+                UpstreamAction::Forward(v.to_string())
+            }
+            None => UpstreamAction::Drop,
+        }
+    }
+
+    /// Whether what this connection registers waits for a declaration. The
+    /// engine files a connection that makes none in `default`, which the
+    /// session may not use, or a registration hook decides by the namespace
+    /// and must be told the real one.
+    fn waits_for_declaration(&self) -> bool {
+        let rbac = &self.config.rbac;
+        self.session.must_declare_namespace()
+            || (self.session.registration_namespace.is_none()
+                && (rbac.on_function_registration_function_id.is_some()
+                    || rbac.on_observer_registration_function_id.is_some()))
+    }
+
+    /// Whether the connection's namespace is known, as far as the proxy must
+    /// know it. Past [`DECLARATION_WINDOW`] a session that may use `default`
+    /// is there.
+    fn is_settled(&self, declarations: &Declarations) -> bool {
+        declarations.in_flight.is_empty()
+            && declarations.reattach.is_none()
+            && !declarations.inherited
+            && (declarations.namespace.is_some()
+                || !self.waits_for_declaration()
+                || (!self.session.must_declare_namespace()
+                    && self.opened.elapsed() >= DECLARATION_WINDOW))
+    }
+
+    /// Whether a frame waits for the connection's namespace: a registration
+    /// or an observe, and a call of a function of this connection.
+    async fn must_wait(&self, ty: &str, v: &Value) -> bool {
+        match ty {
+            "registerfunction" | "unregisterfunction" | "observe" | "unobserve" => {
+                !self.is_settled(&*self.declarations.lock().await)
+                    || !self.held.lock().await.frames.is_empty()
+            }
+            "invokefunction" => {
+                let Some(id) = v.get("function_id").and_then(Value::as_str) else {
+                    return false;
+                };
+                let held = self.held.lock().await.ids.contains(id);
+                held || (!self.declarations.lock().await.in_flight.is_empty()
+                    && self
+                        .registered
+                        .lock()
+                        .await
+                        .contains_key(&self.apply_prefix(id)))
+            }
+            _ => false,
+        }
+    }
+
+    async fn hold(&self, ty: &str, v: &Value, text: &str) -> DownstreamAction {
+        let mut held = self.held.lock().await;
+        held.bytes += text.len();
+        if held.bytes > MAX_HELD_BYTES {
+            tracing::warn!("too many frames before a namespace; closing the connection");
+            return DownstreamAction::Close(Vec::new());
+        }
+        if held.frames.is_empty() && self.session.must_declare_namespace() {
+            tracing::info!(
+                "holding what this session registers until it declares a namespace on \
+                 `engine::workers::register`: it may not use `{DEFAULT_NAMESPACE}`"
+            );
+        }
+        if ty == "registerfunction"
+            && let Some(id) = v.get("id").and_then(Value::as_str)
+        {
+            held.ids.insert(id.to_string());
+        }
+        held.frames.push(text.to_string());
+        DownstreamAction::Drop
+    }
+
+    /// What the pump must do before it reads another frame of the worker;
+    /// pending while there is nothing. Cancel safe.
+    pub async fn settled(&self) -> Settled {
+        let mut answers = self.answers.subscribe();
+        loop {
+            {
+                let declarations = self.declarations.lock().await;
+                if declarations.broken {
+                    return Settled::Close;
+                }
+                if declarations.inherited && declarations.namespace.is_some() {
+                    return Settled::Inherited;
+                }
+                if self.is_settled(&declarations) {
+                    let mut held = self.held.lock().await;
+                    if !held.frames.is_empty() {
+                        return Settled::Replay(std::mem::take(&mut *held).frames);
+                    }
+                }
+            }
+            let left = DECLARATION_WINDOW.saturating_sub(self.opened.elapsed());
+            tokio::select! {
+                changed = answers.changed() => {
+                    if changed.is_err() {
+                        return std::future::pending().await;
+                    }
+                }
+                () = tokio::time::sleep(left), if !left.is_zero() => {}
+            }
+        }
     }
 
     /// Refuse a declaration of `declared` as the engine refuses it: the call's
@@ -1430,6 +1997,9 @@ impl Interceptor {
             // The engine's protocol features, reduced to what the proxy
             // enforces, so the SDK speaks the protocol the proxy can gate.
             "workerregistered" => {
+                if let Some(id) = v.get("worker_id").and_then(Value::as_str) {
+                    *self.connection_id.lock().await = Some(id.to_string());
+                }
                 if let Some(obj) = v.as_object_mut() {
                     retain_supported_features(obj);
                 }
@@ -1445,15 +2015,24 @@ impl Interceptor {
                     .and_then(Value::as_str)
                     .map(str::to_string)
                 {
-                    self.registered_ids.lock().await.remove(&fid);
-                    self.private_ids.lock().await.remove(&fid);
+                    let mut registered = self.registered.lock().await;
+                    if let Some(registration) = registered.get_mut(&fid) {
+                        registration.namespace = None;
+                        registration.unanswered = registration.unanswered.saturating_sub(1);
+                        // One sent after it still has its answer to come.
+                        if registration.unanswered == 0 {
+                            registered.remove(&fid);
+                        }
+                    }
+                    drop(registered);
+                    self.answers.send_modify(|n| *n += 1);
                     v["function_id"] = Value::String(self.strip_prefix(&fid));
                 }
                 UpstreamAction::Forward(v.to_string())
             }
             "invokefunction" => self.on_dispatch(v).await,
-            // Result of a call the worker made: rewrite if it is a recorded
-            // discovery override; else pass through.
+            // Result of a call the worker made: rewrite one of a discovery
+            // function; else pass through.
             "invocationresult" => self.on_invocation_result(v).await,
             "functionregistered" => self.on_function_registered(v).await,
             "observeradded" => {
@@ -1499,6 +2078,8 @@ impl Interceptor {
                     let state = v.get("state").and_then(Value::as_str);
                     let ended = matches!(state, Some("error" | "disposed"));
                     let mut book = self.observers.lock().await;
+                    // Whatever it says of the id next is about this observe.
+                    book.silenced.remove(id);
                     let mut answered = None;
                     let mut waiting = false;
                     if let Some(queue) = book.requested.get_mut(id) {
@@ -1515,11 +2096,13 @@ impl Interceptor {
                     }
                     if let Some(Requested::Forwarded {
                         envelope,
+                        target,
                         unobserved: false,
                     }) = answered
                     {
                         if !ended {
-                            book.created.insert(id.to_string(), envelope);
+                            book.created
+                                .insert(id.to_string(), Created { envelope, target });
                         } else if state == Some("error") && !waiting {
                             unobserve = Some(unobserve_frame(id));
                         }
@@ -1539,7 +2122,11 @@ impl Interceptor {
                 if v.get("state").and_then(Value::as_str) == Some("disposed")
                     && let Some(id) = v.get("id").and_then(Value::as_str)
                 {
-                    self.observers.lock().await.created.remove(id);
+                    let mut book = self.observers.lock().await;
+                    if book.silenced.remove(id) {
+                        return UpstreamAction::Drop;
+                    }
+                    book.created.remove(id);
                 }
                 UpstreamAction::Forward(v.to_string())
             }
@@ -1582,8 +2169,7 @@ impl Interceptor {
                 .await
                 .created
                 .get(observer_id)
-                .copied()
-                .unwrap_or(false);
+                .is_some_and(|created| created.envelope);
             if envelope
                 && carries_its_envelope(&v)
                 && let Some(data) = v.get_mut("data")
@@ -1609,6 +2195,11 @@ impl Interceptor {
         let mut local_dispatch = false;
         if let Some(engine_id) = v.get("id").and_then(Value::as_str) {
             let key = (frame_namespace(&v), engine_id.to_string());
+            if let Some(registration) = self.registered.lock().await.get_mut(engine_id) {
+                registration.namespace = Some(key.0.clone());
+                registration.unanswered = registration.unanswered.saturating_sub(1);
+            }
+            self.answers.send_modify(|n| *n += 1);
             local_dispatch = self.local_dispatch(&key.0, engine_id).await;
             let ids: Vec<String> = v
                 .get("observers")
@@ -1639,17 +2230,17 @@ impl Interceptor {
     }
 
     async fn on_invocation_result(&self, mut v: Value) -> UpstreamAction {
-        let inv_id = v
-            .get("invocation_id")
+        if v.get("function_id").and_then(Value::as_str) == Some("engine::workers::register") {
+            return self.on_declaration_answer(v).await;
+        }
+        // By the function the engine names in every result, not by the id of
+        // the call: a worker may use one id for several calls.
+        let Some(function_id) = v
+            .get("function_id")
             .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok());
-
-        let discovery_fn = match inv_id {
-            Some(id) => self.pending_overrides.lock().await.remove(&id),
-            None => None,
-        };
-
-        let Some(function_id) = discovery_fn else {
+            .filter(|id| engine_overrides::is_discovery(id))
+            .map(str::to_string)
+        else {
             return UpstreamAction::Forward(v.to_string());
         };
 
@@ -1729,7 +2320,8 @@ fn observe_refusal(id: &str, code: &str, message: &str) -> String {
 /// infrastructure carve-out is for calling: the calls of those functions
 /// carry other workers' channel keys, logs and registrations. The discovery
 /// functions, the observer builtins and the engine events that list
-/// functions, workers or observers carry what the discovery overrides filter.
+/// functions, workers or observers carry what the discovery overrides filter,
+/// and the queue provider's calls carry everybody's queued calls.
 fn observable_through_proxy(engine_id: &str) -> bool {
     !(rbac::INFRASTRUCTURE_FUNCTIONS.contains(&engine_id)
         || engine_overrides::is_discovery(engine_id)
@@ -1846,6 +2438,14 @@ fn is_direct_call(v: &Value) -> bool {
         None | Some(Value::Null) => true,
         Some(action) => action.get("type").and_then(Value::as_str) == Some("void"),
     }
+}
+
+/// The engine answers this call: it has an `invocation_id` and no `action`.
+fn is_awaited_call(v: &Value) -> bool {
+    matches!(v.get("action"), None | Some(Value::Null))
+        && v.get("invocation_id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| Uuid::parse_str(s).is_ok())
 }
 
 /// A registration's `private` (absent: `false`).
@@ -1996,9 +2596,37 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// Registers `frame` and has the engine acknowledge it.
+    async fn register_frame(i: &Interceptor, frame: Value) -> Value {
+        let sent = forwarded(i.handle_downstream(&frame.to_string()).await);
+        acknowledge(i, &sent["id"], &i.own_namespace().await).await;
+        sent
+    }
+
     async fn register(i: &Interceptor, id: &str) {
-        let frame = json!({ "type": "registerfunction", "id": id });
-        forwarded(i.handle_downstream(&frame.to_string()).await);
+        register_frame(i, json!({ "type": "registerfunction", "id": id })).await;
+    }
+
+    async fn acknowledge(i: &Interceptor, engine_id: &Value, namespace: &str) {
+        let ack = json!({
+            "type": "functionregistered",
+            "id": engine_id,
+            "namespace": namespace,
+            "revision": 1,
+            "local_dispatch": false,
+            "observers": []
+        });
+        i.handle_upstream(&ack.to_string()).await;
+    }
+
+    /// Declares `namespace` and has the engine take it.
+    async fn declare(i: &Interceptor, namespace: Option<&str>) {
+        let sent = forwarded(i.handle_downstream(&register_worker_frame(namespace)).await);
+        let taken = declaration_answer(
+            &sent["invocation_id"],
+            json!({ "result": { "success": true } }),
+        );
+        forwarded_up(i.handle_upstream(&taken).await);
     }
 
     #[tokio::test]
@@ -2077,6 +2705,136 @@ mod tests {
         });
         let r = reply(i.handle_downstream(&frame.to_string()).await);
         assert_eq!(r["error"]["code"], "FORBIDDEN");
+    }
+
+    /// Exposed or granted by name, in any namespace, waited for or not.
+    #[tokio::test]
+    async fn the_queue_provider_cannot_be_called_directly() {
+        for (rules, sess) in [
+            (expose(&["*"]), session(None)),
+            (expose(&["engine::*"]), session(Some("tenant1"))),
+            (
+                expose(&[]),
+                scoped(None, &[("orders", &["engine::queue::enqueue"])]),
+            ),
+        ] {
+            let i = interceptor(config_with(rules, None), sess);
+            for namespace in ["default", "orders"] {
+                for action in [Value::Null, json!({ "type": "void" })] {
+                    let frame = json!({
+                        "type": "invokefunction",
+                        "invocation_id": "22222222-2222-2222-2222-222222222222",
+                        "function_id": "engine::queue::enqueue",
+                        "namespace": namespace,
+                        "data": {},
+                        "action": action
+                    });
+                    let r = reply(i.handle_downstream(&frame.to_string()).await);
+                    assert_eq!(r["error"]["code"], "FORBIDDEN");
+                }
+            }
+        }
+        // The queue's read functions stay as exposed.
+        let i = interceptor(config_with(expose(&["engine::*"]), None), session(None));
+        forwarded(
+            i.handle_downstream(&invoke("engine::queue::list_topics"))
+                .await,
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_calls_only_refuses_a_queued_call_of_any_function() {
+        let call = |action: Value| {
+            json!({
+                "type": "invokefunction",
+                "invocation_id": "22222222-2222-2222-2222-222222222222",
+                "function_id": "api::run",
+                "data": {},
+                "action": action
+            })
+            .to_string()
+        };
+        let queued = call(json!({ "type": "enqueue", "queue": "default" }));
+
+        // Off, as before: the call goes out with its action.
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        let o = forwarded(i.handle_downstream(&queued).await);
+        assert_eq!(o["action"]["type"], "enqueue");
+
+        // On, also before a middleware is asked.
+        for middleware in [None, Some("my-project::middleware")] {
+            let rbac = RbacConfig {
+                direct_calls_only: true,
+                ..expose(&["api::*"])
+            };
+            let i = interceptor(config_with(rbac, middleware), session(None));
+            let r = reply(i.handle_downstream(&queued).await);
+            assert_eq!(r["error"]["code"], "FORBIDDEN");
+            assert_eq!(
+                r["error"]["message"],
+                "function 'api::run' may only be called directly through rbac-proxy"
+            );
+        }
+
+        // A direct call and a void one still go out.
+        let rbac = RbacConfig {
+            direct_calls_only: true,
+            ..expose(&["api::*"])
+        };
+        let i = interceptor(config_with(rbac, None), session(None));
+        for action in [Value::Null, json!({ "type": "void" })] {
+            forwarded(i.handle_downstream(&call(action)).await);
+        }
+    }
+
+    /// Whatever the session, and whether or not the call waits for an answer.
+    #[tokio::test]
+    async fn an_engine_call_with_array_data_is_refused() {
+        for sess in [
+            session(None),
+            session(Some("tenant1")),
+            scoped(None, &[("default", &[])]),
+            pinned("laptop", &[]),
+        ] {
+            let i = interceptor(config_with(expose(&["*"]), None), sess);
+            for function_id in [
+                "engine::workers::register",
+                "engine::channels::create",
+                "engine::functions::list",
+            ] {
+                for action in [Value::Null, json!({ "type": "void" })] {
+                    let frame = json!({
+                        "type": "invokefunction",
+                        "invocation_id": "22222222-2222-2222-2222-222222222222",
+                        "function_id": function_id,
+                        "data": [],
+                        "action": action
+                    });
+                    let r = reply(i.handle_downstream(&frame.to_string()).await);
+                    assert_eq!(r["error"]["code"], "FORBIDDEN");
+                    assert_eq!(
+                        r["error"]["message"],
+                        format!(
+                            "function '{function_id}' takes an object through rbac-proxy, not an array"
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    /// What a worker's own function takes is between it and its callers.
+    #[tokio::test]
+    async fn a_worker_function_still_takes_an_array() {
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        let frame = json!({
+            "type": "invokefunction",
+            "invocation_id": "22222222-2222-2222-2222-222222222222",
+            "function_id": "api::sum",
+            "data": [1, 2]
+        });
+        let o = forwarded(i.handle_downstream(&frame.to_string()).await);
+        assert_eq!(o["data"], json!([1, 2]));
     }
 
     /// Two sessions without a prefix declaring one name are two workers to
@@ -2313,9 +3071,10 @@ mod tests {
     async fn register_function_applies_prefix_and_tracks_own_id() {
         let i = interceptor(config_with(expose(&[]), None), session(Some("tenant1")));
         let frame = json!({"type":"registerfunction","id":"foo","request_format":null,"response_format":null});
-        let o = forwarded(i.handle_downstream(&frame.to_string()).await);
+        let o = register_frame(&i, frame).await;
         assert_eq!(o["id"], "tenant1::foo");
-        assert!(i.registered_ids.lock().await.contains("tenant1::foo"));
+        assert!(i.is_own("default", "tenant1::foo").await);
+        assert!(!i.is_own("orders", "tenant1::foo").await);
     }
 
     #[tokio::test]
@@ -2327,25 +3086,16 @@ mod tests {
             "args_format": { "type": "object", "required": ["expression"] },
             "private": true
         });
-        let o = forwarded(i.handle_downstream(&frame.to_string()).await);
+        let o = register_frame(&i, frame.clone()).await;
         assert_eq!(o["id"], "tenant1::cron::on-tick");
         assert_eq!(o["private"], true);
         assert_eq!(o["args_format"], frame["args_format"]);
-        assert!(
-            i.private_ids
-                .lock()
-                .await
-                .contains("tenant1::cron::on-tick")
-        );
+        assert!(i.is_own_private("default", "tenant1::cron::on-tick").await);
 
         // Registered again without `private`: no longer one of them.
         register(&i, "cron::on-tick").await;
-        assert!(
-            !i.private_ids
-                .lock()
-                .await
-                .contains("tenant1::cron::on-tick")
-        );
+        assert!(i.is_own("default", "tenant1::cron::on-tick").await);
+        assert!(!i.is_own_private("default", "tenant1::cron::on-tick").await);
 
         let not_observable =
             json!({ "type": "registerfunction", "id": "vault::read", "observable": false });
@@ -2399,7 +3149,7 @@ mod tests {
             session(Some("tenant1")),
         );
         let private = json!({ "type": "registerfunction", "id": "source", "private": true });
-        forwarded(i.handle_downstream(&private.to_string()).await);
+        register_frame(&i, private).await;
         register(&i, "plain").await;
 
         let call = |id: &str| {
@@ -2601,6 +3351,9 @@ mod tests {
             o["data"]["features"],
             json!(["observe.v1", "local-dispatch.v1"])
         );
+        let taken = json!({ "result": { "success": true } });
+        i.handle_upstream(&declaration_answer(&o["invocation_id"], taken))
+            .await;
 
         let o = forwarded_up(
             i.handle_upstream(&registered_with_features(&["local-dispatch.v1"]))
@@ -2645,13 +3398,6 @@ mod tests {
         // The engine's `false` stands.
         let o = forwarded_up(
             i.handle_upstream(&ack("tenant1::ledger::on-posted", "default", false))
-                .await,
-        );
-        assert_eq!(o["local_dispatch"], false);
-
-        // The same id in another namespace is not the connection's.
-        let o = forwarded_up(
-            i.handle_upstream(&ack("tenant1::ledger::on-posted", "orders", true))
                 .await,
         );
         assert_eq!(o["local_dispatch"], false);
@@ -2995,7 +3741,7 @@ mod tests {
         forwarded_up(i.handle_upstream(&accepted.to_string()).await);
         {
             let book = i.observers.lock().await;
-            assert_eq!(book.created.get(OBSERVER_ID), Some(&false));
+            assert!(!book.created[OBSERVER_ID].envelope);
             assert!(!book.requested.contains_key(OBSERVER_ID));
         }
         forwarded(i.handle_downstream(&dispose(OBSERVER_ID)).await);
@@ -3055,15 +3801,34 @@ mod tests {
             "data": {}
         });
         forwarded(i.handle_downstream(&frame.to_string()).await);
-        assert_eq!(
-            i.pending_overrides
-                .lock()
-                .await
-                .values()
-                .next()
-                .map(String::as_str),
-            Some("engine::observers::list")
+    }
+
+    /// Also the second result under one id.
+    #[tokio::test]
+    async fn every_discovery_result_is_filtered() {
+        let i = interceptor(
+            config_with(expose(&["api::*", "engine::functions::list"]), None),
+            session(None),
         );
+        let call = invoke("engine::functions::list");
+        forwarded(i.handle_downstream(&call).await);
+        forwarded(i.handle_downstream(&call).await);
+        let result = json!({
+            "type": "invocationresult",
+            "invocation_id": "44444444-4444-4444-4444-444444444444",
+            "function_id": "engine::functions::list",
+            "result": { "functions": [
+                { "function_id": "api::a", "namespace": "default" },
+                { "function_id": "secret::do", "namespace": "default" }
+            ] }
+        });
+        for _ in 0..2 {
+            let o = forwarded_up(i.handle_upstream(&result.to_string()).await);
+            assert_eq!(
+                o["result"]["functions"],
+                json!([{ "function_id": "api::a", "namespace": "default" }])
+            );
+        }
     }
 
     #[tokio::test]
@@ -3306,6 +4071,50 @@ mod tests {
         assert_eq!(o["function_id"], "orders::submit");
     }
 
+    /// `route_submit` tells this connection the ids of calls other workers
+    /// have to answer; it may answer its own only.
+    #[tokio::test]
+    async fn only_the_answer_to_a_call_routed_here_is_forwarded() {
+        let i = interceptor(config_with(expose(&["*"]), None), session(Some("tenant1")));
+        register(&i, "orders::submit").await;
+        route_submit(&i).await;
+        let answer = |id: Value| {
+            json!({
+                "type": "invocationresult",
+                "invocation_id": id,
+                "function_id": "orders::submit",
+                "result": {}
+            })
+            .to_string()
+        };
+        for other in [
+            json!("5e7a9c1b-2d4f-4b6a-8c0e-1f3a5c7e9b20"),
+            json!("9b1d3f5a-7c9e-4b1d-8f3a-5c7e9b1d3f5a"),
+            json!("not-an-id"),
+            Value::Null,
+        ] {
+            assert_eq!(
+                i.handle_downstream(&answer(other.clone())).await,
+                DownstreamAction::Drop,
+                "{other}"
+            );
+        }
+        // Nor may it make a call of its own under the id it was given.
+        let reuse = json!({
+            "type": "invokefunction",
+            "invocation_id": "B414A098-C011-4E9E-8E65-E45BBE4E645A",
+            "function_id": "api::run",
+            "data": {}
+        });
+        let r = reply(i.handle_downstream(&reuse.to_string()).await);
+        assert_eq!(r["error"]["code"], "FORBIDDEN");
+        // However the worker writes the id it was given.
+        forwarded(
+            i.handle_downstream(&answer(json!("B414A098-C011-4E9E-8E65-E45BBE4E645A")))
+                .await,
+        );
+    }
+
     #[tokio::test]
     async fn a_caller_is_kept_only_for_a_call_routed_here() {
         let i = interceptor(
@@ -3371,6 +4180,11 @@ mod tests {
         });
         let o = forwarded(i.handle_downstream(&answer.to_string()).await);
         assert_eq!(o["matched"], answer["matched"]);
+        // Nor does it take a second answer.
+        assert_eq!(
+            i.handle_downstream(&answer.to_string()).await,
+            DownstreamAction::Drop
+        );
         let o = forwarded(
             i.handle_downstream(&call(json!({
                 "function_id": "orders::submit",
@@ -3489,9 +4303,7 @@ mod tests {
         for frame in [
             json!({ "type": "pong" }),
             json!({ "type": "unobserve", "id": OBSERVER_ID }),
-            json!({ "type": "reattach", "previous_worker_id": "w", "reattach_token": "t" }),
             json!({ "type": "registerservice", "id": "s", "name": "s" }),
-            json!({ "type": "invocationresult", "invocation_id": "11111111-1111-1111-1111-111111111111", "function_id": "f", "result": 1 }),
         ] {
             assert_eq!(
                 i.handle_downstream(&frame.to_string()).await,
@@ -3630,12 +4442,15 @@ mod tests {
         );
     }
 
+    /// The id a worker gives its declaration.
+    const WORKER_CALL_ID: &str = "44444444-4444-4444-4444-444444444444";
+
     fn register_worker_frame(namespace: Option<&str>) -> String {
         let mut frame = json!({
             "type": "invokefunction",
-            "invocation_id": "44444444-4444-4444-4444-444444444444",
+            "invocation_id": WORKER_CALL_ID,
             "function_id": "engine::workers::register",
-            "data": { "name": "billing" }
+            "data": { "name": "billing", "features": ["observe.v1"] }
         });
         if let Some(ns) = namespace {
             frame["data"]["namespace"] = json!(ns);
@@ -3775,10 +4590,7 @@ mod tests {
         // tenant1 registers `foo` (engine id tenant1::foo) from a connection
         // declared in `orders`.
         let i = interceptor(config_with(expose(&[]), None), session(Some("tenant1")));
-        forwarded(
-            i.handle_downstream(&register_worker_frame(Some("orders")))
-                .await,
-        );
+        declare(&i, Some("orders")).await;
         register(&i, "foo").await;
 
         let o = forwarded(i.handle_downstream(&invoke_in(Some("orders"), "foo")).await);
@@ -3995,36 +4807,540 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pinned_session_cannot_register_the_middleware_auth_or_hook_ids() {
+    async fn no_session_can_register_the_middleware_auth_or_hook_ids() {
         let rbac = RbacConfig {
             auth_function_id: Some("mesh::auth".into()),
             on_observer_registration_function_id: Some("mesh::on-observer-registration".into()),
             ..expose(&[])
         };
         let cfg = config_with(rbac, Some("mesh::middleware"));
-        let i = interceptor(cfg.clone(), pinned("laptop", &[]));
         // A hook that maps an id onto these, and the hook's own id, need a live
         // hook: probe `a_pinned_session_cannot_host_the_middleware`.
-        for id in [
+        let called = [
             "mesh::middleware",
             "mesh::auth",
             "mesh::on-observer-registration",
-        ] {
+        ];
+        let refused = async |i: &Interceptor, id: &str| {
             let frame = json!({ "type": "registerfunction", "id": id });
-            assert!(
-                matches!(
-                    i.handle_downstream(&frame.to_string()).await,
-                    DownstreamAction::Drop
-                ),
-                "{id}"
+            i.handle_downstream(&frame.to_string()).await == DownstreamAction::Drop
+        };
+        for (sess, namespace) in [
+            (session(None), None),
+            (pinned("laptop", &[]), Some("laptop")),
+        ] {
+            let i = interceptor(cfg.clone(), sess);
+            declare(&i, namespace).await;
+            for id in called {
+                assert!(refused(&i, id).await, "{id}");
+            }
+            register(&i, "shell::exec").await; // any other id registers
+        }
+        // Also from the namespace a session declared.
+        let i = interceptor(cfg.clone(), session(None));
+        declare(&i, Some("orders")).await;
+        assert!(refused(&i, "mesh::middleware").await);
+        // A prefix keeps a session off these ids, unless it completes one.
+        for (prefix, id, is_refused) in [
+            ("tenant", "mesh::middleware", false),
+            ("mesh", "auth", true),
+        ] {
+            let i = interceptor(cfg.clone(), session(Some(prefix)));
+            declare(&i, None).await;
+            assert_eq!(refused(&i, id).await, is_refused);
+        }
+    }
+
+    /// The engine's answer to a declaration.
+    fn declaration_answer(id: &Value, body: Value) -> String {
+        let mut answer = json!({
+            "type": "invocationresult",
+            "invocation_id": id,
+            "function_id": "engine::workers::register",
+        });
+        for (key, value) in body.as_object().unwrap() {
+            answer[key] = value.clone();
+        }
+        answer.to_string()
+    }
+
+    async fn nothing_released(i: &Interceptor) -> bool {
+        tokio::time::timeout(Duration::from_millis(50), i.settled())
+            .await
+            .is_err()
+    }
+
+    async fn settled(i: &Interceptor) -> Settled {
+        tokio::time::timeout(Duration::from_secs(5), i.settled())
+            .await
+            .expect("nothing settled")
+    }
+
+    async fn released(i: &Interceptor) -> Vec<String> {
+        match settled(i).await {
+            Settled::Replay(frames) => frames,
+            other => panic!("expected held frames, got {other:?}"),
+        }
+    }
+
+    /// The engine files the functions of a connection that declares no
+    /// namespace in `default`.
+    #[tokio::test]
+    async fn a_session_kept_out_of_default_registers_only_after_it_declares() {
+        let cfg = config_with(expose(&[]), None);
+        let frame = json!({ "type": "registerfunction", "id": "svc::run" }).to_string();
+        let observe = json!({ "type": "observe", "id": "o1",
+            "source": { "function_id": "svc::run", "namespace": "orders" },
+            "target": { "function_id": "svc::run", "namespace": "orders" } })
+        .to_string();
+
+        let i = interceptor(cfg.clone(), scoped(None, &[("orders", &["*"])]));
+        for held in [&frame, &observe] {
+            assert_eq!(i.handle_downstream(held).await, DownstreamAction::Drop);
+        }
+        assert!(nothing_released(&i).await);
+
+        // Sent is not enough: the engine must take the declaration.
+        let sent = forwarded(
+            i.handle_downstream(&register_worker_frame(Some("orders")))
+                .await,
+        );
+        assert!(nothing_released(&i).await);
+        let refused = declaration_answer(
+            &sent["invocation_id"],
+            json!({ "error": { "code": "serialization_error", "message": "pid" } }),
+        );
+        let answer = forwarded_up(i.handle_upstream(&refused).await);
+        assert_eq!(answer["invocation_id"], WORKER_CALL_ID);
+        assert!(nothing_released(&i).await);
+        assert_eq!(i.handle_downstream(&frame).await, DownstreamAction::Drop);
+
+        // The worker asked for the answer, and gets it under its own id.
+        assert_ne!(sent["invocation_id"], WORKER_CALL_ID);
+        declare(&i, Some("orders")).await;
+        let released = released(&i).await;
+        assert_eq!(released, [frame.clone(), observe, frame.clone()]);
+        let mut frames = released.iter();
+        let sent = forwarded(i.handle_downstream(frames.next().unwrap()).await);
+        acknowledge(&i, &sent["id"], "orders").await;
+        for text in frames {
+            forwarded(i.handle_downstream(text).await);
+        }
+        assert!(nothing_released(&i).await);
+        register(&i, "svc::later").await;
+
+        // With `default` among its grants, and with none, nothing changes.
+        for grants in [&[("orders", &["*"][..]), ("default", &["*"][..])][..], &[]] {
+            register(&interceptor(cfg.clone(), scoped(None, grants)), "svc::run").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_cannot_make_the_proxy_hold_without_end() {
+        let i = interceptor(
+            config_with(expose(&[]), None),
+            scoped(None, &[("orders", &["*"])]),
+        );
+        i.held.lock().await.bytes = MAX_HELD_BYTES;
+        let frame = json!({ "type": "registerfunction", "id": "svc::run" });
+        assert_eq!(
+            i.handle_downstream(&frame.to_string()).await,
+            DownstreamAction::Close(Vec::new())
+        );
+    }
+
+    /// The SDKs declare with a `void` call, which the engine does not answer.
+    #[tokio::test]
+    async fn a_void_declaration_is_answered_to_the_proxy_only() {
+        let i = interceptor(
+            config_with(expose(&[]), None),
+            scoped(None, &[("orders", &["*"])]),
+        );
+        let frame = json!({
+            "type": "invokefunction",
+            "function_id": "engine::workers::register",
+            "data": { "name": "billing", "namespace": "orders" },
+            "action": { "type": "void" }
+        });
+        let sent = forwarded(i.handle_downstream(&frame.to_string()).await);
+        assert!(sent.get("action").is_none());
+        let answer = declaration_answer(
+            &sent["invocation_id"],
+            json!({ "result": { "success": true } }),
+        );
+        assert_eq!(i.handle_upstream(&answer).await, UpstreamAction::Drop);
+        register(&i, "svc::run").await;
+    }
+
+    /// Past the engine's grace period the connection is in `default` already.
+    #[tokio::test]
+    async fn a_late_declaration_closes_a_session_kept_out_of_default() {
+        let mut i = interceptor(
+            config_with(expose(&[]), None),
+            scoped(None, &[("orders", &["*"])]),
+        );
+        i.opened = Instant::now()
+            .checked_sub(DECLARATION_WINDOW + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(
+            i.handle_downstream(&register_worker_frame(Some("orders")))
+                .await,
+            DownstreamAction::Close(Vec::new())
+        );
+        // One that declared in time may declare again later.
+        i.declarations.lock().await.namespace = Some("orders".to_string());
+        forwarded(
+            i.handle_downstream(&register_worker_frame(Some("orders")))
+                .await,
+        );
+    }
+
+    /// An activation never reaches the proxy, so its middleware would not see it.
+    #[tokio::test]
+    async fn under_middleware_only_own_functions_can_be_observer_targets() {
+        let observe = |target: &str| {
+            json!({ "type": "observe", "id": "o1",
+                "source": { "function_id": "api::orders" },
+                "target": { "function_id": target } })
+            .to_string()
+        };
+        let i = interceptor(
+            config_with(expose(&["api::*"]), Some("p::mw")),
+            session(None),
+        );
+        let r = reply(i.handle_downstream(&observe("api::sink")).await);
+        assert_eq!(r["state"], "error");
+        assert_eq!(r["error"]["code"], "FORBIDDEN");
+        register(&i, "own::sink").await;
+        forwarded(i.handle_downstream(&observe("own::sink")).await);
+
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        forwarded(i.handle_downstream(&observe("api::sink")).await);
+    }
+
+    fn rejected(engine_id: &str) -> String {
+        json!({
+            "type": "registrationrejected",
+            "code": "FUNCTION_NAMESPACE_CONFLICT",
+            "namespace": "default",
+            "function_id": engine_id,
+            "owner_worker_id": "other"
+        })
+        .to_string()
+    }
+
+    /// Asking for another worker's id must not make it callable while the
+    /// engine's refusal is on its way.
+    #[tokio::test]
+    async fn an_id_is_own_only_once_the_engine_acknowledged_it() {
+        let frame = json!({ "type": "registerfunction", "id": "pay::charge", "private": true });
+        for middleware in [None, Some("p::mw")] {
+            let i = interceptor(config_with(expose(&[]), middleware), session(None));
+            // No `observe.v1` declared: the engine acknowledges nothing.
+            forwarded(i.handle_downstream(&frame.to_string()).await);
+            let r = reply(i.handle_downstream(&invoke_in(None, "pay::charge")).await);
+            assert_eq!(r["error"]["code"], "FORBIDDEN");
+        }
+
+        let i = interceptor(config_with(expose(&[]), None), session(None));
+        declare(&i, None).await;
+        for observe in [false, true] {
+            forwarded(i.handle_downstream(&frame.to_string()).await);
+            let next = if observe {
+                json!({ "type": "observe", "id": "o1",
+                    "source": { "function_id": "pay::charge" },
+                    "target": { "function_id": "pay::charge" } })
+                .to_string()
+            } else {
+                invoke_in(None, "pay::charge")
+            };
+            // The frame waits for the answer.
+            let (action, ()) = tokio::join!(i.handle_downstream(&next), async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                i.handle_upstream(&rejected("pay::charge")).await;
+            });
+            assert_eq!(reply(action)["error"]["code"], "FORBIDDEN");
+
+            forwarded(i.handle_downstream(&frame.to_string()).await);
+            let (action, ()) = tokio::join!(i.handle_downstream(&next), async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                acknowledge(&i, &json!("pay::charge"), "default").await;
+            });
+            forwarded(action);
+            i.handle_upstream(&rejected("pay::charge")).await;
+        }
+    }
+
+    /// An answer that comes after the worker let the id go says nothing about
+    /// its next registration.
+    #[tokio::test]
+    async fn an_unregistration_waits_for_the_answer_to_the_registration() {
+        let i = interceptor(config_with(expose(&[]), None), session(None));
+        declare(&i, None).await;
+        let frame = json!({ "type": "registerfunction", "id": "pay::charge" }).to_string();
+        let unregister = json!({ "type": "unregisterfunction", "id": "pay::charge" }).to_string();
+        forwarded(i.handle_downstream(&frame).await);
+        let gone = i.handle_downstream(&unregister);
+        tokio::pin!(gone);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut gone)
+                .await
+                .is_err()
+        );
+        acknowledge(&i, &json!("pay::charge"), "default").await;
+        gone.await;
+        assert!(!i.is_own("default", "pay::charge").await);
+
+        // Sent twice, answered twice: a refusal, then an acknowledgement.
+        for _ in 0..2 {
+            forwarded(i.handle_downstream(&frame).await);
+        }
+        i.handle_upstream(&rejected("pay::charge")).await;
+        assert!(!i.is_own("default", "pay::charge").await);
+        let gone = i.handle_downstream(&unregister);
+        tokio::pin!(gone);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut gone)
+                .await
+                .is_err()
+        );
+        acknowledge(&i, &json!("pay::charge"), "default").await;
+        assert!(i.is_own("default", "pay::charge").await);
+        gone.await;
+        assert!(!i.is_own("default", "pay::charge").await);
+    }
+
+    /// The engine acknowledges no HTTP function: nothing waits for it, and it
+    /// takes a grant.
+    #[tokio::test]
+    async fn an_http_function_takes_a_grant_and_stalls_nothing() {
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        declare(&i, None).await;
+        let started = Instant::now();
+        for (id, granted) in [("web::ping", false), ("api::ping", true)] {
+            let frame = json!({ "type": "registerfunction", "id": id,
+                "invocation": { "url": "http://localhost/ping" } });
+            forwarded(i.handle_downstream(&frame.to_string()).await);
+            let action = i.handle_downstream(&invoke_in(None, id)).await;
+            if granted {
+                forwarded(action);
+            } else {
+                assert_eq!(reply(action)["error"]["code"], "FORBIDDEN");
+            }
+            let unregister = json!({ "type": "unregisterfunction", "id": id });
+            i.handle_downstream(&unregister.to_string()).await;
+        }
+        assert!(started.elapsed() < REGISTRATION_ANSWER_TIMEOUT);
+    }
+
+    /// The proxy disposes an inherited observer to have the worker create it
+    /// again. An SDK that heard of it would not do so on the next reconnect.
+    #[tokio::test]
+    async fn the_worker_does_not_hear_that_an_inherited_observer_was_disposed() {
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        let disposed =
+            json!({ "type": "observerstatechanged", "id": "o1", "state": "disposed", "fires": 0 })
+                .to_string();
+        let accepted = json!({ "type": "observeresult", "id": "o1", "state": "active" });
+        let silence = async || {
+            i.observers.lock().await.silenced.insert("o1".to_string());
+        };
+        silence().await;
+        assert_eq!(i.handle_upstream(&disposed).await, UpstreamAction::Drop);
+        forwarded_up(i.handle_upstream(&disposed).await);
+        // After the answer to its replay it is the new observer's.
+        silence().await;
+        forwarded_up(i.handle_upstream(&accepted.to_string()).await);
+        forwarded_up(i.handle_upstream(&disposed).await);
+    }
+
+    /// The engine keeps the namespace it has; so does the proxy.
+    #[tokio::test]
+    async fn a_refused_declaration_does_not_move_the_own_namespace() {
+        let i = interceptor(config_with(expose(&[]), None), session(None));
+        let garbled = register_worker_frame(Some("orders"));
+        let sent = forwarded(i.handle_downstream(&garbled).await);
+        let refused = json!({ "error": { "code": "serialization_error", "message": "pid" } });
+        i.handle_upstream(&declaration_answer(&sent["invocation_id"], refused))
+            .await;
+        assert_eq!(i.own_namespace().await, DEFAULT_NAMESPACE);
+
+        declare(&i, Some("billing")).await;
+        register(&i, "pay::charge").await;
+        for answer in [
+            json!({ "error": { "code": "serialization_error", "message": "pid" } }),
+            json!({ "result": { "success": true } }),
+        ] {
+            let sent = forwarded(i.handle_downstream(&register_worker_frame(None)).await);
+            i.handle_upstream(&declaration_answer(&sent["invocation_id"], answer))
+                .await;
+            assert_eq!(i.own_namespace().await, "billing");
+            let r = reply(i.handle_downstream(&invoke_in(None, "pay::charge")).await);
+            assert_eq!(r["error"]["code"], "FORBIDDEN");
+        }
+    }
+
+    /// The hook decides by the namespace, so it is asked once that is known.
+    #[tokio::test]
+    async fn a_registration_waits_for_the_namespace_its_hook_is_told() {
+        let rbac = RbacConfig {
+            on_function_registration_function_id: Some("ops::on-registration".into()),
+            ..expose(&[])
+        };
+        let mut i = interceptor(config_with(rbac, None), session(None));
+        let frame = json!({ "type": "registerfunction", "id": "svc::run" }).to_string();
+        assert_eq!(i.handle_downstream(&frame).await, DownstreamAction::Drop);
+        assert!(nothing_released(&i).await);
+        // One that declares nothing is in `default`, and stays there.
+        i.opened = Instant::now().checked_sub(DECLARATION_WINDOW).unwrap();
+        assert_eq!(released(&i).await, [frame]);
+        assert_eq!(
+            i.handle_downstream(&register_worker_frame(Some("orders")))
+                .await,
+            DownstreamAction::Close(Vec::new())
+        );
+        for namespace in [None, Some(DEFAULT_NAMESPACE)] {
+            forwarded(i.handle_downstream(&register_worker_frame(namespace)).await);
+        }
+    }
+
+    /// A call sent after a held registration must not reach the engine first.
+    #[tokio::test]
+    async fn a_call_of_a_held_function_is_held_too() {
+        let i = interceptor(
+            config_with(expose(&["api::*"]), None),
+            scoped(None, &[("orders", &["api::*"])]),
+        );
+        let frame = json!({ "type": "registerfunction", "id": "svc::run" }).to_string();
+        let call = invoke_in(Some("orders"), "svc::run");
+        for held in [&frame, &call] {
+            assert_eq!(i.handle_downstream(held).await, DownstreamAction::Drop);
+        }
+        forwarded(
+            i.handle_downstream(&invoke_in(Some("orders"), "api::list"))
+                .await,
+        );
+        declare(&i, Some("orders")).await;
+        assert_eq!(released(&i).await, [frame, call]);
+    }
+
+    /// The free id is anybody's to register, and the observer would run it.
+    #[tokio::test]
+    async fn an_observer_goes_with_the_own_target_it_runs() {
+        let observe = json!({ "type": "observe", "id": "o1",
+            "source": { "function_id": "api::orders" },
+            "target": { "function_id": "own::sink" } })
+        .to_string();
+        let accepted = json!({ "type": "observeresult", "id": "o1", "state": "active" });
+        let unregister = json!({ "type": "unregisterfunction", "id": "own::sink" });
+        let cases = [
+            (&["api::*"][..], None, true, true),
+            (&["api::*"][..], None, false, true),
+            (&["*"][..], Some("p::mw"), true, true),
+            // May run whoever has the id.
+            (&["*"][..], None, true, false),
+        ];
+        for (grants, middleware, answered, goes) in cases {
+            let i = interceptor(config_with(expose(grants), middleware), session(None));
+            register(&i, "own::sink").await;
+            forwarded(i.handle_downstream(&observe).await);
+            if answered {
+                i.handle_upstream(&accepted.to_string()).await;
+            }
+            let mut expected = vec![unregister.to_string()];
+            if goes {
+                expected.push(unobserve_frame("o1"));
+            }
+            assert_eq!(
+                i.handle_downstream(&unregister.to_string()).await,
+                DownstreamAction::ForwardAll(expected)
             );
         }
-        register(&i, "shell::exec").await; // any other id registers
-        // A session with a prefix keeps today's behaviour: the prefix already keeps it off these ids.
-        register(
-            &interceptor(cfg, session(Some("tenant"))),
-            "mesh::middleware",
-        )
-        .await;
+    }
+
+    /// A `reattach` goes out with the declaration, and what the worker
+    /// registers waits until the observers it brought are checked.
+    #[tokio::test]
+    async fn a_reattach_waits_for_the_declaration() {
+        let reattach = json!({ "type": "reattach", "previous_worker_id": Uuid::nil(),
+            "reattach_token": Uuid::nil() })
+        .to_string();
+        let frame = json!({ "type": "registerfunction", "id": "svc::run" }).to_string();
+        for taken in [true, false] {
+            let i = interceptor(config_with(expose(&[]), None), session(None));
+            for held in [&reattach, &frame] {
+                assert_eq!(i.handle_downstream(held).await, DownstreamAction::Drop);
+            }
+            assert!(nothing_released(&i).await);
+            let DownstreamAction::ForwardAll(engine) =
+                i.handle_downstream(&register_worker_frame(None)).await
+            else {
+                panic!("expected the reattach and the declaration");
+            };
+            assert_eq!(engine[0], reattach);
+            assert!(nothing_released(&i).await);
+            let sent: Value = serde_json::from_str(&engine[1]).unwrap();
+            let body = if taken {
+                json!({ "result": { "success": true } })
+            } else {
+                json!({ "error": { "code": "serialization_error", "message": "pid" } })
+            };
+            i.handle_upstream(&declaration_answer(&sent["invocation_id"], body))
+                .await;
+            let expected = if taken {
+                Settled::Inherited
+            } else {
+                Settled::Close
+            };
+            assert_eq!(settled(&i).await, expected);
+            // Without the engine's list the connection cannot go on.
+            assert_eq!(i.refuse_inherited().await, None);
+
+            // Too late: this connection is a worker of its own by now.
+            assert_eq!(i.handle_downstream(&reattach).await, DownstreamAction::Drop);
+            assert!(i.declarations.lock().await.reattach.is_none() || !taken);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_cannot_take_the_id_of_the_calls_that_led_to_it() {
+        let i = interceptor(config_with(expose(&["api::*"]), None), session(None));
+        let ids = [
+            "aaaaaaaa-0000-4000-8000-000000000001",
+            "aaaaaaaa-0000-4000-8000-000000000002",
+            "aaaaaaaa-0000-4000-8000-000000000003",
+        ];
+        let dispatch = json!({ "type": "invokefunction", "invocation_id": ids[0],
+            "function_id": "own::fn", "data": {},
+            "caller": { "invocation_id": ids[1], "parent": { "invocation_id": ids[2] } } });
+        i.handle_upstream(&dispatch.to_string()).await;
+        for id in ids {
+            let call = json!({ "type": "invokefunction", "invocation_id": id,
+                "function_id": "api::list", "data": {} });
+            let r = reply(i.handle_downstream(&call.to_string()).await);
+            assert_eq!(r["error"]["code"], "FORBIDDEN", "{id}");
+        }
+        forwarded(i.handle_downstream(&invoke_in(None, "api::list")).await);
+        // Free again once the call is answered.
+        let answer = json!({ "type": "invocationresult", "invocation_id": ids[0],
+            "function_id": "own::fn", "result": null });
+        forwarded(i.handle_downstream(&answer.to_string()).await);
+        assert!(!ids.iter().any(|id| i.inbound.try_lock().unwrap().holds(id)));
+    }
+
+    /// The engine hands it every queued call of the namespace.
+    #[tokio::test]
+    async fn no_session_can_be_the_queue_provider_or_observe_it() {
+        let i = interceptor(config_with(expose(&["*"]), None), session(None));
+        let frame = json!({ "type": "registerfunction", "id": ENQUEUE_PROVIDER });
+        assert_eq!(
+            i.handle_downstream(&frame.to_string()).await,
+            DownstreamAction::Drop
+        );
+        let observe = json!({ "type": "observe", "id": "o1",
+            "source": { "function_id": ENQUEUE_PROVIDER },
+            "target": { "function_id": "api::sink" } });
+        let r = reply(i.handle_downstream(&observe.to_string()).await);
+        assert_eq!(r["error"]["code"], "FORBIDDEN");
     }
 }

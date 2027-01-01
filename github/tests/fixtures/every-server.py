@@ -26,6 +26,7 @@ AT = "2026-01-02T03:04:05Z"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 # An HTML report with a picture in it.
 PAGE = "<img src='data:image/png;base64,iVBORw0KGgo='>"
+GIST = "aa5a315d61ae9438b18d"
 # By its number: a closed one can be opened again, and only a merged one
 # reverted.
 STATES = {2: "CLOSED", 3: "MERGED"}
@@ -145,9 +146,46 @@ def logs():
     return out.getvalue()
 
 
+def gists(host, method, path):
+    """A gist, its revisions and comments, in GitHub's shapes."""
+    user = {"login": "x", "avatar_url": f"https://{host}/x.png"}
+    gist = {
+        "id": GIST, "description": "x", "public": False, "comments": 1,
+        "html_url": f"https://{host}/x/{GIST}", "git_pull_url": f"https://{host}/{GIST}.git",
+        "created_at": AT, "updated_at": AT, "owner": user, "truncated": False,
+        "history": [], "forks": [],
+        "files": {"x.txt": {
+            "filename": "x.txt", "type": "text/plain", "language": "Text", "size": 1,
+            "raw_url": f"https://{host}/x/{GIST}/raw/x.txt",
+            "truncated": False, "encoding": "utf-8", "content": "x",
+        }},
+    }
+    comment = {"id": 1, "body": "x", "user": user, "created_at": AT, "updated_at": AT,
+               "author_association": "OWNER"}
+    last = path.rsplit("/", 1)[-1]
+    if last == "commits":
+        return [{"version": SHA, "committed_at": AT, "user": user,
+                 "change_status": {"total": 1, "additions": 1, "deletions": 0}}]
+    if last == "comments":
+        return [comment] if method == "GET" else comment
+    if "/comments/" in path:
+        return comment
+    if path == "/gists" and method == "GET":
+        # A list's files carry no content, encoding or truncation.
+        listed = {k: v for k, v in gist.items() if k not in ("history", "forks")}
+        listed["files"] = {
+            name: {k: v for k, v in f.items() if k not in ("content", "encoding", "truncated")}
+            for name, f in gist["files"].items()
+        }
+        return [listed]
+    return gist
+
+
 def rest(host, method, path):
     """What the REST side answers: one object that has all gh reads of any."""
     path = path.split("?")[0].removeprefix("/api/v3")
+    if path == "/gists" or path.startswith("/gists/"):
+        return gists(host, method, path)
     one = {
         "id": 1, "number": 1, "name": "x", "path": ".github/workflows/x.yml", "state": "active",
         "url": "https://ghe.example/x", "html_url": "https://ghe.example/x", "login": "x",
@@ -201,6 +239,11 @@ class Server(BaseHTTPRequestHandler):
         }
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps(asked) + "\n")
+        if self.command == "DELETE" and re.search(r"/gists/[0-9a-f]+(/comments/\d+)?$", self.path):
+            # GitHub deletes a gist, or a comment on one, with an empty 204.
+            self.send_response(204)
+            self.end_headers()
+            return
         if ".diff" in self.headers.get("Accept", ""):
             out = b"diff --git a/a b/a\n"
         elif self.path.endswith("/logs"):

@@ -10,11 +10,33 @@ use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
-use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::cache::{ScaffoldCache, derive_affinity_id};
 use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
+
+/// The conversation's id, derived so the caller's own session id stays here.
+/// A call without a session is a conversation of its own, named after the
+/// router's request, which keeps its key when it is retried, or after the
+/// channel when the caller sends no key.
+fn conversation_id(input: &ProviderStreamInput) -> Option<String> {
+    [&input.session_id, &input.resolution_key]
+        .into_iter()
+        .flatten()
+        .find_map(|id| derive_affinity_id(id))
+        .or_else(|| derive_affinity_id(&input.writer_ref.channel_id))
+}
+
+fn request_args(input: ProviderStreamInput) -> RequestArgs {
+    RequestArgs {
+        conversation_id: conversation_id(&input),
+        system_prompt: input.system_prompt.unwrap_or_default(),
+        messages: input.messages,
+        tools: input.tools.unwrap_or_default(),
+        response_format: input.response_format,
+    }
+}
 
 pub fn make_stream(
     iii: IIIClient,
@@ -106,16 +128,7 @@ async fn run_stream(
                 .to_string(),
         );
     }
-    let request = match build_request(
-        &config,
-        &RequestArgs {
-            system_prompt: input.system_prompt.unwrap_or_default(),
-            messages: input.messages,
-            tools: input.tools.unwrap_or_default(),
-            response_format: input.response_format,
-        },
-        &mut warnings,
-    ) {
+    let request = match build_request(&config, &request_args(input), &mut warnings) {
         Ok(request) => request,
         Err(message) => {
             let _ = send_event(
@@ -145,5 +158,42 @@ async fn run_stream(
     };
     if kind == Some(ErrorKind::AuthExpired) {
         cache.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The conversation id of the request built from a router input.
+    fn sent(session_id: Option<&str>, resolution_key: Option<&str>, channel: &str) -> String {
+        let input = serde_json::from_value(json!({
+            "writer_ref": { "channel_id": channel, "access_key": "key", "direction": "write" },
+            "session_id": session_id,
+            "resolution_key": resolution_key,
+            "model": "command-code/gpt-5.4",
+            "messages": [],
+        }))
+        .expect("provider input");
+        request_args(input).conversation_id.expect("an id")
+    }
+
+    #[test]
+    fn a_conversation_keeps_its_id_across_calls() {
+        let id = sent(Some("s_1"), Some("request-1"), "channel-1");
+        assert_eq!(id, sent(Some("s_1"), Some("request-2"), "channel-2"));
+        assert_ne!(id, sent(Some("s_2"), Some("request-1"), "channel-1"));
+        assert_ne!(id, "s_1");
+    }
+
+    #[test]
+    fn a_call_without_a_session_keeps_its_id_when_retried() {
+        for none in [None, Some(""), Some("  ")] {
+            let id = sent(none, Some("request-1"), "channel-1");
+            assert_eq!(id, sent(none, Some("request-1"), "channel-2"));
+            assert_ne!(id, sent(none, Some("request-2"), "channel-1"));
+        }
+        assert_ne!(sent(None, None, "channel-1"), sent(None, None, "channel-2"));
     }
 }

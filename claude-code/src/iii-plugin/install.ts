@@ -4,14 +4,13 @@
  *
  * The plugin is the PUBLISHED one: `iii@iii`, plugin `iii` of the `iii`
  * marketplace (iii-hq/agent-plugins-claude). The worker writes no copy of
- * it, and passes no `--plugin-dir`. For a folder it first adds the
- * marketplace when missing, else refreshes Claude Code's local copy of it
- * (`claude plugin marketplace update iii`), so a new release is seen. Then it
- * asks `claude plugin list --json` (run in that folder) whether `iii@iii`
- * already covers it: when installed, it is updated in place at its own scope
- * (a no-op when current), never reinstalled; when not, it is installed with
- * `claude plugin install iii@iii --scope local` there. The plugin is not
- * configured: it has no options.
+ * it. For a folder it first adds the marketplace when missing, else refreshes
+ * Claude Code's local copy of it (`claude plugin marketplace update iii`), so
+ * a new release is seen. Then it asks `claude plugin list --json` (run in that
+ * folder) whether `iii@iii` already covers it: when installed, it is updated in
+ * place at its own scope (a no-op when current), never reinstalled; when not,
+ * it is installed with `claude plugin install iii@iii --scope local` there. The
+ * plugin is not configured: it has no options.
  *
  * Where mcp-server answers is not stored anywhere either. The plugin's
  * `.mcp.json` reads `III_MCP_URL` from the environment of the Claude process
@@ -20,11 +19,13 @@
  * two projects on two http ports never share one stored value, and a moved
  * http worker reaches the next session.
  *
- * Both halves use this module: a terminal session runs the commands through
- * `shell::exec` on the terminal host, a headless turn on this worker's own
- * host (`./local-run.ts`).
+ * Both halves use this module. A terminal session runs the commands through
+ * `shell::exec` on the terminal host, in the folder it opens in. Headless turns
+ * run them on this worker's own host (`./local-run.ts`), in a folder of the
+ * worker's own, and load the plugin by its path (`./headless.ts`).
  */
 
+import { isAbsolute } from 'node:path';
 import type { IIIClient } from 'iii-sdk';
 import type { AgentProfile } from './shared/directory.js';
 import { DEFAULT_MCP_URL, normalizeMcpUrl } from './shared/mcp.js';
@@ -49,12 +50,13 @@ export type PluginStatus = {
   detail: string;
 };
 
-/** Whether the plugin is loaded in a session started in its folder. */
-export function pluginLoaded(status: PluginStatus | null): boolean {
-  return status !== null && status.state !== 'failed';
-}
-
-type ListEntry = { id?: unknown; scope?: unknown; enabled?: unknown; projectPath?: unknown };
+type ListEntry = {
+  id?: unknown;
+  scope?: unknown;
+  enabled?: unknown;
+  projectPath?: unknown;
+  installPath?: unknown;
+};
 
 /**
  * What `claude plugin list --json` says about `iii@iii` in `folder` (a real
@@ -178,7 +180,10 @@ async function ensureNow(run: Runner, claude: string, folder: string): Promise<P
 
     // Installed: bring it to the marketplace's release in place, at the scope
     // it was installed at (a no-op when it is current). Never a reinstall.
-    const scope = coverage === 'enabled' ? coveringScope(list.value, folder) : 'local';
+    const scope =
+      coverage === 'enabled'
+        ? String(coveringInstall(list.value, folder)?.scope ?? 'user')
+        : 'local';
     const updated = await run(
       claude,
       ['plugin', 'update', PLUGIN_ID, '--scope', scope, '--json'],
@@ -204,14 +209,26 @@ async function ensureNow(run: Runner, claude: string, folder: string): Promise<P
   }
 }
 
-/** The scope of the enabled install that covers `folder`: its own, else the user's. */
-function coveringScope(list: unknown, folder: string): string {
+/** The enabled install that covers `folder`: its own, else the user's. */
+function coveringInstall(list: unknown, folder: string): ListEntry | undefined {
   const mine = (Array.isArray(list) ? (list as ListEntry[]) : []).filter(
     (e) => e?.id === PLUGIN_ID && e.enabled === true,
   );
-  const own = mine.find((e) => e.projectPath === folder && typeof e.scope === 'string');
-  if (own) return own.scope as string;
-  return 'user';
+  return (
+    mine.find((e) => e.projectPath === folder && typeof e.scope === 'string') ??
+    mine.find((e) => e.scope === 'user')
+  );
+}
+
+/**
+ * Where Claude Code keeps the plugin that covers `folder`, `''` when it does
+ * not say. Read after `ensurePlugin`: the path carries the plugin's version.
+ */
+export async function pluginPath(run: Runner, claude: string, folder: string): Promise<string> {
+  const listed = await run(claude, ['plugin', 'list', '--json'], folder);
+  const list = listed.exit_code === 0 ? parseJson(listed.stdout) : { ok: false as const };
+  const path = list.ok ? coveringInstall(list.value, folder)?.installPath : undefined;
+  return typeof path === 'string' && isAbsolute(path) ? path : '';
 }
 
 const MCP_SETUP =

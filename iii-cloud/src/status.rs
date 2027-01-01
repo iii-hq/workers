@@ -252,6 +252,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     .as_ref()
                     .and_then(|e| s.work_file(&e.id, e.manifest.as_deref()))
             }),
+            agents_deploy: s
+                .project
+                .as_ref()
+                .and_then(|p| p.environment.as_ref())
+                .is_some_and(|e| s.agents_may_deploy(e)),
             skipped_problems: env
                 .as_deref()
                 .and_then(|e| s.skipped_problems.get(e))

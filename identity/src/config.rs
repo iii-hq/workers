@@ -15,8 +15,14 @@ pub struct IdentityConfig {
     /// Relative paths resolve from the Compose project directory.
     pub data_path: String,
     /// Where people of this team may also come from, besides invites: the accounts that a worker of this engine
-    /// vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only.
+    /// vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only. This machine joins the
+    /// teams of others with the same account; when empty, with the only one whose worker is here.
     pub provider: String,
+    /// Where people with an invite come in, when an invite is to be a link to click: the `https://` address of an
+    /// rbac-proxy in front of this engine that shows a browser `identity::invite-page` (its `page_function_id`), or
+    /// `tunnel:<target>`, the target of this engine's tunnel worker that leads to such a proxy, which this worker then
+    /// keeps open. Empty: invites carry the team's address and are pasted.
+    pub invite_door: String,
     /// What a member may call through an rbac-proxy that asks `identity::authenticate`: the doors of the workers that
     /// serve the team, each of which asks `identity::verify` who comes in. Function ids; `*` after `<worker>::` is any
     /// characters. A member may also observe what is here, unless its worker registered it with `observable: false`.
@@ -31,6 +37,7 @@ impl Default for IdentityConfig {
         Self {
             data_path: iii_worker_paths::default_path("data/identity"),
             provider: String::new(),
+            invite_door: String::new(),
             member_functions: of(&[
                 "kanban::team::hello",
                 "kanban::team::call",
@@ -65,6 +72,8 @@ impl IdentityConfig {
         if !config.provider.is_empty() {
             check_provider(&config.provider)?;
         }
+        config.invite_door = config.invite_door.trim().trim_end_matches('/').to_string();
+        crate::door::Door::of(&config.invite_door)?;
         if config.data_path.trim().is_empty() {
             config.data_path = Self::default().data_path;
         }
@@ -119,6 +128,9 @@ mod tests {
         assert_eq!(config.data_path, IdentityConfig::default().data_path);
         let default = IdentityConfig::default();
         assert_eq!(IdentityConfig::from_json(&default.to_json()), Ok(default));
+        let door = json!({ "invite_door": " https://team.example.com/ " });
+        let door = IdentityConfig::from_json(&door).unwrap().invite_door;
+        assert_eq!(door, "https://team.example.com");
         let wide = json!({ "member_functions": ["kanban::team::*", "my_board::hello"] });
         assert!(IdentityConfig::from_json(&wide).is_ok());
     }
@@ -139,6 +151,10 @@ mod tests {
             json!({ "member_functions": ["k*::team::hello"] }),
             json!({ "member_functions": ["kanban::"] }),
             json!({ "members": [] }),
+            json!({ "invite_door": "wss://team.example.com" }),
+            json!({ "invite_door": "https://team.example.com/?x=1" }),
+            json!({ "invite_door": "tunnel:" }),
+            json!({ "invite_door": "tunnel:Team One" }),
         ] {
             assert!(IdentityConfig::from_json(&wrong).is_err(), "{wrong}");
         }

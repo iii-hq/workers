@@ -83,6 +83,12 @@ fn observe_into(slot: &Slot, observe: Observe) -> ObserverHandle {
 }
 
 impl Kept {
+    /// The current observer's id, as its deliveries say it.
+    pub fn id(&self) -> Option<String> {
+        let current = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        current.as_ref().map(|handle| handle.id().to_string())
+    }
+
     /// Stop observing again and dispose the current observer.
     pub async fn dispose(&self) -> Result<(), iii_sdk::Error> {
         let handle = self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
