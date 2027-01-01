@@ -98,6 +98,8 @@
 - **Keep a key out of the chat.** A recognized API key pasted on its own line becomes a chip
   above the draft. Pick `/secret` for other values. Only the name goes in the message.
   Choose **Use in the form** to fill a private form from iii’s agent. You still press **Save**.
+- **Answer a private form in the chat.** See who gets the value, fill in the form or put it
+  off, and see what the agent heard. If the form changed, review it before saving.
 - **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
   Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
   with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took

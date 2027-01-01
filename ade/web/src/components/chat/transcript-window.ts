@@ -11,6 +11,7 @@ import {
   type TimelineMessageListRow,
   timelineActivityPresentationKey,
 } from '@/components/observer-activity/grouping'
+import { isQuestionCall } from '@/lib/chat-activity'
 import type { AssistantMessage, Message } from '@/types/chat'
 
 /** A chat this short keeps every row mounted: windowing it saves nothing. */
@@ -125,7 +126,7 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
         item.kind === 'function-call' &&
         (item.message.running === true ||
           item.message.pendingApproval === true ||
-          item.message.functionId === 'harness::ask'),
+          isQuestionCall(item.message.functionId)),
     )
   }
   const { message } = flat

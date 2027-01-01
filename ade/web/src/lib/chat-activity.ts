@@ -17,8 +17,7 @@ export function hasWorkingConversation(
 
 /**
  * The `done` reason the harness projects when a turn ended on a
- * `harness::ask` card (`harness/src/session_status.rs`): the agent is
- * waiting on the user's answer, which arrives as their next message.
+ * question or private form (`harness/src/session_status.rs`).
  */
 export const AWAITING_ANSWER_REASON = 'awaiting answer'
 
@@ -56,7 +55,12 @@ export function waitingOnObserverText(observers: number): string {
 }
 
 /** The function id of the agent's question card. */
-const ASK_FUNCTION_ID = 'harness::ask'
+const FORM_FUNCTION_ID = 'secrets::form::ask'
+
+export function isQuestionCall(id: string): boolean {
+  return id === 'harness::ask' || id === FORM_FUNCTION_ID
+}
+
 /** `details.status` of an ask the harness accepted and showed. */
 const ASK_AWAITING_STATUS = 'awaiting_answer'
 
@@ -64,17 +68,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** The details of an accepted `harness::ask` result (`{ content, details:
+/** The details of an accepted question or form (`{ content, details:
  *  { status, question_id, … } }`), or `null`. */
 function acceptedAskDetails(message: Message): Record<string, unknown> | null {
   if (message.role !== 'function-call') return null
-  if (message.functionId !== ASK_FUNCTION_ID || message.running) return null
+  if (!isQuestionCall(message.functionId) || message.running) return null
   const { output } = message
   if (!isRecord(output) || 'error' in output) return null
   const details = Array.isArray(output.content) ? output.details : output
-  return isRecord(details) && details.status === ASK_AWAITING_STATUS
-    ? details
-    : null
+  if (!isRecord(details) || details.status !== ASK_AWAITING_STATUS) return null
+  if (message.functionId === FORM_FUNCTION_ID) {
+    const form = details.form
+    if (
+      !isRecord(form) ||
+      form.v !== 1 ||
+      typeof form.form_id !== 'string' ||
+      !form.form_id ||
+      form.form_id !== details.question_id ||
+      typeof details.session_id !== 'string' ||
+      !details.session_id ||
+      (message.sessionId && message.sessionId !== details.session_id)
+    ) {
+      return null
+    }
+  }
+  return details
 }
 
 function isAcceptedAsk(message: Message): boolean {
@@ -124,6 +142,12 @@ export function questionCardsIn(
     const details = acceptedAskDetails(message)
     if (details && typeof details.question_id === 'string') {
       const first = firstQuestion(details)
+      const form =
+        message.role === 'function-call' &&
+        message.functionId === FORM_FUNCTION_ID &&
+        isRecord(details.form)
+          ? details.form
+          : null
       const description =
         message.role === 'function-call' ? message.description : undefined
       cards.push({
@@ -131,7 +155,11 @@ export function questionCardsIn(
         questionId: details.question_id,
         index,
         header: first.header,
-        title: first.question ?? description ?? 'Question from the agent',
+        title: form
+          ? typeof form.title === 'string' && form.title
+            ? form.title
+            : 'Private form'
+          : (first.question ?? description ?? 'Question from the agent'),
         questionCount: Math.max(1, first.count),
         ...(typeof details.turn_id === 'string'
           ? { turnId: details.turn_id }
@@ -144,7 +172,7 @@ export function questionCardsIn(
 
 /**
  * Whether the transcript ends on the agent's question: the latest call is an
- * accepted `harness::ask` and nothing the person (or an observer) said came
+ * accepted question or form and nothing the person (or an observer) said came
  * after it. Only the model's closing words and reasoning may follow. The
  * card is up from here on, while the turn may still be winding down (an
  * agent such as claude-code finishes its own step after the ask), before
