@@ -1,7 +1,7 @@
 import { ChevronDown, SlidersHorizontal } from '@iii-workers/icons'
 import { useId, useState } from 'react'
-import { ComposerPill } from '@/components/ui/ComposerPill'
 import { RunsWithoutAskingItems } from '@/components/permissions/PermissionModePicker'
+import { ComposerPill } from '@/components/ui/ComposerPill'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,

@@ -3,9 +3,12 @@ import type { FunctionCallMessage, Message } from '@/types/chat'
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
+  dayStarts,
+  formatDay,
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
+  replyEnds,
   turnDurationMs,
 } from './turn-summary'
 
@@ -254,5 +257,82 @@ describe('assistantHeaderIds', () => {
     ])
     // a5 is a new turn on the same model: no header repeated.
     expect([...ids]).toEqual(['a1', 'a3', 'a6'])
+  })
+})
+
+const said = (id: string, role: 'user' | 'assistant', createdAt = 1): Message =>
+  ({ id, role, content: id, createdAt }) as Message
+
+describe('replyEnds', () => {
+  const turn = [
+    said('u1', 'user'),
+    said('a1', 'assistant'),
+    call('shell::exec', {}),
+    said('a2', 'assistant'),
+  ]
+
+  it('gives a turn one end, its last words, with every part of it', () => {
+    expect([...replyEnds([...turn, said('u2', 'user')], false)]).toEqual([
+      ['a2', ['a1', 'a2']],
+    ])
+  })
+
+  it('leaves the reply still being written without an end', () => {
+    const next = [...turn, said('u2', 'user'), said('a3', 'assistant')]
+    expect([...replyEnds(next, true).keys()]).toEqual(['a2'])
+    expect([...replyEnds(next, false).keys()]).toEqual(['a2', 'a3'])
+  })
+
+  it('does not split a turn at a /compact sent while it ran', () => {
+    const compact = { ...said('c', 'user'), command: true } as Message
+    const last = said('a3', 'assistant')
+    expect([...replyEnds([...turn, compact, last], false).keys()]).toEqual([
+      'a3',
+    ])
+  })
+
+  it('ends a reply at the failure that cut it', () => {
+    const failure = {
+      id: 'f',
+      role: 'system',
+      kind: 'turn-failure',
+      content: 'Lost the connection.',
+      createdAt: 1,
+    } as Message
+    const retried = said('a3', 'assistant')
+    expect([...replyEnds([...turn, failure, retried], false).keys()]).toEqual([
+      'a2',
+      'a3',
+    ])
+  })
+})
+
+describe('days', () => {
+  const at = (day: number, hour = 12) => new Date(2026, 11, day, hour).getTime()
+
+  it('names a day above the first message after another day’s, never the first', () => {
+    const rows = [
+      said('a', 'user', at(29, 23)),
+      said('b', 'assistant', at(30, 0)),
+      said('c', 'user', at(30, 9)),
+      said('d', 'user', at(31)),
+    ]
+    expect([...dayStarts(rows).keys()]).toEqual(['b', 'd'])
+  })
+
+  it('says nothing about a copied history without times', () => {
+    expect(
+      dayStarts([said('a', 'user', 0), said('b', 'assistant', 0)]).size,
+    ).toBe(0)
+  })
+
+  it('says Today, Yesterday, then the day, with the year of another one', () => {
+    const now = at(31)
+    expect(formatDay(at(31, 1), now)).toBe('Today')
+    expect(formatDay(at(30, 23), now)).toBe('Yesterday')
+    expect(formatDay(at(28), now)).toBe('Monday, Dec 28')
+    expect(formatDay(new Date(2025, 11, 30).getTime(), now)).toBe(
+      'Tuesday, Dec 30, 2025',
+    )
   })
 })

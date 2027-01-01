@@ -54,7 +54,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: `${SHEET} (the sheet switches at 768px, see mobileSheet)`,
   },
   'components/chat/EmptyState.tsx': { max: 11, reason: TOUCH },
-  'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
+  'components/chat/ModelPicker.tsx': { max: 4, reason: SHEET },
   'components/chat/JudgeSetupPill.tsx': { max: 9, reason: SHEET },
   'components/chat/NewChatDialog.tsx': {
     max: 16,
@@ -66,8 +66,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason:
       'phone chrome: a full-height sheet with 48px rows vs a centred dialog',
   },
-  'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
-  'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
+  'components/chat/ReasoningEffortSlider.tsx': { max: 1, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
   'components/permissions/AlwaysPopover.tsx': { max: 3, reason: SHEET },

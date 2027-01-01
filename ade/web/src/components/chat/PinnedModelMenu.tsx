@@ -23,6 +23,7 @@ import {
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { movePinnedModel, type PinnedModel } from '@/lib/pinned-models'
@@ -40,6 +41,16 @@ import {
 } from '@/types/chat'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
+import {
+  ModelFacts,
+  ModelFoot,
+  ModelsLoading,
+  NeedsNote,
+  NoModelMatches,
+  NoProviders,
+  noModelsReason,
+  ProviderHead,
+} from './ModelRows'
 import {
   AUTOMATIC_ROW,
   automaticMatches,
@@ -59,8 +70,6 @@ import {
   providerName,
 } from './model-picker-presentation'
 import { ProviderIcon } from './ProviderIcon'
-import { ReasoningEffortSlider } from './ReasoningEffortSlider'
-import { SpeedControl } from './SpeedControl'
 import { XaiDiscoveryStatus } from './XaiDiscoveryStatus'
 
 /** The chord the composer listens for; the footer spells it. */
@@ -232,8 +241,13 @@ interface NavRow {
  * the catalog. Typing searches the whole catalog: the list becomes every
  * matching model grouped by provider, with a Configure link per provider.
  */
-/** Five 40px rows and their padding: a search never opens a shorter list. */
-const MIN_SEARCH_LIST_HEIGHT = 5 * 40 + 4 * 2 + 12
+/** A window too short for the list to keep rows of its own over the effort
+ *  slider and the footer (a phone on its side): there the menu scrolls whole,
+ *  under the search. */
+const SHORT_WINDOW_QUERY = '(max-height: 480px)'
+
+/** Five 38px rows and their padding: a search never opens a shorter list. */
+const MIN_SEARCH_LIST_HEIGHT = 5 * 38 + 4 * 2 + 12
 
 export function PinnedModelMenu({
   value,
@@ -266,6 +280,9 @@ export function PinnedModelMenu({
   // The list's height when a search began: results scroll inside it, so the
   // popover never jumps as the filter narrows or widens them.
   const [heldListHeight, setHeldListHeight] = useState<number | null>(null)
+  const short = useMediaQuery(SHORT_WINDOW_QUERY)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const allModelsRef = useRef<HTMLButtonElement>(null)
   const reduceMotion = useReducedMotion() ?? false
@@ -381,14 +398,25 @@ export function PinnedModelMenu({
     setAllModelsOpen(next)
     setActiveIndex(null)
     // Opening scrolls the section to the top of the list, so the models it
-    // reveals are in view rather than below the fold.
+    // reveals are in view rather than below the fold. Only the list moves:
+    // `scrollIntoView` would push the search out of the menu too.
     if (next) {
-      window.requestAnimationFrame(() =>
-        allModelsRef.current?.scrollIntoView({
-          block: 'start',
+      window.requestAnimationFrame(() => {
+        const list = short ? menuRef.current : listRef.current
+        const over = short ? (searchRef.current?.offsetHeight ?? 0) : 0
+        const head = allModelsRef.current
+        const section = head?.nextElementSibling
+        if (!list || !head || !section) return
+        list.scrollTo?.({
+          top:
+            list.scrollTop +
+            section.getBoundingClientRect().top -
+            head.offsetHeight -
+            over -
+            list.getBoundingClientRect().top,
           behavior: reduceMotion ? 'auto' : 'smooth',
-        }),
-      )
+        })
+      })
     }
   }
 
@@ -447,14 +475,16 @@ export function PinnedModelMenu({
   /**
    * The select button of a row, the same everywhere in the menu: mark,
    * name, who serves it and how it is paid for (and which account, when
-   * the provider has several), the effort (favorites) and the check.
-   * GPT-5.5 through OpenAI (an API key) and through Codex (the
-   * subscription) read as two.
+   * the provider has several), then the effort (favorites) or the context
+   * and the price (the catalog), and the check. GPT-5.5 through OpenAI (an
+   * API key) and through Codex (the subscription) read as two. Under its
+   * provider's own name (`grouped`) a row does not repeat it.
    */
   const renderSelect = (
     key: string,
     id: ModelId,
-    rowEffort: ThinkingLevel | undefined,
+    place: 'favorite' | 'search' | 'grouped',
+    rowEffort?: ThinkingLevel,
   ) => {
     const option = optionsById.get(id)
     if (!option) return null
@@ -465,7 +495,7 @@ export function PinnedModelMenu({
     const account = accountOf(accounts, providerId)
     const effort = current ? thinkingLevel : rowEffort
     const effortLabel =
-      effort === undefined || !showReasoningEffort
+      place !== 'favorite' || effort === undefined || !showReasoningEffort
         ? ''
         : effort === 'default'
           ? 'Default'
@@ -485,7 +515,7 @@ export function PinnedModelMenu({
           kind: connectionKindOf(providerId, provider, account),
           account,
         })}
-        className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
+        className="flex h-9.5 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
       >
         <ModelMark
           modelId={id}
@@ -497,23 +527,31 @@ export function PinnedModelMenu({
         <span className="min-w-0 truncate">
           {formatModelLabel(option.label)}
         </span>
-        <ModelIdentityMeta
-          providerId={providerId}
-          providerLabel={label || null}
-          provider={provider}
-          account={account}
-          accountStyle="dot"
-        />
-        {effortLabel ? (
-          <span className="ml-auto shrink-0 text-ink-faint">{effortLabel}</span>
-        ) : null}
-        <span
-          className={cn(
-            'flex size-6 shrink-0 items-center justify-center',
-            !effortLabel && 'ml-auto',
+        {place === 'grouped' ? null : (
+          <ModelIdentityMeta
+            providerId={providerId}
+            providerLabel={label || null}
+            provider={provider}
+            account={account}
+            accountStyle="dot"
+            className="text-body"
+          />
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1 pl-1">
+          {effortLabel ? (
+            <span className="text-body text-ink-faint">{effortLabel}</span>
+          ) : null}
+          {place === 'favorite' ? null : (
+            <ModelFacts
+              option={option}
+              providerId={providerId}
+              provider={provider}
+              account={account}
+            />
           )}
-        >
-          {current ? <Check className="size-4 text-ink" aria-hidden /> : null}
+          <span className="flex size-6 items-center justify-center">
+            {current ? <Check className="size-4 text-ink" aria-hidden /> : null}
+          </span>
         </span>
       </Pressable>
     )
@@ -532,32 +570,17 @@ export function PinnedModelMenu({
           data-provider-group={group.label}
           className="pt-1.5 first:pt-0"
         >
-          {/* The group label: the provider's mark and its own
- name (`Anthropic`, `Claude Code`),
- so the same model family under two credentials
- reads as two. */}
-          <div className="flex h-8 items-center justify-between gap-3 px-2">
-            <h3 className="flex min-w-0 items-center gap-2 text-xs font-medium text-ink-faint">
-              <ProviderIcon
-                iconSvg={provider?.icon_svg}
-                label={state.providerLabel}
-                providerId={group.label}
-              />
-              <span className="min-w-0 truncate">{state.providerLabel}</span>
-            </h3>
-            {(state.configured || state.catalogIsUsable) &&
-            onConfigureProvider ? (
-              <Button
-                type="button"
-                variant="quiet"
-                size="xs"
-                onClick={() => onConfigureProvider(group.label)}
-                className="-mr-2"
-              >
-                Configure
-              </Button>
-            ) : null}
-          </div>
+          <ProviderHead
+            providerId={group.label}
+            providerLabel={state.providerLabel}
+            provider={provider}
+            account={accountOf(accounts, group.label)}
+            onConfigure={
+              (state.configured || state.catalogIsUsable) && onConfigureProvider
+                ? () => onConfigureProvider(group.label)
+                : undefined
+            }
+          />
           {group.label === 'xai' && provider?.discovery ? (
             <XaiDiscoveryStatus
               status={provider.discovery}
@@ -571,7 +594,7 @@ export function PinnedModelMenu({
             <Pressable
               disabled={disabled}
               onClick={() => onConfigureProvider(group.label)}
-              className="flex h-10 w-full min-w-0 items-center gap-3 rounded-md px-2 text-left text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+              className="flex h-9.5 w-full min-w-0 items-center gap-3 rounded-md px-2 text-left text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
             >
               <span className="min-w-0 flex-1 truncate">
                 Configure provider
@@ -586,21 +609,16 @@ export function PinnedModelMenu({
               <div
                 key={option.id}
                 className={cn(
-                  'flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
+                  'flex h-9.5 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
                   rowClass(`${prefix}${option.id}`, option.id),
                 )}
               >
-                {renderSelect(`${prefix}${option.id}`, option.id, undefined)}
+                {renderSelect(`${prefix}${option.id}`, option.id, 'grouped')}
               </div>
             ))
           ) : group.label === 'xai' && provider?.discovery ? null : (
             <div className="px-2 py-2 text-ink-faint">
-              {state.unavailable
-                ? 'Provider not loaded.'
-                : (provider?.credential_error ??
-                  (state.configured
-                    ? 'No models with this key. Configure to check it.'
-                    : 'No models available.'))}
+              {noModelsReason(group.label, provider, state)}
             </div>
           )}
         </section>
@@ -618,11 +636,11 @@ export function PinnedModelMenu({
           <div
             key={row.option.id}
             className={cn(
-              'flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
+              'flex h-9.5 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
               rowClass(row.option.id, row.option.id),
             )}
           >
-            {renderSelect(row.option.id, row.option.id, undefined)}
+            {renderSelect(row.option.id, row.option.id, 'search')}
           </div>
         )
       }
@@ -646,7 +664,7 @@ export function PinnedModelMenu({
           data-configure-provider={row.providerId}
           disabled={disabled}
           onClick={() => onConfigureProvider(row.providerId)}
-          className="flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+          className="flex h-9.5 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
         >
           <ProviderIcon
             iconSvg={provider?.icon_svg}
@@ -674,7 +692,7 @@ export function PinnedModelMenu({
       <div
         data-model-unavailable={unavailableValue}
         title={`${name} via ${label}: the provider is not responding. This chat stays on it.`}
-        className="flex h-10 shrink-0 items-center rounded-md bg-surface-selected pr-2"
+        className="flex h-9.5 shrink-0 items-center rounded-md bg-surface-selected pr-2"
       >
         <span className="size-8 shrink-0" aria-hidden />
         <span className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -692,8 +710,9 @@ export function PinnedModelMenu({
             provider={provider}
             account={accountOf(accounts, providerId)}
             accountStyle="dot"
+            className="text-body"
           />
-          <span className="ml-auto shrink-0 text-warn">Unavailable</span>
+          <NeedsNote className="ml-auto text-body">Unavailable</NeedsNote>
           <span className="flex size-6 shrink-0 items-center justify-center">
             <Check className="size-4 text-ink" aria-hidden />
           </span>
@@ -702,7 +721,6 @@ export function PinnedModelMenu({
     )
   }
 
-  const effortFixed = efforts.length < 2
   const catalogEmpty = searchRows.length === 0
 
   /** The Automatic row: selected while no model is stored. `inset` lines it up with the favorites' grip column. */
@@ -712,7 +730,7 @@ export function PinnedModelMenu({
     return (
       <div
         className={cn(
-          'flex h-10 shrink-0 items-center rounded-md transition-colors duration-100',
+          'flex h-9.5 shrink-0 items-center rounded-md transition-colors duration-100',
           inset ? 'pr-2' : 'px-2',
           current
             ? activeKey === AUTOMATIC_ROW
@@ -732,7 +750,7 @@ export function PinnedModelMenu({
           aria-pressed={current}
           onClick={() => pickRow(automaticRows[0])}
           onMouseEnter={() => setActiveIndex(0)}
-          className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
+          className="flex h-9.5 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
         >
           <span className="truncate">{automaticRow.label}</span>
           <span className="ml-auto flex size-6 shrink-0 items-center justify-center">
@@ -744,8 +762,20 @@ export function PinnedModelMenu({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col font-inter text-sm text-ink">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-edge px-3">
+    <div
+      ref={menuRef}
+      className={cn(
+        'flex min-h-0 flex-1 flex-col font-inter text-sm text-ink',
+        short && 'scroll-pt-11 overflow-y-auto overscroll-contain',
+      )}
+    >
+      <div
+        ref={searchRef}
+        className={cn(
+          'flex h-11 shrink-0 items-center gap-2 border-b border-edge px-3',
+          short && 'sticky top-0 z-20 bg-popover',
+        )}
+      >
         <Search className="size-4 shrink-0 text-ink-faint" aria-hidden />
         <input
           type="search"
@@ -787,8 +817,12 @@ export function PinnedModelMenu({
         ref={listRef}
         data-model-menu-view={showCatalog ? 'catalog' : 'favorites'}
         className={cn(
-          'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5',
+          'flex flex-col gap-0.5 p-1.5',
+          short
+            ? 'shrink-0'
+            : 'min-h-0 flex-1 overflow-y-auto overscroll-contain',
           searching &&
+            !short &&
             heldListHeight != null &&
             'flex-[0_1_auto] h-(--held-list-height)',
         )}
@@ -799,16 +833,10 @@ export function PinnedModelMenu({
         }
       >
         {loading ? (
-          <div className="px-2 py-3 text-ink-faint">Loading model catalog…</div>
+          <ModelsLoading />
         ) : showCatalog ? (
           catalogEmpty && !automaticRow ? (
-            <div className="px-2 py-3 text-ink-faint">
-              {searching
-                ? `No model matches "${filter.trim()}".`
-                : onAddProvider
-                  ? 'No providers yet. Add one to get models.'
-                  : 'No models are configured.'}
-            </div>
+            <NoModelMatches query={filter.trim()} />
           ) : (
             <>
               {renderAutomatic(false)}
@@ -820,13 +848,21 @@ export function PinnedModelMenu({
             {renderAutomatic(true)}
             {renderUnavailable()}
             {favoritesEmpty && !unavailableValue ? (
-              <div className="px-2 py-3 text-ink-faint">
-                {options.length === 0
-                  ? 'No models yet. Add a provider to get some.'
-                  : onEdit
-                    ? 'No favorites yet. Pin up to five in Manage models.'
-                    : 'No favorites yet.'}
-              </div>
+              options.length === 0 && allGroups.length === 0 ? (
+                <NoProviders
+                  size="menu"
+                  onAddProvider={onAddProvider}
+                  disabled={disabled}
+                />
+              ) : (
+                <p className="px-2 py-3 text-body text-ink-faint">
+                  {options.length === 0
+                    ? 'No models yet. Configure a provider to get some.'
+                    : onEdit
+                      ? 'No favorites yet. Pin up to five in Manage models.'
+                      : 'No favorites yet.'}
+                </p>
+              )
             ) : (
               <>
                 {favoriteRows
@@ -835,12 +871,17 @@ export function PinnedModelMenu({
                     <div
                       key={row.id}
                       className={cn(
-                        'flex h-10 shrink-0 items-center rounded-md pr-2 transition-colors duration-100',
+                        'flex h-9.5 shrink-0 items-center rounded-md pr-2 transition-colors duration-100',
                         rowClass(`fav:${row.id}`, row.id),
                       )}
                     >
                       <span className="size-8 shrink-0" aria-hidden />
-                      {renderSelect(`fav:${row.id}`, row.id, row.effort)}
+                      {renderSelect(
+                        `fav:${row.id}`,
+                        row.id,
+                        'favorite',
+                        row.effort,
+                      )}
                     </div>
                   ))}
                 <Reorder.Group
@@ -866,16 +907,17 @@ export function PinnedModelMenu({
                         <div
                           key={row.id}
                           className={cn(
-                            'h-10 shrink-0 rounded-md pr-2 transition-colors duration-100',
+                            'h-9.5 shrink-0 rounded-md pr-2 transition-colors duration-100',
                             rowClass(`fav:${row.id}`, row.id),
                           )}
                         >
                           {disabled ? (
-                            <div className="flex h-10 items-center">
+                            <div className="flex h-9.5 items-center">
                               <span className="size-8 shrink-0" aria-hidden />
                               {renderSelect(
                                 `fav:${row.id}`,
                                 row.id,
+                                'favorite',
                                 row.effort,
                               )}
                             </div>
@@ -908,6 +950,7 @@ export function PinnedModelMenu({
                               {renderSelect(
                                 `fav:${row.id}`,
                                 row.id,
+                                'favorite',
                                 row.effort,
                               )}
                             </PinnedRow>
@@ -937,21 +980,22 @@ export function PinnedModelMenu({
                   aria-controls="model-picker-all-models"
                   onClick={toggleAllModels}
                   className={cn(
-                    'sticky -top-1.5 -bottom-1.5 z-10 flex h-9 w-full shrink-0 items-center gap-2 bg-popover px-2 text-xs font-medium text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                    'sticky -top-1.75 -bottom-1.5 z-10 flex h-9.5 w-full shrink-0 items-center gap-2 bg-popover px-2 text-sm text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                    short && 'static',
                     !favoritesEmpty && 'mt-1 border-t border-edge',
                   )}
                 >
                   <ChevronRight
                     aria-hidden
                     className={cn(
-                      'size-4 shrink-0 transition-transform duration-[var(--motion-duration-control)]',
+                      'size-4 shrink-0 transition-transform duration-(--motion-duration-control)',
                       allModelsOpen && 'rotate-90',
                     )}
                   />
                   <span className="min-w-0 flex-1 truncate text-left">
                     All models
                   </span>
-                  <span className="shrink-0 tabular-nums">
+                  <span className="shrink-0 text-body tabular-nums">
                     {options.length}
                   </span>
                 </Pressable>
@@ -971,40 +1015,24 @@ export function PinnedModelMenu({
       </div>
 
       {showReasoningEffort ? (
-        <div className="shrink-0 border-t border-edge px-3 py-2.5">
-          {value && !effortFixed ? (
-            <ReasoningEffortSlider
-              options={efforts}
-              value={thinkingLevel}
-              onChange={onThinkingLevelChange}
-              disabled={disabled || loading}
-              layout="stacked"
-            />
-          ) : (
-            <div className="flex min-h-6 items-baseline justify-between gap-3">
-              <span className="font-medium text-ink">Reasoning effort</span>
-              <span className="text-ink-faint">
-                {value ? 'Fixed for this model' : 'Choose a model to adjust'}
-              </span>
-            </div>
-          )}
-          {value && onSpeedChange && speeds.length > 0 ? (
-            <SpeedControl
-              speeds={speeds}
-              value={speed}
-              onChange={onSpeedChange}
-              disabled={disabled || loading}
-              className="mt-2.5 border-t border-edge pt-2"
-            />
-          ) : null}
-        </div>
+        <ModelFoot
+          hasModel={Boolean(value)}
+          efforts={efforts}
+          thinkingLevel={thinkingLevel}
+          onThinkingLevelChange={onThinkingLevelChange}
+          speeds={speeds}
+          speed={speed}
+          onSpeedChange={onSpeedChange}
+          disabled={disabled || loading}
+          className="px-3.5 py-3"
+        />
       ) : null}
 
       <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-t border-edge px-1.5">
         {onEdit ? (
           <Button
             type="button"
-            variant="quiet"
+            variant="ghost"
             title="Pin up to five favorites and arrange them"
             disabled={disabled}
             onClick={onEdit}
@@ -1019,7 +1047,7 @@ export function PinnedModelMenu({
           <Button
             type="button"
             aria-label="Add a provider"
-            variant="quiet"
+            variant="ghost"
             disabled={disabled}
             onClick={onAddProvider}
           >

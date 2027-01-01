@@ -90,7 +90,7 @@ export function MemoryChip({ memory }: MemoryChipProps) {
       <span className="min-w-0 truncate font-mono text-xs text-ink-faint">
         {memory.bank}
       </span>
-      <ChevronRight aria-hidden className="size-3.5 shrink-0" />
+      <ChevronRight aria-hidden className="size-4 shrink-0" />
     </>
   )
   const body = (

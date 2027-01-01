@@ -1,5 +1,7 @@
 import {
+  CircleAlert,
   Info,
+  LoaderCircle,
   PanelRight,
   PanelRightClose,
   Sidebar,
@@ -4546,6 +4548,13 @@ export function ChatView({
         role={modelSwitch.error ? 'alert' : 'status'}
         variant={modelSwitch.error ? 'alert' : 'info'}
         className="mb-2"
+        icon={
+          modelSwitch.error ? (
+            <CircleAlert className="size-full" />
+          ) : (
+            <LoaderCircle className="iii-ui-spin size-full" />
+          )
+        }
         headline={
           modelSwitch.error ? 'Model switch not completed' : 'Switching models'
         }

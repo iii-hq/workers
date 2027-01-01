@@ -1,10 +1,11 @@
+import { ChevronRight, ExternalLink, TriangleAlert } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { Badge } from '@/components/ui/Badge'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/shadcn/button'
 import { LiveRegion } from '@/components/ui/LiveRegion'
-import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { DiscoveryOutcome, DiscoveryStatus } from '@/lib/models-catalog'
+import { cn } from '@/lib/utils'
 
 const COPY: Record<Exclude<DiscoveryOutcome, 'success'>, [string, string]> = {
   billing: [
@@ -55,6 +56,7 @@ export function XaiDiscoveryStatus({
    *  successful re-check focuses the first xAI model in the whole list. */
   flat?: boolean
 }) {
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const [pending, setPending] = useState(false)
   const [retryFailed, setRetryFailed] = useState(false)
   const { announcement, announce } = useLiveAnnouncer()
@@ -106,67 +108,95 @@ export function XaiDiscoveryStatus({
   }
 
   const copy = status.outcome === 'success' ? null : COPY[status.outcome]
+  // An empty catalog or no key yet is a fact, not something that went wrong.
+  const plain =
+    status.outcome === 'empty' || status.outcome === 'not_configured'
   return (
     <div ref={container}>
       <LiveRegion announcement={announcement} />
       {copy ? (
-        <StatusPanel
-          variant={
-            status.outcome === 'empty' || status.outcome === 'not_configured'
-              ? 'info'
-              : 'warn'
-          }
-          headline={copy[0]}
-          detail={
-            <div className="flex min-w-0 flex-col gap-3">
-              <p>{copy[1]}</p>
-              {status.stale ? (
-                <Badge variant="warn">
-                  Previous catalog — may be out of date
-                </Badge>
-              ) : null}
-              {retryFailed ? (
-                <p>
-                  The check could not be completed. The last diagnostic has been
-                  kept.
-                </p>
-              ) : null}
-              <div className="flex min-w-0 flex-col items-stretch gap-2">
-                {onRetry ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="lg"
-                    disabled={pending || unavailable}
-                    aria-busy={pending}
-                    onClick={() => void retry()}
-                  >
-                    {pending ? 'Checking…' : 'Check again'}
-                  </Button>
-                ) : null}
-                <Button asChild variant="secondary" size="lg">
-                  <a
-                    href="https://console.x.ai"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Open xAI console
-                  </a>
-                </Button>
-              </div>
-              <details>
-                <summary className="cursor-pointer rounded-sm py-3 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-                  Technical details
-                </summary>
-                <p>
-                  Source: xAI · Operation: model lookup
-                  {status.http_status ? ` · HTTP ${status.http_status}` : ''}
-                  {status.code ? ` / ${status.code}` : ''}
-                </p>
-              </details>
-            </div>
-          }
-        />
+        <div
+          data-xai-discovery={status.outcome}
+          className={cn(
+            'my-1 flex min-w-0 flex-col gap-2 rounded-xl border p-3.5 text-body',
+            plain
+              ? 'border-edge bg-card'
+              : 'border-attention-edge bg-attention-surface',
+          )}
+        >
+          <p
+            className={cn(
+              'flex items-center gap-2 text-sm font-semibold',
+              plain ? 'text-ink' : 'text-attention',
+            )}
+          >
+            {plain ? null : (
+              <TriangleAlert className="size-4 shrink-0" aria-hidden />
+            )}
+            {copy[0]}
+          </p>
+          <p className="text-pretty text-ink">{copy[1]}</p>
+          {retryFailed ? (
+            <p className="text-pretty text-ink-faint">
+              The check could not be completed. The last diagnostic has been
+              kept.
+            </p>
+          ) : null}
+          <div className="flex min-w-0 gap-2 pt-1">
+            {onRetry ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size={phone ? 'touch' : 'lg'}
+                disabled={pending || unavailable}
+                aria-busy={pending}
+                onClick={() => void retry()}
+                className="flex-1"
+              >
+                {pending ? 'Checking…' : 'Check again'}
+              </Button>
+            ) : null}
+            <Button
+              variant="secondary"
+              size={phone ? 'touch' : 'lg'}
+              nativeButton={false}
+              render={
+                <a
+                  href="https://console.x.ai"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                />
+              }
+              className="flex-1"
+            >
+              xAI console
+              <ExternalLink
+                aria-hidden
+                data-icon="inline-end"
+                className="text-ink-faint"
+              />
+            </Button>
+          </div>
+          <details className="group/details">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 text-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+              <ChevronRight
+                aria-hidden
+                className="size-4 shrink-0 group-open/details:rotate-90"
+              />
+              Technical details
+            </summary>
+            <p className="pt-1 pl-5.5 text-ink-faint">
+              Source: xAI · Operation: model lookup
+              {status.http_status ? ` · HTTP ${status.http_status}` : ''}
+              {status.code ? ` / ${status.code}` : ''}
+            </p>
+          </details>
+        </div>
+      ) : null}
+      {copy && status.stale ? (
+        <p className="px-2 py-1.5 text-body text-ink-faint">
+          Previous catalog, may be out of date
+        </p>
       ) : null}
     </div>
   )

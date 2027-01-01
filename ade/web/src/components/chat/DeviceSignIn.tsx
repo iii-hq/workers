@@ -1,16 +1,15 @@
 import {
   Check,
+  CircleAlert,
   Copy,
   ExternalLink,
   LoaderCircle,
   LogIn,
-  RefreshCw,
-  RotateCw,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/Button'
-import { Chip } from '@/components/ui/Chip'
+import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { readableError } from '@/lib/onboarding/api'
 import type { DeviceProvider } from '@/lib/onboarding/catalog'
@@ -24,6 +23,7 @@ import {
   startDeviceLogin,
 } from '@/lib/onboarding/device-login'
 import { cn } from '@/lib/utils'
+import { SignInHead } from './SignInHead'
 
 type Phase = 'idle' | 'fetching' | 'code' | 'waiting' | 'connected' | 'stopped'
 
@@ -79,6 +79,12 @@ function liveCode(providerId: string): DeviceCode | null {
     : null
 }
 
+/** An install step's note as a line of its own: "Asking GitHub for a code…". */
+function progress(note: string): string {
+  const line = `${note.charAt(0).toUpperCase()}${note.slice(1)}`
+  return /[.…]$/.test(line) ? line : `${line}…`
+}
+
 /**
  * The device-flow sign-in (GitHub Copilot, Codex). The one-time code shows
  * first — at once when the worker runs, after Get code (which adds the
@@ -88,8 +94,8 @@ function liveCode(providerId: string): DeviceCode | null {
  * the sign-in 8 s later and then every 5 s, five tries; a return to this tab
  * or Retry starts a new round of five, 5 s apart. A spinner turns while
  * checks are due, and the status counts the tries that failed. Only an
- * expired, denied or failed sign-in gets a new code from Retry. The reload
- * icon beside the code gets a new code at any time.
+ * expired, denied or failed sign-in gets a new code from Retry. New code gets
+ * one at any time.
  */
 export function DeviceSignIn({
   provider,
@@ -108,6 +114,7 @@ export function DeviceSignIn({
   /** The sign-in landed; the provider's catalog fills next. */
   onConnected?: () => void
 }) {
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const [phase, setPhase] = useState<Phase>(installed ? 'fetching' : 'idle')
   const [code, setCode] = useState<DeviceCode | null>(null)
   const [message, setMessage] = useState<string | null>(null)
@@ -131,7 +138,7 @@ export function DeviceSignIn({
     setMessage(null)
     try {
       const next = await startDeviceLogin(provider, ({ note }) => {
-        if (note && generation.current === mine) setMessage(note)
+        if (note && generation.current === mine) setMessage(progress(note))
       })
       if (generation.current !== mine) return null
       issued.set(provider.providerId, {
@@ -262,40 +269,44 @@ export function DeviceSignIn({
     else void fetchCode()
   }
 
-  const started = phase === 'waiting' || phase === 'stopped'
   const showCode =
     code !== null && phase !== 'connected' && phase !== 'fetching'
   const intro =
     phase === 'idle'
       ? `Uses ${provider.plan}, no API key. Get code adds ${provider.worker} and shows a one-time code for ${provider.site}.`
       : phase === 'connected'
-        ? `Signed in — uses ${provider.plan}. Its models appear in a few seconds.`
+        ? `Uses ${provider.plan}. Its models appear in a few seconds.`
         : heading
           ? `Uses ${provider.plan}, no API key.`
           : null
+  const size = phone ? 'touch' : 'lg'
+  // A code that expired or was refused is no use: Retry gets another one.
+  const stopped = phase === 'stopped'
+  const checksDue = phase === 'fetching' || (phase === 'waiting' && checking)
   return (
     <section
       aria-label={`${provider.title} sign-in`}
-      className="flex flex-col gap-3 rounded-xl bg-card p-3 ring-1 ring-card-edge"
+      className={cn(
+        '@container flex flex-col gap-3 font-inter text-sm text-ink',
+        // In the wizard it opens under a provider's row, which has its name.
+        !heading && 'rounded-xl border border-edge bg-card p-3.5',
+      )}
     >
       {heading || phase === 'connected' ? (
-        <header className="flex items-center justify-between gap-2">
-          <span className="font-sans text-body font-medium text-ink">
-            Sign in with {provider.site}
-          </span>
-          {phase === 'connected' ? <Chip tone="success">Signed in</Chip> : null}
-        </header>
+        <SignInHead
+          icon={LogIn}
+          title={`Sign in with ${provider.site}`}
+          state={
+            phase === 'connected'
+              ? { kind: 'ok', label: 'Signed in' }
+              : undefined
+          }
+        />
       ) : null}
-      {intro ? (
-        <p className="font-sans text-body leading-relaxed text-ink-faint">
-          {intro}
-        </p>
-      ) : null}
+      {intro ? <p className="text-pretty text-ink-faint">{intro}</p> : null}
       {showCode && code ? (
-        <div className="flex flex-col gap-1.5">
-          <span className="font-sans text-xs font-medium text-ink-faint">
-            Your one-time code
-          </span>
+        <div className="flex flex-col gap-2 pt-1">
+          <span className="text-body text-ink-faint">Your one-time code</span>
           <Pressable
             onClick={() => void copy(code)}
             aria-label={
@@ -304,19 +315,20 @@ export function DeviceSignIn({
                 : `Copy code ${code.user_code}`
             }
             className={cn(
-              'group flex h-12 items-center justify-between gap-3 rounded-md border bg-panel-raised pr-2 pl-4 text-left transition-[border-color,background-color] duration-150',
-              copied ? 'border-ok/50' : 'border-edge hover:border-input ',
+              'flex h-16 items-center justify-between gap-3 rounded-xl border bg-field px-4 text-left transition-colors duration-(--motion-duration-control) hover:bg-surface-hover',
+              copied ? 'border-ok/50' : 'border-input',
             )}
           >
-            <span className="select-all font-mono text-lg font-semibold tracking-[0.18em] text-ink">
+            <span
+              data-keep-mono
+              className="font-mono text-2xl tracking-widest whitespace-nowrap text-ink select-all"
+            >
               {code.user_code}
             </span>
             <span
               className={cn(
-                'flex h-8 items-center gap-1.5 rounded-sm px-2.5 font-sans text-body font-medium transition-colors duration-150',
-                copied
-                  ? 'text-ok'
-                  : 'text-ink-faint group-hover:bg-surface-hover group-hover:text-ink',
+                'flex shrink-0 items-center gap-1.5 font-medium',
+                copied ? 'text-ok' : 'text-ink-faint',
               )}
               aria-hidden
             >
@@ -328,18 +340,18 @@ export function DeviceSignIn({
               {copied ? 'Copied' : 'Copy'}
             </span>
           </Pressable>
-          <span className="font-sans text-xs text-ink-faint">
+          <p className="text-body text-ink-faint">
             Paste it at{' '}
             <a
               href={code.verification_uri}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-medium text-ink underline decoration-ink-ghost underline-offset-2 hover:decoration-ink"
+              className="font-medium wrap-anywhere text-ink underline decoration-ink-ghost underline-offset-2 hover:decoration-ink"
             >
               {pageLabel(code.verification_uri)}
             </a>
             .
-          </span>
+          </p>
           <span className="sr-only" role="status" aria-live="polite">
             {copied ? 'Code copied to the clipboard.' : ''}
           </span>
@@ -347,68 +359,89 @@ export function DeviceSignIn({
       ) : null}
       {phase === 'fetching' || (message && phase !== 'connected') ? (
         <p
-          className="flex items-center gap-1.5 font-sans text-body text-ink-faint"
+          className={cn(
+            'flex items-start gap-2.5 text-pretty',
+            stopped ? 'text-alert' : 'text-ink',
+          )}
           role="status"
           aria-live="polite"
         >
-          {phase === 'fetching' || (phase === 'waiting' && checking) ? (
-            <LoaderCircle className="iii-ui-spin size-4 shrink-0" aria-hidden />
+          {checksDue ? (
+            <LoaderCircle
+              className="iii-ui-spin mt-0.5 size-4 shrink-0 text-ink-faint"
+              aria-hidden
+            />
+          ) : stopped ? (
+            <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
           ) : null}
-          <span>
+          <span className="min-w-0 wrap-anywhere">
             {message ?? (phase === 'fetching' ? 'Getting a code…' : null)}
             {phase === 'waiting' && failed > 0
               ? ` ${failed}/${POLL_TRIES} retries failed.`
               : null}
             {phase === 'waiting' && !checking
-              ? ' Come back to this tab or click Retry to check again.'
+              ? ` Come back to this tab or ${phone ? 'tap' : 'click'} Retry to check again.`
               : null}
           </span>
         </p>
       ) : null}
       {phase !== 'connected' && phase !== 'fetching' ? (
-        <span className="flex flex-wrap items-center gap-2">
+        // The one thing to do next takes the width; what else there is shares
+        // the row under it, or beside it where there is room.
+        <div className="flex flex-col gap-2 pt-1 @md:flex-row">
           {phase === 'idle' ? (
-            <Button size="sm" onClick={() => void fetchCode()}>
-              <LogIn aria-hidden />
+            <Button size={size} onClick={() => void fetchCode()}>
+              <LogIn aria-hidden data-icon="inline-start" />
               Get code
             </Button>
-          ) : null}
-          {phase === 'code' && code ? (
-            <Button size="sm" onClick={() => authenticate(code)}>
+          ) : phase === 'code' && code ? (
+            <Button size={size} onClick={() => authenticate(code)}>
               Copy code &amp; open {provider.site}
-              <ExternalLink aria-hidden />
+              <ExternalLink aria-hidden data-icon="inline-end" />
             </Button>
-          ) : null}
-          {started && code ? (
-            <Button variant="pill" size="sm" asChild>
-              <a
-                href={code.verification_uri}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <ExternalLink aria-hidden />
-                Open {provider.site}
-              </a>
+          ) : phase === 'waiting' && code ? (
+            <Button
+              size={size}
+              nativeButton={false}
+              render={
+                <a
+                  href={code.verification_uri}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                />
+              }
+            >
+              <ExternalLink aria-hidden data-icon="inline-start" />
+              Open {provider.site}
             </Button>
-          ) : null}
-          {started ? (
-            <Button variant="pill" size="sm" onClick={retry}>
-              <RotateCw aria-hidden />
+          ) : (
+            <Button size={size} onClick={retry}>
               Retry
             </Button>
+          )}
+          {phase === 'waiting' || phase === 'code' ? (
+            <div className="flex gap-2">
+              {phase === 'waiting' ? (
+                <Button
+                  variant="secondary"
+                  size={size}
+                  onClick={retry}
+                  className="flex-1"
+                >
+                  Retry
+                </Button>
+              ) : null}
+              <Button
+                variant="secondary"
+                size={size}
+                onClick={() => void fetchCode()}
+                className="flex-1"
+              >
+                New code
+              </Button>
+            </div>
           ) : null}
-          {showCode ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="ml-auto"
-              onClick={() => void fetchCode()}
-            >
-              <RefreshCw aria-hidden />
-              New code
-            </Button>
-          ) : null}
-        </span>
+        </div>
       ) : null}
     </section>
   )

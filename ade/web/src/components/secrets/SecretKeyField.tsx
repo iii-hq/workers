@@ -1,7 +1,5 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import {
-  Check,
-  CircleAlert,
   ExternalLink,
   KeyRound,
   LoaderCircle,
@@ -9,12 +7,12 @@ import {
   Play,
   SquarePen,
   Trash2,
-  X,
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ConnectionState, SignInHead } from '@/components/chat/SignInHead'
 import { Button } from '@/components/shadcn/button'
-import { Chip } from '@/components/ui/Chip'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { addWorkersWithProgress, readableError } from '@/lib/onboarding/api'
 import {
   defaultKeyInput,
@@ -79,6 +77,11 @@ export interface SecretKeyFieldProps {
    * (`.env` unless its configuration names another).
    */
   environment?: boolean
+  /**
+   * `card` (the default) stands on its own in a worker's settings; `section`
+   * is flush, for a page that rules its own sections.
+   */
+  frame?: 'card' | 'section'
   disabled?: boolean
   className?: string
 }
@@ -118,9 +121,12 @@ export function SecretKeyField({
   status,
   keysUrl,
   environment,
+  frame = 'card',
   disabled,
   className,
 }: SecretKeyFieldProps) {
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const size = phone ? 'touch' : 'lg'
   const refName = secretRefName(value)
   const envName = envRefName(value)
   const engineVar = engineVarName(value)
@@ -231,76 +237,107 @@ export function SecretKeyField({
 
   // With no key yet there is nothing to report on: the empty field says it.
   const hasKey = Boolean(value?.trim()) || Boolean(referenced)
-  const tone = status?.checking
-    ? 'neutral'
-    : status?.error
-      ? 'warning'
-      : status?.connected
-        ? 'success'
-        : 'neutral'
-  const chip = status?.checking
-    ? 'Checking…'
-    : status?.error
-      ? 'Needs attention'
-      : status?.connected
-        ? ['Connected', status.detail].filter(Boolean).join(' · ')
-        : status
-          ? 'Not connected'
-          : null
-  const shownChip = hasKey || status?.checking ? chip : null
+  const refused = status?.error && !status.checking && hasKey
   const locked = disabled || busy !== null
+  const spinner = (
+    <LoaderCircle
+      className="iii-ui-spin"
+      data-icon="inline-start"
+      aria-hidden
+    />
+  )
 
-  // The actions band at the card's foot, the same in every provider's
-  // account card: change the key on the left, take it away on the right.
-  const actions = (
-    <footer className="-mx-4 -mb-4 mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-edge px-4 py-2.5">
-      <Button size="sm" variant="secondary" onClick={choose} disabled={locked}>
-        <SquarePen aria-hidden />
-        Replace
-      </Button>
+  const createKey = keysUrl ? (
+    <a
+      href={keysUrl}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1.5 rounded-sm text-sm font-medium text-ink hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+    >
+      Create an API key
+      <ExternalLink className="size-4 text-ink-faint" aria-hidden />
+    </a>
+  ) : null
+  const cancel =
+    editing && hasKey ? (
       <Button
-        size="sm"
-        variant="destructive"
-        onClick={() => void remove()}
+        size={size}
+        variant="ghost"
+        onClick={() => setEditing(false)}
         disabled={locked}
       >
-        {busy === 'remove' ? (
-          <LoaderCircle className="iii-ui-spin" aria-hidden />
-        ) : (
-          <Trash2 aria-hidden />
-        )}
-        {busy === 'remove' ? 'Removing…' : 'Remove'}
+        Cancel
       </Button>
-    </footer>
+    ) : null
+
+  /** What is in use, and the two things to do with it. */
+  const inUse = (about: ReactNode) => (
+    <div className="flex flex-col gap-3 @md:flex-row @md:items-center">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span data-keep-mono className="truncate font-mono text-sm text-ink">
+          {value?.trim()}
+        </span>
+        <span className="text-body wrap-anywhere text-ink-faint">{about}</span>
+        {refused ? (
+          <p className="mt-1.5 text-body text-pretty wrap-anywhere text-attention">
+            {status.error}
+          </p>
+        ) : null}
+      </div>
+      <div className="grid shrink-0 grid-cols-2 gap-2 @md:self-start">
+        <Button
+          size={size}
+          variant="secondary"
+          onClick={choose}
+          disabled={locked}
+        >
+          <SquarePen aria-hidden data-icon="inline-start" />
+          Replace
+        </Button>
+        <Button
+          size={size}
+          variant="destructive"
+          onClick={() => void remove()}
+          disabled={locked}
+        >
+          {busy === 'remove' ? (
+            spinner
+          ) : (
+            <Trash2 aria-hidden data-icon="inline-start" />
+          )}
+          {busy === 'remove' ? 'Removing…' : 'Remove'}
+        </Button>
+      </div>
+    </div>
   )
 
   let body: ReactNode
-  let footer: ReactNode = null
   if (secretsUp === undefined) {
     body = <Skeleton className="h-9 w-full" />
   } else if (!secretsUp) {
     body = (
       <div className="flex flex-col gap-2">
-        <p className="text-sm leading-relaxed text-ink-faint">
+        <p className="text-body text-ink-faint">
           The <span className="font-mono">secrets</span> worker, which keeps API
           keys for llm-router, is not running.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            size={size}
             variant="secondary"
             onClick={() => void install()}
             disabled={locked}
           >
             {busy === 'install' ? (
-              <LoaderCircle className="iii-ui-spin" aria-hidden />
+              spinner
             ) : (
-              <Play aria-hidden />
+              <Play aria-hidden data-icon="inline-start" />
             )}
             {busy === 'install'
               ? 'Starting the secrets worker…'
               : 'Start the secrets worker'}
           </Button>
-          <span className="font-mono text-meta text-ink-ghost">
+          <span className="font-mono text-xs text-ink-faint">
             compose::add {SECRETS_WORKER}
           </span>
         </div>
@@ -322,7 +359,7 @@ export function SecretKeyField({
       pending.mode === 'paste'
     const inUseFromEnv =
       !value?.trim() && status?.source === 'env' ? (
-        <p className="text-body leading-relaxed text-ink-faint">
+        <p className="text-body text-ink-faint">
           In use now: <span className="font-mono">{name}</span> from the
           worker's environment. Choose where to keep it to manage it here.
         </p>
@@ -341,52 +378,21 @@ export function SecretKeyField({
             envFile={envFile}
             className="min-w-0 flex-1"
           />
-          {editing && (value?.trim() || referenced) ? (
-            <Button
-              size="lg"
-              variant="secondary"
-              onClick={() => setEditing(false)}
-              disabled={locked}
-              className="shrink-0"
-            >
-              <X aria-hidden />
-              Cancel
-            </Button>
-          ) : null}
+          {cancel}
           <Button
-            size="lg"
+            size={size}
             onClick={() => void store(pending)}
             disabled={locked || !keyInputReady(pending)}
-            className="shrink-0"
           >
-            {busy === 'store' ? (
-              <LoaderCircle className="iii-ui-spin" aria-hidden />
-            ) : (
-              <Check aria-hidden />
-            )}
+            {busy === 'store' ? spinner : null}
             {busy === 'store' ? 'Saving…' : 'Save key'}
           </Button>
         </div>
-        <p className="text-xs leading-4 text-ink-faint">
-          {keysUrl ? (
-            <>
-              <a
-                href={keysUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-sm text-ink hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                Create an API key
-                <ExternalLink className="size-4" aria-hidden />
-              </a>
-              <span aria-hidden className="mx-1.5">
-                ·
-              </span>
-            </>
-          ) : null}
+        <p className="text-body text-ink-faint">
           Encrypted on this machine; configuration only gets{' '}
           <span className="font-mono text-ink">{secretRef(name)}</span>.
         </p>
+        {createKey}
       </div>
     ) : (
       <div className="flex flex-col gap-2">
@@ -396,88 +402,62 @@ export function SecretKeyField({
           detection={detection}
           value={pending}
           onChange={setInput}
-          keysUrl={keysUrl}
           disabled={locked}
           stores={stores}
           envFile={envFile}
         />
         <KeyDestination name={name} input={pending} envFile={envFile} />
-        <div className="flex items-center justify-end gap-1">
-          {editing && (value?.trim() || referenced) ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {createKey}
+          <div className="ml-auto flex items-center gap-2">
+            {cancel}
             <Button
-              variant="secondary"
-              onClick={() => setEditing(false)}
-              disabled={locked}
+              size={size}
+              onClick={() => void store(pending)}
+              disabled={locked || !keyInputReady(pending)}
             >
-              <X aria-hidden />
-              Cancel
+              {busy === 'store' ? spinner : null}
+              {busy === 'store'
+                ? 'Saving…'
+                : pending.mode === 'env'
+                  ? 'Use variable'
+                  : keyStore(pending) === 'env'
+                    ? `Save to ${envFile}`
+                    : 'Save key'}
             </Button>
-          ) : null}
-          <Button
-            onClick={() => void store(pending)}
-            disabled={locked || !keyInputReady(pending)}
-          >
-            {busy === 'store' ? (
-              <LoaderCircle className="iii-ui-spin" aria-hidden />
-            ) : (
-              <Check aria-hidden />
-            )}
-            {busy === 'store'
-              ? 'Saving…'
-              : pending.mode === 'env'
-                ? 'Use variable'
-                : keyStore(pending) === 'env'
-                  ? `Save to ${envFile}`
-                  : 'Save key'}
-          </Button>
+          </div>
         </div>
       </div>
     )
   } else if (refName) {
-    body = (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span data-keep-mono className="truncate font-mono text-sm text-ink">
-          {value?.trim()}
-        </span>
-        <span className="text-body text-ink-faint">
-          {meta === undefined
-            ? 'Reading the secrets store…'
-            : meta
-              ? [
-                  'Encrypted',
-                  meta.hint,
-                  meta.updated_at ? updatedLabel(meta.updated_at) : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              : `Not in the secrets store`}
-        </span>
-      </span>
+    body = inUse(
+      meta === undefined
+        ? 'Reading the secrets store…'
+        : meta
+          ? [
+              'Encrypted',
+              meta.hint,
+              meta.updated_at ? updatedLabel(meta.updated_at) : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : 'Not in the secrets store',
     )
-    footer = actions
   } else if (envName) {
-    body = (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span data-keep-mono className="truncate font-mono text-sm text-ink">
-          {value?.trim()}
-        </span>
-        <span className="text-body text-ink-faint">
-          {meta === undefined
-            ? 'Reading the secrets worker…'
-            : meta === null
-              ? `Not shared with ${consumers.join(', ')} yet`
-              : meta.hint
-                ? `Environment variable · ${meta.hint} · from ${envLocationLabel(meta.location)}`
-                : `Not set in this project's ${envFile} or the secrets worker's environment`}
-        </span>
-      </span>
+    body = inUse(
+      meta === undefined
+        ? 'Reading the secrets worker…'
+        : meta === null
+          ? `Not shared with ${consumers.join(', ')} yet`
+          : meta.hint
+            ? `Environment variable · ${meta.hint} · from ${envLocationLabel(meta.location)}`
+            : `Not set in this project's ${envFile} or the secrets worker's environment`,
     )
-    footer = actions
   } else {
     // A plain-text key or an engine variable: what it is, and the move.
     body = (
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <span className="min-w-0 text-body leading-relaxed text-ink-faint">
+        <span className="min-w-0 text-body text-ink-faint">
           {literal ? (
             <>
               Saved as plain text in configuration, which is meant to be
@@ -491,6 +471,7 @@ export function SecretKeyField({
           )}
         </span>
         <Button
+          size={size}
           variant="secondary"
           onClick={() =>
             literal && value
@@ -500,9 +481,9 @@ export function SecretKeyField({
           disabled={locked}
         >
           {busy === 'store' ? (
-            <LoaderCircle className="iii-ui-spin" aria-hidden />
+            spinner
           ) : (
-            <Lock aria-hidden />
+            <Lock aria-hidden data-icon="inline-start" />
           )}
           {busy === 'store'
             ? 'Moving…'
@@ -518,30 +499,42 @@ export function SecretKeyField({
     <section
       aria-label={label}
       className={cn(
-        'flex flex-col gap-3 overflow-hidden rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+        '@container flex flex-col gap-3 font-inter text-sm text-ink',
+        frame === 'card' &&
+          'overflow-hidden rounded-xl bg-surface p-4 ring-1 ring-inset ring-edge',
         className,
       )}
     >
-      <header className="flex items-center justify-between gap-3">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <KeyRound className="size-4 shrink-0 text-ink-faint" aria-hidden />
-          <span className="text-sm font-medium text-ink">{label}</span>
-        </span>
-        {shownChip ? <Chip tone={tone}>{shownChip}</Chip> : null}
-      </header>
+      <SignInHead
+        icon={KeyRound}
+        title={label}
+        state={
+          status && (hasKey || status.checking) ? keyState(status) : undefined
+        }
+      />
       {body}
-      {status?.error && !status.checking && hasKey ? (
-        <p className="flex items-start gap-2 text-body leading-relaxed text-warn-strong">
-          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-          <span>{status.error}</span>
+      {refused && !referenced ? (
+        <p className="text-body text-pretty wrap-anywhere text-attention">
+          {status.error}
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-body leading-relaxed text-alert-strong">
+        <p role="alert" className="text-body wrap-anywhere text-alert">
           {error}
         </p>
       ) : null}
-      {footer}
     </section>
   )
+}
+
+/** Beside the key's name: whether it works. */
+function keyState(status: SecretKeyStatus): ConnectionState {
+  if (status.checking) return { kind: 'busy', label: 'Checking…' }
+  if (status.error) return { kind: 'needed', label: 'Needs attention' }
+  return status.connected
+    ? {
+        kind: 'ok',
+        label: ['Connected', status.detail].filter(Boolean).join(' · '),
+      }
+    : { kind: 'off', label: 'Not connected' }
 }

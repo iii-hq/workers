@@ -780,6 +780,43 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     )
   })
 
+  it('shows a local server by whether it answers, and checks it again', async () => {
+    configure({
+      value: { providers: { llamacpp: {} } },
+      providerIds: ['llamacpp'],
+    })
+    conversationContext.current = {
+      presentProviders: [
+        {
+          id: 'llamacpp',
+          display_name: 'llama.cpp',
+          credential_env_var: 'LLAMACPP_API_KEY',
+          configured: true,
+          available: true,
+        },
+      ],
+      modelOptions: [],
+      refreshModels: vi.fn(async () => undefined),
+    }
+    const answer = transport.call.getMockImplementation()
+    const models = [{ id: 'qwen', provider: 'llamacpp' }]
+    transport.call.mockImplementation(async (id: string, payload) => {
+      if (id === 'router::provider::list')
+        return { providers: [{ id: 'llamacpp', configured: true }] }
+      if (id === 'router::models::list') return { models }
+      if (id === 'provider::llamacpp::refresh_models') return { count: 1 }
+      if (id.startsWith('secrets::')) return null
+      return answer?.(id, payload)
+    })
+    const view = mount('llamacpp')
+    await waitForText('No models found')
+    expect(view.textContent).toContain('API key (optional)')
+    expect(view.textContent).not.toContain('with this key')
+    await clickButton('Check again')
+    await waitForText('Running · 1 model')
+    expect(conversationContext.current?.refreshModels).toHaveBeenCalled()
+  })
+
   it('R7(b): treats null schema as terminal and Retry recovers the form', async () => {
     const response = transport.schemas.get('team-blue-router')
     expect(response).toBeTruthy()

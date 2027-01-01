@@ -367,7 +367,7 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
         <span className="chat-divider__words tabular-nums">
           {words}
           <span className="sr-only">show summary</span>
-          <ChevronRight aria-hidden className="size-3.5 shrink-0" />
+          <ChevronRight aria-hidden className="size-4 shrink-0" />
         </span>
       </Pressable>
       <Dialog open={open} onOpenChange={setOpen}>
@@ -406,9 +406,9 @@ function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
       className="chat-divider"
     >
       <span className="chat-divider__words">
-        <HarnessMark harness={left} className="size-3.5" />
+        <HarnessMark harness={left} className="size-4" />
         <span>{label}</span>
-        <HarnessMark harness={entered} className="size-3.5" />
+        <HarnessMark harness={entered} className="size-4" />
       </span>
     </div>
   )
@@ -462,7 +462,7 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
               {hint ? ` · ${hint}` : ''} · show json
               <ChevronRight
                 aria-hidden
-                className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
+                className="size-4 shrink-0 transition-transform group-open:rotate-90"
               />
             </summary>
             <div className="mt-1 max-h-64 overflow-auto rounded-lg border border-edge">
@@ -764,10 +764,11 @@ function UserMessage({
           title="Show the quoted message"
           className="chat-user-width flex flex-col gap-0.5 rounded-lg border border-edge bg-card px-3.5 py-2.5 text-left hover:bg-surface-hover"
         >
-          <span className="text-body font-medium text-ink-faint">
-            Quoted from {quoted.quote.agent || 'Agent'}
+          <span className="flex items-center gap-1.5 text-body text-ink-faint">
+            <MessageSquareQuote aria-hidden className="size-4 shrink-0" />
+            Quoted · {quoted.quote.agent || 'Agent'}
           </span>
-          <span className="line-clamp-3 text-body text-ink-faint">
+          <span className="line-clamp-3 text-sm text-ink-faint">
             {quoted.quote.text}
           </span>
         </Pressable>

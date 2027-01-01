@@ -1,12 +1,14 @@
 import { EngineError, type FakeEngine } from './engine'
 import type { Scene } from './scenes'
-import type { Row, World } from './world'
+import { MINUTE, type Row, Transcript, type World } from './world'
 
 /**
  * The model menu and the provider pages: every way to pay for a model, and
  * the functions those pages call (the router's configuration, the secrets
  * worker, the registry of workers).
  */
+
+const CHAT = 'webhook-retries'
 
 const PRICES: Record<string, [input: number, output: number]> = {
   'claude-opus-5-5': [5, 25],
@@ -80,7 +82,10 @@ export function everyProvider(world: World): void {
     provider('claude-code', 'Claude Code'),
     provider('openai-codex', 'Codex'),
     provider('github-copilot', 'GitHub Copilot'),
-    provider('llamacpp', 'llama.cpp'),
+    provider('llamacpp', 'llama.cpp', {
+      credential_env_var: 'LLAMACPP_API_KEY',
+      credential_source: 'none',
+    }),
     provider('deepseek', 'DeepSeek', {
       available: false,
       configured: false,
@@ -128,6 +133,19 @@ const SLICE = {
   },
 }
 
+/** What the router gives a provider that declares no endpoint of its own. */
+const LOCAL_SLICE = {
+  type: 'object',
+  properties: {
+    api_key: text('The key, or a reference to where it is kept.'),
+    api_url: { type: 'string' },
+    max_tokens: {
+      type: 'number',
+      description: "Output tokens per request. Empty uses the model's maximum.",
+    },
+  },
+}
+
 const REGISTRY = [
   ['provider-groq', '2.1.0', 'Open models on Groq’s fast inference hardware.'],
   [
@@ -147,10 +165,7 @@ const ADD_REFUSED =
 function providerPages(
   engine: FakeEngine,
   world: World,
-  {
-    refused,
-    registry = 'ok',
-  }: { refused?: boolean; registry?: 'ok' | 'off' } = {},
+  { registry = 'ok' }: { registry?: 'ok' | 'off' } = {},
 ): void {
   const ids = world.providers.map((row) => String(row.id))
   const secrets = new Map<string, Row>(
@@ -177,10 +192,12 @@ function providerPages(
             id,
             KEYS[id] || id === 'deepseek'
               ? SLICE
-              : {
-                  type: 'object',
-                  properties: { max_tokens: SLICE.properties.max_tokens },
-                },
+              : id === 'llamacpp'
+                ? LOCAL_SLICE
+                : {
+                    type: 'object',
+                    properties: { max_tokens: SLICE.properties.max_tokens },
+                  },
           ]),
         ),
       },
@@ -227,6 +244,7 @@ function providerPages(
   }
   let polls = 0
   engine.register({
+    'directory::configuration-id': () => ({ id: 'iii-directory' }),
     'configuration::list': () => ({
       configurations: [
         router,
@@ -309,10 +327,16 @@ function providerPages(
       polls += 1
       return { status: polls > 3 ? 'ok' : 'pending' }
     },
+    'router::models::list': ({ provider: of }: Row = {}) => ({
+      models: world.models.filter((row) => !of || row.provider === of),
+    }),
     ...Object.fromEntries(
       ids.map((id) => [
         `provider::${id}::refresh_models`,
-        () => after(900, () => ({ count: refused ? 0 : 5 })),
+        () =>
+          after(900, () => ({
+            count: world.models.filter((row) => row.provider === id).length,
+          })),
       ]),
     ),
   })
@@ -341,7 +365,7 @@ function fakeRegistry(state: 'ok' | 'down' | 'slow'): void {
   }
 }
 
-type Options = { refused?: boolean; registry?: 'ok' | 'down' | 'slow' | 'off' }
+type Options = { registry?: 'ok' | 'down' | 'slow' | 'off' }
 
 function scene(
   about: string,
@@ -378,6 +402,88 @@ const without = (world: World, id: string) => {
   world.models = world.models.filter((row) => row.provider !== id)
 }
 
+/** An agent that asked the router for its models. */
+function patchCatalogue(world: World) {
+  const t = new Transcript('mc', world.now - 4 * MINUTE)
+  const row = (id: string, display_name: string, extra: Row) => ({
+    id,
+    provider: 'anthropic',
+    display_name,
+    supports_thinking: true,
+    supports_tools: true,
+    supports_vision: true,
+    supports_cache: true,
+    ...extra,
+  })
+  t.user('Which Anthropic models can I use here?')
+  t.calls([
+    {
+      fn: 'router::models::list',
+      input: { provider: 'anthropic' },
+      details: {
+        models: [
+          row('claude-fable-5-2', 'Fable 5.2', {
+            context_window: 1_000_000,
+            max_output_tokens: 128_000,
+            supports_xhigh: true,
+            pricing: { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
+          }),
+          row('claude-haiku-5-5', 'Haiku 5.5', {
+            context_window: 1_000_000,
+            max_output_tokens: 64_000,
+            pricing: { input: 1, output: 5 },
+          }),
+        ],
+      },
+      tookMs: 40,
+    },
+  ])
+  t.agent('Two: Fable 5.2 and Haiku 5.5.')
+  const found = world.sessions.get(CHAT)
+  if (found) found.entries = t.entries
+}
+
+/** A conversation longer than the next model holds: pick one in the menu. */
+function switchScene(answer: 'ok' | 'busy'): Scene {
+  const base = scene(
+    answer === 'ok'
+      ? 'Switching to a smaller model compacts first'
+      : 'The compaction a switch needs is refused',
+  )
+  return {
+    ...base,
+    open: CHAT,
+    after(engine) {
+      base.after?.(engine)
+      engine.register({
+        'context::assemble': () => ({
+          token_count: 190_000,
+          usable: 48_000,
+          model_resolved: true,
+        }),
+        'harness::compact': () =>
+          new Promise((done) => {
+            setTimeout(
+              () =>
+                done(
+                  answer === 'ok'
+                    ? {
+                        status: 'ok',
+                        message: 'Compacted',
+                        tokens_before: 190_000,
+                        summary: 'The conversation so far, in a few lines.',
+                        entry_ids: ['e_compact_switch'],
+                      }
+                    : { status: 'busy' },
+                ),
+              4000,
+            )
+          }),
+      })
+    },
+  }
+}
+
 export const MODEL_SCENES: Record<string, Scene> = {
   models: scene('The model menu with every way to pay, and the library'),
   'models-pinned': scene('The same, with favorites chosen', () => {
@@ -390,20 +496,19 @@ export const MODEL_SCENES: Record<string, Scene> = {
       ]),
     )
   }),
-  'models-refused': scene(
-    'OpenAI refuses its key',
-    (world) => {
-      without(world, 'openai')
-      change(world, 'openai', {
-        configured: false,
-        credential_error: 'Incorrect API key provided. (HTTP 401)',
-      })
-    },
-    { refused: true },
-  ),
+  'models-refused': scene('OpenAI refuses its key', (world) => {
+    without(world, 'openai')
+    change(world, 'openai', {
+      configured: false,
+      credential_error: 'Incorrect API key provided. (HTTP 401)',
+    })
+  }),
   'models-nokey': scene('OpenAI has no key yet', (world) => {
     without(world, 'openai')
     change(world, 'openai', { configured: false, credential_source: 'none' })
+  }),
+  'models-local-down': scene('No llama.cpp server answers', (world) => {
+    without(world, 'llamacpp')
   }),
   'models-xai': scene('xAI has no credits', (world) => {
     change(world, 'xai', {
@@ -415,6 +520,13 @@ export const MODEL_SCENES: Record<string, Scene> = {
       },
     })
   }),
+  'models-catalogue': {
+    about: 'A call that listed the models',
+    open: CHAT,
+    patch: patchCatalogue,
+  },
+  'models-switch': switchScene('ok'),
+  'models-switch-fails': switchScene('busy'),
   'models-registry-down': scene('The registry does not answer', undefined, {
     registry: 'down',
   }),

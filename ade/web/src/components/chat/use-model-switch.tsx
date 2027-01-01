@@ -201,7 +201,11 @@ export function useModelSwitch(options: Options) {
           current.current.currentModel === start.currentModel
             ? ' Your current model has not changed.'
             : ' The current model changed elsewhere. Select it again.'
-        setError(`${errText(cause)}${modelStatus}`)
+        // A worker's own message may end without a full stop.
+        const reason = errText(cause).trim()
+        setError(
+          `${/[.!?…]$/.test(reason) ? reason : `${reason}.`}${modelStatus}`,
+        )
       }
       return false
     } finally {

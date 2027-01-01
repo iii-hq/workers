@@ -104,26 +104,31 @@ export function ModelsListView({
 function ModelRow({ model }: { model: RouterModel }) {
   const ctx = formatTokens(model.context_window)
   const out = formatTokens(model.max_output_tokens)
+  const size = [ctx ? `${ctx} context` : null, out ? `${out} output` : null]
+    .filter(Boolean)
+    .join(' · ')
+  const capabilities = CAPABILITIES.filter((c) => model[c.key] === true)
   return (
-    <li className="px-3 py-2 flex flex-col gap-1">
-      <div className="flex items-baseline gap-2 flex-wrap">
-        <span className="font-mono text-body text-accent-ink break-all">
+    <li className="flex flex-col gap-1 px-3 py-2.5 text-body text-ink">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-sm font-semibold wrap-anywhere">
           {model.display_name ?? model.id}
         </span>
         {model.display_name ? (
-          <span className="font-mono text-xs text-ink-faint break-all">
+          <span className="font-mono text-xs wrap-anywhere text-ink-faint">
             {model.id}
           </span>
         ) : null}
       </div>
-      <div className="flex items-baseline gap-2 flex-wrap font-mono text-xs text-ink-faint">
-        {ctx ? <span>ctx {ctx}</span> : null}
-        {out ? <span>· out {out}</span> : null}
-        {CAPABILITIES.map((c) =>
-          model[c.key] === true ? <Chip key={c.label}>{c.label}</Chip> : null,
-        )}
-      </div>
+      {size ? <div className="tabular-nums">{size}</div> : null}
       <Pricing model={model} />
+      {capabilities.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {capabilities.map((c) => (
+            <Chip key={c.label}>{c.label}</Chip>
+          ))}
+        </div>
+      ) : null}
     </li>
   )
 }
@@ -140,11 +145,11 @@ function Pricing({ model }: { model: RouterModel }) {
   if (typeof p.cache_write === 'number') cache.push(`$${p.cache_write} w`)
   if (parts.length === 0 && cache.length === 0) return null
   return (
-    <div className="font-mono text-xs text-ink-ghost">
-      {parts.join(' · ')}
-      {parts.length > 0 ? ' ' : ''}
-      <span className="text-ink-faint">per Mtok</span>
-      {cache.length > 0 ? ` · cache ${cache.join(' / ')}` : null}
+    <div className="tabular-nums">
+      {parts.length > 0 ? `${parts.join(' · ')} ` : null}per Mtok
+      {cache.length > 0 ? (
+        <span className="text-ink-faint">{` · cache ${cache.join(' / ')}`}</span>
+      ) : null}
     </div>
   )
 }

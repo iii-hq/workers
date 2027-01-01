@@ -8,7 +8,7 @@ import { CommandLine, Terminal } from '@/components/onboarding/parts'
 import { ScanButton } from '@/components/onboarding/ScanButton'
 import { useClaudeInstall } from '@/components/onboarding/use-claude-install'
 import { Button } from '@/components/shadcn/button'
-import { Chip } from '@/components/ui/Chip'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { INSTALL_BY_HAND, TRY_AGAIN } from '@/lib/claude-sign-in-words'
 import { scanMachine } from '@/lib/onboarding/api'
 import {
@@ -19,6 +19,7 @@ import {
 import { claudeCommand } from '@/lib/onboarding/claude-install'
 import type { ToolScan } from '@/lib/onboarding/plan'
 import { DeviceSignIn } from './DeviceSignIn'
+import { SignInHead } from './SignInHead'
 
 /** An older provider-claude-code, which has no install to run. */
 const CANNOT_INSTALL =
@@ -66,6 +67,7 @@ export function ProviderSignIn({ providerId }: { providerId: string }) {
 }
 
 function CliSignIn({ providerId }: { providerId: string }) {
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const subscription = SUBSCRIPTION_PROVIDERS.find(
     (entry) => entry.providerId === providerId,
   )
@@ -115,33 +117,33 @@ function CliSignIn({ providerId }: { providerId: string }) {
   return (
     <section
       aria-label="Sign-in"
-      className="flex flex-col gap-3 rounded-xl bg-surface p-5 font-inter text-sm text-ink ring-1 ring-inset ring-edge"
+      className="flex flex-col gap-3 font-inter text-sm text-ink"
     >
-      <header className="flex items-center justify-between gap-3">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <SquareTerminal
-            className="size-4 shrink-0 text-ink-faint"
-            aria-hidden
-          />
-          <span className="text-sm font-medium text-ink">Sign-in</span>
-        </span>
-        {subscription && tool !== undefined ? (
-          <Chip tone={tool?.signed_in ? 'success' : 'warning'}>
-            {tool?.signed_in ? 'Signed in' : 'Not signed in'}
-          </Chip>
-        ) : null}
-      </header>
-      <p className="text-sm leading-relaxed text-ink-faint">
+      <SignInHead
+        icon={SquareTerminal}
+        title="Sign-in"
+        state={
+          !subscription || tool === undefined
+            ? undefined
+            : tool?.signed_in
+              ? { kind: 'ok', label: 'Signed in' }
+              : { kind: 'needed', label: 'Not signed in' }
+        }
+      />
+      <p className="text-sm text-pretty text-ink-faint">
         {subscription
           ? tool?.signed_in
-            ? `Uses your ${subscription.title} sign-in on this machine — ${subscription.plan}, no API key.`
+            ? `Uses your ${subscription.title} sign-in on this machine: ${subscription.plan}, no API key.`
             : cliInstalled
               ? `${subscription.title} is installed but not signed in. Sign in with its CLI on this machine, then refresh the models.`
               : `Uses a ${subscription.title} sign-in on this machine; the CLI was not found here.`
           : 'This provider signs in on its own; there is no API key to set here.'}
       </p>
       {tool?.credentials_path ? (
-        <span data-keep-mono className="font-mono text-body text-ink-faint">
+        <span
+          data-keep-mono
+          className="font-mono text-body wrap-anywhere text-ink-faint"
+        >
           {tool.credentials_path}
         </span>
       ) : null}
@@ -161,7 +163,7 @@ function CliSignIn({ providerId }: { providerId: string }) {
           ) : null}
           {outcome ? (
             <>
-              <p className="leading-relaxed text-ink-faint">
+              <p className="text-pretty text-ink-faint">
                 {failure ? INSTALL_BY_HAND : CANNOT_INSTALL}
               </p>
               <Terminal>
@@ -179,9 +181,9 @@ function CliSignIn({ providerId }: { providerId: string }) {
             </span>
           ) : (
             <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
+              variant={failure ? 'secondary' : 'default'}
+              size={phone ? 'touch' : 'lg'}
+              className={phone ? undefined : 'self-start'}
               onClick={failure ? install.retry : () => setAsked(true)}
             >
               {failure ? TRY_AGAIN : `Install ${subscription?.title}`}

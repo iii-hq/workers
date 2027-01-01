@@ -161,6 +161,34 @@ describe('SecretKeyField', () => {
     expect(onChange).toHaveBeenCalledWith('secret://ANTHROPIC_API_KEY')
   })
 
+  it('never shows a pasted key: the field is masked, and the page never says it', async () => {
+    secretsWorker()
+    await render()
+    const input = container.querySelector('input')
+    if (!input) throw new Error('no field')
+    await type(input, 'sk-very-secret')
+    expect(input.type).toBe('password')
+    expect(input.autocomplete).toBe('off')
+    expect(container.textContent).not.toContain('sk-very-secret')
+  })
+
+  it('chooses between a key found here and a pasted one', async () => {
+    secretsWorker({
+      found: [
+        { kind: 'login_shell', location: 'your shell profile', hint: 'sk…1' },
+      ],
+    })
+    await render()
+    const choices = [...container.querySelectorAll('[role="radio"]')]
+    expect(choices.map((el) => el.getAttribute('aria-checked'))).toEqual([
+      'true',
+      'false',
+    ])
+    expect(container.querySelector('input[type="password"]')).toBeNull()
+    await act(async () => (choices[1] as HTMLElement).click())
+    expect(container.querySelector('input[type="password"]')).not.toBeNull()
+  })
+
   it('moves a plain-text key into the store', async () => {
     secretsWorker()
     const onChange = await render({ value: 'sk-ant-plain-text-key' })

@@ -8,6 +8,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { applyDocumentTheme } from '@/hooks/use-theme'
 import { Markdown } from '@/lib/markdown'
 import { renderMermaid } from '@/lib/mermaid'
+import { diagramName } from './MermaidDiagram'
 
 vi.mock('@/lib/mermaid', () => ({
   cachedMermaidSvg: vi.fn(),
@@ -51,6 +52,16 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+/** The source is behind a button once the diagram is drawn. */
+async function shownSource() {
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="View source"]')
+      ?.click(),
+  )
+  return container.querySelector('code')?.textContent
+}
+
 async function render(content = markdown, streaming = false) {
   await act(async () => {
     root.render(
@@ -68,8 +79,9 @@ describe('Mermaid in chat Markdown', () => {
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
       'blob:diagram-1',
     )
-    expect(container.querySelector('details code')?.textContent).toBe(source)
-    expect(container.querySelector('svg')).toBeNull()
+    expect(container.querySelector('code')).toBeNull()
+    expect(await shownSource()).toBe(source)
+    expect(container.querySelector('section svg')).toBeNull()
     expect(createUrl.mock.calls[0][0].type).toBe('image/svg+xml')
 
     // New prose must not remount or re-render the unchanged diagram.
@@ -130,7 +142,7 @@ describe('Mermaid in chat Markdown', () => {
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
       'blob:diagram-1',
     )
-    expect(container.querySelector('code')?.textContent).toContain('C --> D')
+    expect(await shownSource()).toContain('C --> D')
   })
 
   it('re-renders for theme changes and releases image URLs on replacement and unmount', async () => {
@@ -236,5 +248,15 @@ describe('Mermaid in chat Markdown', () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.click()
     })
     expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+})
+
+describe('diagramName', () => {
+  it('says what kind a source is, past its front matter and comments', () => {
+    expect(diagramName('sequenceDiagram\n A->>B: hi')).toBe('Sequence diagram')
+    expect(diagramName('---\ntitle: x\n---\n%% note\nflowchart LR')).toBe(
+      'Flowchart',
+    )
+    expect(diagramName('zenuml\n a')).toBe('Diagram')
   })
 })

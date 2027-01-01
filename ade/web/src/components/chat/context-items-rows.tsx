@@ -68,7 +68,7 @@ export function Running({ className }: { className?: string }) {
       aria-hidden
       data-running=""
       className={cn(
-        'size-3.5 shrink-0 text-ink-faint motion-safe:animate-spin',
+        'size-4 shrink-0 text-ink-faint motion-safe:animate-spin',
         className,
       )}
     />
@@ -78,7 +78,7 @@ export function Running({ className }: { className?: string }) {
 export function Failed({ children }: { children: ReactNode }) {
   return (
     <span className="flex items-center gap-1 text-alert-strong">
-      <CircleX aria-hidden className="size-3.5 shrink-0 text-alert" />
+      <CircleX aria-hidden className="size-4 shrink-0 text-alert" />
       {children}
     </span>
   )

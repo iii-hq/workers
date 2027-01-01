@@ -84,6 +84,7 @@ import {
   NeedsNote,
   NoModelMatches,
   NoProviders,
+  noModelsReason,
   ProviderHead,
 } from './ModelRows'
 import {
@@ -172,6 +173,8 @@ export interface ModelPickerProps {
 
 interface PickerSubpageProps {
   title: string
+  /** The provider's logo, before its name. */
+  icon?: ReactNode
   description?: string
   onBack: () => void
   /** The menu's back button, focused when the page opens (a sheet page
@@ -187,7 +190,8 @@ interface PickerSubpageProps {
 /** A page of the picker behind its models: a back arrow, what it is, and
  *  its content, which scrolls inside itself. */
 function PickerSubpage({
-  title,
+  title: name,
+  icon,
   description,
   onBack,
   backButtonRef,
@@ -195,6 +199,14 @@ function PickerSubpage({
   sheet,
   children,
 }: PickerSubpageProps) {
+  const title = icon ? (
+    <span className="flex items-center gap-2">
+      {icon}
+      {name}
+    </span>
+  ) : (
+    name
+  )
   if (sheet) {
     return (
       <SheetPage
@@ -207,7 +219,9 @@ function PickerSubpage({
         backDisabled={backDisabled}
         contentClassName="flex flex-col overflow-hidden"
       >
-        {children}
+        <div className="flex min-h-0 flex-1 flex-col border-t border-edge">
+          {children}
+        </div>
       </SheetPage>
     )
   }
@@ -996,6 +1010,18 @@ export function ModelPicker({
           <PickerSubpage
             sheet={mobileSheet}
             title={configurationLabel}
+            icon={
+              <ProviderIcon
+                iconSvg={
+                  presentProviders.find(
+                    (entry) => entry.id === renderedConfigurationProvider,
+                  )?.icon_svg
+                }
+                label={configurationLabel}
+                providerId={renderedConfigurationProvider}
+                className="size-4.5"
+              />
+            }
             description="Credentials and provider-specific settings."
             backButtonRef={providerBackRef}
             onBack={closeProviderConfiguration}
@@ -1579,12 +1605,7 @@ export function ModelPickerPanel({
           )
         ) : group.label === 'xai' && provider?.discovery ? null : (
           <p className="px-3 pb-2 text-sm text-ink-faint">
-            {unavailable
-              ? 'Provider not loaded.'
-              : (provider?.credential_error ??
-                (configured
-                  ? 'No models with this key. Configure to check it.'
-                  : 'No models available.'))}
+            {noModelsReason(group.label, provider, { unavailable, configured })}
           </p>
         )}
       </section>

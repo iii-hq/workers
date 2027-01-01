@@ -127,7 +127,7 @@ export function ContextTrackingBody({
         role="status"
         aria-label="Loading tracking"
       >
-        <Skeleton className="h-3 w-3/5" />
+        <Skeleton className="h-3 w-2/3" />
         <Skeleton className="h-3 w-2/5" />
       </div>
     )

@@ -2129,20 +2129,22 @@ export function ConfigurationOverlay({
           document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
           true
         }
-        className="app-safe-top fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none"
+        className="fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none"
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
           Configure the ADE and registered workers.
         </DialogDescription>
-        <Configuration
-          hasWorkspace={hasWorkspace}
-          theme={theme}
-          onThemeChange={onThemeChange}
-          onDirtyChange={onDirtyChange}
-          tryNavigate={tryNavigate}
-          onClose={onClose}
-        />
+        <div className="app-safe-top flex min-h-0 min-w-0 flex-1 flex-col">
+          <Configuration
+            hasWorkspace={hasWorkspace}
+            theme={theme}
+            onThemeChange={onThemeChange}
+            onDirtyChange={onDirtyChange}
+            tryNavigate={tryNavigate}
+            onClose={onClose}
+          />
+        </div>
       </DialogContent>
     </Dialog>
   )

@@ -409,7 +409,7 @@ function FailureDetails({ rows }: { rows: TechnicalRow[] }) {
         <span className="flex-1">Technical details</span>
         <ChevronRight
           aria-hidden
-          className="size-3.5 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
+          className="size-4 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
         />
       </summary>
       <div className="px-3.5 pb-1">
@@ -481,7 +481,6 @@ function WorkingDirMarker({
     >
       <NoteRow
         kind="working-dir"
-        name="working directory details"
         title={message.content}
         icon={
           scope.cause === 'unavailable' ? (
@@ -628,7 +627,6 @@ function SkillsMarker({
     >
       <NoteRow
         kind="skills"
-        name="the skill index"
         title={copy.title}
         icon={
           update.available ? (
@@ -742,7 +740,7 @@ function TechnicalDetails({ rows }: { rows: TechnicalRow[] }) {
         <span>Technical details</span>
         <ChevronRight
           aria-hidden
-          className="size-3.5 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
+          className="size-4 shrink-0 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard) group-open:rotate-90"
         />
       </summary>
       <div className="pt-1">

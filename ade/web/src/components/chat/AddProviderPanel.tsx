@@ -1,12 +1,24 @@
-import { Check, Plus, RefreshCw } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Check,
+  CircleAlert,
+  LoaderCircle,
+  Plus,
+  RefreshCw,
+} from '@iii-workers/icons'
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import {
   RegistrySearch,
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { Button } from '@/components/shadcn/button'
-import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useWorkersChanged } from '@/hooks/use-workers-changed'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { providerLogo } from '@/lib/logos'
@@ -46,14 +58,14 @@ function ProviderTile({
   return (
     <span
       aria-hidden
-      className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-inset ring-border"
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-edge bg-card"
     >
       {providerLogo(providerId, iconSvg) ? (
         <ProviderIcon
           iconSvg={iconSvg}
           providerId={providerId}
           label={label}
-          className="size-5 sm:size-4"
+          className="size-5"
         />
       ) : (
         <span className="font-inter text-sm font-semibold text-ink-faint">
@@ -64,26 +76,12 @@ function ProviderTile({
   )
 }
 
-/** The dashed action of a search result: the Models dialog's own setup look. */
-const SEARCH_ACTION_CLASS =
-  'flex h-control-touch w-full items-center justify-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge'
-
 /**
  * After Add, how long the panel waits for the new provider to register
  * before it stops holding the dialog: it opens the provider's settings the
  * moment it appears; past this the row offers Configure instead.
  */
 export const AUTO_CONFIGURE_TIMEOUT_MS = 5_000
-
-/** Every label a row's button can show, for its fixed width. */
-const ROW_ACTION_LABELS = [
-  'Add',
-  'Adding',
-  'Starting',
-  'Installed',
-  'Configure',
-  'Retry',
-] as const
 
 /** Base id for the browser-local `engine::on-workers-changed` handler. */
 const PROVIDER_ADD_WATCH_FN = 'ade::provider-add-watch'
@@ -140,6 +138,7 @@ export function AddProviderPanel({
   disabled,
   className,
 }: AddProviderPanelProps) {
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
   const presentProviders = providers ?? ctx?.presentProviders ?? []
@@ -360,104 +359,102 @@ export function AddProviderPanel({
   }
   const actionIcon = (icon: 'retry' | 'spin' | 'check' | 'add' | null) =>
     icon === 'retry' ? (
-      <RefreshCw className="size-4" aria-hidden />
+      <RefreshCw aria-hidden data-icon="inline-start" />
     ) : icon === 'spin' ? (
-      <RefreshCw className="size-4 animate-spin" aria-hidden />
+      <LoaderCircle
+        aria-hidden
+        data-icon="inline-start"
+        className="iii-ui-spin"
+      />
     ) : icon === 'check' ? (
-      <Check className="size-4" aria-hidden />
+      <Check aria-hidden data-icon="inline-start" />
     ) : icon === 'add' ? (
-      <Plus className="size-4 text-ink-faint" aria-hidden />
+      <Plus aria-hidden data-icon="inline-start" className="text-ink-faint" />
     ) : null
+
+  /** One provider: its mark, what it is, and the one thing to do with it. */
+  const renderRow = (row: (typeof rows)[number]) => {
+    const { worker, providerId, iconSvg, add, label } = row
+    const action = actionFor(row)
+    return (
+      <li
+        key={worker.name}
+        data-registry-provider={worker.name}
+        className={cn(
+          'flex min-w-0 gap-3 py-2.5',
+          searchMode ? 'items-center' : 'items-start',
+        )}
+      >
+        <ProviderTile iconSvg={iconSvg} providerId={providerId} label={label} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h3 className="max-w-full shrink-0 truncate text-base leading-5 font-medium text-ink sm:text-sm">
+              {label}
+            </h3>
+            {searchMode ? null : (
+              <span className="hidden min-w-0 truncate font-mono text-xs text-ink-faint sm:inline">
+                {worker.name}
+                {worker.version ? `@${worker.version}` : ''}
+              </span>
+            )}
+          </div>
+          {searchMode ? (
+            <p className="text-body text-ink-faint">
+              {row.installed ? 'Installed' : 'Not installed'}
+            </p>
+          ) : worker.description ? (
+            <p className="line-clamp-2 text-body text-pretty text-ink-faint">
+              {worker.description}
+            </p>
+          ) : null}
+          {add?.kind === 'failed' ? (
+            <p
+              role="alert"
+              className="mt-1 flex items-start gap-1.5 text-body wrap-anywhere text-alert"
+            >
+              <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+              <span className="min-w-0">{add.error}</span>
+            </p>
+          ) : null}
+        </div>
+        {/* One width for every state, so Add → Adding → Configure never moves
+            the row. */}
+        <Button
+          type="button"
+          variant="secondary"
+          size={phone ? 'touch' : 'lg'}
+          aria-label={action.ariaLabel}
+          aria-busy={action.pending || undefined}
+          // The row being added is never disabled: a disabled button drops
+          // the focus, and the menu's focus trap then jumped to the list's
+          // last button. Pending, a click does nothing; every other row
+          // waits disabled.
+          disabled={action.inert && !action.keepsFocus}
+          aria-disabled={action.inert || undefined}
+          onClick={() => {
+            if (!action.inert) action.run()
+          }}
+          className={searchMode ? 'w-36' : 'w-28'}
+        >
+          {actionIcon(action.icon)}
+          {action.label}
+        </Button>
+      </li>
+    )
+  }
 
   const providerList = (
     <ul
       // biome-ignore lint/a11y/noRedundantRoles: keep list semantics when CSS resets remove markers.
       role="list"
       aria-label="providers in the workers registry"
-      className="flex flex-col"
+      className={cn(
+        'flex flex-col',
+        searchMode &&
+          'col-span-full mt-2 border-t border-edge pt-1 max-sm:mx-3',
+      )}
     >
-      {shownRows.map((row) => {
-        const { worker, providerId, iconSvg, add, label } = row
-        const failed = add?.kind === 'failed'
-        return (
-          <li
-            key={worker.name}
-            className="flex items-center gap-3 rounded-md px-2 py-2.5 hover:bg-surface-hover"
-          >
-            <ProviderTile
-              iconSvg={iconSvg}
-              providerId={providerId}
-              label={label}
-            />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 items-baseline gap-2">
-                <span className="shrink-0 font-inter text-base font-medium text-ink sm:text-sm">
-                  {label}
-                </span>
-                <span className="hidden min-w-0 truncate font-mono text-xs text-ink-faint sm:inline">
-                  {worker.name}
-                  {worker.version ? `@${worker.version}` : ''}
-                </span>
-              </div>
-              {worker.description ? (
-                <p className="line-clamp-2 font-inter text-sm leading-snug text-pretty text-ink-faint sm:text-xs">
-                  {worker.description}
-                </p>
-              ) : null}
-              {failed ? (
-                <span
-                  role="alert"
-                  className="font-mono text-meta text-alert break-all"
-                >
-                  {add.error}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center">
-              {(() => {
-                const action = actionFor(row)
-                return (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    aria-label={action.ariaLabel}
-                    aria-busy={action.pending || undefined}
-                    // The row being added is never disabled: a disabled
-                    // button drops the focus, and the menu's focus trap then
-                    // jumped to the list's last button. Pending, a click
-                    // does nothing; every other row waits disabled.
-                    disabled={action.inert && !action.keepsFocus}
-                    onClick={() => {
-                      if (!action.inert) action.run()
-                    }}
-                  >
-                    {/* Every label the button can wear sits stacked and
-                        hidden under the shown one, so the button is as wide
-                        as its widest state and Add → Adding → Configure never
-                        moves the row. */}
-                    <span className="grid">
-                      {ROW_ACTION_LABELS.map((ghost) => (
-                        <span
-                          key={ghost}
-                          aria-hidden
-                          className="invisible col-start-1 row-start-1 flex items-center justify-center gap-1.5"
-                        >
-                          <span className="size-4" />
-                          {ghost}
-                        </span>
-                      ))}
-                      <span className="col-start-1 row-start-1 flex items-center justify-center gap-1.5">
-                        {actionIcon(action.icon)}
-                        {action.label}
-                      </span>
-                    </span>
-                  </Button>
-                )
-              })()}
-            </div>
-          </li>
-        )
-      })}
+      {shownRows.map(renderRow)}
     </ul>
   )
 
@@ -478,7 +475,11 @@ export function AddProviderPanel({
           failed={registry.error}
           disabled={disabled || busy}
         />
-        {shownRows.length > 0 && providerList}
+        {shownRows.length > 0 ? (
+          <div className={searchMode ? undefined : 'px-4 sm:px-6'}>
+            {providerList}
+          </div>
+        ) : null}
       </div>
     )
   }
@@ -487,14 +488,14 @@ export function AddProviderPanel({
     return (
       <section
         aria-label="providers to add"
-        className={cn('min-w-0', className)}
+        className={cn('col-span-full min-w-0 max-sm:px-3', className)}
       >
-        <h3 className="mb-3 flex h-6 items-center text-sm text-ink-faint">
+        <h3 className="flex h-10 items-center text-sm text-ink-faint">
           Providers to add
         </h3>
         <div
           role="alert"
-          className="flex min-h-11 items-center justify-between gap-3 rounded-md border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
+          className="flex items-center justify-between gap-3 text-sm text-ink-faint"
         >
           <span>
             {registry.searching
@@ -502,13 +503,12 @@ export function AddProviderPanel({
               : 'The workers registry is unreachable.'}
           </span>
           <Button
-            variant="ghost"
-            size="xs"
+            variant="secondary"
+            size={phone ? 'touch' : 'lg'}
             ref={registry.trigger}
             aria-busy={registry.searching}
             aria-disabled={registry.searching}
             onClick={registry.searching ? undefined : registry.searchOnce}
-            className="shrink-0"
           >
             Retry
           </Button>
@@ -518,72 +518,18 @@ export function AddProviderPanel({
   }
 
   if (searchMode) {
-    // Each match is one more provider column in the Models dialog's grid,
-    // built like a column still to configure: the provider's mark and name,
-    // then one dashed action. `contents` lets the columns join that grid.
+    // `contents`: the matches follow the library's own, in its grid.
     return (
       <div className={cn('contents', className)}>
         {registry.result}
-        {shownRows.map((row) => {
-          const { worker, providerId, iconSvg, installed, add, label } = row
-          const failed = add?.kind === 'failed'
-          const action = actionFor(row)
-          return (
-            <section
-              key={worker.name}
-              aria-label={label}
-              data-registry-provider={worker.name}
-              className="min-w-0"
-            >
-              <h3 className="mb-3 flex h-6 items-center gap-2 text-sm text-ink-faint">
-                <ProviderIcon
-                  iconSvg={iconSvg}
-                  label={label}
-                  providerId={providerId}
-                />
-                <span className="min-w-0 truncate">{label}</span>
-                <span className="ml-auto shrink-0 text-xs">
-                  {installed ? 'Installed' : 'Not installed'}
-                </span>
-              </h3>
-              <Pressable
-                aria-label={action.ariaLabel}
-                aria-disabled={action.inert || undefined}
-                aria-busy={action.pending || undefined}
-                onClick={() => {
-                  if (!action.inert) action.run()
-                }}
-                className={cn(
-                  SEARCH_ACTION_CLASS,
-                  'tabular-nums',
-                  action.inert &&
-                    'cursor-default hover:bg-transparent hover:text-ink-faint',
-                  action.inert && !action.pending && 'opacity-40',
-                )}
-              >
-                {actionIcon(action.icon)}
-                {action.label === 'Configure'
-                  ? `Configure ${label}`
-                  : action.label}
-              </Pressable>
-              {failed ? (
-                <p
-                  role="alert"
-                  className="mt-2 font-mono text-xs break-all text-alert"
-                >
-                  {add.error}
-                </p>
-              ) : null}
-            </section>
-          )
-        })}
+        {shownRows.length > 0 ? providerList : null}
       </div>
     )
   }
 
   return (
-    <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+    <div className={cn('flex min-h-0 flex-1 flex-col font-inter', className)}>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-1 sm:px-6">
         {registry.result}
         {registry.workers === null ? (
           <div
@@ -593,27 +539,23 @@ export function AddProviderPanel({
             className="flex flex-col"
           >
             {[0, 1, 2, 3].map((row) => (
-              <div key={row} className="flex items-center gap-3 px-2 py-2.5">
+              <div key={row} className="flex items-start gap-3 py-2.5">
                 <Skeleton className="size-9" />
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <Skeleton className="h-4 w-32" />
-                  <Skeleton className="h-4 w-2/3" />
+                <div className="flex min-w-0 flex-1 flex-col gap-2 pt-1">
+                  <Skeleton className="h-3.5 w-28" />
+                  <Skeleton className="h-3 w-4/5" />
                 </div>
-                <Skeleton className="h-8 w-16" />
+                <Skeleton className="h-11 w-28 sm:h-9" />
               </div>
             ))}
           </div>
         ) : registry.error ? (
-          <div className="flex flex-col gap-3 rounded-xl bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
-            <span>
-              {registry.searching
-                ? 'Searching the registry…'
-                : 'The workers registry is unreachable right now.'}
-            </span>
-            <div>
+          <Empty
+            action={
               <Button
                 type="button"
                 variant="secondary"
+                size={phone ? 'touch' : 'lg'}
                 ref={registry.trigger}
                 aria-busy={registry.searching}
                 aria-disabled={registry.searching}
@@ -621,22 +563,42 @@ export function AddProviderPanel({
               >
                 Retry
               </Button>
-            </div>
-          </div>
+            }
+          >
+            {registry.searching
+              ? 'Searching the registry…'
+              : 'The workers registry is unreachable right now.'}
+          </Empty>
         ) : rows.length === 0 ? (
-          <div className="rounded-xl bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
+          <Empty>
             {everythingInstalled
               ? 'Every provider in the registry is already installed.'
               : 'The registry lists no provider workers.'}
-          </div>
+          </Empty>
         ) : (
           providerList
         )}
       </div>
-      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-body text-pretty text-ink-faint">
+      <p className="shrink-0 border-t border-edge px-4 py-3 text-body text-pretty text-ink-faint sm:px-6">
         Adds the provider as a worker in your project. Set its credentials once
         it&apos;s added.
       </p>
+    </div>
+  )
+}
+
+/** In place of the list: why there is none, and the way on when there is one. */
+function Empty({
+  children,
+  action,
+}: {
+  children: ReactNode
+  action?: ReactNode
+}) {
+  return (
+    <div className="flex flex-col items-center gap-4 px-4 py-12 text-center text-sm text-pretty text-ink-faint">
+      <p role="status">{children}</p>
+      {action}
     </div>
   )
 }

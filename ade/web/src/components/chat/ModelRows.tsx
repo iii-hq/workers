@@ -66,6 +66,7 @@ export function ProviderHead({
   provider,
   account,
   onConfigure,
+  noted = false,
   size = 'menu',
 }: {
   providerId: string
@@ -73,28 +74,41 @@ export function ProviderHead({
   provider?: ProviderListEntry
   account?: ProviderAccount | null
   onConfigure?: () => void
-  /** `touch`: a 44px row, its button under a thumb. */
-  size?: 'menu' | 'touch'
+  /** What follows already says that the provider is not loaded. */
+  noted?: boolean
+  /** `touch`: a 44px row, its button under a thumb. `column`: over a column
+   *  of the library, flush with its rows. */
+  size?: 'menu' | 'column' | 'touch'
 }) {
   const touch = size === 'touch'
   return (
     <div
       className={cn(
-        'flex shrink-0 items-center gap-2 text-ink-faint',
-        touch ? 'min-h-11 px-3 text-sm' : 'h-9 px-2 text-body',
+        'flex shrink-0 items-center gap-2',
+        touch
+          ? 'min-h-11 px-3 text-sm'
+          : size === 'column'
+            ? 'h-10 text-sm'
+            : 'h-9 px-2 text-body',
       )}
     >
-      <h3 className="flex min-w-0 items-center gap-2 font-normal">
-        <ProviderIcon
-          iconSvg={provider?.icon_svg}
-          label={providerLabel}
-          providerId={providerId}
+      <span className="flex min-w-0 items-center gap-1.5 text-ink-faint">
+        <h3 className="flex shrink-0 items-center gap-2 font-normal">
+          <ProviderIcon
+            iconSvg={provider?.icon_svg}
+            label={providerLabel}
+            providerId={providerId}
+          />
+          {providerLabel}
+        </h3>
+        <ConnectionIcon
+          kind={connectionKindOf(providerId, provider, account)}
         />
-        <span className="min-w-0 truncate">{providerLabel}</span>
-      </h3>
-      <ConnectionIcon kind={connectionKindOf(providerId, provider, account)} />
-      {account?.multiple ? <AccountTag account={account} /> : null}
-      {provider?.available === false ? <NeedsNote>Not loaded</NeedsNote> : null}
+        {account?.multiple ? <AccountTag account={account} /> : null}
+      </span>
+      {provider?.available === false && !noted ? (
+        <NeedsNote>Not loaded</NeedsNote>
+      ) : null}
       {onConfigure ? (
         <Button
           type="button"
@@ -108,6 +122,22 @@ export function ProviderHead({
       ) : null}
     </div>
   )
+}
+
+/** In place of a provider's models when it lists none: why, and what to do. */
+export function noModelsReason(
+  providerId: string,
+  provider: ProviderListEntry | undefined,
+  { unavailable, configured }: { unavailable?: boolean; configured?: boolean },
+): string {
+  if (unavailable) return 'Provider not loaded.'
+  if (provider?.credential_error) return provider.credential_error
+  if (connectionKindOf(providerId, provider) === 'local') {
+    return 'No models found. Start the server, then check it in Configure.'
+  }
+  return configured
+    ? 'No models with this key. Configure to check it.'
+    : 'No models available.'
 }
 
 /** Something a person has to see to, named beside what it is about. */
@@ -128,7 +158,7 @@ export function NeedsNote({
         className,
       )}
     >
-      <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+      <TriangleAlert className="size-4 shrink-0" aria-hidden />
       {children}
     </span>
   )
@@ -207,7 +237,9 @@ export function ModelsLoading() {
       {['w-2/5', 'w-3/5', 'w-1/2', 'w-1/3'].map((width) => (
         <span key={width} aria-hidden className="flex items-center gap-3">
           <Skeleton className="size-4.5 shrink-0" />
-          <Skeleton className={cn('h-3', width)} />
+          <span className={width}>
+            <Skeleton className="h-3 w-full" />
+          </span>
         </span>
       ))}
     </div>
@@ -215,11 +247,19 @@ export function ModelsLoading() {
 }
 
 /** A search with nothing to show. */
-export function NoModelMatches({ query }: { query: string }) {
+export function NoModelMatches({
+  query,
+  what = 'model',
+}: {
+  query: string
+  what?: string
+}) {
   return (
     <div className="flex min-h-40 flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center text-sm text-ink-faint">
       <SearchX className="size-6" aria-hidden />
-      <p className="wrap-anywhere">No model matches “{query}”.</p>
+      <p className="wrap-anywhere">
+        No {what} matches “{query}”.
+      </p>
     </div>
   )
 }
@@ -228,9 +268,11 @@ export function NoModelMatches({ query }: { query: string }) {
 export function NoProviders({
   onAddProvider,
   disabled,
+  size = 'touch',
 }: {
   onAddProvider?: () => void
   disabled?: boolean
+  size?: 'menu' | 'touch'
 }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 py-10 text-center">
@@ -243,11 +285,11 @@ export function NoProviders({
       {onAddProvider ? (
         <Button
           type="button"
-          size="touch"
+          size={size === 'touch' ? 'touch' : 'lg'}
           aria-label="Add a provider"
           disabled={disabled}
           onClick={onAddProvider}
-          className="mt-4 w-full max-w-80"
+          className={cn('mt-4', size === 'touch' && 'w-full max-w-80')}
         >
           <Plus aria-hidden data-icon="inline-start" />
           Add provider

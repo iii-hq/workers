@@ -138,9 +138,11 @@ export function formatEffortLabel(effort: string): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1)
 }
 
-/** `1.25`, `0.075`: a price without the digits nobody compares. */
+/** `$5`, `$1.10`, `$0.075`: cents in full, and no digits nobody compares. */
 function dollars(value: number): string {
-  return `$${Number(value.toPrecision(3))}`
+  const short = Number(value.toPrecision(3))
+  const cents = short.toFixed(2)
+  return `$${!Number.isInteger(short) && Number(cents) === short ? cents : short}`
 }
 
 /**

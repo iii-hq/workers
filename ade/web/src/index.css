@@ -2340,7 +2340,7 @@
   /* The compact row (a side chat's composer) keeps its buttons beside the
      field: one 44px line that grows as the text does. */
   .composer-shell[data-composer-compact]
-    :is(.composer-editor, .composer-placeholder) {
+  :is(.composer-editor, .composer-placeholder) {
     padding: 10px 6px;
   }
 }

@@ -210,7 +210,9 @@ describe('model switch confirmation', () => {
     await act(async () => button('Compact and switch').click())
     await expect(pending).resolves.toBe(false)
     expect(s.onSwitch).not.toHaveBeenCalled()
-    expect(s.api.error).toContain('Cannot fit history')
+    expect(s.api.error).toBe(
+      'Cannot fit history. Your current model has not changed.',
+    )
     expect(s.onStayed).toHaveBeenCalledOnce()
   })
   it('fails closed when preview cannot determine the budget', async () => {

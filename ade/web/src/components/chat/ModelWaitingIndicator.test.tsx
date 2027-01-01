@@ -9,7 +9,7 @@ import {
 describe('ModelWaitingIndicator', () => {
   afterEach(() => vi.useRealTimers())
 
-  it('renders the animated wordmark as a named live status', () => {
+  it('renders a spinner as a named live status', () => {
     const html = renderToStaticMarkup(
       <ModelWaitingIndicator label="dispatching model" />,
     )
@@ -17,7 +17,7 @@ describe('ModelWaitingIndicator', () => {
     expect(html).toContain('role="status"')
     expect(html).toContain('aria-label="dispatching model"')
     expect(html).toContain('data-active="true"')
-    expect(html.match(/model-waiting-wordmark-segment/g)).toHaveLength(3)
+    expect(html).toContain('data-iii-icon="loader-circle"')
     expect(html).toContain('0.0s')
   })
 

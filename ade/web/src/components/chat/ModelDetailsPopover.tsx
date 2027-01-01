@@ -25,10 +25,6 @@ import { ConnectionIcon } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { NeedsNote } from './ModelRows'
 
-// viewport: phone chrome — the sm utilities here are the console's
-// phone-vs-desktop presentation (44px rows, 16px text, side-by-side
-// actions), not pane layout; see viewport-breakpoint-conformance.test.ts.
-
 export interface ModelDetailsProps {
   modelId: string | null
   modelLabel: string
@@ -77,13 +73,13 @@ function Row({
   title?: string
 }) {
   return (
-    <div className="flex min-h-9 items-center gap-3 border-b border-edge last:border-b-0 max-sm:min-h-11">
+    <div className="flex min-h-9 items-center gap-3 border-b border-edge last:border-b-0 group-data-page/details:min-h-11">
       <dt className="w-26 shrink-0 whitespace-nowrap text-sm text-ink-faint">
         {label}
       </dt>
       <dd
         title={title}
-        className="flex min-w-0 flex-1 items-center gap-2 text-sm text-ink max-sm:text-base"
+        className="flex min-w-0 flex-1 items-center gap-2 text-sm text-ink group-data-page/details:text-base"
       >
         {children}
       </dd>
@@ -142,8 +138,9 @@ export function ModelDetails({
   return (
     <div
       data-model-details
+      data-page={page || undefined}
       className={cn(
-        'flex min-h-0 flex-col gap-3',
+        'group/details flex min-h-0 flex-col gap-3',
         page ? 'overflow-y-auto overscroll-contain px-4 pb-1' : 'p-1',
       )}
     >

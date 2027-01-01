@@ -1666,9 +1666,9 @@ export function ChatContextPanel({
           count={images.length}
           extra={
             <span className="flex shrink-0 items-center gap-1 text-body">
-              <ArrowUp aria-hidden className="size-3.5" />
+              <ArrowUp aria-hidden className="size-4" />
               Sent
-              <ArrowDown aria-hidden className="ml-1 size-3.5" />
+              <ArrowDown aria-hidden className="ml-1 size-4" />
               Received
             </span>
           }
@@ -2445,11 +2445,11 @@ function PullRequestFacts({
       {pr.checks ? (
         <span className="flex shrink-0 items-center gap-1.5">
           {pr.checksOld ? null : pr.checks === 'fail' ? (
-            <CircleX aria-hidden className="size-3.5 text-alert" />
+            <CircleX aria-hidden className="size-4 text-alert" />
           ) : pr.checks === 'pending' ? (
             <Running />
           ) : (
-            <Check aria-hidden className="size-3.5 text-ok" />
+            <Check aria-hidden className="size-4 text-ok" />
           )}
           <span
             className={cn(
@@ -2785,7 +2785,7 @@ function SectionSkeleton() {
       aria-hidden
       data-section-loading=""
     >
-      <Skeleton className="h-3 w-3/5" />
+      <Skeleton className="h-3 w-2/3" />
       <Skeleton className="h-3 w-2/5" />
     </div>
   )

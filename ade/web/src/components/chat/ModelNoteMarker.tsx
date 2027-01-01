@@ -53,7 +53,6 @@ export function ModelNoteMarker({
     >
       <NoteRow
         kind={mentions ? 'mentions' : memory ? 'memory' : 'note'}
-        name="what the model was told"
         icon={mentions ? <AtSign /> : memory ? <Brain /> : <NotebookPen />}
         {...words}
       >

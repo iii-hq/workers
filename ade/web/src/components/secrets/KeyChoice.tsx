@@ -1,6 +1,5 @@
-import { ExternalLink, FileKey2, LockKeyhole } from '@iii-workers/icons'
-import type { ReactNode } from 'react'
-import { Checkbox } from '@/components/shadcn/checkbox'
+import { ExternalLink } from '@iii-workers/icons'
+import { RadioGroup, RadioGroupItem } from '@/components/shadcn/radio-group'
 import { Input } from '@/components/ui/Input'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
 import {
@@ -18,22 +17,83 @@ import {
 } from '@/lib/secrets'
 import { cn } from '@/lib/utils'
 
-const STORE_OPTIONS: {
-  value: KeyStore
-  label: string
-  icon: ReactNode
-}[] = [
-  {
-    value: 'vault',
-    label: 'Encrypted',
-    icon: <LockKeyhole className="size-4" aria-hidden />,
-  },
-  {
-    value: 'env',
-    label: 'Environment variable',
-    icon: <FileKey2 className="size-4" aria-hidden />,
-  },
+const STORE_OPTIONS: { value: KeyStore; label: string }[] = [
+  { value: 'vault', label: 'Encrypted' },
+  { value: 'env', label: 'Environment variable' },
 ]
+
+/** One place a key can come from, and what picking it stores. */
+interface Choice {
+  label: string
+  /** The key's masked hint. */
+  meta?: string
+  input: KeyInput
+}
+
+/** Encrypted: the key already stored, the one found here, or a pasted one. */
+function vaultChoices(
+  detection: KeyDetection | null,
+  pasted: string,
+): Choice[] {
+  const found = preferredSource(detection)
+  const choices: Choice[] = []
+  if (detection?.stored) {
+    choices.push({
+      label: 'Use the key already in the secrets store',
+      meta: detection.stored_hint ?? undefined,
+      input: { mode: 'stored' },
+    })
+  }
+  if (found) {
+    choices.push({
+      label: `Use the key from ${sourceLabel(found)}`,
+      meta: found.hint,
+      input: { mode: 'import', source: found.kind },
+    })
+  }
+  if (choices.length > 0) {
+    choices.push({
+      label: 'Paste a different key',
+      input: { mode: 'paste', value: pasted },
+    })
+  }
+  return choices
+}
+
+/** As a variable: the one already set, a copy of the shell's, or a pasted one. */
+function envChoices(
+  name: string,
+  envFile: string,
+  detection: KeyDetection | null,
+  pasted: string,
+): Choice[] {
+  const current = envSource(detection)
+  const shell = current
+    ? undefined
+    : detection?.sources.find((source) => source.kind === 'login_shell')
+  const paste: KeyInput = { mode: 'paste', value: pasted, store: 'env' }
+  if (current) {
+    return [
+      {
+        label: `Use ${name} from ${sourceLabel(current)}`,
+        meta: current.hint,
+        input: { mode: 'env' },
+      },
+      { label: `Paste a different key into ${envFile}`, input: paste },
+    ]
+  }
+  if (shell) {
+    return [
+      {
+        label: `Copy the key from ${sourceLabel(shell)} into ${envFile}`,
+        meta: shell.hint,
+        input: { mode: 'import', source: shell.kind, store: 'env' },
+      },
+      { label: `Paste a key into ${envFile}`, input: paste },
+    ]
+  }
+  return []
+}
 
 /**
  * How a key gets to the secrets worker. Encrypted (the default): the one
@@ -71,18 +131,14 @@ export function KeyChoice({
 }) {
   const store = value ? keyStore(value) : 'vault'
   const pasted = value?.mode === 'paste' ? value.value : ''
-  const group = `key-${name}`
-  const paste = (
-    <PasteInput
-      name={name}
-      value={pasted}
-      onChange={(next) => onChange({ mode: 'paste', value: next, store })}
-      keysUrl={keysUrl}
-    />
-  )
+  const choices =
+    store === 'env'
+      ? envChoices(name, envFile, detection, pasted)
+      : vaultChoices(detection, pasted)
+  const mode = value?.mode ?? choices[0]?.input.mode ?? 'paste'
   return (
     <fieldset
-      className={cn('flex flex-col gap-1.5', className)}
+      className={cn('@container flex flex-col gap-1.5', className)}
       disabled={disabled}
     >
       <legend className="sr-only">{`Where ${name} comes from`}</legend>
@@ -93,145 +149,34 @@ export function KeyChoice({
           value={store}
           onChange={(next) => onChange(defaultKeyInput(detection, next))}
           options={STORE_OPTIONS}
-          className="mb-1 w-fit"
-          itemClassName="pointer-coarse:h-11"
+          className="mb-1 w-full @md:w-fit"
+          itemClassName="flex-1 @md:flex-none pointer-coarse:h-11"
         />
       ) : null}
-      {store === 'env' ? (
-        <EnvOptions
+      {choices.length > 0 ? (
+        <RadioGroup
+          aria-label={`Where ${name} comes from`}
+          value={mode}
+          onValueChange={(next) => {
+            const picked = choices.find((choice) => choice.input.mode === next)
+            if (picked) onChange(picked.input)
+          }}
+          disabled={disabled}
+        >
+          {choices.map((choice) => (
+            <KeyOption key={choice.input.mode} {...choice} />
+          ))}
+        </RadioGroup>
+      ) : null}
+      {mode === 'paste' ? (
+        <PasteInput
           name={name}
-          envFile={envFile}
-          group={group}
-          detection={detection}
-          value={value}
-          onChange={onChange}
-          paste={paste}
+          value={pasted}
+          onChange={(next) => onChange({ mode: 'paste', value: next, store })}
+          keysUrl={keysUrl}
         />
-      ) : (
-        <VaultOptions
-          group={group}
-          detection={detection}
-          value={value}
-          onChange={onChange}
-          paste={paste}
-        />
-      )}
+      ) : null}
     </fieldset>
-  )
-}
-
-function VaultOptions({
-  group,
-  detection,
-  value,
-  onChange,
-  paste,
-}: {
-  group: string
-  detection: KeyDetection | null
-  value: KeyInput | undefined
-  onChange: (next: KeyInput) => void
-  paste: ReactNode
-}) {
-  const found = preferredSource(detection)
-  const stored = detection?.stored === true
-  const mode = value?.mode ?? (stored ? 'stored' : found ? 'import' : 'paste')
-  const pasted = value?.mode === 'paste' ? value.value : ''
-  return (
-    <>
-      {stored ? (
-        <KeyOption
-          name={group}
-          checked={mode === 'stored'}
-          onSelect={() => onChange({ mode: 'stored' })}
-          label="Use the key already in the secrets store"
-          meta={detection?.stored_hint ?? undefined}
-        />
-      ) : null}
-      {found ? (
-        <KeyOption
-          name={group}
-          checked={mode === 'import'}
-          onSelect={() => onChange({ mode: 'import', source: found.kind })}
-          label={`Use the key from ${sourceLabel(found)}`}
-          meta={found.hint}
-        />
-      ) : null}
-      {stored || found ? (
-        <KeyOption
-          name={group}
-          checked={mode === 'paste'}
-          onSelect={() => onChange({ mode: 'paste', value: pasted })}
-          label="Paste a different key"
-        />
-      ) : null}
-      {mode === 'paste' ? paste : null}
-    </>
-  )
-}
-
-function EnvOptions({
-  name,
-  envFile,
-  group,
-  detection,
-  value,
-  onChange,
-  paste,
-}: {
-  name: string
-  envFile: string
-  group: string
-  detection: KeyDetection | null
-  value: KeyInput | undefined
-  onChange: (next: KeyInput) => void
-  paste: ReactNode
-}) {
-  const current = envSource(detection)
-  const shell = current
-    ? null
-    : (detection?.sources.find((source) => source.kind === 'login_shell') ??
-      null)
-  const mode = value?.mode ?? (current ? 'env' : shell ? 'import' : 'paste')
-  const pasted = value?.mode === 'paste' ? value.value : ''
-  return (
-    <>
-      {current ? (
-        <KeyOption
-          name={group}
-          checked={mode === 'env'}
-          onSelect={() => onChange({ mode: 'env' })}
-          label={`Use ${name} from ${sourceLabel(current)}`}
-          meta={current.hint}
-        />
-      ) : null}
-      {shell ? (
-        <KeyOption
-          name={group}
-          checked={mode === 'import'}
-          onSelect={() =>
-            onChange({ mode: 'import', source: shell.kind, store: 'env' })
-          }
-          label={`Copy the key from ${sourceLabel(shell)} into ${envFile}`}
-          meta={shell.hint}
-        />
-      ) : null}
-      {current || shell ? (
-        <KeyOption
-          name={group}
-          checked={mode === 'paste'}
-          onSelect={() =>
-            onChange({ mode: 'paste', value: pasted, store: 'env' })
-          }
-          label={
-            current
-              ? `Paste a different key into ${envFile}`
-              : `Paste a key into ${envFile}`
-          }
-        />
-      ) : null}
-      {mode === 'paste' ? paste : null}
-    </>
   )
 }
 
@@ -251,21 +196,26 @@ export function KeyDestination({
   return (
     <p
       className={
-        className ?? 'font-sans text-xs leading-relaxed text-ink-faint'
+        className ?? 'text-body text-pretty wrap-anywhere text-ink-faint'
       }
     >
       {keyStore(input) === 'env' ? (
         <>
           The secrets worker reads <span className="font-mono">{name}</span>{' '}
-          from this project's <span className="font-mono">{envFile}</span>;
+          from this project's <span className="font-mono">{envFile}</span>, and
           configuration gets{' '}
-          <span className="font-mono text-ink">{envRef(name)}</span>.
+          <span data-keep-mono className="font-mono text-ink">
+            {envRef(name)}
+          </span>
+          .
         </>
       ) : (
         <>
           Encrypted on this machine; configuration gets{' '}
-          <span className="font-mono text-ink">{secretRef(name)}</span>, never
-          the key.
+          <span data-keep-mono className="font-mono text-ink">
+            {secretRef(name)}
+          </span>
+          , never the key.
         </>
       )}
     </p>
@@ -293,14 +243,13 @@ function PasteInput({
         placeholder={`Paste your ${name}`}
         value={value}
         onChange={onChange}
-        className="font-mono"
       />
       {keysUrl ? (
         <a
           href={keysUrl}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex w-fit items-center gap-1 rounded-sm font-sans text-xs text-ink-faint pointer-coarse:min-h-11 pointer-coarse:text-body hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="inline-flex w-fit items-center gap-1 rounded-sm text-xs text-ink-faint pointer-coarse:min-h-11 pointer-coarse:text-body hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           Create an API key
           <ExternalLink className="size-4" aria-hidden />
@@ -310,33 +259,12 @@ function PasteInput({
   )
 }
 
-function KeyOption({
-  name,
-  checked,
-  onSelect,
-  label,
-  meta,
-}: {
-  name: string
-  checked: boolean
-  onSelect: () => void
-  label: string
-  meta?: string
-}) {
+function KeyOption({ label, meta, input }: Choice) {
   return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: the Checkbox below renders the control (a role="checkbox" plus its hidden input)
-    <label className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-sm px-2 hover:bg-surface-hover">
-      {/* One choice, drawn as the console's one selection control (a
- checkbox): ticking a key picks it; the others untick. */}
-      <Checkbox
-        name={name}
-        checked={checked}
-        onCheckedChange={(next) => {
-          if (next) onSelect()
-        }}
-        className="shrink-0"
-      />
-      <span className="min-w-0 flex-1 font-sans text-body text-ink">
+    // biome-ignore lint/a11y/noLabelWithoutControl: the radio below renders the control (a role="radio" plus its hidden input)
+    <label className="flex min-h-7 cursor-pointer items-center gap-2.5 rounded-md pointer-coarse:min-h-11">
+      <RadioGroupItem value={input.mode} />
+      <span className="min-w-0 flex-1 text-body text-ink pointer-coarse:text-base">
         {label}
       </span>
       {meta ? (

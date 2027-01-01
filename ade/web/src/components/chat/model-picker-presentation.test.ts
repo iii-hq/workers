@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { formatModelLabel, modelFamily } from './model-picker-presentation'
+import {
+  formatModelLabel,
+  modelFacts,
+  modelFamily,
+} from './model-picker-presentation'
 
 describe('formatModelLabel', () => {
   it.each([
@@ -39,5 +43,33 @@ describe('modelFamily', () => {
     expect(modelFamily('github-copilot::gpt-4.1', 'GPT-4.1')).toBe('gpt')
     expect(modelFamily('claude-code::gpt-5', 'GPT-5')).toBe('gpt')
     expect(modelFamily('google::gemini-3-pro', 'Gemini 3 Pro')).toBeNull()
+  })
+})
+
+describe('modelFacts', () => {
+  const option = { contextWindow: 1_000_000, price: { input: 5, output: 25 } }
+
+  it('gives the size and the price per million tokens, short and spoken', () => {
+    expect(modelFacts(option, 'api')).toEqual({
+      short: '1M · $5 / $25',
+      spoken: '1M tokens of context, $5 in and $25 out per million tokens',
+    })
+  })
+
+  it('keeps cents and fractions of them readable', () => {
+    const facts = (input: number, output: number) =>
+      modelFacts({ price: { input, output } }, 'api')?.short
+    expect(facts(1.1, 2.5)).toBe('$1.10 / $2.50')
+    expect(facts(0.075, 0.3)).toBe('$0.075 / $0.30')
+    expect(facts(0, 0)).toBe('Free')
+  })
+
+  it('shows no price for a plan or a model on this machine', () => {
+    expect(modelFacts(option, 'subscription')?.short).toBe('1M')
+    expect(modelFacts(option, 'local')?.short).toBe('1M')
+  })
+
+  it('is nothing when the catalog says neither', () => {
+    expect(modelFacts({}, 'api')).toBeNull()
   })
 })

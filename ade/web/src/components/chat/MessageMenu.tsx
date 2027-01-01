@@ -111,21 +111,20 @@ function swallowRelease(): void {
     event.preventDefault()
     event.stopPropagation()
   }
-  const done = () => {
-    window.removeEventListener('touchend', release, true)
-    window.removeEventListener('touchcancel', done, true)
-    window.setTimeout(() => window.removeEventListener('click', stop, true), 50)
-  }
-  const release = (event: Event) => {
-    stop(event)
-    done()
-  }
-  window.addEventListener('click', stop, true)
-  window.addEventListener('touchend', release, {
-    capture: true,
-    passive: false,
-  })
-  window.addEventListener('touchcancel', done, true)
+  const capture = { capture: true, passive: false }
+  // A click comes right after the finger lifts or not at all, and a pen
+  // sends no touch events: the pointer says when this is over.
+  const lifted = () =>
+    window.setTimeout(() => {
+      window.removeEventListener('click', stop, capture)
+      window.removeEventListener('touchend', stop, capture)
+      window.removeEventListener('pointerup', lifted, capture)
+      window.removeEventListener('pointercancel', lifted, capture)
+    }, 100)
+  window.addEventListener('click', stop, capture)
+  window.addEventListener('touchend', stop, capture)
+  window.addEventListener('pointerup', lifted, capture)
+  window.addEventListener('pointercancel', lifted, capture)
 }
 
 /**

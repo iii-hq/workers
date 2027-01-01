@@ -27,6 +27,7 @@ import {
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
+  type PointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -600,6 +601,15 @@ interface ComposerProps {
    * text.
    */
   editQueuedRequest?: { id: string; nonce: number }
+}
+
+/**
+ * A tap on a control of the composer leaves the caret where it is. React
+ * hands this the taps inside the sheets those controls open too, where
+ * cancelling one would keep a search field from taking the focus.
+ */
+function keepCaret(event: PointerEvent<HTMLElement>): void {
+  if (event.currentTarget.contains(event.target as Node)) event.preventDefault()
 }
 
 /** `attachment` without a place in words: any it had was another text's. */
@@ -1862,15 +1872,11 @@ export function Composer({
 
             {compactRow ? (
               <div className="flex items-end p-1">
-                <div onPointerDown={(event) => event.preventDefault()}>
-                  {settingsButton}
-                </div>
+                <div onPointerDown={keepCaret}>{settingsButton}</div>
                 <div data-composer-field="" className="min-w-0 flex-1">
                   {editor}
                 </div>
-                <div onPointerDown={(event) => event.preventDefault()}>
-                  {actionButton}
-                </div>
+                <div onPointerDown={keepCaret}>{actionButton}</div>
               </div>
             ) : (
               <>
@@ -1886,7 +1892,7 @@ export function Composer({
  the mic and send. */}
                 <div
                   className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center px-1 pb-1 sm:hidden"
-                  onPointerDown={(event) => event.preventDefault()}
+                  onPointerDown={keepCaret}
                 >
                   {settingsButton}
                   <ComposerActionsSlot layout="narrow">

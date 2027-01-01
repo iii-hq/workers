@@ -71,7 +71,7 @@ describe('model note row', () => {
     })
     const row = container.querySelector('[data-message-role="model-note"]')
     expect(row?.querySelector('[data-message-summary]')?.textContent).toBe(
-      'Note to the model · memory',
+      'Note to the model memory',
     )
     expect(
       container.querySelector('[data-message-role="system-notice"]'),
@@ -97,11 +97,9 @@ describe('model note row', () => {
     })
     const row = container.querySelector('[data-message-role="model-note"]')
     expect(row?.querySelector('[data-message-summary]')?.textContent).toBe(
-      'Recalled 2 memories · m',
+      'Recalled 2 memories m',
     )
-    expect(
-      row?.querySelector('[data-note-glyph]')?.getAttribute('data-note-glyph'),
-    ).toBe('memory')
+    expect(row?.querySelector('[data-note-kind="memory"]')).not.toBeNull()
     await expand()
     const items = [...container.querySelectorAll('[data-memory-list] li')]
     expect(items.map((li) => li.textContent)).toEqual([
@@ -147,15 +145,10 @@ describe('model note row', () => {
       },
       createdAt: 1,
     })
-    // The @ sits where a settled call draws its Check: the status slot,
-    // with no extra spacer or kind glyph before the text.
-    const glyph = container.querySelector('[data-note-glyph="mentions"]')
-    expect(glyph?.classList.contains('activity-status-icon')).toBe(true)
-    expect(glyph?.querySelector('svg[data-iii-icon]')).not.toBeNull()
-    expect(container.querySelector('[data-timeline-activity-kind]')).toBeNull()
-    expect(
-      glyph?.nextElementSibling?.hasAttribute('data-message-summary'),
-    ).toBe(true)
+    const row = container.querySelector('[data-note-kind="mentions"]')
+    expect(row?.querySelector('svg')?.getAttribute('data-iii-icon')).toBe(
+      'at-sign',
+    )
 
     const summary = container.querySelector('[data-message-summary]')
     expect(summary?.textContent).toContain('Context for the agent')

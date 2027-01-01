@@ -11,7 +11,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { getIiiClient } from '@/lib/iii-client'
-import { normalizeErrorMessage } from '@/lib/providers'
+import { readableError } from '@/lib/onboarding/api'
 import { fetchEngineWorkersList } from '@/pages/Workers/api/workers'
 
 export type ProviderInstallStatus =
@@ -51,7 +51,7 @@ export function startProviderInstall(name: string): void {
       } catch {
         // fall through to the original error
       }
-      set(name, { kind: 'failed', error: normalizeErrorMessage(err) })
+      set(name, { kind: 'failed', error: readableError(err) })
     }
   })()
 }

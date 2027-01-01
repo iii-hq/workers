@@ -392,7 +392,7 @@ function ContextDetails({
     <div key={part.key} className={cn(ROW, nested && 'pl-5')}>
       <span
         aria-hidden
-        className={cn('size-2.5 shrink-0 rounded-xs', PART_TONE[part.key])}
+        className={cn('size-2 shrink-0 rounded-xs', PART_TONE[part.key])}
       />
       <dt className={cn('min-w-0 flex-1', nested && 'text-ink-faint')}>
         {part.label}
@@ -485,7 +485,7 @@ function ContextDetails({
                     <span
                       aria-hidden
                       className={cn(
-                        'size-2.5 shrink-0 rounded-xs',
+                        'size-2 shrink-0 rounded-xs',
                         PART_TONE.user,
                       )}
                     />
@@ -509,7 +509,7 @@ function ContextDetails({
             <div className={ROW}>
               <span
                 aria-hidden
-                className="size-2.5 shrink-0 rounded-xs bg-surface-active"
+                className="size-2 shrink-0 rounded-xs bg-surface-active"
               />
               <dt className="min-w-0 flex-1">Free</dt>
               <Amount tokens={free} capacity={capacity} />

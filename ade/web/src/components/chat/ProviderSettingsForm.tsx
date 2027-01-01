@@ -1,18 +1,19 @@
-import { SlidersHorizontal } from '@iii-workers/icons'
-import { useId } from 'react'
+import { ChevronRight, SlidersHorizontal } from '@iii-workers/icons'
+import { type ReactNode, useId, useState } from 'react'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
+import { Switch } from '@/components/shadcn/switch'
+import { Textarea } from '@/components/shadcn/textarea'
 import { Input } from '@/components/ui/Input'
+import { Pressable } from '@/components/ui/Pressable'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { KEY_PROVIDERS } from '@/lib/onboarding/catalog'
 import { cn } from '@/lib/utils'
 import type {
   JsonSchema,
   JsonValue,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
+import { LocalServer, type LocalServerStatus } from './LocalServer'
 import { ProviderSignIn } from './ProviderSignIn'
-
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 type JsonObject = { [key: string]: JsonValue }
 
@@ -38,6 +39,8 @@ interface ProviderSettingsFormProps {
    * so storing a key connects the provider in one step.
    */
   onCredentialChange?: (next: string | undefined) => Promise<unknown>
+  /** A model server on this machine: whether it answers, not a sign-in. */
+  localServer?: LocalServerStatus & { name: string; onCheck: () => void }
   className?: string
 }
 
@@ -72,7 +75,7 @@ function fieldError(
 
 function FieldMessage({ message }: { message?: string }) {
   return message ? (
-    <p className="text-body leading-relaxed text-alert-strong" role="alert">
+    <p className="text-body text-alert" role="alert">
       {message}
     </p>
   ) : null
@@ -85,7 +88,7 @@ function fieldDescription(schema: JsonSchema | undefined): string | undefined {
     : undefined
 }
 
-/** A field row: label, the schema's description, the control, its error. */
+/** One field: its label, the schema's description, the control, its error. */
 function Field({
   id,
   label,
@@ -97,29 +100,26 @@ function Field({
   label: string
   description?: string
   error?: string
-  children: React.ReactNode
+  children: ReactNode
 }) {
   return (
-    <div className="space-y-2.5 px-5 py-4">
-      <div className="space-y-0.5">
-        <label htmlFor={id} className="block text-sm font-medium text-ink">
-          {label}
-        </label>
-        {description ? (
-          <p className="text-body leading-relaxed text-ink-faint">
-            {description}
-          </p>
-        ) : null}
-      </div>
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-sm font-medium text-ink">
+        {label}
+      </label>
+      {description ? (
+        <p id={`${id}-about`} className="text-body text-pretty text-ink-faint">
+          {description}
+        </p>
+      ) : null}
       {children}
       <FieldMessage message={error} />
     </div>
   )
 }
 
-/** The control itself: a field that reads as one on the card. */
-const fieldInputClass =
-  'h-10 rounded-md bg-transparent px-3.5 text-sm text-ink ring-1 ring-inset ring-input placeholder:text-ink-ghost dark:bg-input/30 focus:border-transparent focus:ring-ring/50 sm:h-10 sm:text-sm'
+/** One part of a provider's page, ruled off from the next. */
+const SECTION = 'px-4 py-5 @lg:px-6'
 
 /**
  * Friendly fallback for the router's common provider settings. An API-key
@@ -127,7 +127,8 @@ const fieldInputClass =
  * console (`SecretKeyField`): encrypted, or kept in this project's `.env`
  * when the user prefers an environment variable, so the router slice only
  * ever holds `secret://NAME` or `env://NAME`; a provider that signs in on its
- * own shows that sign-in.
+ * own shows that sign-in. What few people change (the output cap, the system
+ * prompt) folds under Advanced, open when any of it is set.
  */
 export function ProviderSettingsForm({
   providerId,
@@ -139,10 +140,14 @@ export function ProviderSettingsForm({
   configured,
   credentialStatus,
   onCredentialChange,
+  localServer,
   className,
 }: ProviderSettingsFormProps) {
+  const headingId = useId()
+  const advancedId = useId()
   const apiUrlId = useId()
   const maxTokensId = useId()
+  const promptId = useId()
   const current = asObject(value)
   const properties = schemaProperties(schema)
   const systemPromptSchema = properties.system_prompt
@@ -151,6 +156,16 @@ export function ProviderSettingsForm({
     typeof systemPromptSchema?.default === 'string'
       ? systemPromptSchema.default
       : ''
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const [unfolded, setUnfolded] = useState(
+    () => !phone || current.max_tokens !== undefined || hasSystemPrompt,
+  )
+  // A field that stops the save is never folded away.
+  const advanced =
+    unfolded ||
+    Boolean(
+      fieldError(errors, 'max_tokens') ?? fieldError(errors, 'system_prompt'),
+    )
 
   function patch(field: string, next: JsonValue | undefined) {
     const updated = { ...current }
@@ -159,49 +174,64 @@ export function ProviderSettingsForm({
     onChange(updated)
   }
 
+  const keyField = credentialEnvVar ? (
+    <SecretKeyField
+      frame="section"
+      label={localServer ? 'API key (optional)' : undefined}
+      name={credentialEnvVar}
+      value={stringValue(current.api_key) || undefined}
+      onChange={(next) =>
+        onCredentialChange ? onCredentialChange(next) : patch('api_key', next)
+      }
+      consumers={ROUTER_CONSUMERS}
+      environment
+      // Without a key a local server is not short of anything.
+      status={
+        localServer ? undefined : { ...credentialStatus, connected: configured }
+      }
+      keysUrl={
+        KEY_PROVIDERS.find((entry) => entry.providerId === providerId)?.keysUrl
+      }
+    />
+  ) : null
+
   return (
     <div
-      className={cn('space-y-6 py-1 font-inter text-sm text-ink', className)}
-    >
-      {credentialEnvVar ? (
-        <SecretKeyField
-          name={credentialEnvVar}
-          value={stringValue(current.api_key) || undefined}
-          onChange={(next) =>
-            onCredentialChange
-              ? onCredentialChange(next)
-              : patch('api_key', next)
-          }
-          consumers={ROUTER_CONSUMERS}
-          environment
-          status={{ ...credentialStatus, connected: configured }}
-          keysUrl={
-            KEY_PROVIDERS.find((entry) => entry.providerId === providerId)
-              ?.keysUrl
-          }
-        />
-      ) : (
-        <ProviderSignIn providerId={providerId} />
+      className={cn(
+        'divide-y divide-edge font-inter text-sm text-ink',
+        className,
       )}
-
-      <section
-        aria-labelledby="provider-settings-heading"
-        className="space-y-3"
-      >
-        <div className="flex items-center gap-2 px-1">
-          <SlidersHorizontal
-            className="size-4 shrink-0 text-ink-faint"
-            aria-hidden
+    >
+      <div className={SECTION}>
+        {localServer ? (
+          <LocalServer
+            name={localServer.name}
+            status={localServer}
+            onCheck={localServer.onCheck}
           />
-          <h3
-            id="provider-settings-heading"
-            className="text-body font-medium text-ink-faint"
-          >
-            Provider settings
-          </h3>
-        </div>
+        ) : (
+          (keyField ?? <ProviderSignIn providerId={providerId} />)
+        )}
+      </div>
 
-        <div className="divide-y divide-edge overflow-hidden rounded-xl bg-surface ring-1 ring-inset ring-edge">
+      {properties.api_url || properties.max_tokens || systemPromptSchema ? (
+        <section
+          aria-labelledby={headingId}
+          className={cn(SECTION, 'flex flex-col gap-4')}
+        >
+          <div className="flex items-center gap-2.5">
+            <SlidersHorizontal
+              className="size-4.5 shrink-0 text-ink-faint"
+              aria-hidden
+            />
+            <h3
+              id={headingId}
+              className={cn('font-semibold', phone ? 'text-base' : 'text-sm')}
+            >
+              Provider settings
+            </h3>
+          </div>
+
           {properties.api_url ? (
             <Field
               id={apiUrlId}
@@ -214,6 +244,7 @@ export function ProviderSettingsForm({
             >
               <Input
                 id={apiUrlId}
+                aria-describedby={`${apiUrlId}-about`}
                 value={stringValue(current.api_url)}
                 onChange={(next) => patch('api_url', next || undefined)}
                 placeholder={
@@ -221,92 +252,130 @@ export function ProviderSettingsForm({
                     ? properties.api_url.default
                     : 'Use provider default'
                 }
-                preserveCase
                 inputMode="url"
-                className={fieldInputClass}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
             </Field>
           ) : null}
 
-          {properties.max_tokens ? (
-            <Field
-              id={maxTokensId}
-              label="Maximum output tokens"
-              description={
-                fieldDescription(properties.max_tokens) ??
-                'The most tokens one reply may contain.'
-              }
-              error={fieldError(errors, 'max_tokens')}
-            >
-              <Input
-                id={maxTokensId}
-                value={
-                  typeof current.max_tokens === 'number'
-                    ? String(current.max_tokens)
-                    : ''
-                }
-                onChange={(next) => {
-                  const parsed = Number(next)
-                  patch(
-                    'max_tokens',
-                    next === '' || Number.isNaN(parsed) ? undefined : parsed,
-                  )
-                }}
-                placeholder={
-                  typeof properties.max_tokens.default === 'number'
-                    ? String(properties.max_tokens.default)
-                    : 'Use provider default'
-                }
-                preserveCase
-                inputMode="numeric"
-                className={cn(fieldInputClass, 'max-w-[12rem] tabular-nums')}
-              />
-            </Field>
-          ) : null}
+          {properties.max_tokens || systemPromptSchema ? (
+            <div>
+              <Pressable
+                aria-expanded={advanced}
+                aria-controls={advanced ? advancedId : undefined}
+                onClick={() => setUnfolded(!advanced)}
+                className="flex h-9 items-center gap-2 rounded-md text-sm font-medium text-ink pointer-coarse:h-11"
+              >
+                <ChevronRight
+                  aria-hidden
+                  className={cn(
+                    'size-4 text-ink-faint transition-transform duration-(--motion-duration-control)',
+                    advanced && 'rotate-90',
+                  )}
+                />
+                Advanced
+              </Pressable>
+              {advanced ? (
+                <div id={advancedId} className="flex flex-col gap-4 pt-2">
+                  {properties.max_tokens ? (
+                    <Field
+                      id={maxTokensId}
+                      label="Maximum output tokens"
+                      description={
+                        fieldDescription(properties.max_tokens) ??
+                        'The most tokens one reply may contain.'
+                      }
+                      error={fieldError(errors, 'max_tokens')}
+                    >
+                      <Input
+                        id={maxTokensId}
+                        aria-describedby={`${maxTokensId}-about`}
+                        value={
+                          typeof current.max_tokens === 'number'
+                            ? String(current.max_tokens)
+                            : ''
+                        }
+                        onChange={(next) => {
+                          const parsed = Number(next)
+                          patch(
+                            'max_tokens',
+                            next === '' || Number.isNaN(parsed)
+                              ? undefined
+                              : parsed,
+                          )
+                        }}
+                        placeholder={
+                          typeof properties.max_tokens.default === 'number'
+                            ? String(properties.max_tokens.default)
+                            : 'Use provider default'
+                        }
+                        inputMode="numeric"
+                        className="@md:max-w-50"
+                      />
+                    </Field>
+                  ) : null}
 
-          {systemPromptSchema ? (
-            <div className="space-y-3 px-5 py-4">
-              <label className="flex min-h-10 cursor-pointer items-center justify-between gap-4">
-                <span className="min-w-0 flex-1 space-y-0.5">
-                  <span className="block text-sm font-medium text-ink">
-                    Custom system prompt
-                  </span>
-                  <span className="block text-body leading-relaxed text-ink-faint">
-                    Leave off to use the prompt supplied by the provider.
-                  </span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={hasSystemPrompt}
-                  onChange={(event) =>
-                    patch(
-                      'system_prompt',
-                      event.currentTarget.checked
-                        ? systemPromptDefault
-                        : undefined,
-                    )
-                  }
-                  className="size-4 shrink-0 accent-accent"
-                />
-              </label>
-              {hasSystemPrompt ? (
-                <textarea
-                  value={stringValue(current.system_prompt)}
-                  onChange={(event) =>
-                    patch('system_prompt', event.currentTarget.value)
-                  }
-                  rows={6}
-                  placeholder="Enter a provider-specific system prompt"
-                  className="w-full resize-y rounded-lg bg-transparent px-3.5 py-2.5 text-sm leading-relaxed text-ink ring-1 ring-inset ring-input dark:bg-input/30 placeholder:text-ink-ghost focus:outline-none focus:ring-ring/50"
-                />
+                  {systemPromptSchema ? (
+                    <div className="flex flex-col gap-2.5">
+                      <label
+                        htmlFor={promptId}
+                        className="flex cursor-pointer items-center justify-between gap-4 pointer-coarse:min-h-11"
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="text-sm font-medium">
+                            Custom system prompt
+                          </span>
+                          <span className="text-body text-pretty text-ink-faint">
+                            Leave off to use the prompt supplied by the
+                            provider.
+                          </span>
+                        </span>
+                        <Switch
+                          id={promptId}
+                          checked={hasSystemPrompt}
+                          onCheckedChange={(on) =>
+                            patch(
+                              'system_prompt',
+                              on ? systemPromptDefault : undefined,
+                            )
+                          }
+                        />
+                      </label>
+                      {hasSystemPrompt ? (
+                        <Textarea
+                          aria-label="Custom system prompt"
+                          value={stringValue(current.system_prompt)}
+                          onChange={(event) =>
+                            patch('system_prompt', event.currentTarget.value)
+                          }
+                          rows={6}
+                          placeholder="Enter a provider-specific system prompt"
+                          className="max-h-80 min-h-32"
+                        />
+                      ) : null}
+                      <FieldMessage
+                        message={fieldError(errors, 'system_prompt')}
+                      />
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
-              <FieldMessage message={fieldError(errors, 'system_prompt')} />
             </div>
           ) : null}
+          <FieldMessage message={errors?.get('')} />
+        </section>
+      ) : errors?.get('') ? (
+        <div className={SECTION}>
+          <FieldMessage message={errors.get('')} />
         </div>
-      </section>
+      ) : null}
 
-      <FieldMessage message={errors?.get('')} />
+      {/* A server on this machine asks for a key only when started with one. */}
+      {localServer && keyField ? (
+        <div className={SECTION}>{keyField}</div>
+      ) : null}
     </div>
   )
 }

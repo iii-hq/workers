@@ -8,6 +8,7 @@ import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { fetchProviderList, type ProviderListEntry } from '@/lib/models-catalog'
 import { checkProviderKey, type ProviderKeyCheck } from '@/lib/onboarding/api'
+import { connectionKindOf } from '@/lib/provider-connection'
 import { useExtProviderConfigForm } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { isObjectSchema } from '@/pages/Configuration/lib/schema/guard'
@@ -30,15 +31,14 @@ import {
   type SaveStatus,
 } from '@/pages/Configuration/tabs/WorkersTab/SaveBar'
 import { ClaudeCodeAccountsSection } from './ClaudeAccountsDialog'
-import { providerForModel } from './model-picker-presentation'
+import { providerForModel, providerName } from './model-picker-presentation'
 import { ProviderSettingsForm } from './ProviderSettingsForm'
 import { ClaudeCodeSkipPermissionsSection } from './SkipPermissionsSwitch'
 
-// viewport: phone chrome — the sm and md utilities here are the console's
-// phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
-// not pane layout; see viewport-breakpoint-conformance.test.ts.
-
 const ROUTER_CONFIGURATION_FAMILY = 'llm-router'
+
+/** The page's margins, for a part that does not rule its own sections. */
+const PAGE = 'px-4 py-4 @lg:px-6'
 
 type JsonObject = { [key: string]: JsonValue }
 
@@ -212,13 +212,31 @@ function retryButton(onRetry: () => void) {
 
 function loadErrorPanel(headline: string, detail: string, onRetry: () => void) {
   return (
-    <StatusPanel
-      role="alert"
-      variant="alert"
-      headline={headline}
-      detail={detail}
-      action={retryButton(onRetry)}
-    />
+    <div className={PAGE}>
+      <StatusPanel
+        role="alert"
+        variant="alert"
+        headline={headline}
+        detail={detail}
+        action={retryButton(onRetry)}
+      />
+    </div>
+  )
+}
+
+/** The settings are on their way: a heading, then a field over its control. */
+function LoadingSettings() {
+  return (
+    <div
+      className={cn(PAGE, 'flex flex-col gap-4')}
+      role="status"
+      aria-label="Loading provider configuration"
+    >
+      <Skeleton className="h-5 w-36" />
+      <Skeleton className="h-10 w-full" />
+      <Skeleton className="mt-4 h-5 w-44" />
+      <Skeleton className="h-10 w-full" />
+    </div>
   )
 }
 
@@ -452,6 +470,20 @@ export function ProviderConfigurationPanel({
     [onDirtyChange],
   )
 
+  // The save bar comes in at the first change and takes its height from the
+  // page: the field being typed in must not end up behind it.
+  const pageRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!dirty) return
+    const frame = window.requestAnimationFrame(() => {
+      const field = document.activeElement
+      if (field && pageRef.current?.contains(field)) {
+        field.scrollIntoView?.({ block: 'nearest' })
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [dirty])
+
   const providerSchema = useMemo(
     () => providerSchemaOf(schemaQuery.data?.schema ?? null, providerId),
     [schemaQuery.data?.schema, providerId],
@@ -650,6 +682,37 @@ export function ProviderConfigurationPanel({
     modelCount,
   )
 
+  // A server on this machine is started and stopped by the person: looking
+  // for it again is theirs to ask for.
+  const checkServer = useCallback(() => {
+    const run = ++keyCheckRun.current
+    setKeyCheck({ phase: 'checking' })
+    void checkProviderKey(providerId)
+      .catch((error: unknown) => ({
+        configured: false,
+        models: 0,
+        error: errorText(error, 'The check could not be completed.'),
+      }))
+      .then((result) => {
+        if (keyCheckRun.current !== run) return
+        setKeyCheck({ phase: 'done', result })
+        void ctx?.refreshModels()
+      })
+  }, [ctx, providerId])
+  const localServer =
+    connectionKindOf(providerId, shownProvider) === 'local'
+      ? {
+          name:
+            providerName(providerId, shownProvider?.display_name) ?? providerId,
+          checking: keyCheck.phase === 'checking',
+          // What this look found, not what an earlier one left in the list.
+          models:
+            keyCheck.phase === 'done' ? keyCheck.result.models : modelCount,
+          error: keyCheck.phase === 'done' ? keyCheck.result.error : undefined,
+          onCheck: checkServer,
+        }
+      : undefined
+
   const retryResolution = useCallback(() => {
     void configurationsQuery.refetch()
   }, [configurationsQuery.refetch])
@@ -672,18 +735,21 @@ export function ProviderConfigurationPanel({
   return (
     <div
       className={cn(
-        'configuration-surface flex min-h-0 flex-1 flex-col',
+        '@container configuration-surface flex min-h-0 flex-1 flex-col',
         className,
       )}
     >
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 font-inter">
+      <div
+        ref={pageRef}
+        className="min-h-0 flex-1 scroll-pb-4 divide-y divide-edge overflow-y-auto overscroll-contain font-inter"
+      >
         {providerId === CLAUDE_CODE_PROVIDER ? (
-          <>
+          <div className={cn(PAGE, 'empty:hidden')}>
             <ClaudeCodeAccountsSection />
             {/* claude-code-skip-permissions §5: the global switch beside
                 the accounts, shown on D8 alone (not the accounts gate). */}
             <ClaudeCodeSkipPermissionsSection />
-          </>
+          </div>
         ) : null}
         {configurationsQuery.error ? (
           loadErrorPanel(
@@ -695,15 +761,7 @@ export function ProviderConfigurationPanel({
             retryResolution,
           )
         ) : configurationsQuery.isLoading || !resolution ? (
-          <div
-            className="space-y-4 py-2"
-            role="status"
-            aria-label="Loading provider configuration"
-          >
-            <Skeleton className="h-5 w-36" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-          </div>
+          <LoadingSettings />
         ) : resolution.kind !== 'resolved' ? (
           loadErrorPanel(
             'Router configuration unavailable',
@@ -720,41 +778,39 @@ export function ProviderConfigurationPanel({
             retryReads,
           )
         ) : loading ? (
-          <div
-            className="space-y-4 py-2"
-            role="status"
-            aria-label="Loading provider configuration"
-          >
-            <Skeleton className="h-5 w-36" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-          </div>
+          <LoadingSettings />
         ) : schemaMissing ? (
-          <StatusPanel
-            role="alert"
-            variant="alert"
-            headline="Provider configuration schema unavailable"
-            detail="The router registered this configuration without a JSON schema. No fields or defaults were materialized."
-            action={retryButton(retryReads)}
-          />
+          <div className={PAGE}>
+            <StatusPanel
+              role="alert"
+              variant="alert"
+              headline="Provider configuration schema unavailable"
+              detail="The router registered this configuration without a JSON schema. No fields or defaults were materialized."
+              action={retryButton(retryReads)}
+            />
+          </div>
         ) : providerValue.kind === 'invalid' ? (
-          <StatusPanel
-            role="alert"
-            variant="alert"
-            headline="Provider configuration is not editable"
-            detail={providerValue.message}
-          />
+          <div className={PAGE}>
+            <StatusPanel
+              role="alert"
+              variant="alert"
+              headline="Provider configuration is not editable"
+              detail={providerValue.message}
+            />
+          </div>
         ) : draft !== undefined && providerFormOverride ? (
-          <providerFormOverride.component
-            providerId={providerId}
-            schema={providerSchema}
-            value={draft}
-            onChange={handleChange}
-            errors={errors}
-            configured={provider?.configured}
-            available={provider?.available}
-            modelCount={modelCount}
-          />
+          <div className={PAGE}>
+            <providerFormOverride.component
+              providerId={providerId}
+              schema={providerSchema}
+              value={draft}
+              onChange={handleChange}
+              errors={errors}
+              configured={provider?.configured}
+              available={provider?.available}
+              modelCount={modelCount}
+            />
+          </div>
         ) : draft !== undefined && providerSchema && isJsonObject(draft) ? (
           <ProviderSettingsForm
             providerId={providerId}
@@ -766,13 +822,14 @@ export function ProviderConfigurationPanel({
             configured={credentialStatus.connected}
             credentialStatus={credentialStatus}
             onCredentialChange={applyCredential}
+            localServer={localServer}
           />
         ) : (
-          <div className="rounded-xl bg-surface px-5 py-4 text-sm leading-relaxed text-ink-faint ring-1 ring-inset ring-edge">
+          <p className={cn(PAGE, 'text-sm text-pretty text-ink-faint')}>
             {draft !== undefined && !isJsonObject(draft)
               ? 'This provider value is opaque; its provider-owned form must handle the value explicitly.'
               : 'This provider does not expose editable configuration.'}
-          </div>
+          </p>
         )}
       </div>
       <SaveBar
@@ -781,6 +838,7 @@ export function ProviderConfigurationPanel({
         onSave={handleSave}
         onReset={handleReset}
         saveDisabled={!canSave}
+        className="px-4 @lg:px-6 @3xl:px-6"
       />
     </div>
   )

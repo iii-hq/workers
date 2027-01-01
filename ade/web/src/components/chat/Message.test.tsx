@@ -158,7 +158,7 @@ describe('AssistantMessage', () => {
 })
 
 describe('SpawnTaskMessage', () => {
-  it('uses the shared card recipe and current sub-agent identity', () => {
+  it('names the sub-agent, its model and its task', () => {
     const html = renderToStaticMarkup(
       <Message
         message={spawnMessage}
@@ -175,13 +175,9 @@ describe('SpawnTaskMessage', () => {
     )
 
     expect(html).toContain('data-message-role="spawn-task"')
-    expect(html).toContain('data-slot="card"')
-    expect(html).toMatch(/class="[^"]*\biii-ui-card\b[^"]*"/)
-    expect(html).toContain('iii-ui-card__header')
-    expect(html).toContain('iii-ui-card__body')
-    expect(html).toContain('Researcher')
+    expect(html).toContain('aria-label="Researcher spawn task"')
     expect(html).toContain('codex/gpt-5.6-luna')
-    expect(html).toContain('data-tone="accent"')
+    expect(html).toContain('>Sub-agent<')
     expect(html).toContain('Compare the available rendering approaches.')
   })
 
@@ -355,10 +351,12 @@ describe('UserMessage with message blocks', () => {
 
   it('renders exactly as before without registrations', () => {
     const message = user(`Hi.\n\n${fence('{"a":1}')}`)
-    const before = mount(message).innerHTML
+    // The menu button's id is new on every mount.
+    const html = () => mount(message).innerHTML.replace(/ id="[^"]*"/g, '')
+    const before = html()
     register('other_tag', Echo)
 
-    expect(mount(message).innerHTML).toBe(before)
+    expect(html()).toBe(before)
     expect(before).toContain('&lt;workflow_input')
   })
 

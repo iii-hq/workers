@@ -90,4 +90,22 @@ describe('the compact composer on a phone', () => {
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Photos')).toBeUndefined()
   })
+
+  it('keeps the caret for its own buttons only: a field in a sheet they open can take it', async () => {
+    await render(false)
+    const press = (target: Element | null) => {
+      const event = new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+      })
+      target?.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    const trigger = document.querySelector<HTMLElement>('[data-model-trigger]')
+    expect(press(trigger)).toBe(true)
+    await act(async () => trigger?.click())
+    const search = document.querySelector('input[aria-label="filter models"]')
+    expect(search).not.toBeNull()
+    expect(press(search)).toBe(false)
+  })
 })

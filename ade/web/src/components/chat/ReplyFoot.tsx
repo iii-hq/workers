@@ -290,7 +290,7 @@ function useReplyRuns(message: AssistantMessage) {
   const inner = (
     <>
       {ranBy ? (
-        <HarnessMark harness={ranBy} className="size-3.5" />
+        <HarnessMark harness={ranBy} className="size-4" />
       ) : (
         <ModelMark
           modelId={model}
@@ -298,7 +298,7 @@ function useReplyRuns(message: AssistantMessage) {
           providerId={providerId}
           providerIconSvg={provider?.icon_svg}
           providerLabel={providerLabel ?? name ?? ''}
-          className="size-3.5"
+          className="size-4"
         />
       )}
       <span className="min-w-0 truncate">{label}</span>

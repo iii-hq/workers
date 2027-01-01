@@ -90,11 +90,6 @@
       "count": 2
     }
   },
-  "src/components/chat/DeviceSignIn.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    }
-  },
   "src/components/chat/DirectoryPicker.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 2
@@ -123,20 +118,6 @@
   },
   "src/components/chat/MemoryChip.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 2
-    }
-  },
-  "src/components/chat/Message.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-inline-styles": {
-      "count": 2
-    },
-    "shadcn/no-restyle": {
-      "count": 12
-    },
-    "shadcn/no-unknown-classes": {
       "count": 1
     }
   },
@@ -152,16 +133,8 @@
     }
   },
   "src/components/chat/ModelLibraryDialog.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 7
-    }
-  },
-  "src/components/chat/ModelNoteMarker.tsx": {
-    "shadcn/no-restyle": {
-      "count": 10
+      "count": 3
     }
   },
   "src/components/chat/ModelPicker.tsx": {
@@ -173,16 +146,6 @@
     },
     "shadcn/require-static-classes": {
       "count": 1
-    }
-  },
-  "src/components/chat/PinnedModelMenu.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
-  "src/components/chat/ProviderSettingsForm.tsx": {
-    "shadcn/no-restyle": {
-      "count": 27
     }
   },
   "src/components/chat/RingGauge.tsx": {
@@ -200,7 +163,7 @@
   },
   "src/components/chat/SystemNotice.tsx": {
     "shadcn/no-restyle": {
-      "count": 13
+      "count": 2
     }
   },
   "src/components/chat/SystemPromptPicker.tsx": {
@@ -403,11 +366,6 @@
   },
   "src/components/permissions/FunctionAllowlistTree.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "src/components/secrets/KeyChoice.tsx": {
-    "shadcn/no-restyle": {
       "count": 1
     }
   },

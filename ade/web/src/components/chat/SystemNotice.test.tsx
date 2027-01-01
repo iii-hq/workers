@@ -25,13 +25,12 @@ describe('SystemNotice · working directory', () => {
     createdAt: 0,
   }
 
-  it('renders as an activity row with the folder trail, not a stripe', () => {
+  it('renders as a quiet row with the folder trail, not a stripe', () => {
     const out = html(changed)
     expect(out).toContain('data-message-role="working-dir"')
-    expect(out).toContain('data-timeline-activity-kind="working-dir"')
-    expect(out).toContain('text-workdir')
-    // The noun is a separate span so phones can drop it for the folder glyph.
-    expect(out).toContain('Working directory </span>changed to')
+    expect(out).toContain('data-note-kind="working-dir"')
+    expect(out).toContain('data-iii-icon="folder-input"')
+    expect(out).toContain('Folder changed to</span>')
     expect(out).toContain('/work/harness')
     expect(out).not.toContain('uppercase')
     expect(out).not.toContain('border-l-2')
@@ -53,8 +52,8 @@ describe('SystemNotice · working directory', () => {
       scope: { path: null, previousPath: '/work/tmp', cause: 'unavailable' },
     })
     expect(out).toContain('data-working-dir-cause="unavailable"')
-    expect(out).toContain('data-status="error"')
-    expect(out).toContain('Working directory </span>gone')
+    expect(out).toContain('data-iii-icon="triangle-alert"')
+    expect(out).toContain('Folder gone</span>')
     expect(out).toContain('unscoped')
     expect(out).toContain('Working directory unavailable')
   })
@@ -91,9 +90,10 @@ describe('SystemNotice · skill index', () => {
   it('collapses to one line with the count, never the raw block', () => {
     const out = html(updated)
     expect(out).toContain('data-message-role="skills"')
-    expect(out).toContain('data-timeline-activity-kind="skills"')
+    expect(out).toContain('data-note-kind="skills"')
     expect(out).toContain('data-skills-count="3"')
-    expect(out).toContain('Skills </span>updated · 3 available')
+    expect(out).toContain('Skills</span>')
+    expect(out).toContain('updated · 3 available')
     expect(out).not.toContain('&lt;available_skills&gt;')
     expect(out).not.toContain('supersedes')
     expect(out).not.toContain('uppercase')
@@ -118,8 +118,8 @@ describe('SystemNotice · skill index', () => {
       skills: { available: false, entries: [] },
     })
     expect(out).toContain('data-skills-available="false"')
-    expect(out).toContain('data-status="error"')
-    expect(out).toContain('Skills </span>unavailable')
+    expect(out).toContain('data-iii-icon="triangle-alert"')
+    expect(out).toContain('>unavailable<')
     expect(out).toContain('Skill guidance withdrawn')
     expect(out).not.toContain('data-skills-list')
   })
@@ -324,7 +324,7 @@ describe('SystemNotice · turn failure', () => {
 })
 
 describe('SystemNotice · one-line notices', () => {
-  it('splits an authored "headline — detail" notice on a tinted row', () => {
+  it('splits an authored "headline — detail" notice on a tinted card', () => {
     const out = html({
       id: 'n-1',
       role: 'system',
@@ -334,11 +334,38 @@ describe('SystemNotice · one-line notices', () => {
     })
     expect(out).toContain('data-message-role="system-notice"')
     expect(out).toContain('data-message-tone="warn"')
-    expect(out).toContain('bg-warn-muted')
+    expect(out).toContain('bg-attention-surface')
     expect(out).toContain('Could not attach spec.pdf')
-    expect(out).toContain('file exceeds the 20 MB limit')
+    expect(out).toContain('File exceeds the 20 MB limit')
     expect(out).not.toContain('uppercase')
     expect(out).not.toContain('border-l-2')
+  })
+
+  it('says what only informs in two sentences on a quiet line', () => {
+    const out = html({
+      id: 'n-4',
+      role: 'system',
+      content: 'your queued message was not sent — it is back in the composer.',
+      tone: 'info',
+      createdAt: 0,
+    })
+    expect(out.replace(/<[^>]+>/g, '')).toBe(
+      'Your queued message was not sent. It is back in the composer.',
+    )
+    expect(out).toContain('data-message-tone="info"')
+    expect(out).not.toContain('border-attention-edge')
+  })
+
+  it('marks a stopped turn with the sign for it', () => {
+    const out = html({
+      id: 'n-5',
+      role: 'system',
+      content: 'stopped by the user',
+      tone: 'info',
+      createdAt: 0,
+    })
+    expect(out).toContain('Interrupted by the user.')
+    expect(out).toContain('data-iii-icon="circle-stop"')
   })
 
   it('renders an operational error as a status row, not a diagnosis card', () => {

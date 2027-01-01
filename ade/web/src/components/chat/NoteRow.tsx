@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
  * One quiet line about the conversation itself (a folder that changed, the
  * skills the agent was handed, a note to the model), as the calls are drawn:
  * an icon, the words, what they are about, and a chevron. What it holds opens
- * under it. Nobody has to act on it.
+ * under it. Nobody has to act on it. The words are the button's name.
  */
 export function NoteRow({
   kind,
@@ -15,7 +15,6 @@ export function NoteRow({
   label,
   detail,
   title,
-  name,
   children,
 }: {
   kind: string
@@ -25,8 +24,6 @@ export function NoteRow({
   detail?: ReactNode
   /** The whole line, for a pointer that rests on a cut one. */
   title?: string
-  /** What the row opens, for its accessible name: "working directory details". */
-  name: string
   children: ReactNode
 }) {
   const [open, setOpen] = useState(false)
@@ -37,7 +34,6 @@ export function NoteRow({
         className="chat-quiet-row w-full"
         aria-expanded={open}
         aria-controls={id}
-        aria-label={`${open ? 'Hide' : 'Show'} ${name}`}
         title={title}
         onClick={() => setOpen((value) => !value)}
       >
@@ -52,7 +48,7 @@ export function NoteRow({
             className={cn('chat-note__label', detail ? 'shrink-0' : 'truncate')}
           >
             {label}
-          </span>
+          </span>{' '}
           {detail ? (
             <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-body">
               {detail}
@@ -61,7 +57,7 @@ export function NoteRow({
         </span>
         <ChevronRight
           aria-hidden
-          className="chat-note__chevron size-3.5 shrink-0"
+          className="chat-note__chevron size-4 shrink-0"
         />
       </Pressable>
       <div

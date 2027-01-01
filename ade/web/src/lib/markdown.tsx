@@ -872,7 +872,7 @@ const components: Components = {
       className="chat-task-box mr-2 inline-flex size-5 items-center justify-center rounded-sm border border-input align-middle text-transparent data-done:border-ink data-done:bg-ink data-done:text-background"
       data-done={checked ? '' : undefined}
     >
-      <Check aria-hidden className="size-3.5" />
+      <Check aria-hidden className="size-4" />
       <span className="sr-only">{checked ? 'Done: ' : 'To do: '}</span>
     </span>
   ),

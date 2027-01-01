@@ -1,5 +1,7 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Button } from '@/components/shadcn/button'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { cn } from '@/lib/utils'
 import { settingsEnter, settingsFade } from '../../components/motion'
 
 export type SaveStatus =
@@ -20,6 +22,8 @@ interface SaveBarProps {
    * page.
    */
   saveDisabled?: boolean
+  /** The margins of the page it closes, where they are not the editor's. */
+  className?: string
 }
 
 /**
@@ -40,8 +44,11 @@ export function SaveBar({
   onReset,
   status,
   saveDisabled,
+  className,
 }: SaveBarProps) {
   const reduceMotion = useReducedMotion()
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const size = phone ? 'touch' : 'default'
   const inFlight = status.kind === 'saving'
   const shouldShow = dirty || inFlight || status.kind === 'error'
   const hidden = reduceMotion
@@ -59,13 +66,17 @@ export function SaveBar({
           initial={hidden}
           animate={{ ...shown, transition: settingsEnter }}
           exit={{ opacity: 0, transition: settingsFade }}
-          className="sticky inset-x-0 bottom-0 flex min-h-12 items-center justify-between gap-4 border-t border-border bg-background/95 px-5 py-2 backdrop-blur-sm @3xl:px-14"
+          className={cn(
+            'sticky inset-x-0 bottom-0 flex min-h-12 shrink-0 items-center justify-between gap-4 border-t border-edge bg-bar px-5 py-2 @3xl:px-14',
+            className,
+          )}
         >
           <SaveStatusText status={status} dirty={dirty} />
           <div className="flex shrink-0 items-center gap-2">
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
+              size={size}
               onClick={onReset}
               disabled={inFlight}
             >
@@ -73,6 +84,7 @@ export function SaveBar({
             </Button>
             <Button
               type="button"
+              size={size}
               onClick={onSave}
               disabled={inFlight || saveDisabled || !dirty}
             >
@@ -94,7 +106,10 @@ function SaveStatusText({
 }) {
   if (status.kind === 'error') {
     return (
-      <p className="truncate text-sm leading-5 text-destructive" role="alert">
+      <p
+        className="line-clamp-3 min-w-0 text-sm leading-5 wrap-anywhere text-destructive"
+        role="alert"
+      >
         Error: {status.message}
       </p>
     )

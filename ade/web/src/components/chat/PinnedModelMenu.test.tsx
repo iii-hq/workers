@@ -199,9 +199,9 @@ describe('PinnedModelMenu', () => {
       expect(list().style.getPropertyValue('--held-list-height')).toBe('')
       // jsdom lays nothing out, so the held height is the floor (5 rows).
       typeFilter(container, 'gpt')
-      expect(list().style.getPropertyValue('--held-list-height')).toBe('220px')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('210px')
       typeFilter(container, 'nothing matches this')
-      expect(list().style.getPropertyValue('--held-list-height')).toBe('220px')
+      expect(list().style.getPropertyValue('--held-list-height')).toBe('210px')
       // Cleared, the list is its own height again.
       typeFilter(container, '')
       expect(list().style.getPropertyValue('--held-list-height')).toBe('')

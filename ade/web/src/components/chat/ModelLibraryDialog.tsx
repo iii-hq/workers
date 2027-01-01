@@ -1,32 +1,28 @@
-import {
-  ArrowLeft,
-  Check,
-  GripVertical,
-  Plus,
-  Search,
-  X,
-} from '@iii-workers/icons'
+import { ArrowLeft, GripVertical, Pin, Plus, X } from '@iii-workers/icons'
 import { motion, useReducedMotion } from 'motion/react'
 import {
-  type CSSProperties,
   type DragEvent,
-  type UIEvent,
+  type ReactNode,
+  type RefObject,
   useEffect,
   useRef,
   useState,
 } from 'react'
+import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
+import { Dialog, DialogClose, DialogTitle } from '@/components/shadcn/dialog'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
-import { eyebrowClassName } from '@/components/ui/Eyebrow'
+  FormDialogDescription,
+  FormDialogTitle,
+  PanelDialogContent,
+} from '@/components/ui/FormDialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { PhoneHeader } from '@/components/ui/PhoneHeader'
 import { Pressable } from '@/components/ui/Pressable'
+import { SearchField } from '@/components/ui/SearchField'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
+import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
@@ -39,7 +35,6 @@ import {
   unpinModel,
 } from '@/lib/pinned-models'
 import { accountOf } from '@/lib/provider-accounts'
-import { connectionKindOf } from '@/lib/provider-connection'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
@@ -47,8 +42,9 @@ import {
   AddProviderPanel,
   type AddProviderPanelProps,
 } from './AddProviderPanel'
-import { AccountTag, ConnectionIcon, ModelIdentityMeta } from './ModelIdentity'
+import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
+import { NoModelMatches, ProviderHead } from './ModelRows'
 import {
   formatEffortLabel,
   formatModelLabel,
@@ -123,6 +119,12 @@ function providerColumns(
     })
 }
 
+/** Mounted inside the popup, so its ref is set when the hook reads it. */
+function FitToViewport({ popup }: { popup: RefObject<HTMLElement | null> }) {
+  useVisualViewportFit(popup)
+  return null
+}
+
 /**
  * The library behind the quick menu's All models: the five pinned slots
  * across the top (the first is the default; putting a model there makes the
@@ -132,6 +134,10 @@ function providerColumns(
  * a slot onto another to reorder, drag a slot down into the library (or
  * click its X) to unpin; a click on a library row pins or unpins it too.
  * A provider that still needs setup offers its configuration in place.
+ *
+ * On a phone it is a screen of its own: the pins are a short list with an X
+ * each, a tap on a model pins or unpins it (touch has no drag), and a
+ * provider's settings or the add page take the screen's place.
  */
 export function ModelLibraryDialog({
   open,
@@ -167,7 +173,6 @@ export function ModelLibraryDialog({
   // An add waiting (up to 5 s) to open the new provider's settings holds the
   // dialog's other controls until it opens or the wait runs out.
   const [addBusy, setAddBusy] = useState(false)
-  const searchRef = useRef<HTMLInputElement>(null)
   // Each opening starts where it was asked to: the library, a provider's
   // settings or the add page, with any search already typed.
   useEffect(() => {
@@ -175,13 +180,8 @@ export function ModelLibraryDialog({
     setView(initialView ?? { kind: 'library' })
     setQuery(initialQuery ?? '')
   }, [open, initialView, initialQuery])
-  // The catalog has scrolled under the sticky slots: a hairline then marks
-  // the slots' edge so the rows visibly slide beneath it.
-  const [scrolled, setScrolled] = useState(false)
-  const onCatalogScroll = (event: UIEvent<HTMLDivElement>) => {
-    const next = event.currentTarget.scrollTop > 0
-    setScrolled((prev) => (prev === next ? prev : next))
-  }
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const popupRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion() ?? false
   const guard = useUnsavedGuard()
 
@@ -221,6 +221,8 @@ export function ModelLibraryDialog({
     return found.length > 0 ? [{ ...column, options: found }] : []
   })
 
+  const openProvider = (id: string) => setView({ kind: 'provider', id })
+
   /** A library row: the model, pinned or not; in a search (`identity`) it
    *  also names its provider, how it is paid for and the account, since the
    *  results sit under no provider heading. */
@@ -232,15 +234,35 @@ export function ModelLibraryDialog({
     const pinnedHere = isPinned(pinned, option.id)
     const label = formatModelLabel(option.label)
     const canPin = !disabled && !column.unavailable
+    const meta = identity ? (
+      <ModelIdentityMeta
+        providerId={column.id}
+        providerLabel={column.label}
+        provider={column.provider}
+        account={accountOf(accounts, column.id)}
+        className="text-body"
+      />
+    ) : null
+    const mark = (
+      <ModelMark
+        modelId={option.id}
+        modelLabel={option.label}
+        providerIconSvg={column.provider?.icon_svg}
+        providerLabel={column.label}
+        providerId={column.id}
+        className="size-4.5 shrink-0"
+      />
+    )
     return (
       <li
         key={option.id}
-        draggable={canPin}
+        draggable={canPin && !phone}
         onDragStart={(event) => onDragStart(event, option.id)}
         onDragEnd={onDragEnd}
         className={cn(
-          'flex h-11 items-center gap-2 rounded-md bg-panel-raised pr-1.5 pl-3 ring-1 ring-border dark:ring-edge',
-          canPin && 'cursor-grab active:cursor-grabbing',
+          'group/row flex items-center',
+          !phone && 'h-9.5 gap-2 border-b border-edge pr-0.5',
+          !phone && canPin && 'cursor-grab active:cursor-grabbing',
           dragId === option.id && 'opacity-50',
           column.unavailable && 'opacity-50',
         )}
@@ -257,29 +279,74 @@ export function ModelLibraryDialog({
                 : `Pin ${label}`
           }
           onClick={() => togglePin(option.id)}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink disabled:cursor-default"
+          className={cn(
+            'flex min-w-0 flex-1 items-center text-left text-ink hover:bg-surface-hover active:bg-surface-active disabled:cursor-default',
+            phone
+              ? 'min-h-11.5 gap-2.5 rounded-md px-3 text-base'
+              : 'h-full gap-2 px-0.5 text-sm',
+            phone && identity && 'min-h-14 gap-3 py-1.5',
+          )}
         >
-          <span className="min-w-0 truncate">{label}</span>
-          {identity ? (
-            <ModelIdentityMeta
-              providerId={column.id}
-              providerLabel={column.label}
-              provider={column.provider}
-              account={accountOf(accounts, column.id)}
-              className="mr-auto"
-            />
-          ) : null}
-          {pinnedHere ? (
-            <Check className="size-4 shrink-0 text-ink" aria-hidden />
-          ) : null}
+          {phone || identity ? mark : null}
+          {phone && identity ? (
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="truncate">{label}</span>
+              {meta}
+            </span>
+          ) : (
+            <>
+              <span className="min-w-0 truncate">{label}</span>
+              {meta}
+            </>
+          )}
+          <Pin
+            aria-hidden
+            className={cn(
+              'ml-auto shrink-0',
+              phone ? 'size-4.5' : 'size-4',
+              pinnedHere
+                ? 'text-ink'
+                : phone
+                  ? 'text-ink-ghost'
+                  : 'text-ink-ghost opacity-0 group-hover/row:opacity-100',
+            )}
+          />
         </Pressable>
-        <GripVertical
-          className="size-4 shrink-0 text-ink-ghost @max-md:hidden"
-          aria-hidden
-        />
+        {phone ? null : (
+          <GripVertical
+            className="size-4 shrink-0 text-ink-ghost"
+            aria-hidden
+          />
+        )}
       </li>
     )
   }
+
+  /** A provider with nothing to pin from yet: the way to its settings. */
+  const renderSetup = (column: ProviderColumn) => (
+    <Pressable
+      disabled={disabled}
+      data-configure-provider={column.id}
+      onClick={() => openProvider(column.id)}
+      className={cn(
+        'flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-input px-3 font-medium text-ink hover:bg-surface-hover',
+        phone ? 'h-control-touch text-base' : 'h-9.5 text-sm',
+      )}
+    >
+      {searching ? (
+        <ProviderIcon
+          iconSvg={column.provider?.icon_svg}
+          label={column.label}
+          providerId={column.id}
+        />
+      ) : null}
+      <span className="min-w-0 truncate">
+        {column.unavailable
+          ? `${column.label} not loaded`
+          : `Configure ${column.label}`}
+      </span>
+    </Pressable>
+  )
 
   const effortFor = (id: ModelId): ThinkingLevel =>
     pinned.find((entry) => entry.id === id)?.effort ??
@@ -341,452 +408,449 @@ export function ModelLibraryDialog({
   )
   const full = pinned.length >= PINNED_MODELS_MAX
 
-  return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
-        aria-label="model library"
-        style={
-          {
-            // The library spreads out; a provider's settings read best as
-            // one comfortable column.
-            '--dialog-max-width': view.kind === 'library' ? '76rem' : '44rem',
-          } as CSSProperties
-        }
-        // A fixed height, not a cap: the dialog is centred, so a box that
-        // shrank as the search narrowed the list moved the search field
-        // away from the caret on every keystroke.
-        className="@container flex h-[min(88dvh,900px)] flex-col gap-0 overflow-hidden p-0"
-      >
-        {view.kind === 'library' ? (
-          <>
-            {/* Title leads, the dialog's two controls trail on the same row
- (pr-14 clears the close button); in a narrow dialog they
- wrap under the description instead of squeezing it. */}
-            <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5 pr-14 pb-2 @max-md:px-4 @max-md:pr-14">
-              <DialogHeader className="min-w-[min(100%,24rem)] flex-1">
-                <DialogTitle>Models</DialogTitle>
-                <DialogDescription>
-                  Pin up to five models for the quick menu.{' '}
-                  {/* Touch has no drag: a narrow dialog says what a tap does. */}
-                  <span className="@max-md:hidden">
-                    Drag to arrange them. A new chat starts on your last
-                    chat&apos;s model, or the first one here.
-                  </span>
-                  <span className="@md:hidden">
-                    Tap a model to pin or unpin it.
-                  </span>
-                </DialogDescription>
-              </DialogHeader>
-              <div className="flex max-w-full shrink-0 items-center gap-2 @max-md:w-full">
-                <div className="flex h-control-md w-56 min-w-0 items-center @max-md:w-auto @max-md:flex-1 gap-2 rounded-md border border-border ps-2.5 pe-1 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20 dark:border-edge">
-                  <Search
-                    className="size-4 shrink-0 text-ink-faint"
-                    aria-hidden
-                  />
-                  <input
-                    ref={searchRef}
-                    type="search"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      // Escape with a query typed clears it; the next one
-                      // closes the dialog.
-                      if (event.key === 'Escape' && query !== '') {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        setQuery('')
-                      }
-                    }}
-                    placeholder="Search models"
-                    // Read-only while an add waits to open its settings, so
-                    // the result being added cannot be filtered away.
-                    readOnly={addBusy}
-                    aria-label="search models"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="h-full min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint [&::-webkit-search-cancel-button]:hidden"
-                  />
-                  {query ? (
-                    <IconButton
-                      label="Clear search"
-                      size="xs"
-                      disabled={addBusy}
-                      onClick={() => {
-                        setQuery('')
-                        searchRef.current?.focus()
-                      }}
-                    >
-                      <X className="size-4" aria-hidden />
-                    </IconButton>
-                  ) : null}
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  aria-label="Add a provider"
-                  disabled={disabled || addBusy}
-                  onClick={() => setView({ kind: 'add-provider' })}
-                  className="bg-transparent"
-                >
-                  <Plus aria-hidden className="text-ink-faint" />
-                  Add provider
-                </Button>
-              </div>
-            </div>
-            <div
-              className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 @max-md:px-4"
-              onScroll={onCatalogScroll}
+  const unpin = (id: ModelId) => onPinnedChange(unpinModel(pinned, id))
+  const slotModel = (slot: PinnedModel) => {
+    const option = optionsById.get(slot.id)
+    const providerId = providerForModel(slot.id)
+    const provider = providerId ? providerById.get(providerId) : undefined
+    return {
+      option,
+      providerId,
+      provider,
+      providerLabel: providerName(providerId, provider?.display_name) ?? '',
+    }
+  }
+
+  /** Touch: the pins are a list, a thumb's X at the end of each. */
+  const pinnedList = pinned.some((slot) => optionsById.has(slot.id)) ? (
+    <ul
+      aria-label="pinned models"
+      data-pinned-slots
+      className="mx-4 mt-1.5 mb-2 divide-y divide-edge rounded-xl border border-edge bg-card"
+    >
+      {pinned.map((slot, index) => {
+        const { option, provider, providerId, providerLabel } = slotModel(slot)
+        if (!option) return null
+        const label = formatModelLabel(option.label)
+        return (
+          <li
+            key={slot.id}
+            data-pinned-slot={index}
+            className="flex min-h-12 items-center gap-2.5 pr-0.5 pl-3.5"
+          >
+            <ModelMark
+              modelId={option.id}
+              modelLabel={option.label}
+              providerIconSvg={provider?.icon_svg}
+              providerLabel={providerLabel}
+              providerId={providerId}
+              className="size-4.5 shrink-0"
+            />
+            <span className="min-w-0 flex-1 truncate text-base text-ink">
+              {label}
+            </span>
+            {slot.effort === 'default' ? null : (
+              <span className="shrink-0 text-sm text-ink-faint">
+                {formatEffortLabel(slot.effort)}
+              </span>
+            )}
+            {index === 0 ? <Badge variant="secondary">Default</Badge> : null}
+            <IconButton
+              label={`Unpin ${label}`}
+              tooltip={false}
+              size="touch"
+              disabled={disabled}
+              onClick={() => unpin(slot.id)}
             >
-              {/* The slots stay put while the catalog scrolls under them:
- a model found far down a long column is still one drag
- up to a slot that is on screen. The sticky block wears
- the dialog's own surface, full-bleed, so the rows pass
- behind it; a hairline appears at its foot once anything
- has scrolled under. */}
-              <div
-                data-pinned-slots
-                data-scrolled={scrolled || undefined}
+              <X className="size-4.5" aria-hidden />
+            </IconButton>
+          </li>
+        )
+      })}
+    </ul>
+  ) : null
+
+  /* The slots stay put while the catalog scrolls under them: a model found
+     far down a long column is still one drag up to a slot that is on screen.
+     The sticky block wears the dialog's own surface, full-bleed, so the rows
+     pass behind it. */
+  const pinnedCards = (
+    <div
+      data-pinned-slots
+      className="sticky top-0 z-10 border-b border-edge bg-dialog-surface px-6 pt-4 pb-4.5"
+    >
+      <ul
+        aria-label="pinned models"
+        className="grid grid-cols-3 gap-3 @3xl:grid-cols-5"
+      >
+        {slots.map((slot, index) => {
+          const { option, provider, providerId, providerLabel } = slot
+            ? slotModel(slot)
+            : {
+                option: undefined,
+                provider: undefined,
+                providerId: null,
+                providerLabel: '',
+              }
+          const over = overSlot === index
+          return (
+            <li
+              key={slot?.id ?? `empty-${index}`}
+              data-pinned-slot={index}
+              draggable={Boolean(slot) && !disabled}
+              onDragStart={
+                slot ? (event) => onDragStart(event, slot.id) : undefined
+              }
+              onDragEnd={onDragEnd}
+              onDragOver={(event) => {
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                if (overSlot !== index) setOverSlot(index)
+              }}
+              onDragLeave={(event) => {
+                // Leaving for a child of the slot is not leaving.
+                const next = event.relatedTarget as Node | null
+                if (next && event.currentTarget.contains(next)) return
+                if (overSlot === index) setOverSlot(null)
+              }}
+              onDrop={(event) => dropOnSlot(event, index)}
+              className="relative h-32"
+            >
+              {/* The card is what moves: a pin that changes slot slides to
+                  its new place. */}
+              <motion.div
+                layoutId={slot ? `pinned-${slot.id}` : undefined}
+                layout={slot && !reduceMotion ? 'position' : undefined}
+                initial={false}
+                transition={{
+                  layout: reduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.2, ease: [0.2, 0, 0, 1] },
+                }}
                 className={cn(
-                  'sticky top-0 z-10 -mx-6 bg-dialog-surface px-6 pt-4 pb-4',
-                  /* Narrow: five tall cards would fill the screen and leave
-                     the catalog a sliver, and touch cannot drag anyway, so
-                     the pins are a short list that scrolls away. */
-                  '@max-md:static @max-md:-mx-4 @max-md:px-4',
-                  scrolled &&
-                    'shadow-[0_1px_0_var(--color-edge)] @max-md:shadow-none',
+                  'absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-xl border p-3 text-center transition-colors',
+                  slot
+                    ? 'cursor-grab border-edge bg-background active:cursor-grabbing'
+                    : 'border-dashed border-input',
+                  over && 'bg-surface-hover ring-3 ring-ring/50',
+                  slot && dragId === slot.id && 'opacity-50',
                 )}
               >
-                <ul
-                  aria-label="pinned models"
-                  className="grid grid-cols-1 gap-2 @md:grid-cols-3 @md:gap-3 @3xl:grid-cols-5"
-                >
-                  {slots.map((slot, index) => {
-                    const option = slot ? optionsById.get(slot.id) : undefined
-                    const providerId = slot ? providerForModel(slot.id) : null
-                    const provider = providerId
-                      ? providerById.get(providerId)
-                      : undefined
-                    const providerLabel =
-                      providerName(providerId, provider?.display_name) ?? ''
-                    const over = overSlot === index
-                    return (
-                      <li
-                        key={slot?.id ?? `empty-${index}`}
-                        data-pinned-slot={index}
-                        draggable={Boolean(slot) && !disabled}
-                        onDragStart={
-                          slot
-                            ? (event) => onDragStart(event, slot.id)
-                            : undefined
-                        }
-                        onDragEnd={onDragEnd}
-                        onDragOver={(event) => {
-                          event.preventDefault()
-                          event.dataTransfer.dropEffect = 'move'
-                          if (overSlot !== index) setOverSlot(index)
-                        }}
-                        onDragLeave={(event) => {
-                          // Leaving for a child of the slot is not leaving.
-                          const next = event.relatedTarget as Node | null
-                          if (next && event.currentTarget.contains(next)) return
-                          if (overSlot === index) setOverSlot(null)
-                        }}
-                        onDrop={(event) => dropOnSlot(event, index)}
-                        className={cn(
-                          'relative h-32 @max-md:h-12',
-                          !slot && '@max-md:hidden',
-                        )}
-                      >
-                        {/* The card is what moves: a pin that changes slot
- slides to its new place. */}
-                        <motion.div
-                          layoutId={slot ? `pinned-${slot.id}` : undefined}
-                          layout={
-                            slot && !reduceMotion ? 'position' : undefined
-                          }
-                          initial={false}
-                          transition={{
-                            layout: reduceMotion
-                              ? { duration: 0 }
-                              : { duration: 0.2, ease: [0.2, 0, 0, 1] },
-                          }}
-                          className={cn(
-                            'group absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-xl p-3 text-center transition-colors',
-                            // Narrow: one row (mark, name, effort, Default, unpin).
-                            '@max-md:flex-row @max-md:justify-start @max-md:gap-3 @max-md:rounded-lg @max-md:py-0 @max-md:pr-1.5 @max-md:pl-3 @max-md:text-left',
-                            slot
-                              ? 'cursor-grab bg-panel-raised border border-border active:cursor-grabbing dark:border-edge'
-                              : 'border border-dashed border-border dark:border-edge',
-                            over && 'bg-surface-hover ring-ring/50',
-                            slot && dragId === slot.id && 'opacity-50',
-                          )}
-                        >
-                          {index === 0 ? (
-                            <span
-                              className={cn(
-                                eyebrowClassName,
-                                'absolute top-2 left-2 rounded-sm bg-surface px-1.5 py-0.5 text-ink-faint',
-                                '@max-md:static @max-md:order-3 @max-md:shrink-0',
-                              )}
-                            >
-                              Default
-                            </span>
-                          ) : null}
-                          {slot && option ? (
-                            <>
-                              <ModelMark
-                                modelId={option.id}
-                                modelLabel={option.label}
-                                providerIconSvg={provider?.icon_svg}
-                                providerLabel={providerLabel}
-                                providerId={providerId}
-                                className="size-7 shrink-0 @max-md:size-6"
-                              />
-                              <span className="max-w-full shrink-0 truncate text-sm text-ink @max-md:min-w-0 @max-md:flex-1 @max-md:shrink">
-                                {formatModelLabel(option.label)}
-                              </span>
-                              <span
-                                className={cn(
-                                  eyebrowClassName,
-                                  'text-ink-faint @max-md:order-2 @max-md:shrink-0',
-                                  // A narrow row names only a chosen effort.
-                                  slot.effort === 'default' && '@max-md:hidden',
-                                )}
-                              >
-                                {slot.effort === 'default'
-                                  ? 'Model default'
-                                  : formatEffortLabel(slot.effort)}
-                              </span>
-                              <ModelIdentityMeta
-                                providerId={providerId}
-                                providerLabel={providerLabel}
-                                provider={provider}
-                                account={accountOf(accounts, providerId)}
-                                className="max-w-full text-xs @max-md:hidden"
-                              />
-                              {!disabled ? (
-                                // Unpin shows on the slot's hover or when the
-                                // keyboard lands on it.
-                                <span className="absolute top-1.5 right-1.5 flex opacity-0 transition-opacity group-hover:opacity-100 has-focus-visible:opacity-100 @max-md:static @max-md:order-4 @max-md:opacity-100">
-                                  <IconButton
-                                    label={`Unpin ${formatModelLabel(option.label)}`}
-                                    size="sm"
-                                    onClick={() =>
-                                      onPinnedChange(
-                                        unpinModel(pinned, slot.id),
-                                      )
-                                    }
-                                  >
-                                    <X className="size-4" aria-hidden />
-                                  </IconButton>
-                                </span>
-                              ) : null}
-                            </>
-                          ) : (
-                            <span className="text-sm text-ink-faint">
-                              Drop a model here
-                            </span>
-                          )}
-                        </motion.div>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-
-              <section
-                aria-label="model catalog"
-                onDragOver={(event) => {
-                  if (dragId && isPinned(pinned, dragId)) event.preventDefault()
-                }}
-                onDrop={dropOnLibrary}
-                className="mt-4 grid gap-x-6 gap-y-8 [grid-template-columns:repeat(auto-fill,minmax(14rem,1fr))]"
-              >
-                {searching && columns.length > 0 ? (
-                  // A search is one list, no provider headings: each row
-                  // names its provider; one needing setup is one row.
-                  <section
-                    aria-label="matching models"
-                    data-library-search
-                    className="col-span-full min-w-0"
-                  >
-                    <ul className="flex flex-col gap-2">
-                      {columns.flatMap((column) =>
-                        column.usable
-                          ? column.options.map((option) =>
-                              renderLibraryRow(option, column, true),
-                            )
-                          : [
-                              <li key={`configure:${column.id}`}>
-                                <Pressable
-                                  disabled={disabled}
-                                  data-configure-provider={column.id}
-                                  onClick={() =>
-                                    setView({ kind: 'provider', id: column.id })
-                                  }
-                                  className="flex h-11 w-full items-center gap-2 rounded-md border border-dashed border-border px-3 text-left text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge"
-                                >
-                                  <ProviderIcon
-                                    iconSvg={column.provider?.icon_svg}
-                                    label={column.label}
-                                    providerId={column.id}
-                                  />
-                                  <span className="min-w-0 truncate">
-                                    {column.unavailable
-                                      ? `${column.label} not loaded`
-                                      : `Configure ${column.label}`}
-                                  </span>
-                                </Pressable>
-                              </li>,
-                            ],
-                      )}
-                    </ul>
-                  </section>
+                {index === 0 ? (
+                  <span className="absolute top-2.5 left-2.5 flex">
+                    <Badge variant="secondary">Default</Badge>
+                  </span>
                 ) : null}
-                {(searching ? [] : columns).map((column) => (
-                  <section
-                    key={column.id}
-                    aria-label={column.label}
-                    data-provider-group={column.id}
-                    className="min-w-0"
-                  >
-                    <h3 className="mb-3 flex h-6 items-center gap-2 text-sm text-ink-faint">
-                      <ProviderIcon
-                        iconSvg={column.provider?.icon_svg}
-                        label={column.label}
-                        providerId={column.id}
-                      />
-                      <span className="min-w-0 truncate">{column.label}</span>
-                      <ConnectionIcon
-                        kind={connectionKindOf(
-                          column.id,
-                          column.provider,
-                          accountOf(accounts, column.id),
-                        )}
-                      />
-                      <AccountTag
-                        account={accountOf(accounts, column.id)}
-                        className="max-w-24"
-                      />
-                      {column.usable ? (
-                        <Button
-                          type="button"
-                          variant="quiet"
-                          size="xs"
-                          onClick={() =>
-                            setView({ kind: 'provider', id: column.id })
-                          }
-                          className="-mr-2 ml-auto"
+                {slot && option ? (
+                  <>
+                    <ModelMark
+                      modelId={option.id}
+                      modelLabel={option.label}
+                      providerIconSvg={provider?.icon_svg}
+                      providerLabel={providerLabel}
+                      providerId={providerId}
+                      className="mb-1 size-6.5 shrink-0"
+                    />
+                    <span className="max-w-full shrink-0 truncate text-sm font-medium text-ink">
+                      {formatModelLabel(option.label)}
+                    </span>
+                    <span className="text-body text-ink-faint">
+                      {slot.effort === 'default'
+                        ? 'Model default'
+                        : formatEffortLabel(slot.effort)}
+                    </span>
+                    <ModelIdentityMeta
+                      providerId={providerId}
+                      providerLabel={providerLabel}
+                      provider={provider}
+                      account={accountOf(accounts, providerId)}
+                      className="max-w-full text-body"
+                    />
+                    {disabled ? null : (
+                      <span className="absolute top-1 right-1 flex">
+                        <IconButton
+                          label={`Unpin ${formatModelLabel(option.label)}`}
+                          onClick={() => unpin(slot.id)}
                         >
-                          Configure
-                        </Button>
-                      ) : null}
-                    </h3>
-                    {column.usable ? (
-                      <ul className="flex flex-col gap-2">
-                        {column.options.map((option) =>
-                          renderLibraryRow(option, column, false),
-                        )}
-                      </ul>
-                    ) : (
-                      <Pressable
-                        disabled={disabled}
-                        onClick={() =>
-                          setView({ kind: 'provider', id: column.id })
-                        }
-                        className="flex h-control-touch w-full items-center justify-center rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge"
-                      >
-                        {column.unavailable
-                          ? `${column.label} not loaded`
-                          : `Configure ${column.label}`}
-                      </Pressable>
+                          <X className="size-4" aria-hidden />
+                        </IconButton>
+                      </span>
                     )}
-                  </section>
-                ))}
-                {searching ? (
-                  <AddProviderPanel
-                    query={query}
-                    {...discovery}
-                    providers={providers}
-                    onMatchCount={setRegistryMatches}
-                    onBusyChange={setAddBusy}
-                    disabled={disabled}
-                    onConfigureProvider={(id) =>
-                      setView({ kind: 'provider', id })
-                    }
-                  />
-                ) : null}
-                {searching && columns.length === 0 && registryMatches === 0 ? (
-                  <p className="col-span-full py-10 text-center text-sm text-ink-faint">
-                    No model or provider matches &ldquo;{query.trim()}&rdquo;.
-                  </p>
-                ) : null}
-              </section>
-            </div>
-          </>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col font-inter">
-            <div className="flex shrink-0 items-center gap-3 px-5 pt-4 pb-3 pr-14">
-              <IconButton
-                label="back to models"
-                tooltip="Back to models"
-                size="lg"
-                disabled={addBusy}
-                onClick={() =>
-                  guard.tryNavigate(() => setView({ kind: 'library' }))
-                }
-              >
-                <ArrowLeft className="size-4" aria-hidden />
-              </IconButton>
-              {view.kind === 'provider' ? (
-                <ProviderIcon
-                  iconSvg={providerById.get(view.id)?.icon_svg}
-                  label={
-                    providerName(
-                      view.id,
-                      providerById.get(view.id)?.display_name,
-                    ) ?? view.id
-                  }
-                  providerId={view.id}
-                  className="size-6"
-                />
-              ) : null}
-              <div className="min-w-0 flex-1">
-                <DialogTitle className="text-lg font-semibold">
-                  {view.kind === 'provider'
-                    ? (providerName(
-                        view.id,
-                        providerById.get(view.id)?.display_name,
-                      ) ?? view.id)
-                    : 'Add a provider'}
-                </DialogTitle>
-                <DialogDescription className="text-body text-ink-faint">
-                  {view.kind === 'provider'
-                    ? 'Credentials and provider-specific settings.'
-                    : 'Provider workers from the workers registry.'}
-                </DialogDescription>
-              </div>
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {view.kind === 'provider' ? (
-                <ProviderConfigurationPanel
-                  providerId={view.id}
-                  onDirtyChange={guard.setDirty}
-                />
-              ) : (
-                <AddProviderPanel
-                  {...discovery}
-                  disabled={disabled}
-                  onBusyChange={setAddBusy}
-                  onConfigureProvider={(id) =>
-                    setView({ kind: 'provider', id })
-                  }
-                />
+                  </>
+                ) : (
+                  <span className="text-sm text-ink-faint">
+                    Drop a model here
+                  </span>
+                )}
+              </motion.div>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+
+  const searchBar = (
+    <>
+      <SearchField
+        value={query}
+        onChange={setQuery}
+        touch={phone}
+        placeholder="Search models"
+        // Read-only while an add waits to open its settings, so the result
+        // being added cannot be filtered away.
+        readOnly={addBusy}
+        aria-label="search models"
+        autoCapitalize="none"
+        autoCorrect="off"
+        autoComplete="off"
+        spellCheck={false}
+        className={phone ? 'flex-1' : 'w-56'}
+      />
+      <Button
+        type="button"
+        variant="secondary"
+        size={phone ? 'touch' : 'lg'}
+        aria-label="Add a provider"
+        disabled={disabled || addBusy}
+        onClick={() => setView({ kind: 'add-provider' })}
+      >
+        <Plus aria-hidden data-icon="inline-start" />
+        {phone ? 'Provider' : 'Add provider'}
+      </Button>
+    </>
+  )
+
+  const catalog = (
+    <section
+      aria-label="model catalog"
+      onDragOver={(event) => {
+        if (dragId && isPinned(pinned, dragId)) event.preventDefault()
+      }}
+      onDrop={dropOnLibrary}
+      className={cn(
+        phone
+          ? 'flex flex-col px-1 pb-6'
+          : 'grid gap-x-6 gap-y-4 px-6 pt-4 pb-6 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]',
+      )}
+    >
+      {searching && columns.length > 0 ? (
+        // A search is one list, no provider headings: each row names its
+        // provider; one needing setup is one row.
+        <section
+          aria-label="matching models"
+          data-library-search
+          className="col-span-full min-w-0"
+        >
+          <ul className="flex flex-col">
+            {columns.flatMap((column) =>
+              column.usable
+                ? column.options.map((option) =>
+                    renderLibraryRow(option, column, true),
+                  )
+                : [
+                    <li
+                      key={`configure:${column.id}`}
+                      className={phone ? 'px-3 py-1.5' : 'py-1.5'}
+                    >
+                      {renderSetup(column)}
+                    </li>,
+                  ],
+            )}
+          </ul>
+        </section>
+      ) : null}
+      {(searching ? [] : columns).map((column) => (
+        <section
+          key={column.id}
+          aria-label={column.label}
+          data-provider-group={column.id}
+          className="min-w-0"
+        >
+          <ProviderHead
+            providerId={column.id}
+            providerLabel={column.label}
+            provider={column.provider}
+            account={accountOf(accounts, column.id)}
+            size={phone ? 'touch' : 'column'}
+            noted={!column.usable}
+            onConfigure={
+              column.usable ? () => openProvider(column.id) : undefined
+            }
+          />
+          {column.usable ? (
+            <ul className="flex flex-col">
+              {column.options.map((option) =>
+                renderLibraryRow(option, column, false),
               )}
+            </ul>
+          ) : (
+            <div className={phone ? 'px-3 pb-2' : undefined}>
+              {renderSetup(column)}
             </div>
-          </div>
+          )}
+        </section>
+      ))}
+      {searching ? (
+        <AddProviderPanel
+          query={query}
+          {...discovery}
+          providers={providers}
+          onMatchCount={setRegistryMatches}
+          onBusyChange={setAddBusy}
+          disabled={disabled}
+          onConfigureProvider={openProvider}
+        />
+      ) : null}
+      {searching && columns.length === 0 && registryMatches === 0 ? (
+        <div className="col-span-full flex">
+          <NoModelMatches query={query.trim()} what="model or provider" />
+        </div>
+      ) : null}
+    </section>
+  )
+
+  const close = () => handleOpenChange(false)
+  const library = phone ? (
+    <>
+      <PhoneHeader title="Models" backLabel="Close models" onBack={close} />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <p className="px-4 pt-3 pb-2.5 text-sm text-pretty text-ink-faint">
+          Pin up to five models for the quick menu. Tap a model to pin or unpin
+          it.
+        </p>
+        {/* The search stays in reach down a long catalog. */}
+        <div className="sticky top-0 z-10 flex items-center gap-2 bg-background px-4 pt-0.5 pb-1.5">
+          {searchBar}
+        </div>
+        {searching ? null : pinnedList}
+        {catalog}
+      </div>
+    </>
+  ) : (
+    <>
+      <div className="flex shrink-0 flex-wrap items-start gap-x-6 gap-y-3 px-6 pt-5">
+        <div className="min-w-64 max-w-xl flex-1">
+          <DialogTitle className="text-lg font-semibold">Models</DialogTitle>
+          <FormDialogDescription>
+            Pin up to five models for the quick menu. Drag to arrange them. A
+            new chat starts on your last chat&apos;s model, or the first one
+            here.
+          </FormDialogDescription>
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {searchBar}
+          <CloseButton />
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {pinnedCards}
+        {catalog}
+      </div>
+    </>
+  )
+
+  const back = () => guard.tryNavigate(() => setView({ kind: 'library' }))
+  const shown = view.kind === 'provider' ? providerById.get(view.id) : undefined
+  const pageTitle =
+    view.kind === 'provider'
+      ? (providerName(view.id, shown?.display_name) ?? view.id)
+      : 'Add a provider'
+  const pageAbout =
+    view.kind === 'provider'
+      ? 'Credentials and provider-specific settings.'
+      : 'Provider workers from the workers registry.'
+  const pageMark =
+    view.kind === 'provider' ? (
+      <ProviderIcon
+        iconSvg={shown?.icon_svg}
+        label={pageTitle}
+        providerId={view.id}
+        className="size-5.5"
+      />
+    ) : null
+  const pageHead: ReactNode = phone ? (
+    <PhoneHeader
+      title={pageTitle}
+      subtitle={pageAbout}
+      leading={pageMark}
+      backLabel="back to models"
+      // An add that is about to open the new provider's settings holds the
+      // page until it does.
+      onBack={addBusy ? () => undefined : back}
+    />
+  ) : (
+    <div className="flex shrink-0 items-center gap-3 border-b border-edge py-3 pr-4 pl-4">
+      <IconButton
+        label="back to models"
+        tooltip="Back to models"
+        size="lg"
+        disabled={addBusy}
+        onClick={back}
+      >
+        <ArrowLeft className="size-4" aria-hidden />
+      </IconButton>
+      {pageMark}
+      <div className="min-w-0 flex-1">
+        <FormDialogTitle>{pageTitle}</FormDialogTitle>
+        <FormDialogDescription>{pageAbout}</FormDialogDescription>
+      </div>
+      <CloseButton />
+    </div>
+  )
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <PanelDialogContent
+        ref={popupRef}
+        aria-label="model library"
+        variant={phone ? 'screen' : 'default'}
+        showCloseButton={false}
+        // A phone's keyboard waits for a tap on the search.
+        initialFocus={phone ? popupRef : undefined}
+        // A fixed height for the library, not a cap: the dialog is centred,
+        // so a box that shrank as the search narrowed the list moved the
+        // search field away from the caret on every keystroke. A provider's
+        // settings read best as one comfortable column, as tall as they are.
+        className={cn(
+          '@container flex flex-col overflow-hidden',
+          phone
+            ? 'bg-background'
+            : view.kind === 'library'
+              ? 'h-[min(82dvh,58rem)] [--dialog-max-width:min(75rem,calc(100vw-2rem))]'
+              : 'max-h-[min(82dvh,58rem)] min-h-80 [--dialog-max-width:min(44rem,calc(100vw-2rem))]',
         )}
-      </DialogContent>
+      >
+        {phone ? <FitToViewport popup={popupRef} /> : null}
+        {view.kind === 'library' ? (
+          library
+        ) : (
+          <>
+            {pageHead}
+            {view.kind === 'provider' ? (
+              <ProviderConfigurationPanel
+                providerId={view.id}
+                onDirtyChange={guard.setDirty}
+              />
+            ) : (
+              <AddProviderPanel
+                {...discovery}
+                disabled={disabled}
+                onBusyChange={setAddBusy}
+                onConfigureProvider={openProvider}
+              />
+            )}
+          </>
+        )}
+      </PanelDialogContent>
     </Dialog>
+  )
+}
+
+function CloseButton() {
+  return (
+    <DialogClose render={<IconButton label="Close" size="lg" />}>
+      <X aria-hidden className="size-4.5" />
+    </DialogClose>
   )
 }

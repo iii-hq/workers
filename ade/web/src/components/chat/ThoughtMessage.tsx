@@ -133,7 +133,7 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
           </span>
           <ChevronRight
             aria-hidden
-            className="iii-chev size-3.5 shrink-0 text-ink-ghost"
+            className="iii-chev size-4 shrink-0 text-ink-ghost"
           />
         </Pressable>
         <div

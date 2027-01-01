@@ -277,7 +277,7 @@ describe('MessageList function-call groups', () => {
     )
   })
 
-  it('renders the branded waiting indicator while the model is pending', () => {
+  it('renders the waiting indicator while the model is pending', () => {
     const user: UserMessage = {
       id: 'user-1',
       role: 'user',
@@ -294,7 +294,39 @@ describe('MessageList function-call groups', () => {
 
     expect(html).toContain('data-model-waiting=""')
     expect(html).toContain('aria-label="dispatching model"')
-    expect(html.match(/model-waiting-wordmark-segment/g)).toHaveLength(3)
+  })
+})
+
+describe('MessageList replies and days', () => {
+  const at = (day: number, hour: number) =>
+    new Date(2026, 11, day, hour).getTime()
+  const said = (id: string, role: 'user' | 'assistant', createdAt: number) =>
+    ({ id, role, content: `Words of ${id}.`, createdAt }) as Message
+  const turn = [
+    said('u1', 'user', at(29, 9)),
+    said('a1', 'assistant', at(29, 9)),
+    call('shell::exec'),
+    said('a2', 'assistant', at(29, 10)),
+  ]
+  const count = (html: string, part: string) => html.split(part).length - 1
+
+  it('closes a turn with one foot, and keeps the actions of what came before', () => {
+    const html = renderToStaticMarkup(<MessageList messages={turn} />)
+    expect(count(html, 'data-reply-footer=""')).toBe(1)
+    expect(count(html, 'data-reply-part-actions=""')).toBe(1)
+    expect(html.indexOf('data-reply-footer')).toBeGreaterThan(
+      html.indexOf('Words of a2.'),
+    )
+  })
+
+  it('draws a line with the day where another one starts', () => {
+    const html = renderToStaticMarkup(
+      <MessageList messages={[...turn, said('u2', 'user', at(31, 9))]} />,
+    )
+    expect(count(html, 'data-day-divider=""')).toBe(1)
+    expect(html.indexOf('data-day-divider')).toBeLessThan(
+      html.indexOf('Words of u2.'),
+    )
   })
 })
 
@@ -355,7 +387,7 @@ describe('MessageList paged history', () => {
       />,
     )
     expect(html).toContain('data-history-edge="loading"')
-    expect(html).toContain('loading earlier messages…')
+    expect(html).toContain('Loading earlier messages…')
   })
 
   it('marks the beginning of the conversation when nothing is above', () => {
@@ -363,7 +395,7 @@ describe('MessageList paged history', () => {
       <MessageList messages={transcript()} history={{ hasMore: false }} />,
     )
     expect(html).toContain('data-history-edge="beginning"')
-    expect(html).toContain('beginning of conversation')
+    expect(html).toContain('Beginning of conversation')
   })
 
   it('says there who started the chat, once its beginning is loaded', () => {
@@ -377,7 +409,7 @@ describe('MessageList paged history', () => {
         />,
       )
     expect(at(false)).toContain('>Started by the schedule “Morning check”<')
-    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(false)).not.toContain('Beginning of conversation')
     expect(at(true)).not.toContain('Started by')
   })
 
@@ -390,8 +422,8 @@ describe('MessageList paged history', () => {
       />,
     )
     expect(html).toContain('data-history-edge="error"')
-    expect(html).toContain('earlier messages failed to load')
-    expect(html).toContain('>retry</button>')
+    expect(html).toContain('Earlier messages failed to load')
+    expect(html).toContain('>Retry</button>')
   })
 
   /* Nothing loads on its own while the reader sits at the tail, so the edge
@@ -406,7 +438,7 @@ describe('MessageList paged history', () => {
       />,
     )
     expect(html).toContain('data-history-edge="more"')
-    expect(html).toContain('>load earlier messages</button>')
+    expect(html).toContain('>Load earlier messages</button>')
   })
 
   /* The first paint of an open is veiled: the list is laid out (so the tail

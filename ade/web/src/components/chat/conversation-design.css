@@ -141,6 +141,7 @@
    chip's sheet still say everything. */
 @media (pointer: coarse) {
   @container (max-width: 30rem) {
+    .conversation-surface header .harness-ui-chip-empty,
     .conversation-surface header .harness-ui-chip-counts {
       display: none;
     }
