@@ -128,8 +128,10 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `endLabels`, `ticks`, `highlight` and `values`, `HeatGrid.cell` and `ink`, a
 `Sentence` that counts, `Lanes.marks` and `folded`, `Pin.size`), `catalog: 9`
 for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
-`catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself),
-`catalog: 11` for catalogue 11 (`iii.files`), and give the worker's descriptor the same
+`catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself,
+or its own `catalog` where the pages need a newer one),
+`catalog: 11` for catalogue 11 (`iii.files`), `catalog: 12` for catalogue 12
+(`FileFace`, `FileView`, `Mosaic`, `Band.ground`, `Page.titleEnd`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what). Three fail instead
@@ -189,7 +191,7 @@ and `Flow`; catalogue 6 adds `Video` and `HtmlView`; catalogue 7 adds
   means the default. Every component takes the common props `visible`,
   `testTag`, `a11yLabel`, `weight`, `width`, `height` (-1 = fill),
   `padding` (a number, `[v, h]` or `[top, end, bottom, start]`),
-  `alignSelf`, and `ref` (a `NodeRef`, the anchor of `iii.ui.actionMenu`
+  `alignSelf`, `filesTo` (catalogue 12), and `ref` (a `NodeRef`, the anchor of `iii.ui.actionMenu`
   and the target of `iii.ui.focus`).
 - **Events** are `on<Event>` props (`onPress`, `onLongPress`, `onChange`,
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
@@ -1469,6 +1471,7 @@ const report = defineMessage({
   of: ['reports::render'],                         // 1–32 functions of this worker, each in one message only
   reads: ['reports::cover'],                       // what the view calls or shows before anybody touches it
   when: 'done',                                    // the default; 'started' draws it from a call's first moment
+  catalog: 10,                                     // what this view needs, when the pages need a newer one
   params: ({ input, output }) => {                 // a call → what the view needs of it; null leaves it out
     const made = output as { id?: string; pages?: number } | null
     return made?.id ? { id: made.id, name: String(input.name), pages: made.pages ?? 0 } : null
@@ -1516,12 +1519,16 @@ defineApp({ messages: [report], pages: { root: Root } })
   corners that cut the body and the card's colour under it, and nothing else:
   the padding is yours. A message is 300 to 660 dp wide and as tall as its
   body, up to `limits.maxMessageHeight` (480), where it is cut: end a longer
-  one in a button that opens the rest. Nothing in it scrolls. It takes another
+  one in a button that opens the rest. On Android the limit grows with the
+  person's letters, up to twice (960). Nothing in it scrolls. It takes another
   height at once when it is given other calls, else at most once a second, and
   never under a finger, so animate nothing that moves the conversation.
 - **`useMessage()`** gives `inst`, `message` (the id), `session`, `items()` and
   `width()`. For a view that a widget has too, `useSurface()` gives `{ place,
   width(), session? }`, with `place` `'message'`, `'context'` or `'dashboard'`.
+- **`catalog`** is the lowest catalogue the view needs, 10 or more; without it, the one `defineApp` says. Give it when
+  the pages need a newer one than the message does: an app that can't draw the pages then still has the message. Such an
+  app may have no page to open: ask `iii.env.catalog` before `iii.nav.push`, and use `iii.openUrl` else.
 - **`Band`** is a Column in the worker's own colour, with that colour's ink on it: text, icons and buttons need nothing
   said. The colour is the bright one the worker has in the dark theme, and its ink black, in the light theme too; only
   a worker whose mark has no colour gets the theme's own ink. A `primary` Button in it is filled with the ink, its
@@ -1555,8 +1562,8 @@ defineApp({ messages: [report], pages: { root: Root } })
   ```
 
   Name only functions that change nothing, and start no work: the app takes your
-  word for it. The function of an `Image`'s `file`, a `Compare`'s two, a
-  `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
+  word for it. The function of an `Image`'s or a `FileFace`'s `file`, a
+  `Compare`'s two, a `Markdown`'s pictures or a `Video`'s `src` is one of them, since the app calls
   it as it draws: left out, the picture fails with `forbidden` (the test host
   reports a violation). The play button is a touch.
   - **A file is judged by its message.** The app knows which message a piece is
@@ -1670,6 +1677,78 @@ const send = (file: PickedFile) =>
 
 The code for this is in a bundle only when the app writes `files` and `pick`
 somewhere (Build, below).
+
+### Catalogue 12: what files look like, one of them whole, and a wall of them
+
+- **`FileFace`** is what a file looks like, small: its picture, the first page of a PDF, the bars of a table, the
+  strips of a palette, the wave of a sound, its first words. The app reads the file (`file`, as in an `Image`) and
+  draws it, in colours that are the same in both themes; the script gives the `name`, the `mime` and the `size` it
+  knows. It never spins: until something is read, and when nothing can be, the ending and the name stand there. It
+  fills the box it is in, so that has a height. One node a file, and no byte of it in the script. A file whose name
+  says that it may hold keys (`.env`, `id_rsa`, `credentials.json`: `face.secretNames`) is never read, whatever the
+  script calls it.
+  `pictures` are lighter copies of a picture or a frame of a film, `over` the words over one that stands for more.
+- **`FileView`** is one file, whole, in the app's own viewer: the pages of a PDF, a text with its colours, a table,
+  JSON, Markdown, the names in a ZIP, each with its find. For a file; a text that your script made is a `CodeView` or
+  a `Markdown`, a picture an `Image`, a recording a `Video`.
+
+  ```tsx
+  <FileView weight={1} name={f.name} mime={f.type} size={f.size}
+    file={{ fn: 'reports::read', payload: { path: f.path, etag: f.etag }, key: f.etag }}
+    more={{ before: i > 0, after: i < files.length - 1 }} onStep={(by) => go(i + by)}
+    none={<EmptyState title="No preview" />}
+  />
+  ```
+
+  **Say which version of the file it is.** `key` is its etag, or its size and the time it was last written together:
+  the app keeps what it read by it, and a name alone would show yesterday's file. Give the version to the function in
+  `payload` too where it takes one, so that a file somebody writes meanwhile isn't mixed with it. Without a `key` it
+  is read each time it is opened.
+  One reads on a page: a second one is the file's icon and name. `rest` is for one beside a list, where the arrow
+  keys pass over many files: it reads nothing until they stop. What is in the file never reaches your script, nor
+  what the person looked for in it: it hears of a step and of a failure (`onError`, the codes of an `Image`).
+- **`Mosaic`** is pieces of different sizes that touch, as many as a List holds. The items are a `createList`'s, and
+  a rule says how large the first pieces are and the rows after them; the app places them, moves them and finds the
+  next one an arrow takes. One file more is one item sent, and another width sends nothing.
+
+  ```tsx
+  <Mosaic source={files} wide={WIDE} narrow={NARROW} lead={lead()}
+    arrived={{ one: '1 new file', many: '{n} new files' }}
+    onSelect={(key) => setLead(key)} onOpen={(key) => open(key)}
+    piece={(row) => <FileFace name={row.name} size={row.size} file={row.file} />}
+    label={(row) => <Band ground="black" alignSelf="start" padding={[10, 14, 10, 14]}><Text text={row.name} /></Band>}
+  />
+  ```
+
+  A press on a piece that isn't the first is `onSelect`: set `lead` to its key and it goes to the first place. Without
+  `onSelect` every press is `onOpen`. `label` stands on the first piece always, on another under the pointer or with
+  the focus; `actions` are the first one's buttons, on a wide Mosaic. What comes while the person is further down
+  waits behind a small button that says how many (`arrived`): nothing moves away under them.
+- **`Band ground="black"`** is near-black with light ink in both themes, for words over a picture; with
+  `alignSelf="start"` it is as wide as its words.
+- **`Page.titleEnd`** is a place right after the title, for what chooses between two ways to see the page. The title
+  stays the page's own, for a screen reader, the tab and the way back.
+- **`filesTo`**, on any node, is where files dropped on it go: an address of the worker's own that the app itself can
+  send files to. Today that is a folder of Storage's (`iii://storage/<bucket>/<folder>/`), a bucket, or `iii://storage/`,
+  where the app asks which bucket. The app outlines the place, says where the files go, asks what has to be asked, sends
+  them and goes on when the page closes. The script hears nothing of it: it says where a place leads when it draws it.
+
+  ```tsx
+  const to = `iii://storage/${bucket}/${folder}`
+  <List filesTo={to} … templates={[(row) => <ListRow title={row.name} filesTo={row.to} />]} />
+  <Button visible={iii.env.sendsFiles} onPress={() => iii.openUrl(`${to}?upload=files`)}>Bring a file</Button>
+  ```
+
+  `iii.env.sendsFiles` is true where the app can do that, which is on a computer. `?upload=files` and `?upload=folder`
+  let the person choose instead of dropping.
+
+  **Why only Storage's addresses.** What takes the files is the upload that the iii app has for Storage: whole folders,
+  files over 100 MB, a question for each name that is there, and it goes on after the page is closed. A request of a
+  script's does none of the four, so the node only says where. An address of any other worker's takes nothing, and
+  `iii.env.sendsFiles` is `false` for that worker, so its button isn't shown. **Any other worker has `iii.files`**
+  (catalogue 11, above): the person chooses, and `sendTo` sends each file to a function of the worker's. To have
+  `filesTo` too, a worker would have to tell the app which of its functions say whether a name is there and take a
+  folder's files in pieces; there is no declaration for that yet.
 
 ### Home widgets (catalogue 4)
 
@@ -1959,7 +2038,7 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host), `sendsFiles` (catalogue 12: the app sends files itself, `filesTo`; `false` on a phone and an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session, { text? })`: one that exists, with `text` in its field (catalogue 9; `unsupported` in an older app). Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
@@ -2392,6 +2471,18 @@ The catalogue 9 one:
 ```ts
 await host.drag('live', 'up')                      // a finger scrolls the page of a RemoteScreen: drag [way]
 ```
+
+The catalogue 12 ones, a Mosaic's and a FileView's:
+
+```ts
+await host.select('wall', 'kyoto.png')             // a press on a piece that isn't the first: select [key]
+await host.emit('wall', 'open', ['kyoto.png'])     // on the first, or Enter on any: open [key]
+await host.itemPress('wall', 'kyoto.png', 'open')  // a button of `actions`, which only the first piece has
+await host.emit('report', 'step', [1])             // the right arrow, or a swipe: step [by]
+```
+
+`@iii-dev/native-ui/mosaic` works out where a rule puts the pieces (`placesOf`, `wrongRule`), and
+`@iii-dev/native-ui/face` what a FileFace makes of a file (`kindOf`, `faceOf`).
 
 The catalogue 10 ones, for messages of the Chat:
 

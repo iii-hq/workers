@@ -678,6 +678,60 @@ costs money or a service limits it.
 `storage::on-latest-changed` tells an observer when to ask again (see
 [Object events](#object-events)).
 
+## Finding a file
+
+`storage::findObjects` finds the files and folders of a bucket by name.
+
+```bash
+iii call storage::findObjects bucket=renders text="kyoto map"
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `bucket` | | The bucket to look in. Ask once for each. |
+| `text` | | Words, at most 200 characters. |
+| `cursor` | the beginning | The `next_cursor` of the answer before, for the same bucket and text. |
+
+```json
+{
+  "objects": [
+    { "key": "postcards/kyoto-map.png", "size": 48211, "etag": "\"9a0b…\"",
+      "last_modified": "2026-12-29T02:11:40Z", "content_type": "image/png",
+      "uri": "iii://storage/renders/postcards/kyoto-map.png" }
+  ],
+  "folders": ["trips/kyoto-map/"],
+  "deeper": false,
+  "looked": 12000,
+  "next_cursor": "…"
+}
+```
+
+- **What it finds.** Every word is somewhere in the path, and at least one is in
+  the name itself: `kyoto map` finds `kyoto/map.png`, and `kyoto` finds the folder
+  `kyoto/` but not all that is in it. Capitals and accents don't count. What is
+  inside a file isn't looked at.
+- **How.** No provider searches, so the bucket's list is gone through from its
+  beginning, and nothing is kept between two calls. A call works for about a second,
+  or until it found 200 files and folders, and answers what it found, the files
+  newest first within the answer; `folders` may name one again that an earlier
+  answer named.
+- **What an answer leaves out.** Nothing silently. An answer never has much more than
+  1,000 files and folders: it ends there, or when its time is up, and `next_cursor`
+  goes on after the last file it looked at, so what it didn't get to comes with the
+  next. Only folders more than 64 folders deep are never in `folders`, as each is
+  answered with all of its path: `deeper: true` says that at least one of them has the
+  words. A file is found however deep it is.
+- **When it is over.** `next_cursor` is `null` only at the end of the bucket. An
+  answer with nothing and a `next_cursor` found nothing *yet*: say "nothing" only
+  after the last one, and "no folder" only when no answer said `deeper`. `looked` is
+  how many files that call went through. A `cursor` that no answer gave for the bucket
+  is refused.
+- **What it costs.** A cloud bucket answers about a thousand files to a request, so
+  100,000 files are about 100 of its list requests, each time. Nothing goes on when
+  nobody asks for the next part.
+- A bucket that can't be read fails the call, as `listObjects` does. The cursor of
+  the answer before still goes on from its place.
+
 ## Thumbnails
 
 `storage::thumbnail` `{ bucket, key, edge? }` answers a light copy of a picture,
@@ -1359,7 +1413,7 @@ when a file happens to fit below that cap—prefer direct transfer endpoints:
 
 ### `iii://storage/<bucket>/<key>` — the object reference
 
-`listObjects` and `latestObjects` (each object), `putObject`, `headObject` and `getObject` answer
+`listObjects`, `latestObjects` and `findObjects` (each object), `putObject`, `headObject` and `getObject` answer
 `uri: "iii://storage/<bucket>/<key>"`, the engine-wide reference to an object:
 the iii apps and the ADE open it in their own viewer, and it carries no token
 and never expires. Show the person the `uri`; presign only for a browser or a
@@ -1520,7 +1574,7 @@ the native store and optional direct-transfer HTTP listener, and registers
 `storage::presignUrl`, `storage::presignPost`, `storage::headObject`,
 `storage::uploadStart`, `storage::uploadChunk`, `storage::uploadFinish`,
 `storage::uploadAbort`, the multipart controls,
-`storage::listBuckets`, `storage::listObjects`, `storage::getBucket`,
+`storage::listBuckets`, `storage::listObjects`, `storage::findObjects`, `storage::getBucket`,
 `storage::saveBucket`, `storage::deleteBucket` and `storage::testBucket`. Files land under
 `data/storage/` under `III_COMPOSE_DIR` (configurable via
 `providers.local.data_dir`).

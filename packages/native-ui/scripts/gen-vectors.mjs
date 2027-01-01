@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
- * vectors/surface.json, vectors/parts.json, vectors/screen.json and
- * vectors/message.json and vectors/files.json: what the hosts' own code for
- * these rules of catalog.json must find, worked out by the reference
- * implementations here (region's and surface's are in src/surface.mjs, those
- * of parts in src/parts.mjs and its cases in parts-vectors.mjs, those of a
- * screen in screen-vectors.mjs, those of a message in src/messages.mjs and
+ * vectors/surface.json, vectors/parts.json, vectors/screen.json,
+ * vectors/message.json, vectors/files.json, vectors/face.json and
+ * vectors/mosaic.json: what the hosts' own code for these rules of
+ * catalog.json must find, worked out by the reference implementations here
+ * (region's and surface's are in src/surface.mjs, those of parts in
+ * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
+ * screen-vectors.mjs, those of a message in src/messages.mjs and
  * message-vectors.mjs, those of the person's files in
- * src/testing/person-files.mjs and its cases in files-vectors.mjs).
+ * src/testing/person-files.mjs and its cases in files-vectors.mjs, those of a
+ * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -255,6 +257,35 @@
  *     how long each piece takes to be answered, of more pieces than go.
  *     begin: where each that goes begins; sent, as the answer has it; ended:
  *     it was all of the file, and the answer has the function's too.
+ * face.json, `face` (FileFace): an object, a list of cases for each rule.
+ *   kinds: [{name, file, mime, kind}].
+ *   secrets: [{name, file, payload, secret}], face.secret. file: the name
+ *     prop; payload: of its file, or of one of its pictures, or null. With
+ *     secret the worker is asked for nothing of it, and nothing is kept.
+ *   faces: [{name, file, text, start, end, says}]. text: what was read of
+ *     the file, start and end whether that is its beginning and its end.
+ *     says: {head, text}, {text}, {code: [line]}, {strips: [#RRGGBB]},
+ *     {rows: [[cell]]} or {bars: [{word, value, share}]}, more than a face
+ *     has room for. `share` compares within 1e-6.
+ *   sounds: {reads, cases: [{name, made, size, wave}]}. made: how to make
+ *     the bytes. {seconds, shape}: a WAV of 16 bits, one channel, 8 kHz,
+ *     its header 44 bytes, sample i of n round(shape(i / n) * 30000), below
+ *     zero in every other four of them; hill(t) is 0.1 + 0.9 sin(pi t),
+ *     ramp(t) t, silence(t) 0. {gains, tag?}: an MP3 of frames of 417
+ *     bytes, zeros but for the header ff fb 90 64, a part2_3_length of 100
+ *     (0 with a gain of 0) and the global_gain in each of the four granules
+ *     of the side information; tag: an ID3v2.4 tag that long before them.
+ *     {fill, size}: that byte, that many times. wave: {seconds, bars}, the
+ *     bars within 0.011, null when nothing is heard; null: no wave.
+ *   lengths: [{seconds, says}].
+ * mosaic.json, `mosaic` (Mosaic): an object, a list of cases for each rule.
+ *   rules: {name: rule}, those the cases name.
+ *   places: [{name, rule, n, width, height, places, bounds}]. places: [x,
+ *     y, w, h] in columns and rows. bounds: the same in dp, in a Mosaic of
+ *     width and height.
+ *   wrong: [{name, rule, why}], rules that are none; why is only words.
+ *   held: [{name, was, next, shown, waiting}], mosaic.waits: the keys that
+ *     were shown, those there are now, what is shown and how many wait.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -264,6 +295,7 @@ import * as surface from '../src/surface.mjs'
 
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
+import { faceVectors, mosaicVectors } from './face-vectors.mjs'
 import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
 import { messageVectors } from './message-vectors.mjs'
@@ -1562,6 +1594,8 @@ export function generateVectors() {
     ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
     ['vectors/message.json', `${formatJson(messageVectors())}\n`],
     ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
+    ['vectors/face.json', `${formatJson(faceVectors({ unique }))}\n`],
+    ['vectors/mosaic.json', `${formatJson(mosaicVectors({ unique }))}\n`],
   ]
 }
 

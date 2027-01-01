@@ -17,6 +17,7 @@ pub mod buckets;
 pub mod copy_object;
 pub mod delete_object;
 pub mod delete_objects;
+pub mod find_objects;
 pub mod get_object;
 pub mod head_object;
 pub mod latest_objects;

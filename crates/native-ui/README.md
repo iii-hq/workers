@@ -49,6 +49,7 @@ pub fn register(iii: &Arc<IIIClient>) -> iii_native_ui::NativeUiHandle {
 | Lowest catalogue version the bundle needs | 1 | `.catalog(n)` |
 | Home widgets (catalogue 4) | none | `.widgets(include_str!(…"/native-ui/dist/native.widgets.json"))` |
 | Messages of the Chat (catalogue 10) | none | `.messages(include_str!(…"/native-ui/dist/native.messages.json"))` |
+| Takes the place of a built-in of the iii app | none | `.replaces("storage")` |
 
 What `register` does:
 
@@ -64,7 +65,10 @@ What `register` does:
   a function outside `<ns>::`, in `of` or `reads`, or one that two messages
   name). A worker with
   messages and no page anybody opens leaves `.app(…)` out: the descriptor then
-  has no `app`, and no iii app lists it;
+  has no `app`, and no iii app lists it. `.replaces(key)` writes
+  `v: 2` and `replaces: key`: an iii app that has that built in and can't draw
+  this catalogue keeps its own, with the worker's messages alone; one from
+  before catalogue 10 refuses the whole descriptor;
 - the handler answers `{path}` with `{content, hash, size}` (it ignores the
   engine's `_caller_worker_id`) and any other path with the error code
   `UNKNOWN_NATIVE_UI_ASSET`;
@@ -83,7 +87,8 @@ What `register` does:
 The builder panics on what the app would refuse: a namespace outside
 `^[a-z0-9][a-z0-9_-]{0,63}$`, a title outside 1–40 characters or a blurb
 outside 1–120 (or only whitespace), an icon that is not a kebab-case Lucide
-name of at most 64 bytes, a bundle path outside `[a-z0-9._/-]`, over 512
+name of at most 64 bytes, a `replaces` outside `[a-z][a-z0-9-]{0,31}` or
+without `.app`, a bundle path outside `[a-z0-9._/-]`, over 512
 bytes, with a leading `/`, without `.js`, with empty, `.` or `..` segments
 or not under `<ns>/`, an empty bundle or one above 1 MiB, catalog 0, and
 `metadata()` or `register` before `.app` and `.bundle`.
@@ -98,7 +103,7 @@ or not under `<ns>/`, an empty bundle or one above 1 MiB, catalog 0, and
 - `NativeUiHandle`: `function_id()`, `hash()` (async: the served bundle's,
   which the watcher changes), `unregister()` (the watcher stops at the next
   change it finds). Dropping the handle does not unregister.
-- Also public: `DESCRIPTOR_VERSION` (1), `UNKNOWN_ASSET`,
+- Also public: `DESCRIPTOR_VERSION` (1), `REPLACES_VERSION` (2), `UNKNOWN_ASSET`,
   `MAX_BUNDLE_BYTES` (1 MiB), `sha256_hex(&str)`, and the handler's
   `NativeUiInput {path}` and `NativeUiContent {content, hash, size}`.
 
