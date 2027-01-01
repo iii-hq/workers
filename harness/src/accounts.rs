@@ -1019,6 +1019,7 @@ pub(crate) async fn retry_locked(
         && (by == crate::limit_wait::Trier::Harness
             || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
     options.news = options.carry_on && failed.options.news;
+    options.carry_on_at = failed.options.carry_on_at;
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
     let readded = match req.report_to_parent {

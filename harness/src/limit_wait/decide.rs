@@ -49,15 +49,12 @@ pub(super) fn next(
 ) -> Option<Wait> {
     let waits_for_send =
         |wait: &&Wait| wait.shown.state == WaitState::Waiting && wait.shown.by == AskedBy::Send;
-    // Somebody ended the wait while a turn was trying: that holds for this try.
-    let ended_meanwhile = previous.is_some_and(|wait| {
-        wait.ended_for(ended.by_news)
-            || (wait.person_said_no && wait.shown.trying == Some(Trier::Harness))
-    });
+    // Somebody ended the wait since that was asked, while a turn was trying.
+    let ended_since = previous.is_some_and(|wait| wait.ended_since(ended.asked_at, ended.by_news));
     let waited_already =
         previous.filter(|wait| ended.by_news && waits_without_a_send(wait, ended, now));
     let ended = &Ended {
-        asked_by_send: ended.asked_by_send && !ended_meanwhile && waited_already.is_none(),
+        asked_by_send: ended.asked_by_send && !ended_since && waited_already.is_none(),
         by_news: waited_already.is_some(),
         ..ended.clone()
     };
@@ -242,7 +239,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         refused: 0,
         person_said_no: false,
         asked_meanwhile: false,
-        ended_meanwhile: false,
+        ended_at_ms: None,
         picked: None,
         met_at_ms: None,
         untimed_since_ms: None,

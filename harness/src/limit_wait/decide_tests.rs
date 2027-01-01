@@ -23,6 +23,7 @@ fn ended(how: How) -> Ended {
         can_carry_on: true,
         asked_by_send: false,
         by_news: false,
+        asked_at: Some(NOW),
         parent: None,
         why: None,
         worked: false,
@@ -434,10 +435,16 @@ fn a_no_during_a_try_holds_when_that_try_fails() {
             let wait = next(None, &sent(How::Unclear), false, NOW).unwrap();
             let mut tried = tried_by(wait, by);
             end_wait(&mut tried, WaitState::Off);
-            (tried.person_said_no, tried.ended_meanwhile) = (true, true);
+            (tried.person_said_no, tried.ended_at_ms) = (true, Some(NOW));
             let after = next(Some(&tried), &sent(how.clone()), true, NOW);
             let off = after.is_none_or(|wait| wait.shown.state == WaitState::Off);
             assert!(off, "{how:?}, {by:?}");
+
+            // What is asked after that counts.
+            let mut anew = sent(how.clone());
+            anew.asked_at = Some(NOW + 1);
+            let after = next(Some(&tried), &anew, true, NOW + 1).unwrap().shown;
+            assert_eq!((after.state, after.by), (WaitState::Waiting, AskedBy::Send));
         }
     }
 }
@@ -857,4 +864,21 @@ fn a_limit_matters_to_others_while_it_may_hold() {
     assert!(waits.any());
     waits.note_read(&over, waits.writes());
     assert!(!waits.any() && waits.has("s"));
+
+    // Nor does it bring back what was deleted meanwhile.
+    let old = [waiting(None)];
+    let before = waits.writes();
+    waits.note("s", None);
+    waits.note_read(&old, before);
+    assert!(!waits.any() && !waits.has("s"));
+    waits.note("s", Some(&old[0]));
+    waits.note_read(&[], waits.writes());
+    assert!(
+        !waits.any() && !waits.has("s"),
+        "another harness deleted it"
+    );
+    // A write without an answer may still land.
+    waits.note_unsure("s");
+    waits.note_read(&[], waits.writes());
+    assert!(waits.any() && waits.has("s"));
 }

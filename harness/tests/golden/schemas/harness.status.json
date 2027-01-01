@@ -1658,6 +1658,14 @@
             "description": "`options.carry_on` of the turn's message.",
             "type": "boolean"
           },
+          "carry_on_at": {
+            "description": "When that was asked last (epoch ms): what somebody ended since then is over.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cwd": {
             "description": "The session's working folder (`options.metadata.fs_scope.root`).",
             "type": [
@@ -1688,6 +1696,10 @@
               "string",
               "null"
             ]
+          },
+          "news": {
+            "description": "`carry_on` is there only because the message is news: no send asked for it.",
+            "type": "boolean"
           },
           "parent_session_id": {
             "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",

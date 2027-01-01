@@ -1121,6 +1121,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         person: false,
         carry_on: false,
         news: false,
+        carry_on_at: None,
         refused: false,
     };
     assert!(
@@ -1264,6 +1265,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         person: false,
         carry_on: false,
         news: false,
+        carry_on_at: None,
         refused: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
@@ -2097,6 +2099,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         person: false,
         carry_on: false,
         news: false,
+        carry_on_at: None,
         refused: false,
     }
 }

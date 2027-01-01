@@ -111,6 +111,9 @@ pub struct TurnOpts {
     /// `carry_on` is there only because the message is news: no send asked for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub news: bool,
+    /// When that was asked last (epoch ms): what somebody ended since then is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     /// The harness's own worker tells of work its agent already does
     /// ([`from_own_worker`]): to refuse it would only hide it.
     #[serde(skip)]
@@ -134,8 +137,10 @@ fn in_force<'a>(
 impl TurnOpts {
     /// As [`crate::types::turn::TurnOptions::carry_on_news`].
     fn carry_on_news(&mut self) {
-        self.news |= !self.carry_on;
-        self.carry_on = true;
+        if !self.carry_on {
+            (self.carry_on, self.news) = (true, true);
+            self.carry_on_at = Some(AgentMessage::now_ms());
+        }
     }
 
     /// What the conversation keeps of its last turn where this one names
@@ -158,7 +163,7 @@ impl TurnOpts {
         let mut own = self.clone();
         let limits = own.limits.take();
         // The harness's own to keep.
-        (own.carry_on, own.news) = (false, false);
+        (own.carry_on, own.news, own.carry_on_at) = (false, false, None);
         own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
@@ -286,6 +291,9 @@ pub struct ExtTurnRecord {
     /// [`TurnOpts::news`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub news: bool,
+    /// [`TurnOpts::carry_on_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     /// The worker was there and did not take the turn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused: bool,
@@ -322,6 +330,7 @@ impl ExtTurnRecord {
             person: false,
             carry_on: false,
             news: false,
+            carry_on_at: None,
             already_runs: false,
             asked_now: false,
         }
@@ -809,6 +818,7 @@ pub async fn send(
         person,
         carry_on: options.carry_on.unwrap_or_default(),
         news: false,
+        carry_on_at: (options.carry_on.unwrap_or_default()).then(AgentMessage::now_ms),
         already_runs: from_own_worker(&target),
         asked_now: false,
     };
@@ -1070,6 +1080,7 @@ async fn keep_now(
     next.limits = in_force(record.limits.as_ref(), limits.as_ref()).cloned();
     next.news &= !opts.carry_on;
     next.carry_on |= opts.carry_on;
+    next.carry_on_at = next.carry_on_at.max(opts.carry_on_at);
     if next == *record {
         return Ok(());
     }
@@ -1534,6 +1545,7 @@ async fn launch(
         person: opts.person,
         carry_on: opts.carry_on,
         news: opts.news,
+        carry_on_at: opts.carry_on_at,
         refused: false,
     };
     if refused.is_none() && !opts.already_runs {
@@ -2101,6 +2113,8 @@ async fn start_queued(
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        // What a send asked for counts from when a turn takes its message in.
+        opts.carry_on_at = opts.carry_on.then(AgentMessage::now_ms);
         // Nobody sits in front of news.
         if row.channel == Some(DeliveryChannel::Notification)
             && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await
@@ -2344,12 +2358,21 @@ async fn wait_behind(
             Brings::News => Box::pin(crate::limit_wait::may_wait(deps, session_id)).await,
             Brings::Person => Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await,
         };
+    let mut held = record;
+    // News alone has it go on: it gives no wait back to a send that has lost it to the
+    // setting or a person.
+    if brings == Brings::News
+        && carry_on
+        && !Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await
+    {
+        (held.news, held.carry_on_at) = (true, Some(AgentMessage::now_ms()));
+    }
     let start = Relaunch {
         by: Trier::Person,
         asked_now,
         carry_on,
     };
-    relaunch_locked(deps, target, session_id, &record, Some(&message), start).await?;
+    relaunch_locked(deps, target, session_id, &held, Some(&message), start).await?;
     *last = get_record(deps, session_id).await?;
     Ok(last
         .as_ref()
@@ -2414,6 +2437,7 @@ async fn relaunch_locked(
         person: failed.person,
         carry_on: start.carry_on,
         news: start.carry_on && failed.news,
+        carry_on_at: failed.carry_on_at,
         asked_now: start.asked_now,
         ..failed.opts()
     };

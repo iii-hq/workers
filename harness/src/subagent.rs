@@ -816,6 +816,7 @@ async fn seed_child(
         composer_args: None,
         carry_on: false,
         news: false,
+        carry_on_at: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1645,6 +1646,7 @@ mod tests {
                 composer_args: None,
                 carry_on: false,
                 news: false,
+                carry_on_at: None,
             },
             calls: Default::default(),
             parent: None,

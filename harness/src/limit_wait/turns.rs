@@ -45,7 +45,7 @@ pub(crate) async fn starting(deps: &Deps, session_id: &str, by: Trier) -> Result
         Ok(wait.cloned().map(|mut wait| {
             wait.shown.trying = Some(by);
             wait.shown.last_tried_at_ms = Some(now);
-            (wait.asked_meanwhile, wait.ended_meanwhile) = (false, false);
+            wait.asked_meanwhile = false;
             wait
         }))
     })
@@ -81,6 +81,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             can_carry_on: concerns && !consults(deps, &record.session_id).await,
             asked_by_send: asked,
             by_news: record.options.news,
+            asked_at: record.options.carry_on_at,
             parent: crate::child_report::report_parent(record).map(str::to_string),
             why: record.result_error.clone(),
             worked: false,
@@ -120,17 +121,6 @@ pub(crate) async fn may_wait(deps: &Deps, session_id: &str) -> bool {
     }
     let wait = store::get(deps, session_id).await;
     wait.is_ok_and(|wait| wait.is_none_or(|wait| !wait.person_said_no))
-}
-
-/// Whether somebody ended the chat's wait while the turn that fails now was trying the
-/// limit ([`super::Wait::ended_for`]): what answers its message next isn't carried on
-/// for it either. Unreadable, it counts as ended.
-pub(crate) async fn ended_meanwhile(deps: &Deps, session_id: &str, news: bool) -> bool {
-    if !deps.limit_waits.has(session_id) {
-        return false;
-    }
-    let wait = store::get(deps, session_id).await;
-    wait.map_or(true, |wait| wait.is_some_and(|wait| wait.ended_for(news)))
 }
 
 /// A side chat that consults another harness's conversation goes by what that
@@ -204,6 +194,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
             can_carry_on: record.retry,
             asked_by_send: record.carry_on,
             by_news: record.news,
+            asked_at: record.carry_on_at,
             parent: record.parent_session_id.clone(),
             why: record.reason.clone(),
             worked: false,

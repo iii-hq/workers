@@ -250,6 +250,9 @@ pub struct TurnOptions {
     /// `carry_on` is there only because news started the turn: no send asked for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub news: bool,
+    /// When that was last asked (epoch ms): what somebody ended since then is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -364,19 +367,22 @@ fn default_max_transient_resumes() -> u32 {
 
 impl TurnOptions {
     /// The turn answers one more message, which `asks` to be carried on or not.
-    /// True when that is new, also where so far only news had it carried on.
+    /// True when it does: the record then holds since when.
     pub(crate) fn carry_on_with(&mut self, asks: bool) -> bool {
-        let new = asks && (!self.carry_on || self.news);
-        self.carry_on |= asks;
-        self.news &= !asks;
-        new
+        if asks {
+            (self.carry_on, self.news) = (true, false);
+            self.carry_on_at = Some(AgentMessage::now_ms());
+        }
+        asks
     }
 
     /// Nobody sits in front of the turn, which news starts: where no send asked for it,
     /// it is carried on all the same.
     pub(crate) fn carry_on_news(&mut self) {
-        self.news |= !self.carry_on;
-        self.carry_on = true;
+        if !self.carry_on {
+            (self.carry_on, self.news) = (true, true);
+            self.carry_on_at = Some(AgentMessage::now_ms());
+        }
     }
 
     /// The filesystem root this turn is scoped to:
@@ -1077,6 +1083,7 @@ pub(crate) mod tests {
                 composer_args: None,
                 carry_on: false,
                 news: false,
+                carry_on_at: None,
             },
             calls: Default::default(),
             parent: None,

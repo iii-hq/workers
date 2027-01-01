@@ -1525,6 +1525,7 @@ pub async fn inject(
             // Its message asked for that, not this notification.
             carry_on: false,
             news: false,
+            carry_on_at: None,
             ..rec.options
         })
         .ok_or_else(|| {
@@ -2502,6 +2503,7 @@ fn build_options(
         agent_extensions: Vec::new(),
         carry_on: opts.carry_on.unwrap_or_default(),
         news: false,
+        carry_on_at: opts.carry_on.unwrap_or_default().then(AgentMessage::now_ms),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -4645,6 +4647,7 @@ mod tests {
             composer_args: None,
             carry_on: false,
             news: false,
+            carry_on_at: None,
         }
     }
 

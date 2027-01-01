@@ -2093,7 +2093,70 @@ fn a_send_that_joins_news_is_new() {
     assert!(!options.carry_on_with(false) && options.news);
     assert!(options.carry_on_with(true));
     assert!(options.carry_on && !options.news);
-    assert!(!options.carry_on_with(true));
     options.carry_on_news();
     assert!(!options.news, "a send asked for it already");
+}
+
+// Prevents: a wait that somebody ended coming back with the next failure, because a message
+// in the queue had the unanswered one answered once more, or a schedule's own word after
+// that which doesn't count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_ended_during_a_try_stays_ended_when_the_queue_goes_on() {
+    for asked_again in [false, true] {
+        let stack = Stack::new().await;
+        let person = crate::limit_wait::Trier::Person;
+        let mut failed = failed_at_limit("s1", "t1");
+        failed.options.carry_on_with(true);
+        put_turn(&stack, &failed).await;
+        turn_ended(&stack.deps, &failed).await;
+        assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+        starting(&stack.deps, "s1", person).await.unwrap();
+        let stop = crate::limit_wait::DontWaitRequest {
+            session_id: "s1".into(),
+            by: None,
+        };
+        crate::limit_wait::dont_wait(&stack.deps, stop)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // That try failed, and its message goes again with what waited behind it.
+        let mut again = failed_at_limit("s1", "t2");
+        again.options = failed.options.clone();
+        if asked_again {
+            again.options.carry_on_with(true);
+        }
+        starting(&stack.deps, "s1", person).await.unwrap();
+        put_turn(&stack, &again).await;
+        turn_ended(&stack.deps, &again).await;
+        let expected = match asked_again {
+            true => WaitState::Waiting,
+            false => WaitState::Off,
+        };
+        assert_eq!(state(&stack).await, Some(expected));
+    }
+}
+
+// Prevents: a wait the person took over given back to the send, because news came behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn news_behind_a_send_leaves_the_persons_wait_theirs() {
+    let stack = one_at_its_limit_and_one_idle().await;
+    let sent = json!({ "session_id": "s2", "message": "every morning", "provider": "p",
+        "model": "m", "options": { "carry_on": true } });
+    let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
+    let turn_id = sent.unwrap().turn_id;
+    assert_eq!(stack.calls(TURN).len(), 1, "held at the known limit");
+    let wait = stored(&stack, "s2").await.unwrap().shown;
+    assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
+    let press = CarryOnRequest {
+        session_id: "s2".into(),
+        turn_id,
+    };
+    assert_eq!(
+        carry_on(&stack.deps, press).await.unwrap().by,
+        AskedBy::Person
+    );
+    assert!(news(&stack, "e_news").await.queued);
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let wait = stored(&stack, "s2").await.unwrap().shown;
+    assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Person));
 }

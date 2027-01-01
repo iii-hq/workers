@@ -977,6 +977,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                     // Its message asked for that, not this notice.
                     carry_on: false,
                     news: false,
+                    carry_on_at: None,
                     ..prior.options.clone()
                 },
                 Some(prior),

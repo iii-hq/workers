@@ -48,8 +48,7 @@ pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
 pub(crate) use turns::{
-    consults, ended_meanwhile, foreign_turn_ended, forget, holds_report, is_sign_in, may_wait,
-    starting, turn_ended,
+    consults, foreign_turn_ended, forget, holds_report, is_sign_in, may_wait, starting, turn_ended,
 };
 
 pub const LIST_ID: &str = "harness::usage-limits::list";
@@ -188,9 +187,9 @@ struct Wait {
     /// The person said not to wait: switching the setting on leaves it so.
     #[serde(default)]
     person_said_no: bool,
-    /// The wait was ended while a turn was trying the limit ([`Wait::ended_for`]).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    ended_meanwhile: bool,
+    /// When the wait was ended while a turn was trying the limit ([`Wait::ended_since`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at_ms: Option<i64>,
     /// The person asked it to wait while a turn was trying the limit: they mean
     /// the limit that turn meets, however long it ran before.
     #[serde(default)]
@@ -251,25 +250,30 @@ impl Wait {
         self.met_at_ms.unwrap_or(self.shown.since_ms)
     }
 
-    /// Whether it was ended while a turn was trying the limit, so that this turn's end
-    /// starts no new one: by a person for any turn, by the setting for one that only
-    /// `news` started. What a send asks for outlasts the setting.
-    fn ended_for(&self, news: bool) -> bool {
-        self.ended_meanwhile && (self.person_said_no || news)
+    /// Whether it was ended after `asked_at`, when somebody asked for the turn that ends
+    /// now to be carried on: by a person whoever asked, by the setting where only `news`
+    /// did. What a send asks for outlasts the setting.
+    fn ended_since(&self, asked_at: Option<i64>, news: bool) -> bool {
+        let after = |ended_at| asked_at.is_none_or(|asked_at| ended_at >= asked_at);
+        (self.person_said_no || news) && self.ended_at_ms.is_some_and(after)
     }
 
-    /// Until when other chats have to know of it (epoch ms). A limit nobody gave a time
-    /// counts until somebody gets an answer there, but not for ever.
+    /// Until when other chats have to know of it (epoch ms).
     fn matters_until(&self) -> i64 {
-        let waits = self.shown.state == WaitState::Waiting || self.shown.trying.is_some();
-        if waits {
+        if self.shown.state == WaitState::Waiting || self.shown.trying.is_some() {
             return i64::MAX;
         }
         if self.has_room() {
             return 0;
         }
-        let resets = self.shown.resets_at_ms;
-        resets.unwrap_or_else(|| self.met_at_ms().saturating_add(decide::MAX_AHEAD_MS))
+        self.holds_until()
+    }
+
+    /// Until when the limit may hold: the time the provider named, or where it named none
+    /// as long as any limit lasts.
+    fn holds_until(&self) -> i64 {
+        let longest = self.met_at_ms().saturating_add(decide::MAX_AHEAD_MS);
+        self.shown.resets_at_ms.unwrap_or(longest)
     }
 
     /// Whether an answer has got through there since the limit was met.
@@ -318,6 +322,8 @@ struct Ended {
     asked_by_send: bool,
     /// `asked_by_send` holds only because news started the turn: no send asked.
     by_news: bool,
+    /// When whichever of the two did (epoch ms).
+    asked_at: Option<i64>,
     /// The conversation that started the chat as a sub-agent.
     parent: Option<String>,
     /// What it said of its failure, which an agent also writes into its answer.
@@ -330,12 +336,39 @@ struct Ended {
     how: How,
 }
 
+/// What this process has noted of one chat's record.
+struct Noted {
+    /// [`Wait::matters_until`]; `None` once the record is gone.
+    until: Option<i64>,
+    /// The number of the write that said so.
+    write: u64,
+    /// That write got no answer: until when a read says nothing about it.
+    unsure_until: Option<i64>,
+}
+
 #[derive(Default)]
 struct Known {
-    until: HashMap<String, i64>,
-    /// How many writes it has noted.
+    chats: HashMap<String, Noted>,
     writes: u64,
 }
+
+impl Known {
+    fn note(&mut self, session_id: &str, until: Option<i64>) {
+        self.writes += 1;
+        let write = self.writes;
+        (self.chats).insert(
+            session_id.to_string(),
+            Noted {
+                until,
+                write,
+                unsure_until: None,
+            },
+        );
+    }
+}
+
+/// How long a write that got no answer may still land.
+const UNSURE_MS: i64 = 10 * 60_000;
 
 /// What this process knows of the records without reading them. Cloned into
 /// [`crate::deps::Deps`].
@@ -364,7 +397,8 @@ impl LimitWaits {
             return true;
         }
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        known.until.contains_key(session_id)
+        let noted = known.chats.get(session_id);
+        noted.is_some_and(|noted| noted.until.is_some())
     }
 
     /// Whether any chat may wait, or know of a limit that still holds. One that stands
@@ -372,7 +406,8 @@ impl LimitWaits {
     fn any(&self) -> bool {
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
         let now = crate::types::message::AgentMessage::now_ms();
-        self.unread.load(Ordering::SeqCst) || known.until.values().any(|until| *until > now)
+        self.unread.load(Ordering::SeqCst)
+            || known.chats.values().any(|noted| noted.until > Some(now))
     }
 
     /// Something that may hold a chat back is gone: a card was answered, or a
@@ -393,35 +428,47 @@ impl LimitWaits {
 
     fn note(&self, session_id: &str, wait: Option<&Wait>) {
         let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        known.writes += 1;
-        match wait {
-            Some(wait) => (known.until).insert(session_id.to_string(), wait.matters_until()),
-            None => known.until.remove(session_id),
-        };
+        known.note(session_id, wait.map(Wait::matters_until));
     }
 
     fn writes(&self) -> u64 {
         self.known.lock().unwrap_or_else(|p| p.into_inner()).writes
     }
 
-    /// What a read of all records found that began after `writes`. Where something was
-    /// written since, it may be out of date: then it makes no record matter less.
+    /// The records there were when `writes` had been noted. What was written since is
+    /// newer than that, and so is a write without an answer that may still land.
     fn note_read(&self, waits: &[Wait], writes: u64) {
         let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        let current = known.writes == writes;
-        for wait in waits {
-            let until = wait.matters_until();
-            let noted = known.until.entry(wait.shown.session_id.clone());
-            let noted = noted.or_insert(until);
-            *noted = if current { until } else { until.max(*noted) };
+        let now = crate::types::message::AgentMessage::now_ms();
+        let mut read: HashMap<&str, i64> = (waits.iter())
+            .map(|wait| (wait.shown.session_id.as_str(), wait.matters_until()))
+            .collect();
+        known.chats.retain(|session_id, noted| {
+            let found = read.remove(session_id.as_str());
+            if noted.write > writes || noted.unsure_until > Some(now) {
+                return true;
+            }
+            (noted.until, noted.unsure_until) = (found, None);
+            found.is_some()
+        });
+        for (session_id, until) in read {
+            let noted = Noted {
+                until: Some(until),
+                write: writes,
+                unsure_until: None,
+            };
+            known.chats.insert(session_id.to_string(), noted);
         }
     }
 
     /// A write whose answer never came: there may be a record now, or none.
     fn note_unsure(&self, session_id: &str) {
         let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        known.writes += 1;
-        known.until.insert(session_id.to_string(), i64::MAX);
+        known.note(session_id, Some(i64::MAX));
+        let may_land_until = crate::types::message::AgentMessage::now_ms() + UNSURE_MS;
+        if let Some(noted) = known.chats.get_mut(session_id) {
+            noted.unsure_until = Some(may_land_until);
+        }
     }
 }
 
