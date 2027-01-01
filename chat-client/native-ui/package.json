@@ -4,6 +4,9 @@
   "version": "0.0.0",
   "description": "The team chat as a native app for the iii app: conversations, threads, files, setting a machine up and letting another one in. Built with @iii-dev/native-ui and embedded by src/native_ui.rs.",
   "type": "module",
+  "nativeUi": {
+    "failBytes": 294912
+  },
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "watch": "node build.mjs --watch",

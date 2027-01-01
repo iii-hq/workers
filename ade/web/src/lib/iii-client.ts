@@ -523,9 +523,16 @@ export function wrapSdk(
       // (traces, sessions, worktree events, ...) — none are meant for other
       // workers (e.g. harness) to discover, so default them out of
       // `engine::functions::list`. Callers can still override via `options`.
+      // Nobody observes one: what arrives here, such as a terminal's output,
+      // goes to the page alone. The ADE's proxy stamps that on this worker's
+      // engine. A page on a saved engine may connect without the proxy, so it
+      // says so itself; the SDK then holds the registration until the engine
+      // has greeted the connection. A build pointed at an engine of its own
+      // (`VITE_ENGINE_WS_URL`), as `pnpm dev` is, leaves them observable.
       const ref = sdk.registerFunction(id, wrapped, {
         metadata: { internal: true },
         ...options,
+        ...(connection.saved ? { observable: false } : {}),
       })
       entry = {
         listeners,

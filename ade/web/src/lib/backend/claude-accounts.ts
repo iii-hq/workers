@@ -502,19 +502,11 @@ function jsonIn(text: string): Record<string, unknown> | null {
 
 /**
  * The worker's JSON error (`{code, message, blocked_by?}` in the error's
- * message, the way tmux reports them), or the plain text.
+ * message, the way tmux reports them), or the plain text. That JSON comes
+ * before the error's own code: the engine wraps what a handler rejects with
+ * in one of its own (`invocation_failed`).
  */
 export function parseAccountsError(err: unknown): AccountsError {
-  if (err && typeof err === 'object' && !(err instanceof Error)) {
-    const r = err as Record<string, unknown>
-    if (typeof r.code === 'string' && typeof r.message === 'string') {
-      return {
-        code: r.code,
-        message: r.message,
-        blockedBy: strings(r.blocked_by),
-      }
-    }
-  }
   for (const text of texts(err)) {
     const parsed = jsonIn(text)
     if (parsed && typeof parsed.code === 'string') {
@@ -522,6 +514,16 @@ export function parseAccountsError(err: unknown): AccountsError {
         code: parsed.code,
         message: str(parsed.message) ?? errText(err),
         blockedBy: strings(parsed.blocked_by),
+      }
+    }
+  }
+  if (err && typeof err === 'object' && !(err instanceof Error)) {
+    const r = err as Record<string, unknown>
+    if (typeof r.code === 'string' && typeof r.message === 'string') {
+      return {
+        code: r.code,
+        message: r.message,
+        blockedBy: strings(r.blocked_by),
       }
     }
   }
