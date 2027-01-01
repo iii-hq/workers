@@ -50,6 +50,8 @@ component being told, so text read from them while drawing stands still:
 - An age or a date is `<LiveText read={() => shortAge(at)} />` or `useLive`
   (`src/hooks/use-live-text.tsx`), which also follow the date format setting.
 - The address is `useHash()`, module state is `useSyncExternalStore`.
+- A hook is called by a name like `useValue`, also as a part of an object. The
+  compiler takes `store.use()` for a plain function and runs it once.
 - `'use no memo'` as a component's first line leaves it out. Say why beside it.
 - A list that draws on every word of a reply keeps its rows with
   `memo(Row, knownEqual)` (`src/components/chat/kept-row.tsx`). That needs

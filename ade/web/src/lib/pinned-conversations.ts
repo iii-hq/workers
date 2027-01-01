@@ -87,7 +87,7 @@ const movePin = (id: string, targetId: string, place: 'before' | 'after') =>
   pins.update((current) => movePinnedId(current, id, targetId, place))
 
 export function usePinnedConversations() {
-  const pinnedIds = pins.use()
+  const pinnedIds = pins.useValue()
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds])
   return { pinnedIds, pinned, togglePin, setPin, movePin }
 }

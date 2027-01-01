@@ -50,3 +50,11 @@ it('compiles every component that compiled before', async () => {
   // Fixed one? Lower its count in react-compiler-skips.json.
   expect(found).toEqual(known)
 }, 120_000)
+
+it('calls no hook that the compiler cannot tell by its name', () => {
+  // `store.use()` would run on the first draw only, and the next one fails.
+  const found = [...sourcesIn(src, ''), ...sourcesIn(traces, TRACES)]
+    .filter(({ path }) => /\.use\(\)/.test(readFileSync(path, 'utf8')))
+    .map(({ name }) => name)
+  expect(found).toEqual([])
+})
