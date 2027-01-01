@@ -5,15 +5,16 @@
  */
 
 import { Badge, Button, StatusPanel } from '@iii-dev/console-ui'
-import type { ChatTabs } from './chat-tabs'
+import { type ChatTabs, UNKNOWN_CHAT } from './chat-tabs'
 
-type Shown = Pick<ChatTabs<never>, 'view' | 'ownCount' | 'otherCount'>
+type Shown = Pick<ChatTabs<never>, 'view' | 'ownCount' | 'otherCount' | 'unknownCount'>
 
 /** At the strip's end. Absent while every tab is the chat's own. */
 export function AllTabsSwitch({
   view,
   ownCount,
   otherCount,
+  unknownCount,
   onShowAll,
 }: Shown & { onShowAll: (all: boolean) => void }) {
   if (otherCount === 0) return null
@@ -26,7 +27,9 @@ export function AllTabsSwitch({
       title={
         all
           ? 'Back to the tabs of this chat'
-          : `${otherCount} more, from other chats or opened outside one`
+          : unknownCount > 0
+            ? `${otherCount} more. Not known yet for ${unknownCount}: which chat it is from`
+            : `${otherCount} more, from other chats or opened outside one`
       }
       onClick={() => onShowAll(!all)}
     >
@@ -54,11 +57,24 @@ export function ElsewhereBar({ note, onBack }: { note: string; onBack: () => voi
 }
 
 /** Title and body of the page while no tab is on screen. */
-export function emptyWords(chat: string | null, view: ChatTabs<never>['view']) {
+export function emptyWords(
+  chat: string | null,
+  { view, unknownCount }: Pick<Shown, 'view' | 'unknownCount'>,
+) {
   if (chat === null)
     return {
       title: 'No open tabs',
       body: 'Tabs agents open appear here live.',
+    }
+  if (chat === UNKNOWN_CHAT)
+    return {
+      title: 'The chat beside this page is still loading',
+      body: 'Its tabs appear here once it is known.',
+    }
+  if (unknownCount > 0)
+    return {
+      title: 'Some tabs may be from this chat',
+      body: `Which chat ${unknownCount === 1 ? 'one open tab is' : `${unknownCount} open tabs are`} from is not known yet. This page asks again by itself. ${view === 'all' ? 'They are among the tabs above.' : '"All tabs" shows them.'}`,
     }
   return {
     title: 'No tabs in this chat',

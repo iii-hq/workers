@@ -19,6 +19,7 @@ import {
   type View,
 } from '@/hooks/use-hash-route'
 import type { ChatPanels } from '@/lib/chat-panels'
+import type { ClosedPages } from '@/lib/closed-pages'
 import { moveItem } from '@/lib/reorder'
 
 /** `chat`, `chat:<session-id>`, a routed view, or `ext:<page-id>`. */
@@ -880,6 +881,8 @@ export interface WorkspaceState {
   chatDrafts?: Record<string, ChatDraftSeed>
   /** The panels each chat keeps open, by chat id (`lib/chat-panels.ts`). */
   chatPanels?: ChatPanels
+  /** Pages closed beside a chat that its sub-agents keep (`lib/closed-pages.ts`). */
+  closedPages?: ClosedPages
 }
 
 /** Closing the active tab lands on its right neighbour, else the left; the last tab never closes. */

@@ -1,13 +1,23 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
+import { savePaneChat } from './chat-pane-selection'
 import {
   askingChatIn,
   chatsShownIn,
   notePaneUsed,
   resetChatsOnScreenForTest,
   setPaneChatShown,
+  useReportPaneChat,
 } from './chats-on-screen'
 import {
   requestPanelOpen,
@@ -16,6 +26,7 @@ import {
   useFreshContext,
   usePanelContext,
 } from './panel-context'
+import { publishSessionParents } from './session-parents'
 import type { WorkspaceTab } from './workspace-tabs'
 
 const tab: WorkspaceTab = {
@@ -53,7 +64,34 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('no chat is asking once the column shows none', () => {
+  const alone: WorkspaceTab = { id: 'one', screens: ['chat'], paneIds: ['p'] }
+  let shown: string | null = null
+  const column = renderHook(() => useReportPaneChat('one:p', shown))
+  savePaneChat('one:p', 'kept')
+  // Still loading: the chat this browser had there counts.
+  expect(askingChatIn(alone)).toBe('kept')
+  shown = 'a'
+  column.rerender()
+  expect(askingChatIn(alone)).toBe('a')
+  // The last chat was deleted.
+  shown = null
+  column.rerender()
+  expect(askingChatIn(alone)).toBeNull()
+})
+
 describe('the chat a page is opened for', () => {
+  it('is the one a sub-agent’s panel stands beside, once that was used', () => {
+    publishSessionParents([{ id: 'sub', parent: 'a', since: 1 }])
+    onTestFinished(() => publishSessionParents([]))
+    setPaneChatShown('home:p-a', 'a')
+    const beside = { ...tab, paneChats: { 'ide-a': 'sub' } }
+    notePaneUsed(beside, 'p-b')
+    expect(askingChatIn(beside)).toBe('b')
+    notePaneUsed(beside, 'ide-a')
+    expect(askingChatIn(beside)).toBe('a')
+  })
+
   it('is the one whose column or panel was used last', () => {
     setPaneChatShown('home:p-a', 'a')
     expect(chatsShownIn(tab)).toEqual([
@@ -149,5 +187,58 @@ describe('what is sent to a page', () => {
     const next = requestPanelOpen({ pageId: 'ide', context: 'again' })
     const after = renderHook(() => useFreshContext('ide-a', next, 'a'))
     expect(after.result.current).toBe(next)
+  })
+
+  it('stays old for a page that comes back after its pane changed hands', () => {
+    const event = requestPanelOpen({
+      pageId: 'ide',
+      context: 'before',
+      conversationId: 'a',
+    })
+    let owner: string | null = null
+    const pane = renderHook(() =>
+      useFreshContext('ide-a', owner ? event : undefined, owner),
+    )
+    owner = 'a'
+    pane.rerender()
+    expect(pane.result.current).toBeUndefined()
+    pane.unmount()
+    expect(
+      renderHook(() => useFreshContext('ide-a', event, 'a')).result.current,
+    ).toBeUndefined()
+  })
+
+  it('waits for a page whose worker is not there yet', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
+    renderHook(() => useFreshContext('ide-a', event, 'a', false)).unmount()
+    const there = renderHook(() => useFreshContext('ide-a', event, 'a'))
+    expect(there.result.current).toBe(event)
+  })
+
+  it('goes on waiting when the pane is given to the chat meanwhile', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
+    let owner: string | null = null
+    let ready = false
+    const pane = renderHook(() => useFreshContext('ide-a', event, owner, ready))
+    owner = 'a'
+    pane.rerender()
+    ready = true
+    pane.rerender()
+    expect(pane.result.current).toBe(event)
+  })
+
+  it('does not wait for what the page had before its worker went', () => {
+    const event = requestPanelOpen({ pageId: 'ide', context: 'readme' })
+    let owner: string | null = null
+    let ready = true
+    const pane = renderHook(() => useFreshContext('ide-a', event, owner, ready))
+    expect(pane.result.current).toBe(event)
+    ready = false
+    pane.rerender()
+    owner = 'a'
+    pane.rerender()
+    ready = true
+    pane.rerender()
+    expect(pane.result.current).toBeUndefined()
   })
 })

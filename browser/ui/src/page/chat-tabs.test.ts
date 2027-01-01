@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'vitest'
+import type { ChatPath, ChatPaths } from '../lib/chat-paths'
 import {
+  backTo,
   type ChatPick,
   type ChatPicks,
   chatTabs,
   choose,
-  elsewhereNote,
   heldTab,
   MAX_PICKS,
   neighbourOf,
   opensFirstTab,
+  originNote,
   pickOf,
   readPicks,
   showAllTabs,
   UNKNOWN_CHAT,
+  withParts,
   withPick,
 } from './chat-tabs'
 
@@ -22,6 +25,53 @@ const ids = (tabs: { session_id: string }[]) => tabs.map((t) => t.session_id)
 
 // b1 and b4 are chat A's, b2 is chat B's, b3 was opened outside a chat.
 const TABS = [tab('b1', 'A'), tab('b2', 'B'), tab('b3'), tab('b4', 'A')]
+
+const alone = { above: [], as: null }
+const PATHS: ChatPaths = new Map<string, ChatPath>([
+  ['A', alone],
+  ['B', alone],
+  ['agent', { above: ['A'], as: 'sub-agent' }],
+  ['side', { above: ['agent', 'A'], as: 'side chat' }],
+])
+
+describe('the tabs of sub-agents and side chats', () => {
+  const tabs = [tab('b1', 'agent'), tab('b2', 'A'), tab('b3', 'side'), tab('b4', 'B')]
+  const seenFrom = (chat: string) => chatTabs(withParts(tabs, chat, PATHS), chat, NONE)
+
+  it('are among those of the chat they are part of, and say so', () => {
+    const { strip, otherCount } = seenFrom('A')
+    expect(ids(strip)).toEqual(['b1', 'b2', 'b3'])
+    expect(otherCount).toBe(1)
+    expect(strip.map((t) => originNote(t, 'A'))).toEqual([
+      'From a sub-agent',
+      null,
+      'From a side chat',
+    ])
+  })
+
+  it("are not joined by that chat's own beside the sub-agent", () => {
+    expect(ids(seenFrom('agent').strip)).toEqual(['b1', 'b3'])
+    expect(ids(seenFrom('side').strip)).toEqual(['b3'])
+  })
+
+  it('are nobody’s until the lookup answers, and the page says that', () => {
+    const unknown = withParts(tabs, 'A', new Map())
+    expect(ids(chatTabs(unknown, 'A', NONE).strip)).toEqual(['b2'])
+    expect(chatTabs(unknown, 'A', NONE).unknownCount).toBe(3)
+    expect(originNote(unknown[0], 'A')).toBe(
+      'Which chat this is from is not known yet',
+    )
+  })
+})
+
+describe('a tab of a chat nobody knows any more', () => {
+  it('is said to be one, not another chat’s', () => {
+    const paths: ChatPaths = new Map([['old', { above: [], as: null, gone: true }]])
+    const [old] = withParts([tab('b1', 'old')], 'A', paths)
+    expect(chatTabs([old], 'A', NONE)).toMatchObject({ otherCount: 1, unknownCount: 0 })
+    expect(originNote(old, 'A')).toBe('From a chat that was deleted or never sent')
+  })
+})
 
 describe('the strip', () => {
   it("shows the chat's own tabs and counts the rest", () => {
@@ -38,7 +88,7 @@ describe('the strip', () => {
   })
 
   it('says whose a tab is that is not the chat’s', () => {
-    expect(TABS.map((t) => elsewhereNote(t, 'A'))).toEqual([
+    expect(TABS.map((t) => originNote(t, 'A'))).toEqual([
       null,
       'From another chat',
       'Not opened from a chat',
@@ -169,7 +219,7 @@ describe('a page without a chat', () => {
     const shown = chatTabs(TABS, null, NONE)
     expect(ids(shown.strip)).toEqual(['b1', 'b2', 'b3', 'b4'])
     expect(shown).toMatchObject({ selectedId: 'b1', elsewhere: false, otherCount: 0 })
-    expect(TABS.map((t) => elsewhereNote(t, null))).toEqual([null, null, null, null])
+    expect(TABS.map((t) => originNote(t, null))).toEqual([null, null, null, null])
   })
 
   it('is the only one that opens a first tab by itself', () => {
@@ -177,5 +227,37 @@ describe('a page without a chat', () => {
     expect(opensFirstTab(null, 1)).toBe(false)
     expect(opensFirstTab('A', 0)).toBe(false)
     expect(opensFirstTab(UNKNOWN_CHAT, 0)).toBe(false)
+  })
+})
+
+describe('a side chat that is kept as a chat of its own', () => {
+  const pick: ChatPick = { tab: 'b2', own: 'b9', all: true }
+  const back = (side: object) =>
+    showAllTabs(pick, false, [...TABS, { ...tab('b9', 'S'), ...side }], 'A')
+
+  it('takes its tab along: the way back leads to one of the chat', () => {
+    expect(back({ part: 'side chat' }).own).toBe('b9')
+    expect(back({})).toEqual(NONE)
+  })
+
+  it('is not decided while nobody knows what it is part of', () => {
+    expect(back({ unknown: true }).own).toBe('b9')
+  })
+})
+
+describe('a tab that could not be closed', () => {
+  it('is on screen again, unless the person went elsewhere', () => {
+    const on: ChatPick = { tab: 'b1', own: null, all: false }
+    const left = choose(on, 'b4', TABS, 'A')
+    expect(chatTabs(TABS, 'A', backTo(left, 'b1', 'b4', TABS, 'A')).selectedId).toBe('b1')
+    const gone = choose(left, 'b2', TABS, 'A')
+    expect(backTo(gone, 'b1', 'b4', TABS, 'A')).toBe(gone)
+  })
+
+  it('the only one of its chat, too', () => {
+    const on: ChatPick = { tab: 'b2', own: null, all: false }
+    const left = choose(on, null, TABS, 'B')
+    expect(chatTabs(TABS, 'B', left, null, 'b2').selectedId).toBeNull()
+    expect(chatTabs(TABS, 'B', backTo(left, 'b2', null, TABS, 'B')).selectedId).toBe('b2')
   })
 })

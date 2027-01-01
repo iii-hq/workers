@@ -110,6 +110,14 @@ visited pages, back/forward stack) and come back after a worker restart.
   the optional `ttl_ms` it was opened with elapses: not while a person has it
   or was asked for something there, nor in the two minutes after. The console
   opens tabs with no lifetime.
+- **Whose tab it is.** Beside a chat the console page shows the tabs that were
+  opened for that chat (`conversation_id`) and keeps the others, with a count,
+  under **All tabs**. It never lands on another chat's tab by itself. A tab of a
+  sub-agent or a side chat is theirs: the chat they are part of shows it among
+  its own, marked, and beside the sub-agent only its own tabs show. While the
+  page can't find out what a chat is part of, it says so and asks again. Grouping
+  changes only what the page shows. [Who has a page](#who-has-a-page)
+  still determines when an agent may act.
 - **Which `localhost`.** A page on `localhost` comes from the machine the worker
   runs on. `localhost` in the answer of `sessions::list` names it, with the key
   of [`iii_processes::localhost_key`](../crates/processes/src/localhost.rs): a

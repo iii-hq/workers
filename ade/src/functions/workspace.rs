@@ -806,17 +806,18 @@ pub struct OpenInput {
     /// The conversation this is shown for: an agent in a shell passes
     /// `$III_SESSION_ID`. A call from a harness turn carries it by itself,
     /// and that wins. For a sub-agent or a side chat it is shown beside the
-    /// chat that one is part of. Without one, the browser and the IDE open as
-    /// a column every chat shows.
+    /// chat that one is part of. Without one, a page that would be the
+    /// chat's opens as a column every chat shows.
     #[serde(default)]
     pub conversation_id: Option<String>,
     /// Whose the page is: `chat` shows it only beside the calling
-    /// conversation, `workspace` beside every one. `ext:browser` and
-    /// `ext:ide` are the chat's by default, every other screen is shared. A
-    /// page a tab already shares is reused there, and `traces` and `workers`
-    /// are always shared. An explicit `chat` is refused with `placement:
-    /// new-tab`, without a known conversation, and while `tabs.follow_chat` is
-    /// off.
+    /// conversation, `workspace` beside every one. Left out, the page says it
+    /// itself: `ext:browser` and `ext:ide` are the chat's, and so is any page
+    /// registered as such once a browser has loaded it; every other screen is
+    /// shared. A page a tab already shares is reused there, and `traces` and
+    /// `workers` are always shared. An explicit `chat` is refused for those, with
+    /// `placement: new-tab`, without a known conversation, and while
+    /// `tabs.follow_chat` is off.
     #[serde(default)]
     pub belongs_to: Option<BelongsTo>,
 }
@@ -975,8 +976,14 @@ fn calling_chat(input: Option<&str>) -> Option<String> {
 /// The conversation whose own panel this open makes. `None`: a column every
 /// one shows, which a caller that asked for `belongs_to: "chat"` never gets
 /// by surprise.
-async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<String>, Error> {
-    if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to) {
+async fn chat_to_open_for(
+    iii: &IIIClient,
+    store: &WorkspaceStore,
+    input: &OpenInput,
+) -> Result<Option<String>, Error> {
+    let layout = load_layout(store).await?.value;
+    check_shared_screen(input.screen.trim(), input.belongs_to)?;
+    if !chat_panels::is_chat_page(input.screen.trim(), input.belongs_to, &layout) {
         return Ok(None);
     }
     let new_tab = input.placement == Some(PlacementRequest::NewTab);
@@ -985,11 +992,26 @@ async fn chat_to_open_for(iii: &IIIClient, input: &OpenInput) -> Result<Option<S
     if !follows {
         return Ok(None);
     }
-    let chat = match calling_chat(input.conversation_id.as_deref()) {
-        Some(calling) => chat_panels::visible_chat(iii, &calling).await,
-        None => None,
-    };
-    known_chat(chat, input.belongs_to)
+    // The panel is the caller's own, a sub-agent's too. The console draws it
+    // beside the chat the sub-agent is part of as well.
+    known_chat(
+        calling_chat(input.conversation_id.as_deref()),
+        input.belongs_to,
+    )
+}
+
+/// Refuse an explicit `belongs_to: "chat"` for a screen of the console's own.
+fn check_shared_screen(screen: &str, asked: Option<BelongsTo>) -> Result<(), Error> {
+    if asked != Some(BelongsTo::Chat) || screen.starts_with(EXT_SCREEN_PREFIX) {
+        return Ok(());
+    }
+    Err(remote(
+        CODE_INVALID_PLACEMENT,
+        format!(
+            "`belongs_to: \"chat\"` is for a worker's page (`ext:<page-id>`): `{screen}` is \
+             always every conversation's. Leave `belongs_to` out."
+        ),
+    ))
 }
 
 /// Refuse an explicit `belongs_to: "chat"` that something else rules out.
@@ -1013,8 +1035,8 @@ fn known_chat(chat: Option<String>, asked: Option<BelongsTo>) -> Result<Option<S
     if chat.is_none() && asked == Some(BelongsTo::Chat) {
         return Err(remote(
             CODE_NO_CHAT,
-            "`belongs_to: \"chat\"` needs a conversation, and none is known for this call or it \
-             could not be looked up. Pass its session id as `conversation_id` (in an agent's \
+            "`belongs_to: \"chat\"` needs a conversation, and none is known for this call. \
+             Pass its session id as `conversation_id` (in an agent's \
              shell: $III_SESSION_ID), or leave `belongs_to` out to show the page in every \
              conversation.",
         ));
@@ -1047,7 +1069,15 @@ fn panel_size(
             ),
         ));
     };
-    Ok(Some(validated_sizes(sizes, count)?[at]))
+    let share = validated_sizes(sizes, count)?[at];
+    // Rounded up to the whole tab, it would be read back as no width at all.
+    if share >= 1.0 {
+        return Err(remote(
+            CODE_INVALID_SIZES,
+            "the entries of `sizes` are too far apart to normalize",
+        ));
+    }
+    Ok(Some(share))
 }
 
 /// Open `screen` as `chat`'s own panel. `None` when every chat already shares
@@ -1254,9 +1284,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             let iii = client.clone();
             async move {
                 let chat = match calling_chat(input.conversation_id.as_deref()) {
-                    Some(chat) if chat_panels::follow_chat(&iii).await => {
-                        chat_panels::visible_chat(&iii, &chat).await
-                    }
+                    // The caller's own panels, shown beside it only.
+                    Some(chat) if chat_panels::follow_chat(&iii).await => Some(chat),
                     _ => None,
                 };
                 let layout = load_layout(&store).await?;
@@ -1285,7 +1314,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             "List the console workspace the human sees: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
              `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
-             `chat_panels` are the calling chat's own, shown beside it only. \
+             `chat_panels` are the calling chat's own. \
              Read this before passing `sizes` to `open`, so the widths you send are \
              relative to the layout that is actually up.",
         ),
@@ -1299,7 +1328,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             let store = workspace.clone();
             let iii = client.clone();
             async move {
-                let chat = chat_to_open_for(&iii, &input).await?;
+                let chat = chat_to_open_for(&iii, &store, &input).await?;
                 open(&store, chat.as_deref(), input).await
             }
         })
@@ -1310,27 +1339,21 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
              found in whichever tab shows it; `direction` picks the side (`right` or `left`). \
-             The browser and the IDE open as your conversation's own panel, seen beside it and \
-             no other; from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
+             The browser, the IDE and other pages that belong to a conversation open as \
+             yours alone, seen beside it (a \
+             sub-agent's beside the conversation it is part of, too); from a shell, pass `conversation_id: $III_SESSION_ID` for that.",
         ),
     );
 
     let workspace = store;
-    let client = iii.clone();
     iii.register_function(
         "ade::workspace::close",
         RegisterFunction::new_async(move |input: CloseInput| {
             let store = workspace.clone();
-            let iii = client.clone();
             async move {
                 let screen = validated_screen_target(&input.screen, input.session_id.as_deref())?;
-                let chat = match calling_chat(input.conversation_id.as_deref()) {
-                    // Unknown is not "nobody": that would close every chat's.
-                    Some(chat) => {
-                        Some(chat_panels::visible_chat(&iii, &chat).await.unwrap_or(chat))
-                    }
-                    None => None,
-                };
+                // The caller's own panel; a call from no chat closes it in all.
+                let chat = calling_chat(input.conversation_id.as_deref());
                 let _guard = store.lock().await;
                 let mut layout = load_layout(&store).await?;
                 let chat_panel = match &chat {
@@ -1936,6 +1959,16 @@ mod tests {
         assert!(refused(true, false));
         assert!(refused(false, false));
         assert!(check_chat_wish(chat, false, true).is_ok());
+        for screen in ["traces", "workers", "chat", "chat:s_1"] {
+            let error = check_shared_screen(screen, chat).unwrap_err();
+            assert!(
+                matches!(&error, Error::Remote { code, .. } if code == CODE_INVALID_PLACEMENT),
+                "{screen}"
+            );
+            assert!(check_shared_screen(screen, None).is_ok());
+            assert!(check_shared_screen(screen, Some(BelongsTo::Workspace)).is_ok());
+        }
+        assert!(check_shared_screen("ext:kanban", chat).is_ok());
         // Nobody asked: a new tab, or the switch, wins as it always did.
         assert!(check_chat_wish(None, true, false).is_ok());
         assert!(check_chat_wish(Some(BelongsTo::Workspace), true, false).is_ok());
@@ -2056,6 +2089,9 @@ mod tests {
         let out = open(&store, Some("c2"), input(counted)).await.unwrap();
         assert_eq!(out.sizes, vec![2.0 / (columns + 2) as f64]);
         let wrong = json!({ "screen": "ext:browser", "sizes": vec![1; columns + 5] });
+        assert!(open(&store, Some("c2"), input(wrong)).await.is_err());
+        // The whole tab is no width a panel can have.
+        let wrong = json!({ "screen": "ext:browser", "sizes": [1e-20, 1] });
         assert!(open(&store, Some("c2"), input(wrong)).await.is_err());
         let _ = std::fs::remove_dir_all(store.dir().await);
     }

@@ -177,6 +177,11 @@
 [data-iii-ui="browser"] .br-ui-tab.is-waiting .br-ui-tab-icon {
   color: var(--color-warn);
 }
+[data-iii-ui="browser"] .br-ui-tab-part {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
 [data-iii-ui="browser"] .br-ui-tab-title {
   flex: 1;
   min-width: 0;

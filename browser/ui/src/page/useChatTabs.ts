@@ -1,8 +1,11 @@
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { BrowserSessionInfo } from '../lib/browser'
+import type { ChatPaths } from '../lib/chat-paths'
 import {
+  backTo,
   type ChatPick,
+  type ChatTab,
   type ChatTabs,
   chatTabs,
   choose,
@@ -14,16 +17,18 @@ import {
   readPicks,
   showAllTabs,
   UNKNOWN_CHAT,
+  withParts,
   withPick,
 } from './chat-tabs'
 
-export interface ChatTabsState extends ChatTabs<BrowserSessionInfo> {
+export interface ChatTabsState extends ChatTabs<ChatTab> {
   /** Go to a tab, which the list may not have yet. */
   select: (sessionId: string) => void
   /** Go to a tab this page just opened. */
   selectOpened: (sessionId: string) => void
-  /** A tab is being closed: if it is on screen, its neighbour takes over. */
-  leave: (sessionId: string) => void
+  /** A tab is being closed: if it is on screen, its neighbour takes over. What
+   * it returns is for a close that failed: the tab is there still. */
+  leave: (sessionId: string) => () => void
   /** Show every tab, or go back to the chat's own. */
   showAll: (all: boolean) => void
 }
@@ -44,18 +49,17 @@ const NONE: ReadonlySet<string> = new Set()
 /**
  * The strip and the selection of one page, remembered per conversation across
  * chat switches and reloads (`chat-tabs.ts` has the rules). `chat` is whose
- * tabs are the page's own, `conversation` the one on screen, which may be a
- * part of it: its picks are kept under the id that never changes, whatever
- * `chat` turns out to be. A tab in `waitingIds` waits for a person and may be
- * picked before the list has it.
+ * tabs are the page's own, `paths` what the other chats are part of. A tab in
+ * `waitingIds` waits for a person and may be picked before the list has it.
  */
 export function useChatTabs(
-  tabs: BrowserSessionInfo[],
+  listed: BrowserSessionInfo[],
   chat: string | null,
-  conversation: string | null,
+  paths: ChatPaths,
   tabId: string,
   waitingIds: ReadonlySet<string> = NONE,
 ): ChatTabsState {
+  const tabs = useMemo(() => withParts<ChatTab>(listed, chat, paths), [listed, chat, paths])
   const key = `browser-ui:${tabId || 'page'}:tab`
   const [stored, setStored] = usePaneState<unknown>(key, null)
   // Picked before the chat was known: not stored, and the chat's once it is.
@@ -66,14 +70,22 @@ export function useChatTabs(
     if (pending && tabs.some((tab) => tab.session_id === pending.id)) setPending(null)
   }, [pending, tabs])
 
+  // Another page may have picked for the chat that comes on screen here.
+  const readFor = useRef(chat)
+  useLayoutEffect(() => {
+    if (readFor.current === chat) return
+    readFor.current = chat
+    setStored((prev: unknown) => storedNow(key, prev))
+  }, [chat, key, setStored])
+
   const known = chat !== UNKNOWN_CHAT
   const store = useCallback(
     (change: (pick: ChatPick) => ChatPick) =>
       setStored((prev: unknown) => {
-        const mine = pickOf(readPicks(prev), conversation)
-        return withPick(readPicks(storedNow(key, prev)), conversation, change(mine))
+        const mine = pickOf(readPicks(prev), chat)
+        return withPick(readPicks(storedNow(key, prev)), chat, change(mine))
       }),
-    [conversation, key, setStored],
+    [chat, key, setStored],
   )
   const update = known ? store : setEarly
   useEffect(() => {
@@ -84,11 +96,11 @@ export function useChatTabs(
 
   const select = useCallback(
     (sessionId: string) => {
-      const listed = tabs.some((tab) => tab.session_id === sessionId)
-      setPending(listed ? null : { id: sessionId, known: tabs })
+      const isListed = listed.some((tab) => tab.session_id === sessionId)
+      setPending(isListed ? null : { id: sessionId, known: listed })
       update((pick) => choose(pick, sessionId, tabs, chat))
     },
-    [update, tabs, chat],
+    [update, listed, tabs, chat],
   )
   const selectOpened = useCallback(
     (sessionId: string) => {
@@ -104,17 +116,23 @@ export function useChatTabs(
 
   const view = useMemo(() => {
     const pick =
-      !known || early.tab !== null ? early : pickOf(readPicks(stored), conversation)
+      !known || early.tab !== null ? early : pickOf(readPicks(stored), chat)
     const asks = pick.tab !== null && waitingIds.has(pick.tab)
-    const held = asks ? pick.tab : heldTab(pending, tabs)
+    const held = asks ? pick.tab : heldTab(pending, listed)
     return chatTabs(tabs, chat, pick, held, closing)
-  }, [tabs, chat, conversation, known, early, stored, pending, closing, waitingIds])
+  }, [listed, tabs, chat, known, early, stored, pending, closing, waitingIds])
   const { strip, selectedId } = view
   const leave = useCallback(
     (sessionId: string) => {
       setClosing(sessionId)
-      if (sessionId !== selectedId) return
-      update((pick) => choose(pick, neighbourOf(strip, sessionId, chat), tabs, chat))
+      const open = () => setClosing((now) => (now === sessionId ? null : now))
+      if (sessionId !== selectedId) return open
+      const next = neighbourOf(strip, sessionId, chat)
+      update((pick) => choose(pick, next, tabs, chat))
+      return () => {
+        open()
+        update((pick) => backTo(pick, sessionId, next, tabs, chat))
+      }
     },
     [update, strip, selectedId, tabs, chat],
   )

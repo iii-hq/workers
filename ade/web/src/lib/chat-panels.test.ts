@@ -10,12 +10,15 @@ import {
   withPanelOpened,
   withPanelsOf,
 } from './chat-panels'
-import { inChatView, projectTab } from './chat-panels-view'
+import { inChatView, projectTab, withPanelClosed } from './chat-panels-view'
+import { type ClosedPages, pagesElsewhere, withPageBack } from './closed-pages'
 import {
   paneTabsOf,
   withPaneTabActivated,
+  withPaneTabClosed,
   withScreenInPaneTabs,
 } from './pane-tabs'
+import type { SessionLink } from './session-parents'
 import {
   type TabScreen,
   tabPaneIds,
@@ -433,5 +436,350 @@ describe('the stored panels', () => {
       'ext:ide',
     )
     expect(withoutPanel(all, 'p1')).toEqual({})
+    // Closed where only one of its tabs was on screen, the other one stays.
+    const two = withPanelsOf({}, 'a', [
+      {
+        id: 'p1',
+        screen: 'ext:browser',
+        size: 0.5,
+        side: 'right',
+        tabs: [
+          { id: 'p1', screen: 'ext:browser' },
+          { id: 't2', screen: 'ext:ide' },
+        ],
+      },
+    ])
+    expect(withoutPanel(two, 'p1', ['p1']).a.panels).toMatchObject([
+      { id: 't2', screen: 'ext:ide', tabs: [{ id: 't2' }] },
+    ])
+    expect(withoutPanel(two, 'p1', ['p1', 't2'])).toEqual({})
+  })
+})
+
+describe('the panels of a chat’s sub-agents and side chats', () => {
+  // Started in this order, which their ids don't have.
+  const links: Record<string, SessionLink> = {
+    sub: { parent: 'root', since: 1 },
+    deep: { parent: 'sub', since: 2 },
+  }
+  const partOf = (id: string) => links[id]
+  const ide = (id: string): ChatPanels[string] => ({
+    at: 1,
+    panels: [{ id, screen: 'ext:ide', size: 0.25, side: 'right' }],
+  })
+  const browser = (id: string): ChatPanels[string] => ({
+    at: 1,
+    panels: [{ id, screen: 'ext:browser', size: 0.25, side: 'right' }],
+  })
+  const beside = (all: ChatPanels, chatId = 'root', closed: ClosedPages = {}) =>
+    projectTab(alone, all, showing(chatId).home, partOf, undefined, closed)
+  const onRoot = (...pages: string[]) => ({
+    root: { at: expect.any(Number), pages },
+  })
+  const besideRoot = (id: string) => (id in links ? 'root' : undefined)
+  const besideAfter = (state: WorkspaceState, chatId = 'root') =>
+    tabPaneIds(beside(state.chatPanels ?? {}, chatId, state.closedPages))
+  const editBeside = (
+    chatPanels: ChatPanels,
+    update: (tab: WorkspaceTab) => WorkspaceTab,
+  ) =>
+    inChatView((state) => ({ ...state, tabs: state.tabs.map(update) }), {
+      shown: showing('root'),
+      asking: 'root',
+      isShared,
+      partOf,
+    })({ ...start(alone), chatPanels })
+
+  it('stand beside it as theirs, and beside themselves alone', () => {
+    const all = { root: browser('b-root'), sub: ide('i-sub') }
+    expect(tabPaneIds(beside(all))).toEqual(['p-chat', 'b-root', 'i-sub'])
+    expect(beside(all).paneChats).toEqual({ 'b-root': 'root', 'i-sub': 'sub' })
+    expect(tabPaneIds(beside(all, 'sub'))).toEqual(['p-chat', 'i-sub'])
+    expect(beside(all, 'other')).toBe(alone)
+  })
+
+  it('leave out a page that already stands there', () => {
+    const all = { root: ide('i-root'), sub: ide('i-sub'), deep: ide('i-deep') }
+    expect(tabPaneIds(beside(all))).toEqual(['p-chat', 'i-root'])
+    const { root: _root, ...theirs } = all
+    expect(tabPaneIds(beside(theirs))).toEqual(['p-chat', 'i-sub'])
+    // Left out is not closed.
+    const closed = editBeside(all, (tab) => withPaneRemoved(tab, 'i-root'))
+    expect(Object.keys(closed.chatPanels ?? {})).toEqual(['sub', 'deep'])
+    // And the next one's doesn't come up in its place.
+    expect(closed.closedPages).toEqual(onRoot('ext:ide'))
+    expect(besideAfter(closed)).toEqual(['p-chat'])
+  })
+
+  it('stand beside the nearest chat on screen, once', () => {
+    const tab: WorkspaceTab = {
+      id: 'home',
+      columns: 2,
+      screens: ['chat', 'chat:sub'],
+      paneIds: ['p-root', 'p-sub'],
+    }
+    const both = projectTab(
+      tab,
+      { deep: ide('i-deep') },
+      [
+        { paneId: 'p-root', chatId: 'root' },
+        { paneId: 'p-sub', chatId: 'sub' },
+      ],
+      partOf,
+    )
+    expect(tabPaneIds(both)).toEqual(['p-root', 'p-sub', 'i-deep'])
+  })
+
+  it('keep what is changed there: the width, and the tab in front', () => {
+    const wide = editBeside({ sub: ide('i-sub') }, (tab) =>
+      withTabSizes(tab, [0.4, 0.6]),
+    )
+    expect(wide.chatPanels?.sub.panels[0].size).toBeCloseTo(0.6)
+    const front = editBeside({ sub: ide('i-sub') }, (tab) => ({
+      ...tab,
+      screens: ['chat', 'ext:browser'],
+    }))
+    expect(front.chatPanels?.sub.panels[0].screen).toBe('ext:browser')
+  })
+
+  it('keep a page left out there when the rest is closed or given away', () => {
+    const tabs = [
+      { id: 'i-sub', screen: 'ext:ide' as const },
+      { id: 't-web', screen: 'ext:browser' as const },
+    ]
+    const sub = { at: 1, panels: [{ ...ide('i-sub').panels[0], tabs }] }
+    const all = { root: ide('i-root'), sub }
+    expect(beside(all).screens).toEqual(['chat', 'ext:ide', 'ext:browser'])
+    const closed = editBeside(all, (tab) => withPaneRemoved(tab, 'i-sub'))
+    expect(closed.chatPanels?.sub.panels).toMatchObject([
+      { id: 'i-sub', screen: 'ext:ide' },
+    ])
+    const shared = editBeside(all, (tab) => withPaneChat(tab, 'i-sub', null))
+    expect(shared.tabs[0].screens).toContain('ext:browser')
+    const [kept] = shared.chatPanels?.sub.panels ?? []
+    expect(kept.screen).toBe('ext:ide')
+    // The pane went with the page that was given away.
+    expect(tabPaneIds(shared.tabs[0])).not.toContain(kept.id)
+  })
+
+  it('keep all their tabs when a tab of another pane is clicked', () => {
+    const tabs = [
+      { id: 'i-sub', screen: 'ext:ide' as const },
+      { id: 't-web', screen: 'ext:browser' as const },
+    ]
+    const sub = { at: 1, panels: [{ ...ide('i-sub').panels[0], tabs }] }
+    const shared: WorkspaceTab = {
+      ...withTraces,
+      paneTabs: {
+        'p-side': [
+          { id: 'p-side', screen: 'traces' },
+          { id: 't-workers', screen: 'workers' },
+        ],
+      },
+    }
+    const next = inChatView(
+      (state) => ({
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          withPaneTabActivated(tab, 'p-side', 't-workers'),
+        ),
+      }),
+      { shown: showing('root'), asking: 'root', isShared, partOf },
+    )({ ...start(shared), chatPanels: { root: browser('b-root'), sub } })
+    expect(next.tabs[0].screens).toEqual(['chat', 'workers'])
+    expect(next.chatPanels?.sub.panels[0]).toMatchObject({
+      screen: 'ext:ide',
+      tabs,
+    })
+  })
+
+  it('are named in the order they stand, also when started at the same time', () => {
+    const all = { z: ide('i-z'), a: ide('i-a') }
+    const twins = (id: string) =>
+      id === 'z' || id === 'a' ? { parent: 'root', since: 5 } : undefined
+    const closed = { root: { at: 1, pages: ['ext:ide' as const] } }
+    const beside = (id: string) => twins(id)?.parent
+    expect(pagesElsewhere('root', closed, all, beside, twins)).toEqual([
+      { page: 'ext:ide', owner: 'a' },
+    ])
+    const drawn = projectTab(alone, all, showing('root').home, twins)
+    expect(tabPaneIds(drawn)).toEqual(['p-chat', 'i-a'])
+  })
+
+  it('leave a tab that is full as it is, and stay with their chat', () => {
+    const paneIds = ['p-chat', ...Array.from({ length: 63 }, (_, i) => `p${i}`)]
+    const full: WorkspaceTab = {
+      id: 'home',
+      columns: 64,
+      screens: ['chat', ...paneIds.slice(1).map((id) => `ext:${id}` as const)],
+      paneIds,
+    }
+    const state = { ...start(full), chatPanels: { root: ide('i-root') } }
+    const seen = projectTab(full, state.chatPanels, showing('root').home)
+    expect(tabPaneIds(seen)).toEqual(paneIds)
+    const after = inChatView(
+      (now) => ({
+        ...now,
+        tabs: now.tabs.map((t) => withPaneRemoved(t, 'p0')),
+      }),
+      { shown: showing('root'), asking: 'root', isShared },
+    )(state)
+    expect(after.chatPanels).toEqual(state.chatPanels)
+  })
+
+  it('don’t change places when one of them is changed', () => {
+    const wide = editBeside({ sub: ide('i-sub'), deep: ide('i-deep') }, (tab) =>
+      withTabSizes(tab, [0.4, 0.6]),
+    )
+    // Stored, the one just changed is the last.
+    expect(Object.keys(wide.chatPanels ?? {})).toEqual(['deep', 'sub'])
+    const now = projectTab(
+      alone,
+      wide.chatPanels ?? {},
+      showing('root').home,
+      partOf,
+    )
+    expect(tabPaneIds(now)).toEqual(['p-chat', 'i-sub'])
+    expect(tabSizes(now)[1]).toBeCloseTo(0.6)
+  })
+
+  it('stay with the one they belong to when they are closed beside another', () => {
+    const all = { root: browser('b-root'), sub: ide('i-sub') }
+    const closed = editBeside(all, (tab) => withPaneRemoved(tab, 'i-sub'))
+    expect(closed.chatPanels?.sub).toEqual(all.sub)
+    expect(besideAfter(closed)).toEqual(['p-chat', 'b-root'])
+    expect(besideAfter(closed, 'sub')).toEqual(['p-chat', 'i-sub'])
+    // The chat says who has it, and brings it back.
+    const said = pagesElsewhere(
+      'root',
+      closed.closedPages ?? {},
+      closed.chatPanels ?? {},
+      besideRoot,
+      partOf,
+    )
+    expect(said).toEqual([{ page: 'ext:ide', owner: 'sub' }])
+    const back = withPageBack(closed.closedPages ?? {}, 'root', 'ext:ide')
+    expect(back).toEqual({})
+    expect(besideAfter({ ...closed, closedPages: back })).toEqual([
+      'p-chat',
+      'b-root',
+      'i-sub',
+    ])
+  })
+
+  it('keep a tab that is closed beside another, in its place', () => {
+    const tabs = [
+      { id: 'i-sub', screen: 'ext:ide' as const },
+      { id: 't-web', screen: 'ext:browser' as const },
+    ]
+    const sub = { at: 1, panels: [{ ...ide('i-sub').panels[0], tabs }] }
+    const closed = editBeside(
+      { sub },
+      (tab) => withPaneTabClosed(tab, 'i-sub', 'i-sub') ?? tab,
+    )
+    expect(closed.closedPages).toEqual(onRoot('ext:ide'))
+    expect(closed.chatPanels?.sub.panels[0].tabs).toEqual(tabs)
+    const now = beside(closed.chatPanels ?? {}, 'root', closed.closedPages)
+    expect(now.screens).toEqual(['chat', 'ext:browser'])
+  })
+
+  it('are closed beside one of two chats, whatever stands beside the other', () => {
+    const tab: WorkspaceTab = {
+      id: 'home',
+      columns: 2,
+      screens: ['chat', 'chat:other'],
+      paneIds: ['p-root', 'p-other'],
+    }
+    const shown = {
+      home: [
+        { paneId: 'p-root', chatId: 'root' },
+        { paneId: 'p-other', chatId: 'other' },
+      ],
+    }
+    const close = (chatPanels: ChatPanels, paneId: string) =>
+      inChatView(
+        (state) => ({
+          ...state,
+          tabs: state.tabs.map((one) => withPaneRemoved(one, paneId)),
+        }),
+        { shown, asking: 'root', isShared, partOf },
+      )({ ...start(tab), chatPanels })
+    const draw = (state: WorkspaceState) =>
+      tabPaneIds(
+        projectTab(
+          tab,
+          state.chatPanels ?? {},
+          shown.home,
+          partOf,
+          undefined,
+          state.closedPages,
+        ),
+      )
+    const theirs = close({ sub: ide('i-sub'), other: ide('i-other') }, 'i-sub')
+    expect(theirs.closedPages).toEqual(onRoot('ext:ide'))
+    expect(draw(theirs)).toEqual(['p-root', 'p-other', 'i-other'])
+    const own = close(
+      { root: ide('i-root'), sub: ide('i-sub'), other: ide('i-other') },
+      'i-root',
+    )
+    expect(draw(own)).toEqual(['p-root', 'p-other', 'i-other'])
+  })
+
+  it('can be closed when the same page is every chat’s, too', () => {
+    const all = { root: ide('i-root'), sub: ide('i-sub') }
+    const shared = editBeside(all, (tab) => withPaneChat(tab, 'i-root', null))
+    const drawn = (state: WorkspaceState) =>
+      projectTab(
+        state.tabs[0],
+        state.chatPanels ?? {},
+        showing('root').home,
+        partOf,
+        undefined,
+        state.closedPages,
+      )
+    expect(tabPaneIds(drawn(shared))).toContain('i-sub')
+    const closed = inChatView(
+      (state) => ({
+        ...state,
+        tabs: state.tabs.map((tab) => withPaneRemoved(tab, 'i-sub')),
+      }),
+      { shown: showing('root'), asking: 'root', isShared, partOf },
+    )(shared)
+    expect(tabPaneIds(drawn(closed))).not.toContain('i-sub')
+    expect(Object.keys(closed.chatPanels ?? {})).toEqual(['sub'])
+  })
+
+  it('stay with theirs when their chat is left while the pane closes', () => {
+    const state = {
+      ...start(alone),
+      chatPanels: { root: browser('b-root'), sub: ide('i-sub') },
+    }
+    const theirs = withPanelClosed(state, 'i-sub', ['i-sub'], 'root', partOf)
+    expect(theirs.chatPanels).toEqual(state.chatPanels)
+    expect(theirs.closedPages).toEqual(onRoot('ext:ide'))
+    const own = withPanelClosed(state, 'b-root', undefined, 'root', partOf)
+    expect(Object.keys(own.chatPanels ?? {})).toEqual(['sub'])
+    expect(own.closedPages).toEqual({})
+  })
+
+  it('are closed for good where they belong', () => {
+    const next = inChatView(
+      (state) => ({
+        ...state,
+        tabs: state.tabs.map((tab) => withPaneRemoved(tab, 'i-sub')),
+      }),
+      { shown: showing('sub'), asking: 'sub', isShared, partOf },
+    )({ ...start(alone), chatPanels: { sub: ide('i-sub') } })
+    expect(next.chatPanels).toEqual({})
+    expect(next.closedPages).toEqual({})
+  })
+
+  it('are not closed by giving them to every chat, or by a page no part has', () => {
+    const all = { root: browser('b-root'), sub: ide('i-sub') }
+    const shared = editBeside(all, (tab) => withPaneChat(tab, 'i-sub', null))
+    expect(shared.closedPages).toEqual({})
+    const own = editBeside(all, (tab) => withPaneRemoved(tab, 'b-root'))
+    expect(own.closedPages).toEqual({})
+    expect(Object.keys(own.chatPanels ?? {})).toEqual(['sub'])
   })
 })

@@ -76,8 +76,8 @@ export interface ShownChat {
 export type ShownChats = Record<string, readonly ShownChat[]>
 
 const CHAT_PANELS_KEY = 'chatPanels'
-/** Chats whose panels are remembered. */
-export const MAX_CHATS_WITH_PANELS = 100
+/** Chats whose panels are remembered, sub-agents counted. */
+export const MAX_CHATS_WITH_PANELS = 300
 /** A panel opened for a chat that is not on screen; the person resizes it. */
 const DEFAULT_SIZE = 0.5
 
@@ -195,13 +195,27 @@ export function withPanelOpened(
 }
 
 /** `all` without the pane `paneId`, whichever chat has it. */
-export function withoutPanel(all: ChatPanels, paneId: string): ChatPanels {
+export function withoutPanel(
+  all: ChatPanels,
+  paneId: string,
+  /** The tabs it had on screen; others stay with their chat. */
+  tabIds?: readonly string[],
+): ChatPanels {
+  const rest = (panel: ChatPanel): ChatPanel[] => {
+    const tabs =
+      (tabIds && panel.tabs?.filter(({ id }) => !tabIds.includes(id))) ?? []
+    if (tabs.length === 0) return []
+    const front = tabs.find((tab) => tab.screen === panel.screen) ?? tabs[0]
+    return [{ ...panel, id: tabs[0].id, screen: front.screen, tabs }]
+  }
   return Object.entries(all).reduce(
     (next, [chatId, { panels }]) =>
       withPanelsOf(
         next,
         chatId,
-        panels.filter((panel) => panel.id !== paneId),
+        panels.flatMap((panel) =>
+          panel.id === paneId ? rest(panel) : [panel],
+        ),
       ),
     all,
   )
@@ -218,7 +232,8 @@ export function chatPanelIds(all: ChatPanels): string[] {
 }
 
 /** Pages that belong to a chat but may come from a worker released before it
-    could say so. */
+    could say so (`CHAT_PAGES` in the ADE worker). Both lists can go once the
+    ADE no longer runs beside a `browser` or an `ide` without `belongsTo`. */
 const CHAT_PAGES_BEFORE_BELONGS_TO = new Set(['browser', 'ide'])
 
 /** Whether `screen` is every chat's: the console's own pages, and every

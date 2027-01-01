@@ -5,15 +5,18 @@
  */
 
 let chats: ReadonlyMap<string, string> = new Map()
+/** When a start or stop event last spoke of a tab, counted. */
+const told = new Map<string, number>()
+let events = 0
 const listeners = new Set<() => void>()
 
-/** What a start event or the list says of some tabs. A tab's chat never
- * changes, so a slow read can't undo what is known of another tab. */
+/** What a start event says of some tabs. */
 export function noteTabChats(
   tabs: readonly { session_id: string; conversation_id?: string }[],
 ): void {
   const next = new Map(chats)
   for (const { session_id, conversation_id } of tabs) {
+    told.set(session_id, ++events)
     if (conversation_id) next.set(session_id, conversation_id)
     else next.delete(session_id)
   }
@@ -21,9 +24,28 @@ export function noteTabChats(
 }
 
 export function forgetTabChat(sessionId: string): void {
+  told.set(sessionId, ++events)
   const next = new Map(chats)
   next.delete(sessionId)
   set(next)
+}
+
+/** A read of the whole tab list begins; hand its answer to what this returns.
+ * A tab it leaves out is gone, unless an event spoke of it meanwhile: that is
+ * newer than the list. */
+export function tabListRead(): (
+  tabs: readonly { session_id: string; conversation_id?: string }[],
+) => void {
+  const begun = events
+  const newer = (id: string) => (told.get(id) ?? 0) > begun
+  return (tabs) => {
+    const next = new Map([...chats].filter(([id]) => newer(id)))
+    for (const { session_id, conversation_id } of tabs) {
+      if (conversation_id && !newer(session_id)) next.set(session_id, conversation_id)
+    }
+    for (const id of told.keys()) if (!newer(id) && !next.has(id)) told.delete(id)
+    set(next)
+  }
 }
 
 function set(next: ReadonlyMap<string, string>) {

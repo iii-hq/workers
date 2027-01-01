@@ -3,15 +3,20 @@
  * the deck keeps the chat on screen in front and names the rest.
  */
 
-/** The card is another chat's. A tab no chat opened is nobody's, and without
- * a chat on screen there is nothing to tell apart. */
+import { type ChatPaths, isPartOf } from '../lib/chat-paths'
+
+/** The card is another chat's: not this one's, nor one of its sub-agents' or
+ * side chats'. A tab no chat opened is nobody's, without a chat on screen
+ * there is nothing to tell apart, and what is not known yet isn't said. */
 export function isOtherChats(
   sessionId: string,
   chats: ReadonlyMap<string, string>,
   chat: string | null,
+  paths: ChatPaths,
 ): boolean {
   const from = chats.get(sessionId)
-  return chat !== null && from !== undefined && from !== chat
+  if (chat === null || from === undefined || !paths.has(from)) return false
+  return !isPartOf(from, chat, paths)
 }
 
 /** The deck, back to front: other chats' cards behind, then the rest, then a
@@ -21,11 +26,12 @@ export function deckOrder(
   order: readonly string[],
   chats: ReadonlyMap<string, string>,
   chat: string | null,
+  paths: ChatPaths,
   raised: string | null,
   asking: ReadonlySet<string> = new Set(),
 ): readonly string[] {
   const rank = (id: string) =>
-    id === raised ? 3 : asking.has(id) ? 2 : isOtherChats(id, chats, chat) ? 0 : 1
+    id === raised ? 3 : asking.has(id) ? 2 : isOtherChats(id, chats, chat, paths) ? 0 : 1
   return [...order].sort((a, b) => rank(a) - rank(b))
 }
 

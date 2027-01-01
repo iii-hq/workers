@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OpenInBrowser } from '../function-call-message/open-in-browser'
-import { resetVisibleChats } from '../lib/visible-chat'
+import { resetChatPaths } from '../lib/chat-paths'
 import { openRequested, panelRequest, resetOpenings } from './panel-request'
 
 vi.mock('@iii-dev/console-ui', () => ({ Button: 'button' }))
@@ -35,6 +35,7 @@ describe('"Open in browser" in a transcript', () => {
     press({ iii })
     expect(iii.call).toHaveBeenCalledWith('browser::sessions::start', {
       url: 'https://pears.example/',
+      by: 'person',
     })
   })
 })
@@ -56,7 +57,10 @@ describe('what a caller asks of the page', () => {
 
 describe('a request for a tab', () => {
   beforeEach(() => resetOpenings())
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 
   const PEARS = { incognito: false, url: 'https://pears.example/' }
   const engine = () => {
@@ -77,12 +81,30 @@ describe('a request for a tab', () => {
     expect((await shared)?.session_id).toBe('b1')
     expect((await own)?.session_id).toBe('b1')
     expect(call.mock.calls).toEqual([
-      ['browser::sessions::start', { url: PEARS.url, preview: false, conversation_id: 'B' }],
+      [
+        'browser::sessions::start',
+        { url: PEARS.url, preview: false, conversation_id: 'B', by: 'person' },
+      ],
     ])
     // Handed out again later, to a page that comes back, and an older one.
     expect(openRequested(iii, event, PEARS, 'B', false)).toBeNull()
     expect(openRequested(iii, { id: 2 }, PEARS, 'B', false)).toBeNull()
     expect((await openRequested(iii, { id: 4 }, PEARS, 'B', false))?.session_id).toBe('b2')
+  })
+
+  it('reaches a page that comes on screen right after the answer, once', async () => {
+    vi.useFakeTimers()
+    const { iii, call } = engine()
+    const event = { id: 1, conversationId: 'B' }
+    await openRequested(iii, event, PEARS, 'A', false, 'shared')
+    const late = () => openRequested(iii, event, PEARS, 'B', false, 'own')
+    expect((await late())?.session_id).toBe('b1')
+    expect(late()).toBeNull()
+    // Much later it is an old request, whoever is given it.
+    vi.advanceTimersByTime(6_000)
+    expect(openRequested(iii, event, PEARS, 'B', false, 'another')).toBeNull()
+    expect(call).toHaveBeenCalledOnce()
+    vi.useRealTimers()
   })
 
   it("is for the page's chat on a console that names none", async () => {
@@ -92,6 +114,7 @@ describe('a request for a tab', () => {
       incognito: true,
       preview: false,
       conversation_id: 'A',
+      by: 'person',
     })
   })
 
@@ -108,16 +131,25 @@ describe('a request for a tab', () => {
   it('is not taken from the address again by a reload', () => {
     vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' }] as never)
     const { iii, call } = engine()
+    vi.stubGlobal('location', { hash: '#/worker/browser/browser?context=%7B%7D' })
     expect(openRequested(iii, { id: 1 }, PEARS, null, true)).toBeNull()
     expect(call).not.toHaveBeenCalled()
     expect(openRequested(iii, { id: 2 }, PEARS, null, true)).not.toBeNull()
+  })
+
+  it('is new after a reload whose address asks for nothing', () => {
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' }] as never)
+    vi.stubGlobal('location', { hash: '#/worker/browser/browser' })
+    const { iii, call } = engine()
+    expect(openRequested(iii, { id: 1 }, PEARS, null, true)).not.toBeNull()
+    expect(call).toHaveBeenCalledOnce()
   })
 })
 
 describe('a link that is open already', () => {
   beforeEach(() => {
     resetOpenings()
-    resetVisibleChats()
+    resetChatPaths()
   })
 
   const DEV = 'http://localhost:5173'
@@ -148,14 +180,19 @@ describe('a link that is open already', () => {
   const lands = async (iii: never, conversationId: string | null) =>
     (await openRequested(iii, { id: 1, conversationId }, LINK, null, false))?.session_id
 
-  it("brings this chat's tab to the front, also for a part of the chat", async () => {
-    const tabs = [tab('other', 'B', `${DEV}/`), tab('mine', 'A', `${DEV}/`)]
-    for (const chat of ['A', 'side']) {
+  it("brings this chat's tab to the front, also one opened by a part of the chat", async () => {
+    for (const from of ['A', 'side']) {
       resetOpenings()
-      const { iii, started } = engine(tabs)
-      expect(await lands(iii, chat)).toBe('mine')
+      const { iii, started } = engine([tab('other', 'B', `${DEV}/`), tab('mine', from, `${DEV}/`)])
+      expect(await lands(iii, 'A')).toBe('mine')
       expect(started()).toBe(0)
     }
+  })
+
+  it("does not take the parent chat's tab for a side chat", async () => {
+    const { iii, started } = engine([tab('parent', 'A', `${DEV}/`)])
+    expect(await lands(iii, 'side')).toBe('new')
+    expect(started()).toBe(1)
   })
 
   it('opens one when only another chat, or another page, is there', async () => {
@@ -174,7 +211,7 @@ describe('a link that is open already', () => {
     const failed = { ...tab('mine', 'A', `${DEV}/`), unreachable: true }
     const gone = engine([{ ...failed, awaited: { url: DEV, trying: false } }])
     expect(await lands(gone.iii, 'A')).toBe('mine')
-    expect(gone.went()).toEqual([{ session_id: 'mine', url: DEV }])
+    expect(gone.went()).toEqual([{ session_id: 'mine', url: DEV, by: 'person' }])
     expect(gone.started()).toBe(0)
 
     resetOpenings()

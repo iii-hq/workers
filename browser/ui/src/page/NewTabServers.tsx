@@ -6,23 +6,21 @@
 
 import { type Host, List, ListGroup, ListGroupLabel, ListItem } from '@iii-dev/console-ui'
 import { Globe } from '@iii-workers/icons'
-import { useMemo } from 'react'
+import { type ChatPaths, isPartOf, useChatPaths } from '../lib/chat-paths'
 import { type RunningServer, useRunningServers } from '../lib/running-servers'
-import { useVisibleChats } from '../lib/visible-chat'
 
 export interface ServerGroups {
   chat: readonly RunningServer[]
   more: readonly RunningServer[]
 }
 
-/** `chatOf` says which chat a conversation is part of. */
 export function serverGroups(
   servers: readonly RunningServer[],
   chat: string | null,
-  chatOf: (conversation: string) => string,
+  paths: ChatPaths,
 ): ServerGroups {
   const own = (server: RunningServer) =>
-    chat !== null && !!server.session_id && chatOf(server.session_id) === chat
+    chat !== null && !!server.session_id && isPartOf(server.session_id, chat, paths)
   return { chat: servers.filter(own), more: servers.filter((server) => !own(server)) }
 }
 
@@ -49,13 +47,13 @@ export function NewTabServers({
   onOpen: (url: string) => void
 }) {
   const servers = useRunningServers(host.iii, on && !otherLocalhost)
-  const conversations = useMemo(
-    () => [...new Set((servers ?? []).flatMap((s) => s.session_id || []))],
-    [servers],
+  const paths = useChatPaths(
+    host.iii,
+    chat,
+    (servers ?? []).map((server) => ({ conversation_id: server.session_id ?? undefined })),
   )
-  const chatOf = useVisibleChats(host.iii, conversations)
   if (!servers || servers.length === 0) return null
-  const groups = serverGroups(servers, chat, chatOf)
+  const groups = serverGroups(servers, chat, paths)
   const group = (label: string, rows: readonly RunningServer[]) =>
     rows.length > 0 ? (
       <ListGroup aria-label={label} role="group">

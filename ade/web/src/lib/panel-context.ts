@@ -8,7 +8,13 @@
  * and provide JSON context.
  */
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type {
   JsonValue,
   PanelContextEvent,
@@ -113,23 +119,36 @@ export function forgetDeliveredContexts(): void {
  * `event`, unless the pane had it before its page was last taken off screen.
  * `source` is whose events the pane gets: one chat's, or every chat's
  * (`null`). A shared page gets the latest again when it mounts, as it always
- * did. When the source changes under a page, what was sent before is old.
+ * did. When the source changes under a page, what was sent before is old, also
+ * for the page that comes back later. `ready` is false while no page is there
+ * to take it: what waits for one goes on waiting, whoever the pane is given to.
  */
 export function useFreshContext(
   paneId: string,
   event: PanelContextEvent<JsonValue> | undefined,
   source: string | null = null,
+  ready = true,
 ): PanelContextEvent<JsonValue> | undefined {
   const [seen, setSeen] = useState(() => ({
     source,
     upTo: source === null ? 0 : (deliveredToPane.get(paneId) ?? 0),
   }))
-  if (seen.source !== source) setSeen({ source, upTo: nextEventId - 1 })
+  const waitingRef = useRef(0)
   const id = event?.id ?? 0
+  if (seen.source !== source) {
+    const waits = !ready && id > 0 && id === waitingRef.current
+    setSeen({ source, upTo: waits ? id - 1 : nextEventId - 1 })
+  }
   const fresh = seen.source === source && id > seen.upTo
+  const given = fresh && ready ? id : seen.source === null ? 0 : seen.upTo
   useEffect(() => {
-    if (paneId && fresh) deliveredToPane.set(paneId, id)
-  }, [paneId, fresh, id])
+    if (paneId && given > (deliveredToPane.get(paneId) ?? 0))
+      deliveredToPane.set(paneId, given)
+  }, [paneId, given])
+  useEffect(() => {
+    const had = deliveredToPane.get(paneId) ?? 0
+    waitingRef.current = fresh && !ready && id > had ? id : 0
+  }, [paneId, id, fresh, ready])
   return fresh ? event : undefined
 }
 

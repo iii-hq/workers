@@ -323,6 +323,7 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import { SubagentPages } from './SubagentPages'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
@@ -5323,6 +5324,16 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {conversationsCtx ? (
+                <SubagentPages
+                  className="mb-1 px-1"
+                  chatId={conversation.id}
+                  conversations={
+                    conversationsCtx.conversationRecords ??
+                    conversationsCtx.conversations
+                  }
+                />
+              ) : null}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5354,6 +5365,16 @@ export function ChatView({
                   rootSessionId={conversation.id}
                   connectionState={conversationsCtx.connectionState}
                   onOpen={conversationsCtx.openConversationInPanel}
+                />
+              ) : null}
+              {conversationsCtx ? (
+                <SubagentPages
+                  className="mb-1 px-1"
+                  chatId={conversation.id}
+                  conversations={
+                    conversationsCtx.conversationRecords ??
+                    conversationsCtx.conversations
+                  }
                 />
               ) : null}
               <ConversationBackground

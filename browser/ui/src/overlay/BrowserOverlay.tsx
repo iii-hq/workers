@@ -22,12 +22,12 @@ import {
   BROWSER_ON_SESSION_STARTED_FUNCTION_ID,
   BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
 } from '../lib/browser'
+import { useChatPaths } from '../lib/chat-paths'
 import { cn } from '../lib/cn'
 import { useBrowserEvent } from '../lib/events'
 import { handoffKey, useWaitingHandoffs } from '../lib/handoffs'
 import { shouldOpenBrowserSession } from '../lib/session-open'
 import { forgetTabChat, noteTabChats, subscribeTabChats, tabChats } from '../lib/tab-chats'
-import { useVisibleChat } from '../lib/visible-chat'
 import { useLiveFrames } from '../page/useLiveFrames'
 import { asksAnew, deckOrder, isOtherChats } from './overlay-chat'
 import {
@@ -141,17 +141,21 @@ interface Drag {
 
 export function BrowserOverlay({
   host,
-  conversationId = null,
+  conversationId: chat = null,
 }: { host: Host } & OverlayRenderProps) {
   const order = useSyncExternalStore(
     subscribeBrowserOverlay,
     browserOverlaySessions,
   )
-  const chat = useVisibleChat(host.iii, conversationId)
   const chats = useSyncExternalStore(subscribeTabChats, tabChats)
+  const from = useMemo(
+    () => [...chats.values()].map((conversation_id) => ({ conversation_id })),
+    [chats],
+  )
+  const paths = useChatPaths(host.iii, chat, from)
   // The card the person brought to the front, in the chat they did it in.
   const [raised, setRaised] = useState<{ id: string; chat: string | null } | null>(null)
-  const raisedId = raised?.chat === conversationId ? raised.id : null
+  const raisedId = raised?.chat === chat ? raised.id : null
   const waiting = useWaitingHandoffs(host)
   const askingTabs = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
   // A new request comes before a card brought to the front earlier.
@@ -162,8 +166,8 @@ export function BrowserOverlay({
     requestsRef.current = new Set(requests)
   }, [waiting])
   const sessions = useMemo(
-    () => deckOrder(order, chats, chat, raisedId, askingTabs),
-    [order, chats, chat, raisedId, askingTabs],
+    () => deckOrder(order, chats, chat, paths, raisedId, askingTabs),
+    [order, chats, chat, paths, raisedId, askingTabs],
   )
 
   useBrowserEvent({
@@ -467,10 +471,10 @@ export function BrowserOverlay({
     }
     if (!isFront) {
       bringBrowserOverlayToFront(sessionId)
-      setRaised({ id: sessionId, chat: conversationId })
+      setRaised({ id: sessionId, chat })
     }
     setExpanded((value) => (isFront ? !value : false))
-  }, [conversationId])
+  }, [chat])
 
   // With a mouse there is no pinch: a double-click on a card alternates
   // the default width and twice it (the width transition animates it).
@@ -543,7 +547,7 @@ export function BrowserOverlay({
               expanded={expanded}
               asking={askingTabs.has(sessionId)}
               width={width}
-              otherChat={isOtherChats(sessionId, chats, chat)}
+              otherChat={isOtherChats(sessionId, chats, chat, paths)}
               onReady={onReady}
               onClick={onCardClick}
               onExpand={() => {

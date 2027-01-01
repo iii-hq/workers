@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { startBrowserSession } from '../lib/browser'
-import { askVisibleChat, resetVisibleChats } from '../lib/visible-chat'
+import { askChatPath, resetChatPaths } from '../lib/chat-paths'
 import { BrowserPage } from './index'
 
 const world = vi.hoisted(() => ({
@@ -53,7 +53,7 @@ beforeEach(() => {
     { session_id: 'b2', title: 'Quinces', url: 'https://quinces.example/' },
   ]
   world.stored = null
-  resetVisibleChats()
+  resetChatPaths()
 })
 
 describe('the page beside a chat', () => {
@@ -67,7 +67,8 @@ describe('the page beside a chat', () => {
     expect(html).toContain('</div><button type="button">All tabs')
   })
 
-  it("is empty beside a chat without tabs, whatever other chats' agents do", () => {
+  it("is empty beside a chat without tabs, whatever other chats' agents do", async () => {
+    await askChatPath({ call: async () => ({ meta: {} }) } as never, 'A')
     const html = page({ conversationId: 'B' })
     expect(html).not.toContain('live ')
     expect(html).not.toContain('Pears')
@@ -75,8 +76,10 @@ describe('the page beside a chat', () => {
     expect(html).toContain('New tab')
   })
 
-  it('says so over a tab of another chat that was chosen', () => {
+  it('says so over a tab of another chat that was chosen', async () => {
     world.stored = { B: { tab: 'b1', own: null, all: true } }
+    expect(page({ conversationId: 'B' })).toContain('is not known yet')
+    await askChatPath({ call: async () => ({ meta: {} }) } as never, 'A')
     const html = page({ conversationId: 'B' })
     expect(html).toContain('live Pears')
     expect(html).toContain('From another chat')
@@ -84,17 +87,22 @@ describe('the page beside a chat', () => {
   })
 })
 
-describe("the page beside a sub-agent's conversation", () => {
-  it('counts the tabs of the chat it is part of as its own, once that is known', async () => {
-    expect(page({ conversationId: 'agent' })).toContain('No tabs in this chat')
+describe("a sub-agent's tab", () => {
+  it('shows beside the chat it is part of, marked, once that is known', async () => {
+    world.sessions = [
+      { session_id: 'b1', conversation_id: 'agent', title: 'Pears', url: 'https://pears.example/' },
+    ]
+    // Until then nobody claims that the chat has none.
+    const before = page({ conversationId: 'A' })
+    expect(before).toContain('Some tabs may be from this chat')
+    expect(before).not.toContain('No tabs in this chat')
     const answers = [{ meta: { metadata: { parent_session_id: 'A' } } }, { meta: {} }]
-    await askVisibleChat({ call: async () => answers.shift() } as never, 'agent')
-    const html = page({ conversationId: 'agent' })
+    await askChatPath({ call: async () => answers.shift() } as never, 'agent')
+    const html = page({ conversationId: 'A' })
     expect(html).toContain('live Pears')
-    expect(html).not.toContain('From another chat')
-    // What was picked there stays, under the id that was on screen.
-    world.stored = { agent: { tab: 'b2', own: 'b1', all: true } }
-    expect(page({ conversationId: 'agent' })).toContain('live Quinces')
+    expect(html).toContain('aria-label="From a sub-agent"')
+    expect(html).not.toContain('Back to this chat')
+    expect(page({ conversationId: 'agent' })).not.toContain('From a sub-agent')
   })
 })
 
@@ -104,6 +112,7 @@ describe('the page beside a chat the console has not loaded', () => {
     const html = page({ conversationId: null })
     expect(html).not.toContain('live ')
     expect(html).toContain('All tabs<i>2</i>')
+    expect(html).not.toContain('No tabs in this chat')
   })
 })
 
@@ -124,8 +133,8 @@ describe('opening a tab', () => {
     await startBrowserSession(iii as never, { preview: false, conversationId: 'A' })
     await startBrowserSession(iii as never, { preview: false, conversationId: null })
     expect(iii.call.mock.calls.map((call: unknown[]) => call[1])).toEqual([
-      { preview: false, conversation_id: 'A' },
-      { preview: false },
+      { preview: false, conversation_id: 'A', by: 'person' },
+      { preview: false, by: 'person' },
     ])
   })
 })

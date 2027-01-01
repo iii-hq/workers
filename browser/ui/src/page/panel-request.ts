@@ -11,9 +11,8 @@ import {
   navigateBrowser,
   startBrowserSession,
 } from '../lib/browser'
+import { askChatPath, chatPaths, isPartOf } from '../lib/chat-paths'
 import { localPort } from '../lib/running-servers'
-import { askVisibleChat, visibleChatNow } from '../lib/visible-chat'
-import { isOwnTab } from './chat-tabs'
 
 export interface PanelRequest {
   /** Show this tab. */
@@ -47,9 +46,15 @@ export type OpenedTab = Pick<BrowserSessionStart, 'session_id'>
 /** The last request a tab was opened for, over all pages. */
 interface Opening {
   id: number
-  /** Until it has answered. */
   tab: Promise<OpenedTab | null> | null
+  /** When it answered, epoch ms. */
+  at?: number
+  /** The pages that have it. */
+  had?: Set<string>
 }
+
+/** A page that the request itself put on screen may come after the answer. */
+const LATE_MS = 5_000
 
 /** Kept outside this module: an updated worker brings a new copy of it, while
  * the console goes on counting its requests, and both start over together
@@ -65,8 +70,8 @@ const kept = globalThis as {
 /**
  * The tab a panel request opens, for the chat the request came from, else the
  * page's `conversation`. A request opens one tab: every page on screen gets it,
- * and those that ask before the tab is there share it. Null when there is
- * nothing to open any more: a console hands the last request again to a page
+ * and those that ask before the tab is there, or right after, share it. Each
+ * (`page`) gets it once. Null when there is nothing to open any more: a console hands the last request again to a page
  * that comes back, and the standalone shell (`fromAddress`) has it in its
  * address and sends it again when that is reloaded.
  */
@@ -76,23 +81,33 @@ export function openRequested(
   open: NonNullable<PanelRequest['open']>,
   conversation: string | null,
   fromAddress: boolean,
+  page = '',
 ): Promise<OpenedTab | null> | null {
   const last = kept[OPENING]
-  if (last && event.id <= last.id) return event.id === last.id ? last.tab : null
-  const opening: Opening = { id: event.id, tab: null }
+  if (last && event.id <= last.id) {
+    const late = last.at !== undefined && Date.now() - last.at > LATE_MS
+    if (event.id < last.id || late || (last.at !== undefined && last.had?.has(page))) return null
+    last.had?.add(page)
+    return last.tab
+  }
+  const opening: Opening = { id: event.id, tab: null, had: new Set([page]) }
   kept[OPENING] = opening
-  if (!last && fromAddress && reloaded()) return null
+  if (!last && fromAddress && reloaded() && addressAsks()) return null
   // Asked for on purpose: the page shows it, no preview needed.
   const conversationId = event.conversationId ?? conversation
   const { reuse, ...options } = open
   const start = () =>
     startBrowserSession(iii, { ...options, preview: false, conversationId })
   const tab = reuse && open.url ? linkTab(iii, open.url, conversationId, start) : start()
-  const settled = () => {
-    opening.tab = null
-  }
   opening.tab = tab
-  tab.then(settled, settled)
+  tab.then(
+    () => {
+      opening.at = Date.now()
+    },
+    () => {
+      opening.tab = null
+    },
+  )
   return tab
 }
 
@@ -136,20 +151,22 @@ async function tabAt(
   conversation: string | null,
 ): Promise<BrowserSessionInfo | null> {
   try {
-    const [tabs] = await Promise.all([
-      listBrowserSessions(iii),
-      conversation ? askVisibleChat(iii, conversation) : null,
-    ])
-    const chat = conversation && visibleChatNow(conversation)
+    const tabs = await listBrowserSessions(iii)
     const at = hrefOf(url)
     const local = localPort(url) !== null
+    const matching = tabs.filter(
+      (tab) => hrefOf(tab.url) === at && !tab.incognito && !(local && tab.other_localhost),
+    )
+    if (!conversation) return matching[0] ?? null
+    const own = matching.find((tab) => tab.conversation_id === conversation)
+    if (own) return own
+    // The strip also shows tabs opened by this chat's side chats and sub-agents.
+    const ids = matching.flatMap((tab) => tab.conversation_id || [])
+    await Promise.all(ids.map((id) => askChatPath(iii, id)))
+    const paths = chatPaths()
     return (
-      tabs.find(
-        (tab) =>
-          isOwnTab(tab, chat) &&
-          hrefOf(tab.url) === at &&
-          !tab.incognito &&
-          !(local && tab.other_localhost),
+      matching.find(
+        (tab) => tab.conversation_id && isPartOf(tab.conversation_id, conversation, paths),
       ) ?? null
     )
   } catch {
@@ -168,6 +185,11 @@ function hrefOf(url: string): string {
 function reloaded(): boolean {
   const [navigation] = globalThis.performance?.getEntriesByType?.('navigation') ?? []
   return (navigation as { type?: string } | undefined)?.type === 'reload'
+}
+
+/** Whether the shell's address carries a request, which a reload sends again. */
+function addressAsks(): boolean {
+  return /[?&]context=/.test(globalThis.location?.hash ?? '')
 }
 
 /** Test seam. */

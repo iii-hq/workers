@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserSessionInfo } from '../lib/browser'
 import { noteBrowserLocalhost, type RunningServer, resetServers } from '../lib/running-servers'
-import { resetVisibleChats } from '../lib/visible-chat'
+import { resetChatPaths } from '../lib/chat-paths'
 import { NewTabServers } from './NewTabServers'
 import { ServerBar } from './ServerBar'
 import { serverNews } from './server-news'
@@ -111,7 +111,7 @@ function aWindow() {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   resetServers()
-  resetVisibleChats()
+  resetChatPaths()
   noteBrowserLocalhost('here')
   running = []
   call.mockClear()

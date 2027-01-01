@@ -2,11 +2,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import {
   resetChatsOnScreenForTest,
   setPaneChatShown,
 } from '@/lib/chats-on-screen'
+import { publishSessionParents } from '@/lib/session-parents'
 import {
   fetchWorkspaceLayout,
   setWorkspaceLayout,
@@ -47,10 +56,9 @@ async function render(follow = true) {
   )
   await settle()
 }
+/** What was asked of the layout store is answered. The clock is the test's own. */
 async function settle() {
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 20))
-  })
+  await act(() => vi.advanceTimersByTimeAsync(20))
 }
 async function show(chatId: string) {
   await act(async () => setPaneChatShown('tab-home:pane-chat', chatId))
@@ -62,6 +70,7 @@ async function open(screen: string) {
 
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
   vi.clearAllMocks()
   client.clear()
   resetChatsOnScreenForTest()
@@ -91,6 +100,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -134,6 +144,149 @@ describe('panels follow the chat on screen', () => {
     await act(async () => api.closeChatPane(api.activeTab.paneIds?.[1] ?? ''))
     await settle()
     expect(api.activeTab.screens).toEqual(['chat'])
+  })
+
+  it('a chat opens a page of its own where its sub-agent has the same one', async () => {
+    const theirs = {
+      at: 1,
+      panels: [{ id: 'pane-s', screen: 'ext:ide', size: 0.5, side: 'right' }],
+    }
+    server.chatPanels = { sub: theirs }
+    publishSessionParents([{ id: 'sub', parent: 'a', since: 1 }])
+    onTestFinished(() => publishSessionParents([]))
+    await render()
+    await show('a')
+    expect(api.activeTab.paneIds).toEqual(['pane-chat', 'pane-s'])
+    await open('ext:ide')
+    // The sub-agent's steps back, and is still there beside the sub-agent.
+    expect(api.activeTab.screens).toEqual(['chat', 'ext:ide'])
+    expect(api.activeTab.paneIds).not.toContain('pane-s')
+    expect(server.chatPanels).toMatchObject({ a: {}, sub: theirs })
+    await show('sub')
+    expect(api.activeTab.paneIds).toEqual(['pane-chat', 'pane-s'])
+  })
+
+  describe('with a sub-agent’s browser beside it', () => {
+    beforeEach(async () => {
+      publishSessionParents([{ id: 'sub', parent: 'a', since: 1 }])
+      server.chatPanels = {
+        sub: {
+          at: 1,
+          panels: [
+            { id: 'pane-s', screen: 'ext:browser', size: 0.5, side: 'right' },
+          ],
+        },
+      }
+    })
+    afterEach(() => publishSessionParents([]))
+
+    it('a chat keeps its room when it opens another page', async () => {
+      await render()
+      await show('a')
+      await open('ext:ide')
+      expect(api.activeTab.screens).toHaveLength(3)
+      for (const size of api.activeTab.sizes ?? [])
+        expect(size).toBeGreaterThan(0.25)
+    })
+
+    it('and when the sub-agent has that page too, in the same panel', async () => {
+      const theirs = {
+        id: 'pane-s',
+        screen: 'ext:ide',
+        size: 0.5,
+        side: 'right',
+        tabs: [
+          { id: 'pane-s', screen: 'ext:ide' },
+          { id: 'tab-web', screen: 'ext:browser' },
+        ],
+      }
+      server.chatPanels = { sub: { at: 1, panels: [theirs] } }
+      await render()
+      await show('a')
+      expect(api.activeTab.screens).toEqual(['chat', 'ext:ide'])
+      await open('ext:ide')
+      // Beside the chat's own the sub-agent's shows what is left.
+      expect([...api.activeTab.screens].sort()).toEqual([
+        'chat',
+        'ext:browser',
+        'ext:ide',
+      ])
+      expect(api.activeTab.paneChats?.['pane-s']).toBe('sub')
+      for (const size of api.activeTab.sizes ?? [])
+        expect(size).toBeGreaterThan(0.25)
+      const { size: _size, ...same } = theirs
+      expect(server.chatPanels).toMatchObject({ sub: { panels: [same] } })
+      await show('sub')
+      expect(api.activeTab.screens).toEqual(['chat', 'ext:ide'])
+    })
+
+    it('whatever another workspace tab shows', async () => {
+      server.tabs = [
+        ...(server.tabs as unknown[]),
+        { id: 'tab-b', columns: 1, screens: ['chat:sub'], paneIds: ['p-b'] },
+      ]
+      await render()
+      await show('a')
+      await open('ext:ide')
+      expect(api.activeTab.screens).toHaveLength(3)
+      for (const size of api.activeTab.sizes ?? [])
+        expect(size).toBeGreaterThan(0.25)
+    })
+
+    it('a chat opened from that browser stands next to it', async () => {
+      server.tabs = [
+        {
+          id: 'tab-home',
+          columns: 2,
+          screens: ['chat:a', 'traces'],
+          paneIds: ['pane-a', 'pane-t'],
+        },
+        { id: 'tab-b', columns: 1, screens: ['chat'], paneIds: ['pane-c'] },
+      ]
+      await render()
+      await act(async () =>
+        api.openScreen('chat', { forChat: 'a', relativeTo: 'ext:browser' }),
+      )
+      await settle()
+      expect(api.activeTabId).toBe('tab-home')
+      const { screens } = api.activeTab
+      expect(screens.indexOf('chat')).toBe(screens.indexOf('ext:browser') + 1)
+    })
+
+    it('beside a side chat’s column, that one’s panels stay there', async () => {
+      publishSessionParents([{ id: 'x', parent: 'a', since: 1 }])
+      const theirs = {
+        at: 1,
+        panels: [
+          {
+            id: 'pane-x-web',
+            screen: 'ext:browser',
+            size: 0.25,
+            side: 'right',
+          },
+        ],
+      }
+      server.chatPanels = { x: theirs }
+      server.tabs = [
+        {
+          id: 'tab-home',
+          columns: 2,
+          screens: ['chat:a', 'chat:x'],
+          paneIds: ['pane-a', 'pane-x'],
+        },
+      ]
+      await render()
+      await act(async () => api.openScreen('ext:ide', { forChat: 'a' }))
+      await settle()
+      expect(api.activeTab.screens).toEqual([
+        'chat:a',
+        'ext:ide',
+        'chat:x',
+        'ext:browser',
+      ])
+      expect(api.activeTab.paneChats?.['pane-x-web']).toBe('x')
+      expect(server.chatPanels).toMatchObject({ x: theirs })
+    })
   })
 
   it('it lands in the tab this browser shows, not where another one is', async () => {

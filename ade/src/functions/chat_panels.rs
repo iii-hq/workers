@@ -5,9 +5,12 @@
 //! browser beside all of them. Called from a chat, a page now goes into that
 //! chat's own panels, the `chatPanels` key of the layout document the console
 //! keeps for pages a person opens (`web/src/lib/chat-panels.ts` has the model
-//! and draws them).
+//! and draws them). The shared fixture `web/src/lib/chat-panels.fixtures.json`
+//! keeps both sides honest.
 //!
 //! Which chat is calling decides where a page is shown, nothing else.
+
+use std::sync::{Mutex, PoisonError};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
@@ -15,18 +18,23 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::workspace::{BelongsTo, Direction};
+use super::workspace::{BelongsTo, Direction, is_chat_screen, is_valid_screen};
 
-/// The pages that are a chat's own when nothing else is said. The console
-/// reads it from the page (`belongsTo`), which this worker can't see; the same
-/// two are named in `web/src/lib/chat-panels.ts`.
+/// Whose a page is, by screen, as the page itself says (`belongsTo`). This
+/// worker can't see that; a browser that has loaded the page writes it into the
+/// layout document (`web/src/hooks/use-page-owners.ts`).
+const OWNERS_KEY: &str = "pageOwners";
+/// The pages that are a chat's own when the document says nothing: they may come
+/// from a worker released before a page could say so itself. The same two are
+/// named in `web/src/lib/chat-panels.ts`; both lists can go once the ADE no
+/// longer runs beside a `browser` or an `ide` without `belongsTo`.
 const CHAT_PAGES: [&str; 2] = ["ext:browser", "ext:ide"];
 
 const KEY: &str = "chatPanels";
 /// Half of the tab, what the console gives a page opened beside a chat.
 const DEFAULT_SIZE: f64 = 0.5;
-/// Chats whose panels are remembered, as in the console.
-const MAX_CHATS: usize = 100;
+/// Chats whose panels are remembered, sub-agents counted, as in the console.
+const MAX_CHATS: usize = 300;
 const LOOKUP_TIMEOUT_MS: u64 = 2_000;
 
 /// One panel of the calling chat, as `ade::workspace::list` reports it.
@@ -41,30 +49,82 @@ pub struct ChatPanelSummary {
     pub size: f64,
 }
 
-pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>) -> bool {
+/// Whether `screen` is the calling chat's own: what the caller `asked` for,
+/// else what the page says, else the pages known to be.
+pub fn is_chat_page(screen: &str, asked: Option<BelongsTo>, layout: &Value) -> bool {
+    if !screen.starts_with(super::workspace::EXT_SCREEN_PREFIX) {
+        return false;
+    }
     match asked {
-        Some(BelongsTo::Chat) => screen.starts_with(super::workspace::EXT_SCREEN_PREFIX),
-        Some(BelongsTo::Workspace) => false,
-        None => CHAT_PAGES.contains(&screen),
+        Some(asked) => asked == BelongsTo::Chat,
+        None => match layout[OWNERS_KEY][screen].as_str() {
+            Some("chat") => true,
+            Some("workspace") => false,
+            _ => CHAT_PAGES.contains(&screen),
+        },
     }
 }
 
-fn panels_of<'a>(layout: &'a Value, chat: &str) -> &'a [Value] {
+fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn has_id_and_screen(value: &Value) -> bool {
+    str_of(value, "id").is_some_and(|id| !id.is_empty())
+        && str_of(value, "screen").is_some_and(is_valid_screen)
+}
+
+/// A stored panel as the console reads it (`parsePanel`), or `None` where the
+/// console drops it. What a newer console added stays.
+fn parse_panel(value: &Value) -> Option<Value> {
+    if !has_id_and_screen(value) || str_of(value, "screen").is_some_and(is_chat_screen) {
+        return None;
+    }
+    let mut panel = value.clone();
+    let fields = panel.as_object_mut()?;
+    let size = fields.get("size").and_then(Value::as_f64);
+    if !size.is_some_and(|size| size > 0.0 && size < 1.0) {
+        fields.insert("size".to_string(), json!(DEFAULT_SIZE));
+    }
+    let side = json!(side_of(value));
+    fields.insert("side".to_string(), side);
+    if !fields.get("after").is_some_and(Value::is_string) {
+        fields.remove("after");
+    }
+    let tabs: Vec<Value> = tabs_of(value)
+        .iter()
+        .filter(|tab| has_id_and_screen(tab))
+        .cloned()
+        .collect();
+    if tabs.is_empty() {
+        fields.remove("tabs");
+    } else {
+        fields.insert("tabs".to_string(), Value::Array(tabs));
+    }
+    Some(panel)
+}
+
+fn panels_of(layout: &Value, chat: &str) -> Vec<Value> {
     layout
         .get(KEY)
         .and_then(|chats| chats.get(chat))
         .and_then(|set| set.get("panels"))
         .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_panel)
+        .collect()
+}
+
+fn tabs_of(panel: &Value) -> &[Value] {
+    panel
+        .get("tabs")
+        .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether the console draws this panel (`parsePanel`), or drops it.
-fn is_drawn(panel: &Value) -> bool {
-    panel["id"].as_str().is_some_and(|id| !id.is_empty()) && panel["screen"].is_string()
-}
-
 fn side_of(panel: &Value) -> &str {
-    match panel["side"].as_str() {
+    match str_of(panel, "side") {
         Some("left") => "left",
         _ => "right",
     }
@@ -72,30 +132,24 @@ fn side_of(panel: &Value) -> &str {
 
 /// Every screen a panel holds: the one in front and its other tabs.
 fn holds(panel: &Value, screen: &str) -> bool {
-    panel["screen"] == screen
-        || panel["tabs"]
-            .as_array()
-            .is_some_and(|tabs| tabs.iter().any(|tab| tab["screen"] == screen))
+    panel["screen"] == screen || tabs_of(panel).iter().any(|tab| tab["screen"] == screen)
 }
 
 pub fn has(layout: &Value, chat: &str, screen: &str) -> bool {
     panels_of(layout, chat)
         .iter()
-        .any(|panel| is_drawn(panel) && holds(panel, screen))
+        .any(|panel| holds(panel, screen))
 }
 
 pub fn list(layout: &Value, chat: &str) -> Vec<ChatPanelSummary> {
     panels_of(layout, chat)
         .iter()
-        .filter(|panel| is_drawn(panel))
         .filter_map(|panel| {
             let screen = panel["screen"].as_str()?;
             Some(ChatPanelSummary {
                 screen: screen.to_string(),
-                tabs: panel["tabs"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+                tabs: tabs_of(panel)
+                    .iter()
                     .filter_map(|tab| tab["screen"].as_str())
                     .filter(|other| *other != screen)
                     .map(str::to_string)
@@ -146,11 +200,7 @@ pub fn open(
     new_id: impl Fn() -> String,
     now: i64,
 ) -> bool {
-    let mut list: Vec<Value> = panels_of(layout, chat)
-        .iter()
-        .filter(|panel| is_drawn(panel))
-        .cloned()
-        .collect();
+    let mut list = panels_of(layout, chat);
     let side = match direction {
         Direction::Right => "right",
         Direction::Left => "left",
@@ -164,7 +214,7 @@ pub fn open(
         Some(at) => {
             let panel = &mut list[at];
             if held.is_none() {
-                let mut tabs = panel["tabs"].as_array().cloned().unwrap_or_default();
+                let mut tabs = tabs_of(panel).to_vec();
                 if tabs.is_empty() {
                     tabs.push(json!({ "id": panel["id"], "screen": panel["screen"] }));
                 }
@@ -196,32 +246,48 @@ pub fn open(
 
 /// Close `screen` in `chat`'s panels. Whether it was there.
 pub fn close(layout: &mut Value, chat: &str, screen: &str, now: i64) -> bool {
-    let before = panels_of(layout, chat).to_vec();
+    let before = panels_of(layout, chat);
     if !before.iter().any(|panel| holds(panel, screen)) {
         return false;
     }
     let kept = before
         .into_iter()
-        .filter_map(|mut panel| {
-            if !holds(&panel, screen) {
-                return Some(panel);
+        .filter_map(|panel| {
+            if holds(&panel, screen) {
+                without_page(panel, screen)
+            } else {
+                Some(panel)
             }
-            let tabs: Vec<Value> = panel["tabs"]
-                .as_array()?
-                .iter()
-                .filter(|tab| tab["screen"] != screen)
-                .cloned()
-                .collect();
-            let next = tabs.last()?.clone();
-            if panel["screen"] == screen {
-                panel["screen"] = next["screen"].clone();
-            }
-            panel["tabs"] = Value::Array(tabs);
-            Some(panel)
         })
         .collect();
     store(layout, chat, kept, now);
     true
+}
+
+/// `panel` without the page `screen`, or `None` when that was its only one. In
+/// front comes the page after it, else the one before, as in the console
+/// (`withPaneTabClosed`).
+fn without_page(mut panel: Value, screen: &str) -> Option<Value> {
+    let mut tabs = tabs_of(&panel).to_vec();
+    // A list without the page in front is none, there as here.
+    if !tabs.iter().any(|tab| tab["screen"] == panel["screen"]) {
+        tabs = vec![json!({ "id": panel["id"], "screen": panel["screen"] })];
+    }
+    let Some(at) = tabs.iter().position(|tab| tab["screen"] == screen) else {
+        return Some(panel);
+    };
+    tabs.remove(at);
+    let next = tabs.get(at).or(tabs.last())?["screen"].clone();
+    if panel["screen"] == screen {
+        panel["screen"] = next;
+    }
+    // One page alone is the panel itself, unless it has another id.
+    if tabs.len() == 1 && tabs[0]["id"] == panel["id"] {
+        panel.as_object_mut()?.remove("tabs");
+    } else {
+        panel["tabs"] = Value::Array(tabs);
+    }
+    Some(panel)
 }
 
 /// `close` for every chat, for a caller that is none.
@@ -238,8 +304,12 @@ pub fn close_everywhere(layout: &mut Value, screen: &str, now: i64) -> bool {
     closed
 }
 
-/// Whether panels belong to chats (`tabs.follow_chat`). On when it can't be
-/// read: that is the default. Asked once, an open doesn't wait for retries.
+/// What `tabs.follow_chat` said when it could be read last.
+static FOLLOWED: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether panels belong to chats (`tabs.follow_chat`). While it can't be read
+/// it stays what it was last, and the log says so. Asked once, an open doesn't
+/// wait for retries.
 pub async fn follow_chat(iii: &IIIClient) -> bool {
     let request = CallRequest {
         function_id: "configuration::get".to_string(),
@@ -248,30 +318,26 @@ pub async fn follow_chat(iii: &IIIClient) -> bool {
         timeout_ms: Some(LOOKUP_TIMEOUT_MS),
     };
     let answer: Result<Value, Error> = iii.call(request.namespace("default")).await;
-    answer
-        .ok()
-        .and_then(|answer| {
-            answer
-                .pointer("/value/tabs/follow_chat")
-                .and_then(Value::as_bool)
-        })
-        .unwrap_or(true)
+    let mut last = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
+    follows(answer, &mut last)
 }
 
-/// The chat a person sees for the calling session. `None` when that can't be
-/// found out, rather than a panel beside a chat nobody has on screen: the page
-/// is then every chat's, as it always was.
-pub async fn visible_chat(iii: &IIIClient, session_id: &str) -> Option<String> {
-    iii_calling_chat::visible_chat(session_id, |id| async move {
-        let request = CallRequest {
-            function_id: "session::get".to_string(),
-            payload: json!({ "session_id": id }),
-            action: None,
-            timeout_ms: Some(LOOKUP_TIMEOUT_MS),
-        };
-        iii.call(request).await.ok()
-    })
-    .await
+/// The setting in `answer`, on where the entry doesn't name it: that is the
+/// default, and it counts too for a setting nobody could read yet.
+fn follows(answer: Result<Value, Error>, last: &mut Option<bool>) -> bool {
+    match answer {
+        Ok(entry) => *last.insert(
+            entry
+                .pointer("/value/tabs/follow_chat")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        ),
+        Err(error) => {
+            let follow_chat = last.unwrap_or(true);
+            tracing::warn!(%error, follow_chat, "tabs.follow_chat could not be read");
+            follow_chat
+        }
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +355,66 @@ mod tests {
 
     fn opened(layout: &mut Value, chat: &str, screen: &str, id: &impl Fn() -> String) -> bool {
         open(layout, chat, screen, Direction::Right, None, id, 7)
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_read_stays_what_it_was() {
+        let entry = |tabs: Value| Ok(json!({ "value": { "tabs": tabs } }));
+        let lost = || Err(Error::Timeout);
+        let mut last = None;
+        // Never read yet: the default.
+        assert!(follows(lost(), &mut last));
+        assert_eq!(last, None);
+        assert!(!follows(entry(json!({ "follow_chat": false })), &mut last));
+        assert!(!follows(lost(), &mut last));
+        // An entry without the key is the default again.
+        assert!(follows(entry(json!({})), &mut last));
+        assert!(follows(lost(), &mut last));
+    }
+
+    /// The console runs the same cases (`web/src/lib/chat-panels.contract.test.ts`).
+    #[test]
+    fn it_reads_and_changes_panels_as_the_console_does() {
+        let fixtures: Value =
+            serde_json::from_str(include_str!("../../web/src/lib/chat-panels.fixtures.json"))
+                .unwrap();
+        let cases = |part: &str| fixtures[part].as_array().unwrap().clone();
+        let stored =
+            |case: &Value| json!({ "chatPanels": { "c": { "at": 1, "panels": case["panels"] } } });
+        // A chat without panels is forgotten: nothing is what an empty list says.
+        let written = |layout: &Value, case: &Value| {
+            let panels = layout.pointer("/chatPanels/c/panels").cloned();
+            assert_eq!(panels.unwrap_or(json!([])), case["expect"], "{case}");
+        };
+        for case in cases("read") {
+            let read = panels_of(&stored(&case), "c");
+            assert_eq!(json!(read), case["expect"], "{case}");
+        }
+        for case in cases("open") {
+            let mut layout = stored(&case);
+            let side = match case["side"].as_str() {
+                Some("left") => Direction::Left,
+                _ => Direction::Right,
+            };
+            let screen = case["screen"].as_str().unwrap();
+            open(&mut layout, "c", screen, side, None, || "new".into(), 7);
+            written(&layout, &case);
+        }
+        for case in cases("close") {
+            let mut layout = stored(&case);
+            assert!(close(&mut layout, "c", case["screen"].as_str().unwrap(), 7));
+            written(&layout, &case);
+        }
+        for case in cases("owners") {
+            let screen = case["screen"].as_str().unwrap();
+            let layout = json!({ "pageOwners": { screen: case["says"] } });
+            assert_eq!(
+                json!(is_chat_page(screen, None, &layout)),
+                case["chats"],
+                "{case}"
+            );
+        }
+        assert_eq!(fixtures["maxChats"], MAX_CHATS);
     }
 
     #[test]
@@ -395,10 +521,35 @@ mod tests {
 
     #[test]
     fn whose_page_it_is() {
-        assert!(is_chat_page("ext:browser", None));
-        assert!(!is_chat_page("ext:kanban", None));
-        assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat)));
-        assert!(!is_chat_page("ext:browser", Some(BelongsTo::Workspace)));
-        assert!(!is_chat_page("traces", Some(BelongsTo::Chat)));
+        let nothing = json!({});
+        assert!(is_chat_page("ext:browser", None, &nothing));
+        assert!(!is_chat_page("ext:kanban", None, &nothing));
+        assert!(is_chat_page("ext:kanban", Some(BelongsTo::Chat), &nothing));
+        assert!(!is_chat_page(
+            "ext:browser",
+            Some(BelongsTo::Workspace),
+            &nothing
+        ));
+        assert!(!is_chat_page("traces", Some(BelongsTo::Chat), &nothing));
+
+        // What the page says counts before the names known here, and what the
+        // caller asked for before both.
+        let said = json!({ "pageOwners": {
+            "ext:notes": "chat", "ext:browser": "workspace", "ext:ide": 7, "traces": "chat"
+        } });
+        assert!(is_chat_page("ext:notes", None, &said));
+        assert!(!is_chat_page(
+            "ext:notes",
+            Some(BelongsTo::Workspace),
+            &said
+        ));
+        assert!(!is_chat_page("ext:browser", None, &said));
+        assert!(is_chat_page("ext:ide", None, &said));
+        assert!(!is_chat_page("traces", None, &said));
+        assert!(!is_chat_page(
+            "ext:notes",
+            None,
+            &json!({ "pageOwners": [] })
+        ));
     }
 }
