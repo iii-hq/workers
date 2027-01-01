@@ -399,6 +399,11 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     if s.parent.is_some() {
         return Some("the conversation is a sub-agent's");
     }
+    // It has the permission mode of whoever started it, and none of the
+    // Chat's cards (`adopt.rs`).
+    if s.outside {
+        return Some("the turn runs in a Claude Code that the Chat did not start");
+    }
     if s.launching.try_lock().is_err() {
         return Some("Claude Code is starting");
     }
@@ -1178,6 +1183,7 @@ esac
             effort: None,
             skip_permissions: None,
             options: None,
+            auto_compact: None,
         };
         // Its terminal shows no prompt: the launch fails after the start.
         assert!(w.ensure_claude("s1", &want).await.is_err());

@@ -5,26 +5,29 @@ name: Publish npm packages
 # against it) and @iii-dev/native-ui (the native-app SDK). Inside the repo both
 # stay linked through workspace:*, so a version is only what npm serves.
 #
-# The org's NPM_TOKEN can only stage a version (`npm stage publish`); a
-# maintainer approves it with 2FA (`npm stage approve <id>` or npmjs.com), and
-# only then is it on the registry. So a release takes two runs:
+# npm signs the workflow in by trusted publishing (OIDC) when the package trusts
+# it on npmjs.com, and with the org's NPM_TOKEN (granular, bypass 2FA) when it
+# does not. npm ends direct publishing by such tokens in January 2027
+# (https://gh.io/npm-gat-bypass2fa-deprecation), so each package needs, once, from
+# a maintainer with 2FA:
 #
-#   1. A push to main packs each package and compares the shipped files with
-#      the registry's `latest` (.github/scripts/npm_package_release.py):
-#        - same files                → nothing to stage;
-#        - different files           → stage the next version, from the
-#                                      conventional commits since the last
-#                                      version change (feat → minor,
-#                                      `!`/BREAKING CHANGE → major, minor below
-#                                      1.0.0, anything else → patch);
-#        - package.json ahead of npm → stage that hand-picked version as is
-#                                      (first publication included);
-#        - a stage still pending     → stage nothing until it is approved or
-#                                      rejected.
-#   2. Once approved, the next run (push or the hourly schedule) sees npm ahead
-#      of package.json and commits the version with the subject Release
-#      Control's drift skips (as sync-manifest-versions.yml does), then tags
-#      `<name>@<version>` on the commit that set it.
+#   npm trust github @iii-dev/<package> --repo iii-hq/workers \
+#     --file publish-npm-packages.yml --allow-publish
+#
+# Each run packs every package and compares the shipped files with the registry's
+# `latest` (.github/scripts/npm_package_release.py):
+#   - same files                → nothing to publish;
+#   - different files           → publish the next version, from the conventional
+#                                 commits since the last version change (feat →
+#                                 minor, `!`/BREAKING CHANGE → major, minor below
+#                                 1.0.0, anything else → patch), past any version
+#                                 waiting in npm's staging area: npm refuses to
+#                                 publish that number;
+#   - package.json ahead of npm → publish that hand-picked version as is (first
+#                                 publication included).
+# It then commits the version with the subject Release Control's drift skips (as
+# sync-manifest-versions.yml does) and tags `<name>@<version>` on that commit. A
+# version whose commit never landed is written by the next run.
 #
 # A dispatch can pick one package, force a patch/minor/major bump, or dry-run.
 
@@ -38,9 +41,6 @@ on:
       - 'pnpm-workspace.yaml'
       - '.github/scripts/npm_package_release.py'
       - '.github/workflows/publish-npm-packages.yml'
-  schedule:
-    # Picks up approved stages: write their version and tag.
-    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       package:
@@ -49,12 +49,12 @@ on:
         options: [all, console-ui, native-ui]
         default: all
       bump:
-        description: auto reads the commits and skips unchanged packages; patch, minor or major always stage
+        description: auto reads the commits and skips unchanged packages; patch, minor or major always publish
         type: choice
         options: [auto, patch, minor, major]
         default: auto
       dry_run:
-        description: Plan and pack only; stage, commit and tag nothing
+        description: Plan and pack only; publish, commit and tag nothing
         type: boolean
         default: false
 
@@ -76,10 +76,8 @@ jobs:
     permissions:
       # Push the version commit and tag to main.
       contents: write
-      # npm provenance.
+      # Trusted publishing and npm provenance.
       id-token: write
-      # Ask for the approval of a stage that has waited for a day.
-      issues: write
     strategy:
       fail-fast: false
       # One at a time: each job may push a version commit to main, and the
@@ -135,9 +133,8 @@ jobs:
           name=$(node -p "require('./$PACKAGE_DIR/package.json').name")
           staged=$RUNNER_TEMP/staged.json
           if ! npm stage list "$name" --json > "$staged"; then
-            # A package that was never published may have no stage listing;
-            # a wrong guess here only makes `npm stage publish` refuse a
-            # version that is already staged.
+            # A wrong guess here only makes `npm publish` refuse a version
+            # that is staged.
             echo "::warning::npm stage list $name failed; assuming nothing is staged"
             echo '[]' > "$staged"
             echo "STAGES_UNKNOWN=true" >> "$GITHUB_ENV"
@@ -155,60 +152,8 @@ jobs:
             --staged-json "$STAGED_JSON" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Write and tag the published version
-        if: env.DRY_RUN != 'true' && steps.plan.outputs.latest != ''
-        env:
-          SYNC: ${{ steps.plan.outputs.sync }}
-          LATEST: ${{ steps.plan.outputs.latest }}
-          NAME: ${{ steps.plan.outputs.name }}
-        run: |
-          set -euo pipefail
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if [ -n "$SYNC" ]; then
-            python3 .github/scripts/npm_package_release.py set-version --package-dir "$PACKAGE_DIR" --version "$SYNC"
-            # package.json, and src/version.ts where the package says its version in code.
-            # Release Control's drift skips commits with exactly this subject.
-            git commit --quiet --message 'chore(release): sync package manifests to published versions' \
-              --message "$NAME@$SYNC" -- "$PACKAGE_DIR"
-            for attempt in 1 2 3; do
-              git push origin HEAD:main && break
-              if [ "$attempt" = 3 ]; then exit 1; fi
-              git pull --rebase origin main
-            done
-          fi
-          # Tag the commit that set the registry's latest, once.
-          current=$(node -p "require('./$PACKAGE_DIR/package.json').version")
-          tag="$NAME@$LATEST"
-          if [ "$current" = "$LATEST" ] && ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            git tag "$tag" "$(python3 .github/scripts/npm_package_release.py baseline --package-dir "$PACKAGE_DIR")"
-            git push origin "refs/tags/$tag"
-          fi
-
-      # npm tells nobody that a stage waits, and nothing newer is staged until it is approved or rejected.
-      - name: Ask for an approval a day late
-        if: env.DRY_RUN != 'true' && env.STAGES_UNKNOWN != 'true' && steps.plan.outputs.name != ''
-        # An issue that can't be written stops no release.
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAME: ${{ steps.plan.outputs.name }}
-          OVERDUE: ${{ steps.plan.outputs.overdue }}
-          STAGE_ID: ${{ steps.plan.outputs.overdue_id }}
-          APPROVER: sergiofilhowz
-        run: |
-          set -euo pipefail
-          open=$(gh issue list --state open --author app/github-actions --limit 200 --json number,title)
-          title=${OVERDUE:+"npm: approve $NAME@$OVERDUE"}
-          if [ -n "$title" ] && ! jq -e --arg t "$title" 'any(.[]; .title == $t)' <<< "$open" >/dev/null; then
-            gh issue create --title "$title" --assignee "$APPROVER" --body "\`$NAME@$OVERDUE\` has waited on npm for more than a day, and no newer version is staged until it is approved or rejected: \`npm stage approve $STAGE_ID\` or \`npm stage reject $STAGE_ID\` (2FA). This issue closes by itself."
-          fi
-          jq -r --arg p "npm: approve $NAME@" --arg t "$title" \
-            '.[] | select((.title | startswith($p)) and .title != $t) | .number' <<< "$open" |
-            while read -r n; do gh issue close "$n" --comment 'Approved or rejected.'; done
-
       - name: Check
-        if: steps.plan.outputs.action == 'stage'
+        if: steps.plan.outputs.action == 'publish'
         env:
           # The native-ui test host's wall-time deadlines (see ci.yml).
           III_NATIVE_UI_BUDGET_SCALE: '4'
@@ -229,30 +174,78 @@ jobs:
               ;;
           esac
 
-      - name: Stage on npm
-        id: stage
-        if: steps.plan.outputs.action == 'stage'
+      - name: Publish to npm
+        id: publish
+        if: steps.plan.outputs.action == 'publish'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NAME: ${{ steps.plan.outputs.name }}
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
           set -euo pipefail
-          # Only the tarball carries the new version: package.json in main
-          # follows once the stage is approved and on the registry.
           python3 .github/scripts/npm_package_release.py set-version --package-dir "$PACKAGE_DIR" --version "$VERSION"
           rm -rf "$PACK_DIR" && mkdir -p "$PACK_DIR"
           (cd "$PACKAGE_DIR" && pnpm pack --pack-destination "$PACK_DIR")
           tarball=$(ls "$PACK_DIR"/*.tgz)
           if [ "$DRY_RUN" = true ]; then
-            npm stage publish "$tarball" --access public --dry-run
-          else
-            npm stage publish "$tarball" --access public --provenance | tee "$RUNNER_TEMP/stage.out"
-            stage_id=$(sed -n 's/.*staged with id \([^)]*\)).*/\1/p' "$RUNNER_TEMP/stage.out" | head -n 1)
-            echo "id=$stage_id" >> "$GITHUB_OUTPUT"
+            npm publish "$tarball" --access public --dry-run
+            exit 0
           fi
+          if ! npm publish "$tarball" --access public --provenance </dev/null; then
+            echo "::error::npm refused $NAME@$VERSION. If it asked for 2FA or a stage, the package does not trust this workflow yet: see the top of publish-npm-packages.yml"
+            if [ "${STAGES_UNKNOWN:-}" = true ]; then
+              echo "::error::The staged versions could not be listed: $VERSION may be one of them, and npm refuses to publish it"
+            fi
+            exit 1
+          fi
+          # The next run compares with the registry's latest: leave it no stale one.
+          for _ in $(seq 30); do
+            latest=$(curl -fsS "https://registry.npmjs.org/$NAME" | jq -r '."dist-tags".latest' || true)
+            if [ "$latest" = "$VERSION" ]; then exit 0; fi
+            sleep 6
+          done
+          echo "::warning::$NAME@$VERSION was published and the registry still says $latest"
+
+      - name: Write and tag the published version
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' && steps.plan.outputs.action != '' }}
+        env:
+          NAME: ${{ steps.plan.outputs.name }}
+          CURRENT: ${{ steps.plan.outputs.current }}
+          LATEST: ${{ steps.plan.outputs.latest }}
+          SYNC: ${{ steps.plan.outputs.sync }}
+          PUBLISHED: ${{ steps.publish.outcome == 'success' && steps.plan.outputs.version || '' }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # The publish wrote its version for the tarball.
+          git checkout --quiet -- "$PACKAGE_DIR"
+          record() {
+            if [ "$(node -p "require('./$PACKAGE_DIR/package.json').version")" != "$1" ]; then
+              python3 .github/scripts/npm_package_release.py set-version --package-dir "$PACKAGE_DIR" --version "$1"
+              # package.json, and src/version.ts where the package says its version in code.
+              # Release Control's drift skips commits with exactly this subject.
+              git commit --quiet --message 'chore(release): sync package manifests to published versions' \
+                --message "$NAME@$1" -- "$PACKAGE_DIR"
+              for attempt in 1 2 3; do
+                git push origin HEAD:main && break
+                if [ "$attempt" = 3 ]; then exit 1; fi
+                git pull --rebase origin main
+              done
+            fi
+            # Tag the commit that set the version, once.
+            local tag="$NAME@$1"
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              git tag "$tag" "$(python3 .github/scripts/npm_package_release.py baseline --package-dir "$PACKAGE_DIR")"
+              git push origin "refs/tags/$tag"
+            fi
+          }
+          # The registry's latest, when main lacks it: published by hand, or its commit never landed.
+          if [ -n "$SYNC" ] || { [ -n "$LATEST" ] && [ "$CURRENT" = "$LATEST" ]; }; then record "$LATEST"; fi
+          if [ -n "$PUBLISHED" ]; then record "$PUBLISHED"; fi
 
       - name: Summary
-        if: always() && steps.plan.outputs.action != ''
+        if: ${{ !cancelled() && steps.plan.outputs.action != '' }}
         env:
           NAME: ${{ steps.plan.outputs.name }}
           ACTION: ${{ steps.plan.outputs.action }}
@@ -261,21 +254,16 @@ jobs:
           VERSION: ${{ steps.plan.outputs.version }}
           SYNC: ${{ steps.plan.outputs.sync }}
           REASON: ${{ steps.plan.outputs.reason }}
-          STAGE_ID: ${{ steps.stage.outputs.id }}
+          OUTCOME: ${{ steps.publish.outcome }}
         run: |
           {
             echo "### $NAME"
             echo
-            echo "| action | version | package.json | npm latest | synced | dry run |"
-            echo "| --- | --- | --- | --- | --- | --- |"
-            echo "| $ACTION | $VERSION | $CURRENT | ${LATEST:-none} | ${SYNC:-no} | $DRY_RUN |"
+            echo "| action | outcome | version | package.json | npm latest | synced | dry run |"
+            echo "| --- | --- | --- | --- | --- | --- | --- |"
+            echo "| $ACTION | $OUTCOME | $VERSION | $CURRENT | ${LATEST:-none} | ${SYNC:-no} | $DRY_RUN |"
             echo
             echo "$REASON"
-            if [ -n "$STAGE_ID" ]; then
-              echo
-              echo "Staged as \`$STAGE_ID\`. A maintainer approves it with \`npm stage approve $STAGE_ID\`" \
-                "(or on npmjs.com); the next run writes the version to package.json and tags it."
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   index:

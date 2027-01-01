@@ -27,6 +27,13 @@ export const EXPIRED_TITLE = 'The sign-in link expired'
 export const CANCELLED_TITLE = 'This sign-in stopped'
 export const FAILED_TITLE = "Claude Code couldn't sign in"
 export const START_FAILED_TITLE = "Couldn't get a sign-in link"
+export const NOT_INSTALLED_TITLE = "Claude Code isn't installed"
+export const INSTALL_FAILED_TITLE = "Couldn't install Claude Code"
+/** An older provider-claude-code, which has no install to run. */
+export const CANNOT_INSTALL =
+  'Signing in needs Claude Code, and this version of provider-claude-code cannot install it from here.'
+export const INSTALL_BY_HAND =
+  "To install it yourself, run this in a terminal on the engine's computer, then try again."
 export const NO_REASON = 'The worker gave no reason.'
 /** An account's menu while a sign-in for it is under way. */
 export const CANCEL_SIGN_IN = 'Cancel sign-in'

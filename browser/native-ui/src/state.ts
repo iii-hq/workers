@@ -5,7 +5,18 @@
  * pass through here (D5). One VM per worker, so module state is the app's.
  */
 
-import { batch, createList, createSignal, createStore, iii, reconcile, untrack, unwrap } from '@iii-dev/native-ui'
+import {
+  batch,
+  createList,
+  createSignal,
+  createStore,
+  iii,
+  type JsonObject,
+  type JsonValue,
+  reconcile,
+  untrack,
+  unwrap,
+} from '@iii-dev/native-ui'
 import { displayUrl, isBlank, isFault, NOT_WEB, tabTitle, webUrl } from './address'
 import {
   browser,
@@ -13,6 +24,8 @@ import {
   type HistoryResult,
   holderOf,
   type Navigated,
+  PICK_LATE_MS,
+  type Picked,
   type SessionInfo,
   type SessionStarted,
   type SessionStopped,
@@ -104,7 +117,11 @@ export function ordered(list: readonly SessionInfo[]): SessionInfo[] {
 }
 
 /** The rows of the list: a header per group that has tabs, then its tabs. */
-export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow[] {
+export function rowsOf(
+  list: readonly SessionInfo[],
+  sel: string | null,
+  recorded: (id: string) => boolean = () => false,
+): TabRow[] {
   const rows: TabRow[] = []
   const group = (label: string, key: string, items: SessionInfo[]) => {
     if (!items.length) return
@@ -115,10 +132,10 @@ export function rowsOf(list: readonly SessionInfo[], sel: string | null): TabRow
         key: s.session_id,
         kind: asleep ? 2 : 0,
         title: tabTitle(s.title, s.url),
-        icon: asleep ? 'moon' : s.incognito ? 'eye-off' : 'globe',
+        icon: recorded(s.session_id) ? 'film' : asleep ? 'moon' : s.incognito ? 'eye-off' : 'globe',
         selected: s.session_id === sel,
       }
-      const sub = displayUrl(s.url)
+      const sub = [recorded(s.session_id) ? 'Recording' : '', displayUrl(s.url)].filter(Boolean).join(' · ')
       if (sub) row.subtitle = sub
       rows.push(row)
     }
@@ -145,24 +162,30 @@ const held = new Map<string, SessionInfo>()
 const MISSING = 'missing'
 /** Tabs this app is closing: their `session-stopped` is no news. */
 const closing = new Set<string>()
-/** Tabs the person closed that Undo still brings back, each as it is by now: out of sight, and not stopped yet. */
-const undoable = new Map<string, { info: SessionInfo; stop: () => void }>()
+/** A tab the person closed that Undo still brings back: as it is by now, and the tabs that stood before it. */
+interface Away {
+  info: SessionInfo
+  before: readonly string[]
+  stop: () => void
+}
+/** Those tabs, in the order they were closed: out of sight, and not stopped yet. */
+const undoable = new Map<string, Away>()
 let reading = false
 let readAgain = false
 let refreshTimer: number | undefined
 /** Counts what was heard or answered of handoffs: a read that began before
  * the last of it does not know it. */
 let handoffNews = 0
-/** Counts what was heard of the tabs, and the last of it of each: the same, for each on its own. */
-let news = 0
-const heardAt = new Map<string, number>()
-
 /** What an event says of a tab. */
-type Heard = Partial<Pick<SessionInfo, 'url' | 'title' | 'active' | 'holder' | 'asks'>>
+type Heard = Partial<Pick<SessionInfo, 'url' | 'title' | 'active' | 'holder' | 'asks' | 'wrong'>>
+/** Counts what was heard of the tabs, and of each tab the last word on each of these: the same, for each on its own. */
+let news = 0
+const heardAt = new Map<string, { [Of in keyof Heard]?: number }>()
 
 /** An event, or an answer, says how tab `id` is now: no wait for the next read. */
 function heard(id: string, now: Heard): void {
-  heardAt.set(id, ++news)
+  news++
+  heardAt.set(id, { ...heardAt.get(id), ...Object.fromEntries(Object.keys(now).map((of) => [of, news])) })
   const s = unwrap(known)[id]
   if (s) setKnown(id, reconcile(joined(s, now)))
   const away = undoable.get(id)
@@ -265,11 +288,12 @@ export function refreshSoon(ms = 150): void {
 function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number): void {
   for (const s of fresh) held.delete(s.session_id)
   const all = [...fresh, ...held.values()].map((s) => {
-    // Heard after this read began: that is newer.
+    // Heard after this read began: that is newer, and no more than that.
     const id = s.session_id
-    const now = (heardAt.get(id) ?? 0) > began ? (undoable.get(id)?.info ?? unwrap(known)[id]) : undefined
-    return now
-      ? joined(s, { url: now.url, title: now.title, active: now.active, holder: now.holder, asks: now.asks })
+    const had = undoable.get(id)?.info ?? unwrap(known)[id]
+    const said = Object.entries(heardAt.get(id) ?? {}).filter(([, at]) => at > began)
+    return had && said.length
+      ? joined(s, Object.fromEntries(said.map(([of]) => [of, had[of as keyof Heard]])) as Heard)
       : s
   })
   const ids = new Set(all.map((s) => s.session_id))
@@ -290,6 +314,7 @@ function applyList(fresh: SessionInfo[], handoffsCurrent: boolean, began: number
     if (tab.closed() === MISSING) tab.setClosed(null)
     if (s.url && tab.navigating === 0) tab.setUrl(s.url)
     tab.setTitle(s.title ?? '')
+    if (s.holder) tab.anew = false
     if (s.holder?.step) heardSteps(tab, [s.holder.step])
     // A handoff requested before this app looked, or over since.
     if (handoffsCurrent && s.handoffs && !tab.closed())
@@ -327,7 +352,7 @@ function show(id: string | null): void {
       tab.setWaking(info?.active === false)
       if (info?.active === false) {
         tab.lastUsed = info.last_used_ms
-        tab.anew = true
+        tab.anew = !info.holder
       }
       // The tab becomes a phone the size of the view when RemoteScreen
       // resizes it; a page loaded before that keeps the desktop user agent.
@@ -347,6 +372,29 @@ export function tabOrder(): string[] {
   return ordered(sessions()).map((s) => s.session_id)
 }
 
+/** Counts the pages opened and left: nobody says which one is on top. */
+let moves = 0
+
+/** Opens page `name`; what it was left with, once it is. */
+export async function goTo<R extends JsonValue>(name: string, params?: JsonObject): Promise<R | null> {
+  moves++
+  try {
+    return await iii.nav.push<R>(name, params)
+  } finally {
+    moves++
+  }
+}
+
+/**
+ * Says later whether the person is still where they are now: an answer that
+ * comes late opens nothing over another place. It isn't told by the pages that
+ * lie over the tabs, for the app may be open twice.
+ */
+export function stay(): () => boolean {
+  const [at, tab] = [moves, selected()]
+  return () => moves === at && selected() === tab && draft() === null
+}
+
 /** Counts the new tabs asked for: one that is slow to start takes the place of its own screen, not of a later one. */
 let drafts = 0
 
@@ -361,8 +409,8 @@ const SIZED_MS = 1500
 
 /**
  * `sessions::start`, then the new tab opens and goes to `url`. False when
- * there is none. `from`: the closed tab whose place it takes; without one it
- * takes the new tab's screen, where the person still is.
+ * there is none. `from`: the tab that it is opened from, or in place of;
+ * without one it takes the new tab's screen, where the person still is.
  */
 export async function openAt(url: string, incognito: boolean, from?: OpenTab): Promise<boolean> {
   if (starting()) return false
@@ -422,6 +470,12 @@ function undo(text: string): Promise<boolean> {
   })
 }
 
+/** `list` with a tab that was away in its place again: right after the last of those that stood before it. */
+function withBack(list: SessionInfo[], away: Away): SessionInfo[] {
+  const at = list.reduce((after, s, i) => (away.before.includes(s.session_id) ? i + 1 : after), 0)
+  return [...list.slice(0, at), away.info, ...list.slice(at)]
+}
+
 /**
  * Closes tab `id`: the open one moves to the one that opened it, else to the
  * next one that is awake, else to the one before that is, else to the list.
@@ -440,8 +494,9 @@ export async function closeTab(id: string): Promise<void> {
     show(openerOf(id) ?? awake ?? null)
   }
   if (since(3) && info) {
-    const at = order().indexOf(id)
-    const kept = { info: { ...info }, stop: () => {} }
+    // Among those that are away too, for they may come back before it.
+    const row = [...undoable.values()].reduce(withBack, plain()).map((s) => s.session_id)
+    const kept: Away = { info: { ...info }, before: row.slice(0, row.indexOf(id)), stop: () => {} }
     const undone = await new Promise<boolean>((resolve) => {
       kept.stop = () => resolve(false)
       undoable.set(id, kept)
@@ -454,8 +509,7 @@ export async function closeTab(id: string): Promise<void> {
       return
     }
     if (undone) {
-      const list = plain()
-      if (!sessionOf(id)) setSessions([...list.slice(0, at), kept.info, ...list.slice(at)])
+      if (!sessionOf(id)) setSessions(withBack(plain(), kept))
       if (wasOpen) show(id)
       refreshSoon(0)
       return
@@ -514,6 +568,7 @@ export function lifecycle(fn: string, payload: SessionStarted | SessionStopped |
     if (typeof p.active === 'boolean') now.active = p.active
     if (p.holder !== undefined) now.holder = holderOf(p.holder)
     if (typeof p.asks === 'number') now.asks = p.asks
+    if (typeof p.wrong === 'number') now.wrong = p.wrong
     heard(id, now)
     if (tab && !tab.closed()) updated(tab, p)
   } else if (fn === EVENT.navigated) {
@@ -603,6 +658,31 @@ export const handoffOf = (h: WaitingHandoff): Handoff => ({
   label: h.confirm_label || 'Continue',
 })
 
+/** A page's place on the screen, in dp: how large a page is that fits it. */
+export interface Room {
+  width: number
+  height: number
+  /** What that goes by: with another of it, it isn't known. */
+  place: string
+}
+
+/** Called as something is asked, it gives what says, once the answer is there, that no later one is already in. */
+export type Order = () => () => boolean
+
+/** For what may answer in another order than it was asked. */
+export function inOrder(): Order {
+  let asked = 0
+  let last = 0
+  return () => {
+    const nth = ++asked
+    return () => {
+      if (nth < last) return false
+      last = nth
+      return true
+    }
+  }
+}
+
 /** What the page of an open tab shows besides the live view. */
 export interface OpenTab {
   readonly id: string
@@ -637,8 +717,9 @@ export interface OpenTab {
   /** What agents did here lately, the newest first. */
   steps: Accessor<readonly Step[]>
   setSteps: Setter<readonly Step[]>
-  /** Reads of them asked for, and the last of those whose answer is in: an earlier one that comes later is old. */
-  stepReads: { asked: number; read: number }
+  /** The order of the reads of them, and of what is asked about the zoom. */
+  stepReads: Order
+  zooms: Order
   /** Opened asleep: the live view wakes it. */
   waking: Accessor<boolean>
   setWaking: Setter<boolean>
@@ -648,12 +729,25 @@ export interface OpenTab {
   /** What was asked and is over, or is being answered: the holder may still say it. */
   done: Accessor<readonly string[]>
   setDone: Setter<readonly string[]>
+  /** Counts the pages it went to, also to the same address again. */
+  arrivals: Accessor<number>
+  setArrivals: Setter<number>
+  /** The place it has, as its last picture of one as large said. */
+  room: Accessor<Room | null>
+  setRoom: Setter<Room | null>
+  /** Whether sites see a phone in it, or a computer. */
+  phone: Accessor<boolean>
+  setPhone: Setter<boolean>
   /** Of one opened asleep: when it was last used, in ms. */
   lastUsed?: number
-  /** Its page loads as this app wakes it: nobody did anything there since. */
+  /** Its page loads as this app wakes it, and nobody had it or came to it: nothing was done there since. */
   anew?: boolean
   /** navigate calls of this app in flight. */
   navigating: number
+  /** Takes what the worker tells of the pick under way. */
+  picked?: (part: Picked) => void
+  /** Until it is over. */
+  picking: Promise<void>
   /** A new tab that has somewhere to go: called once it has its size. */
   sized?: () => void
   /** The 3 s fallback of a navigation the page made. */
@@ -682,6 +776,9 @@ export function openTab(id: string): OpenTab {
   const [waking, setWaking] = createSignal(false)
   const [taking, setTaking] = createSignal(false)
   const [done, setDone] = createSignal<readonly string[]>([])
+  const [phone, setPhone] = createSignal(true)
+  const [arrivals, setArrivals] = createSignal(0)
+  const [room, setRoom] = createSignal<Room | null>(null)
   tab = {
     id,
     url,
@@ -709,17 +806,46 @@ export function openTab(id: string): OpenTab {
     setBusy,
     steps,
     setSteps,
-    stepReads: { asked: 0, read: 0 },
+    stepReads: inOrder(),
+    zooms: inOrder(),
     waking,
     setWaking,
     taking,
     setTaking,
     done,
     setDone,
+    arrivals,
+    setArrivals,
+    room,
+    setRoom,
+    phone,
+    setPhone,
     navigating: 0,
+    picking: Promise.resolve(),
   }
   openTabs.set(id, tab)
   return tab
+}
+
+/** What is at a point of its page, or null: nothing that the worker can tell. No other pick of the tab meanwhile. */
+export function pickAt(tab: OpenTab, x: number, y: number): Promise<Picked | null> {
+  return new Promise((resolve) => {
+    let late: ReturnType<typeof setTimeout> | undefined
+    const over = (part: Picked | null) => {
+      if (late !== undefined) clearTimeout(late)
+      tab.picked = undefined
+      resolve(part)
+    }
+    tab.picked = over
+    browser.pick(tab.id, x, y).then(
+      () => {
+        if (tab.picked === over) late = setTimeout(() => over(null), PICK_LATE_MS)
+      },
+      () => {
+        if (tab.picked === over) over(null)
+      },
+    )
+  })
 }
 
 // ── What agents do in it ────────────────────────────────────────────────────
@@ -741,10 +867,9 @@ export function heardSteps(tab: OpenTab, steps: readonly Step[]): void {
 /** Reads them: what the worker no longer has goes (it began again), and what was heard meanwhile stays. */
 export async function readSteps(tab: OpenTab): Promise<void> {
   const began = news
-  const nth = ++tab.stepReads.asked
+  const isNew = tab.stepReads()
   const read = await browser.steps(tab.id)
-  if (nth < tab.stepReads.read) return
-  tab.stepReads.read = nth
+  if (!isNew()) return
   tab.setSteps((old) =>
     mergeSteps(
       read,
@@ -844,6 +969,7 @@ export async function history(tab: OpenTab, action: HistoryAction): Promise<Hist
 /** A navigation the page made (a click), not one of ours: the bar until the new title, or 3 s. */
 function navigated(tab: OpenTab, url: string): void {
   if (typeof url === 'string' && url) tab.setUrl(url)
+  tab.setArrivals((n) => n + 1)
   if (tab.navigating === 0) {
     tab.setLoading(true)
     if (tab.settleTimer !== undefined) clearTimeout(tab.settleTimer)
@@ -861,8 +987,9 @@ function updated(tab: OpenTab, p: SessionUpdated): void {
   if (p.active === false) {
     // Asleep: it wakes as a desktop, and the live view makes it a phone again.
     tab.setWaking(true)
-    tab.lastUsed = sessionOf(tab.id)?.last_used_ms
-    tab.anew = true
+    const info = sessionOf(tab.id)
+    tab.lastUsed = info?.last_used_ms
+    tab.anew = !info?.holder
     watchMode(tab.id)
   }
   if (tab.settleTimer !== undefined) settle(tab)

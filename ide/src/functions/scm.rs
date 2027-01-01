@@ -330,7 +330,7 @@ fn strip_fence(text: &str) -> &str {
     }
 }
 
-fn strip_quotes(text: &str) -> &str {
+pub(super) fn strip_quotes(text: &str) -> &str {
     for (open, close) in [('"', '"'), ('\'', '\''), ('\u{201c}', '\u{201d}')] {
         if let Some(inner) = text
             .strip_prefix(open)
