@@ -325,6 +325,12 @@ impl CompiledPolicy {
 
     /// Whether a call to `function_id` in `namespace` runs, asks or is refused.
     pub fn verdict(&self, namespace: &str, function_id: &str) -> Verdict {
+        // A deny wins here over every other list, and two policies put together
+        // have the lists of both: who names a call doesn't free it of a deny of
+        // the function that it goes by.
+        if self.denies_in(namespace, function_id) {
+            return Verdict::Refuse;
+        }
         match self.goes_by(namespace, function_id) {
             None => self.says(namespace, function_id),
             Some(other) if self.says(namespace, other) == Verdict::Refuse => Verdict::Refuse,
@@ -383,8 +389,9 @@ impl CompiledPolicy {
     /// Whether a deny glob names `function_id` in `namespace`, whatever the
     /// other lists say.
     pub(crate) fn denies_in(&self, namespace: &str, function_id: &str) -> bool {
-        let other = self.goes_by(namespace, function_id);
-        self.deny.names(namespace, other.unwrap_or(function_id))
+        let other = goes_by(function_id);
+        self.deny.names(namespace, function_id)
+            || other.is_some_and(|other| self.deny.names(namespace, other))
     }
 
     /// Whether a harness-owned tool is offered and answered: the turn may call
@@ -2247,7 +2254,8 @@ mod tests {
     }
 
     /// A glob that is about a push and not about `write` counts for itself, in
-    /// each of the lists, and goes before what they say of `write`.
+    /// each of the lists, and goes before what they say of `write`. But a deny of
+    /// `write` holds.
     #[test]
     fn a_glob_about_a_push_alone_goes_first() {
         let each = Verdict::Ask { each: true };
@@ -2258,7 +2266,8 @@ mod tests {
                 (asking(&["*"], None, &[own], &[]), each),
                 (asking(&["*"], None, &["cockpit::*", own], &[]), each),
                 (asking(&[WRITE], Some(&[own]), &[], &[]), asked),
-                (asking(&[own], None, &[], &[WRITE]), Verdict::Run),
+                (asking(&[own], None, &[], &[]), Verdict::Run),
+                (asking(&[own], None, &[], &[WRITE]), Verdict::Refuse),
                 (asking(&[own], None, &[], &["cockpit::*"]), Verdict::Refuse),
             ] {
                 assert_eq!(verdict(&policy, "default", PUSH), expected, "{policy:?}");
@@ -2298,7 +2307,7 @@ mod tests {
     // what one of the two policies would have asked about or refused.
     #[test]
     fn two_policies_together_never_let_a_call_do_more_than_either() {
-        const IDS: [&str; 5] = ["a::x", "a::y", "b::y", "b::z", "c::z"];
+        const IDS: [&str; 7] = ["a::x", "a::y", "b::y", "b::z", "c::z", PUSH, WRITE];
         let judged = |p: &FunctionPolicy| -> Vec<u8> {
             let compiled = CompiledPolicy::from(Some(p));
             let of = |namespace: &'static str| {
@@ -2316,17 +2325,23 @@ mod tests {
                 }
             }
         }
+        for allow in [&[PUSH][..], &[WRITE], &["cockpit::*"], &["*"]] {
+            for each in [none, &[PUSH], &[WRITE]] {
+                for deny in [none, &[PUSH], &[WRITE], &["laptop/cockpit::widgets::w*"]] {
+                    policies.push(asking(allow, None, each, deny));
+                }
+            }
+        }
         let policies: Vec<_> = policies.iter().map(|p| (p, judged(p))).collect();
         for (one, alone) in &policies {
             for (other, most) in &policies {
-                if !one.asks() && !other.asks() {
-                    continue;
-                }
+                let asks = one.asks() || other.asks();
                 let mut clamped = Some((*one).clone());
                 clamp_to(&mut clamped, other);
                 let clamped = clamped.unwrap();
                 let child = subset_policy(Some(other), Some(one)).unwrap();
-                assert!(clamped.asks() && child.asks(), "{one:?} {other:?}");
+                let both = (clamped.asks(), child.asks());
+                assert_eq!(both, (asks, asks), "{one:?} {other:?}");
                 let (clamped, child) = (judged(&clamped), judged(&child));
                 for call in 0..most.len() {
                     let both = most[call].min(alone[call]);
