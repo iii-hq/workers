@@ -92,6 +92,7 @@ import {
   usePaneFocus,
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
+import { paneGrow, setPaneWidths } from '@/lib/pane-widths'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
@@ -1033,7 +1034,11 @@ export function WorkspacePanes({
     workspace.layoutSource,
   ])
 
-  // Fractions while a divider drag is live. Committing does NOT clear
+  // While a divider is dragged its widths go straight to the panes' elements:
+  // a render per mouse move would draw every page again. They become state
+  // once, when the drag is committed.
+  //
+  // Fractions of a committed drag. Committing does NOT clear
   // them: the store notifies through useSyncExternalStore, which doesn't
   // batch with our setState — clearing here would render one frame of
   // the OLD stored sizes (a visible blink) before the write lands. The
@@ -1102,6 +1107,12 @@ export function WorkspacePanes({
   }
 
   const storedSizes = tabSizes(activeTab)
+  // An agent opened or closed a column during a drag. Widths the drag had set
+  // are not React's, so a pane whose stored width stayed the same keeps them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the columns change, never over a running drag.
+  useLayoutEffect(() => {
+    setPaneWidths(tabPaneIds(activeTab), storedSizes)
+  }, [sizesKey])
   if (
     dragSizes !== null &&
     commitPendingRef.current &&
@@ -1133,7 +1144,7 @@ export function WorkspacePanes({
     next[index + 1] -= bounded
     commitPendingRef.current = false
     dragSizesRef.current = next
-    setDragSizes(next)
+    setPaneWidths(tabPaneIds(activeTab), next)
   }
 
   const commitResize = () => {
@@ -1147,9 +1158,11 @@ export function WorkspacePanes({
       commitPendingRef.current = false
       dragSizesRef.current = null
       setDragSizes(null)
+      setPaneWidths(tabPaneIds(activeTab), storedSizes)
       return
     }
     commitPendingRef.current = true
+    setDragSizes(next)
     setPanelCommandInFlight(workspaceSignatureRef.current)
     workspace.resizeColumns(activeTab.id, next)
   }
@@ -1554,7 +1567,6 @@ export function WorkspacePanes({
     const equal = Array.from({ length: columns }, () => 1 / columns)
     commitPendingRef.current = false
     dragSizesRef.current = equal
-    setDragSizes(equal)
     commitResize()
   }
 
@@ -1637,12 +1649,8 @@ export function WorkspacePanes({
           const pane = (
             <section
               key="panel"
-              // ×1000: flex-grow sums below 1 only distribute that fraction
-              // of the free space — scaling keeps the ratios AND fills the row.
               style={
-                {
-                  '--panel-grow': sizes[column] * 1000,
-                } as CSSProperties
+                { '--panel-grow': paneGrow(sizes[column]) } as CSSProperties
               }
               className={cn(
                 'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',

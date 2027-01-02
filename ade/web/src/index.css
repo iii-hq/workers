@@ -1697,6 +1697,14 @@
   animation: wiggle 3s ease-in-out infinite;
 }
 
+/* A pane's width, set at every move while a divider is dragged. Not inherited:
+   otherwise each move restyles everything inside the panes. */
+@property --panel-grow {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
 /* Workspace panels use presence motion rather than a permanent transition:
    resize stays 1:1 with the pointer, while creation/removal can still move
    the layout as one continuous surface. The inner pane keeps its minimum
