@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { plugin as shadcn } from '@shadcn/lint'
 import tsParser from '@typescript-eslint/parser'
 import { defineConfig } from 'eslint/config'
+import consoleRules from './eslint-rules/console-rules.mjs'
 
 const here = import.meta.dirname
 
@@ -73,7 +74,9 @@ export default defineConfig([
       parser: tsParser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
-    plugins: { shadcn },
+    /* `console` only so that ESLint knows the names in our disable comments;
+       eslint.rules.config.mjs runs those rules. */
+    plugins: { shadcn, console: consoleRules },
     settings: {
       shadcn: {
         componentImports: ['^@/components/(shadcn|ui)(/|$)'],

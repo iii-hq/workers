@@ -13,6 +13,7 @@
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
+    "lint:new": "node scripts/check-new.mjs",
     "lint:design": "eslint src",
     "lint:design:prune": "eslint src --prune-suppressions",
     "test": "vitest run",

@@ -1,0 +1,34 @@
+name: Pull request size
+
+on:
+  # A schedule, not the pull request's own event: a fork's run gets a read-only token there, and GitHub blocks
+  # pull_request_target in public repositories by default since 2026-12-02. This runs main's script, asks the API for the
+  # numbers of lines, and never fetches a pull request's code.
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-size
+  cancel-in-progress: false
+
+jobs:
+  label:
+    name: Label open pull requests
+    # A fork has its own copy of this schedule.
+    if: github.repository == 'iii-hq/workers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/pr_size.py --repo "$GITHUB_REPOSITORY"
