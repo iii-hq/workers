@@ -8,6 +8,7 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
     Some(match agent {
         "copilot" => json!({"command":"copilot","args":["--acp"]}),
         "omp" => json!({"command":"omp","args":["acp"]}),
+        "fast-agent" => json!({"command":"fast-agent-acp","args":["-x"]}),
         _ => return None,
     })
 }
@@ -43,9 +44,7 @@ async fn message(
 #[ignore = "tests/real-profiles.sh pinned or latest with the name of an agent"]
 async fn gateway_profile() {
     let agent = std::env::var("REAL_AGENT").unwrap();
-    if entry(&agent).is_none() {
-        return;
-    }
+    assert!(entry(&agent).is_some(), "Unknown gateway profile {agent}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let state = Shared::default();
@@ -110,6 +109,13 @@ async fn gateway_profile() {
         assert_eq!(done["status"], "completed", "{agent} {turn}: {done}");
         let gateway = state.lock().unwrap();
         let posts = &gateway.posts[before..];
+        if agent == "omp" && turn == "first" {
+            // A thinking capability probe is an additional, tool-free request.
+            assert!(
+                posts.iter().all(|(_, b)| streams::has_tools(b)),
+                "omp made an extra request"
+            );
+        }
         let body = posts
             .iter()
             .find_map(|(at, b)| {

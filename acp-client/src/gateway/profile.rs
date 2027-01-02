@@ -13,7 +13,7 @@ pub(super) use pinned::Pinned;
 pub(super) use pinned::example;
 use sha2::{Digest, Sha256};
 
-use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fx, goose, omp};
+use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fast_agent, fx, goose, omp};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::manager::ManagerOptions;
@@ -63,7 +63,7 @@ pub(crate) struct Kind {
 }
 
 const PROFILES: &[&Kind] = &[&fx::PROFILE, &goose::PROFILE];
-const PINNED: &[&Pinned] = &[&copilot::START, &omp::START];
+const PINNED: &[&Pinned] = &[&copilot::START, &omp::START, &fast_agent::START];
 
 fn profiles() -> impl Iterator<Item = &'static Kind> {
     PROFILES
@@ -73,15 +73,6 @@ fn profiles() -> impl Iterator<Item = &'static Kind> {
 }
 
 impl Kind {
-    fn pin(&self) -> Option<&'static Pinned> {
-        PINNED.iter().copied().find(|p| p.kind.name == self.name)
-    }
-
-    fn selector(&self, model: &Model) -> String {
-        self.pin()
-            .map_or_else(|| model.id.clone(), |p| (p.selector)(model))
-    }
-
     pub(crate) fn of(entry: &AgentEntry) -> Option<&'static Self> {
         profiles().find(|kind| (kind.matches)(entry))
     }
@@ -171,7 +162,20 @@ impl Offer {
             return Err("The gateway needs an absolute profile folder.".into());
         }
         let first = self.models.iter().position(|m| pick.includes(m));
+        let one_card = matches!(pick, Pick::Model(_));
         let models = tokio::task::spawn_blocking(move || {
+            // Probe the list together. A live session gets only its card.
+            if kind.supplies_card()
+                && one_card
+                && let Some(index) = first
+            {
+                return (kind.prepare)(
+                    &home,
+                    &own,
+                    offer.relay.url(),
+                    &offer.models[index..=index],
+                );
+            }
             if kind.per_chat
                 && let Some(index) = first
                 && index != 0

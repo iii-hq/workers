@@ -1,6 +1,36 @@
 #[cfg(test)]
 use super::Speaks;
-use super::{AgentCache, Kind, Model};
+use super::{AgentCache, Kind, Model, PINNED};
+use sha2::{Digest, Sha256};
+
+impl Kind {
+    pub(super) fn pin(&self) -> Option<&'static Pinned> {
+        PINNED.iter().copied().find(|p| p.kind.name == self.name)
+    }
+
+    pub(crate) fn fingerprint(&self, entry: &str, id: &str) -> String {
+        let value = format!("{}-gateway:{entry}", self.name);
+        // A resumed card would restore the previous model, even if a
+        // different card is now the default.
+        if self.supplies_card() {
+            format!("{value}:{:x}", Sha256::digest(id.as_bytes()))
+        } else {
+            value
+        }
+    }
+
+    pub(super) fn selector(&self, model: &Model) -> String {
+        self.pin()
+            .map_or_else(|| model.id.clone(), |p| (p.selector)(model))
+    }
+
+    // A missing default can prevent an ordinary ACP startup. The card
+    // profile supplies its own model, so let that process answer for itself.
+    pub(crate) fn supplies_card(&self) -> bool {
+        self.pin().is_some_and(|p| p.by_mode)
+    }
+}
+
 /// The process selects its model at launch. Only an explicit ACP
 /// acknowledgment of that selection permits a prompt.
 pub(crate) struct Pinned {

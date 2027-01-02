@@ -23,6 +23,7 @@ use tempfile::TempDir;
 use crate::cache::AgentCache;
 
 mod copilot;
+mod fast_agent;
 mod files;
 pub(crate) mod fx;
 mod goose;

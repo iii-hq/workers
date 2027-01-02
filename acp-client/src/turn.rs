@@ -442,9 +442,9 @@ impl Turn {
     fn launch(&self) -> String {
         let fingerprint = self.entry.fingerprint();
         match &self.profile_model {
-            Some(_) => {
+            Some(id) => {
                 let profile = Profile::of(&self.entry).expect("a gateway profile");
-                format!("{}-gateway:{fingerprint}", profile.name)
+                profile.fingerprint(&fingerprint, id)
             }
             None => fingerprint,
         }

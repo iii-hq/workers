@@ -666,7 +666,8 @@ impl Manager {
             // A Goose without a default provider can initialize but cannot
             // open an ordinary session. Its gateway has its own provider.
             && (matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
-                || kind.temporary_probe && cache.protocol_version.is_some())
+                || kind.temporary_probe && cache.protocol_version.is_some()
+                || kind.supplies_card())
             && let Some(offer) = self.offer(&entry, true).await
         {
             profile_models = offer
