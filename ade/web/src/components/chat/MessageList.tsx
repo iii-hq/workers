@@ -87,6 +87,7 @@ import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
+import { repliesAroundSwitch } from './HarnessSwitchLine'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
@@ -1837,6 +1838,11 @@ export function MessageList({
           changedFiles={
             m.role === 'assistant'
               ? changedFilesFromCalls(calls ?? [])
+              : undefined
+          }
+          switchReplies={
+            m.role === 'system' && m.kind === 'harness-switch'
+              ? repliesAroundSwitch(messages, m.id)
               : undefined
           }
           revealOnMount={

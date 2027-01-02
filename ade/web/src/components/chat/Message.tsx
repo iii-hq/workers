@@ -50,7 +50,6 @@ import {
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
-import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -62,18 +61,18 @@ import {
   formatTurnDuration,
 } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
-import {
-  type AssistantMessage as AssistantMessageType,
-  CATALOG_MODEL_KEY_SEP,
-  type Message as MessageType,
-  type SubagentAppearance,
-  type SystemMessage as SystemMessageType,
-  type UserMessage as UserMessageType,
+import type {
+  AssistantMessage as AssistantMessageType,
+  Message as MessageType,
+  SubagentAppearance,
+  SystemMessage as SystemMessageType,
+  UserMessage as UserMessageType,
 } from '@/types/chat'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { HarnessSwitchLine, type SwitchReplies } from './HarnessSwitchLine'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -81,7 +80,7 @@ import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
-import { ReplyHarnessContext } from './reply-harness'
+import { replyModelName, replyProvider } from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
@@ -164,6 +163,8 @@ interface MessageProps {
   turnDurationMs?: number | null
   /** Files the turn's calls wrote, for the reply footer's chips. */
   changedFiles?: ChangedFile[]
+  /** The replies next to a harness switch, for the models its line names. */
+  switchReplies?: SwitchReplies
   /**
    * The conversation's session id, for chips whose original bytes live in
    * that session's attachment store. Absent on surfaces with no live session
@@ -208,6 +209,7 @@ function MessageBody({
   revealOnMount,
   turnDurationMs,
   changedFiles,
+  switchReplies,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
@@ -309,10 +311,7 @@ function MessageBody({
     }
     case 'system':
       return message.kind === 'harness-switch' && message.harnessSwitch ? (
-        <HarnessSwitchDivider
-          from={message.harnessSwitch.from}
-          to={message.harnessSwitch.to}
-        />
+        <HarnessSwitchLine {...message.harnessSwitch} replies={switchReplies} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
@@ -383,27 +382,6 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
         ) : null}
       </details>
     </article>
-  )
-}
-
-/** Where a conversation moved to another harness, named from the catalogue
- * (a harness it lacks reads as its id). */
-function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
-  const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
-  const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
-  return (
-    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
-    <div
-      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
-      role="separator"
-      aria-label={label}
-      data-harness-switch=""
-      className="my-2 flex items-center gap-3"
-    >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-      <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-    </div>
   )
 }
 
@@ -1408,11 +1386,6 @@ function StreamingMarkdown({
 }
 
 /**
- * The provider that served a reply, from its model id's first segment
- * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
- * provider's logo rather than a letter tile. `null` for a bare model id.
- */
-/**
  * Who answered, in the header: the model's name, the provider that served
  * it and how it is paid for; the raw id stays in the tooltip.
  */
@@ -1468,28 +1441,4 @@ function ReplyModel({
       </ModelDetailsPopover>
     </span>
   )
-}
-
-/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
- *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
-export function replyModelName(
-  model: string,
-  providerId: string | null,
-): string {
-  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
-  const bare =
-    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
-  const withoutProvider =
-    providerId && bare.startsWith(`${providerId}/`)
-      ? bare.slice(providerId.length + 1)
-      : bare
-  return withoutProvider.split('/').at(-1) || withoutProvider
-}
-
-export function replyProvider(model: string | null | undefined): string | null {
-  // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
-  const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1
-  if (model && keyed > 0) return model.slice(0, keyed)
-  const slash = model?.indexOf('/') ?? -1
-  return model && slash > 0 ? model.slice(0, slash) : null
 }
