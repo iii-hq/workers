@@ -207,6 +207,8 @@ export function EngineDisconnectOverlay({
             if (canStay(now) && !hasUnsavedWork()) {
               lost = false
               known = now
+              // A sleep that ended with this loss is over: the next blink is one.
+              justSlept()
               setPhase('connected')
               engineReturned()
               return

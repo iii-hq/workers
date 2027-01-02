@@ -309,6 +309,7 @@ import {
   type ComposerSubmitPayload,
   composerControlNodes,
   type HeldDropReason,
+  type HeldSend,
 } from './Composer'
 import { ContextUsage } from './ContextUsage'
 import {
@@ -1372,7 +1373,7 @@ export function ChatView({
   }, [conversation.id])
   // Answers waiting until the chat can send (`Composer`). One that still
   // waits when the chat closes stays in its draft.
-  const heldSendsRef = useRef<string[]>([])
+  const heldSendsRef = useRef<HeldSend[]>([])
   const draftsRef = useRef(conversationsCtx)
   draftsRef.current = conversationsCtx
   useEffect(
@@ -1382,7 +1383,9 @@ export function ChatView({
       const typed = draftsRef.current?.getDraftText(conversation.id)?.trim()
       draftsRef.current?.setDraftText(
         conversation.id,
-        [...(typed ? [typed] : []), ...held].join('\n\n'),
+        [...(typed ? [typed] : []), ...held.map(({ text }) => text)].join(
+          '\n\n',
+        ),
       )
       // Another view of the chat shows it too, or its next letter would save
       // over it. One that opens in this same moment is there a turn later.
@@ -2903,6 +2906,8 @@ export function ChatView({
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
       const conversationId = conversation.id
+      // Before anything waits: reading a file back can take as long as a break.
+      const breaksBefore = connectionBreaks()
       let payload = submitted
       // Before anything waits: the composer empties itself next, which is not
       // the person throwing the unsent chat and its files away.
@@ -2939,7 +2944,6 @@ export function ChatView({
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
-      const breaksBefore = connectionBreaks()
       // Stop gives back what waits, as it does with the queue.
       const stopped = () => {
         if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
@@ -4053,7 +4057,7 @@ export function ChatView({
     if (held.length > 0) {
       putBack(
         conversation.id,
-        held.map((text, i) => ({ id: `held-${i}`, text })),
+        held.map(({ text }, i) => ({ id: `held-${i}`, text })),
       )
       setComposerGeneration((generation) => generation + 1)
     }

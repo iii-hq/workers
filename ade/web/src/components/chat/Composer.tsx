@@ -302,6 +302,13 @@ const actionPressSpring = {
  *  one's place first. */
 export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
 
+/** A text that sends itself, and waits beside the draft until the chat can. */
+export interface HeldSend {
+  text: string
+  /** It waited over a break: it goes into the draft, never out by itself. */
+  forDraft?: boolean
+}
+
 interface PendingSubmit {
   text: string
   /** The person's Enter; false for an insert that asked to be sent. */
@@ -416,7 +423,7 @@ interface ComposerProps {
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
    */
-  heldSends?: { readonly current: string[] }
+  heldSends?: { readonly current: HeldSend[] }
   /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
@@ -782,11 +789,8 @@ export function Composer({
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<PendingSubmit | null>(null)
   // Texts of pages that wait beside the draft.
-  const ownHeldSendsRef = useRef<string[]>([])
+  const ownHeldSendsRef = useRef<HeldSend[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
-  // They waited over a break while a queued message is edited here: they go
-  // into the draft once the box is the draft's again, and never out by themselves.
-  const heldForDraftRef = useRef(false)
   // The person's own send that waits, for the button to show it.
   const [waits, setWaits] = useState(false)
   const setPending = useCallback((next: PendingSubmit | null) => {
@@ -1448,8 +1452,7 @@ export function Composer({
         if (browseIdRef.current === null) {
           addToDraft(lexicalEditorRef.current, text)
         } else {
-          heldSendsRef.current.push(text)
-          heldForDraftRef.current = true
+          heldSendsRef.current.push({ text, forDraft: true })
         }
         return
       }
@@ -1467,7 +1470,7 @@ export function Composer({
             $attachmentIdsInDraft().size > 0,
         )
       if (!editor || drafting || insertsWaitRef.current) {
-        heldSendsRef.current.push(text)
+        heldSendsRef.current.push({ text })
         return
       }
       editor.update(
@@ -1487,34 +1490,36 @@ export function Composer({
       })
     }, composerId)
   }, [externalInput, composerId, heldSendsRef, setPending])
+  const heldToDraft = useCallback(() => {
+    const held = heldSendsRef.current.splice(0)
+    heldSendsRef.current.push(...held.filter((one) => !one.forDraft))
+    for (const { text, forDraft } of held)
+      if (forDraft) addToDraft(lexicalEditorRef.current, text)
+  }, [heldSendsRef])
   // Nothing that waits here goes out by itself after a break: the chat may have
-  // gone on elsewhere. It stays in the box, and the person sends it.
+  // gone on elsewhere. It stays in the box, and the person sends it. While a
+  // queued message is edited there it waits until the box is the draft's again.
   useEffect(() => {
     if (!connectionGone) return
     setPending(null)
     claimDraftSend?.()
-    if (browseIdRef.current !== null) {
-      heldForDraftRef.current = heldSendsRef.current.length > 0
-      return
-    }
-    for (const text of heldSendsRef.current.splice(0))
-      addToDraft(lexicalEditorRef.current, text)
-  }, [connectionGone, claimDraftSend, heldSendsRef, setPending])
+    for (const one of heldSendsRef.current) one.forDraft = true
+    if (browseIdRef.current === null) heldToDraft()
+  }, [connectionGone, claimDraftSend, heldSendsRef, heldToDraft, setPending])
+  // Also in a composer that takes the place of the one they came to.
   useEffect(() => {
-    if (browseId !== null || !heldForDraftRef.current) return
-    heldForDraftRef.current = false
-    for (const text of heldSendsRef.current.splice(0))
-      addToDraft(lexicalEditorRef.current, text)
-  }, [browseId, heldSendsRef])
+    if (browseId === null) heldToDraft()
+  }, [browseId, heldToDraft])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   useEffect(() => {
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
-    const held =
-      model && !heldForDraftRef.current ? heldSendsRef.current.splice(0) : []
-    for (const text of held.splice(0, pending?.behind ?? 0)) {
+    const all = model ? heldSendsRef.current.splice(0) : []
+    heldSendsRef.current.push(...all.filter((one) => one.forDraft))
+    const held = all.filter((one) => !one.forDraft)
+    for (const { text } of held.splice(0, pending?.behind ?? 0)) {
       onSubmit({ text, attachments: [] })
     }
     // Without a model the person's own goes too: the chat says what is
@@ -1523,7 +1528,7 @@ export function Composer({
       setPending(null)
       handleSubmit()
     }
-    for (const text of held) {
+    for (const { text } of held) {
       onSubmit({ text, attachments: [] })
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])

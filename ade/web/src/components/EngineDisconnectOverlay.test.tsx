@@ -275,6 +275,19 @@ describe('engine disconnect overlay', () => {
       expect(reload).not.toHaveBeenCalled()
     })
 
+    it('takes a sleep that ended in a long break for over', async () => {
+      await mount()
+      await change('connected')
+      vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1_000)
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS)
+      await change('connected')
+      expect(returned).toHaveBeenLastCalledWith(false)
+      await blink()
+      expect(returned).toHaveBeenLastCalledWith(true)
+      expect(isConnectionGone()).toBe(false)
+    })
+
     it('blocks held calls while the first probe after sleep waits', async () => {
       await mount()
       await change('connected')

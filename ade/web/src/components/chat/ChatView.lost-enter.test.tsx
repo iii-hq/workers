@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   activateWorkingDir: vi.fn(),
   getTurnStatus: vi.fn(),
   uploadAttachments: vi.fn(),
+  withBytes: vi.fn(),
   draft: { text: undefined, attachments: undefined } as {
     text?: string
     attachments?: unknown[]
@@ -45,6 +46,14 @@ vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
 }))
+vi.mock('@/lib/unsent-files', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/unsent-files')>()
+  return {
+    ...real,
+    withBytes: async (chat: string, files: Attachment[]) =>
+      (await mocks.withBytes(chat, files)) ?? real.withBytes(chat, files),
+  }
+})
 // The real switch; the test asks for it as the picker would.
 vi.mock('./use-model-switch', async (importOriginal) => {
   const real = await importOriginal<typeof import('./use-model-switch')>()
@@ -495,4 +504,29 @@ it('a message whose file went up over a break comes back instead of going out', 
   expect(stream).not.toHaveBeenCalled()
   expect(mocks.draft.text).toContain('look at this')
   expect(mocks.draft.attachments).toHaveLength(1)
+})
+
+it('so does one whose file was read back from the browser over a break', async () => {
+  const { file, ...name } = plan
+  mocks.draft.attachments = [name]
+  let readBack = () => {}
+  mocks.withBytes.mockReturnValueOnce(
+    new Promise((resolve) => {
+      readBack = () =>
+        resolve({ attachments: [{ ...name, file }], lost: [], unread: false })
+    }),
+  )
+  await show(done)
+  await act(async () => insertIntoComposer('look at this', { focus: false }))
+  await pressEnter()
+  expect(mocks.withBytes).toHaveBeenCalledOnce()
+  await act(async () => setConnectionGone(true))
+  await act(async () => setConnectionGone(false))
+  await act(async () => readBack())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(notices().join()).toContain('It is back in the composer')
+  })
+  expect(stream).not.toHaveBeenCalled()
+  expect(mocks.draft.text).toContain('look at this')
 })

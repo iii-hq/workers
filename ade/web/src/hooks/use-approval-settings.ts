@@ -53,6 +53,9 @@ export function useApprovalSettings(
   const loadedSession = useRef<string | null>(null)
   // A read that crosses a change made here can answer with what was before it.
   const changes = useRef({ begun: 0, open: 0, owesRead: false })
+  /** The defaults being written right now. The gate writes the whole record each
+   *  time, so what the person picks waits for that: the last one counts. */
+  const seeding = useRef<Promise<unknown>>(Promise.resolve())
   const change = useCallback(async (write: () => Promise<ApprovalSettings>) => {
     const now = changes.current
     retryDefaults.current = false
@@ -64,6 +67,7 @@ export function useApprovalSettings(
     now.begun++
     now.open++
     try {
+      await seeding.current
       return await write()
     } finally {
       now.open--
@@ -112,6 +116,10 @@ export function useApprovalSettings(
         retryDefaults.current = false
         if (first && untouched(fetched)) {
           let next = fetched
+          const seed = (write: Promise<ApprovalSettings>) => {
+            seeding.current = write.catch(() => undefined)
+            return write
+          }
           retryDefaults.current = true
           try {
             const deployment = await loadApprovalGateDefaults()
@@ -123,11 +131,13 @@ export function useApprovalSettings(
               // Never replay a write whose answer may have been lost.
               loadedSession.current = sessionId
               if (deployment.defaultMode !== 'manual') {
-                next = await setApprovalMode(sessionId, deployment.defaultMode)
+                next = await seed(
+                  setApprovalMode(sessionId, deployment.defaultMode),
+                )
                 if (cancelled || now.begun !== begun) return
               }
               for (const functionId of deployment.allowlist) {
-                next = await rpcAddAlwaysAllow(sessionId, functionId)
+                next = await seed(rpcAddAlwaysAllow(sessionId, functionId))
                 if (cancelled || now.begun !== begun) return
               }
             }

@@ -41,11 +41,14 @@ async function render(
     | 'onReserveQueued'
     | 'onAbandonQueued'
     | 'initialText'
+    | 'heldSends'
   > = {},
+  key = 'first',
 ) {
   await act(async () =>
     root?.render(
       <Composer
+        key={key}
         model="anthropic::claude-sonnet-5-5"
         modelOptions={[]}
         permissionMode="manual"
@@ -208,6 +211,27 @@ describe('an Enter while the chat cannot send yet', () => {
     await render(onSubmit, { ...queue, queuedForEdit: [] })
     expect(document.body.textContent).not.toContain('the queued one')
     expect(document.body.textContent).toContain('And the peas')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('such an insert goes into the draft of a composer that takes its place, too', async () => {
+    const onSubmit = vi.fn()
+    const queue = {
+      onEditQueued: vi.fn(),
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+      heldSends: { current: [] },
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    await act(async () => setConnectionGone(true))
+    await act(async () => insertIntoComposer('And the peas', { submit: true }))
+    await act(async () => setConnectionGone(false))
+    // The draft of another device was taken over: the composer starts anew.
+    await render(onSubmit, { ...queue, initialText: 'mine' }, 'second')
+    await act(async () => {})
+    expect(document.body.textContent).toContain('And the peas')
+    expect(document.body.textContent).toContain('mine')
     expect(onSubmit).not.toHaveBeenCalled()
   })
 

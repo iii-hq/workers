@@ -186,10 +186,15 @@ it('ends loading when somebody picks a mode while the defaults are written', asy
       }),
     )
     .mockResolvedValueOnce({ ...base, mode: 'manual', mode_set_at: 2 })
+  vi.mocked(setApprovalMode).mockClear()
   const get = await mount()
   expect(get().loaded).toBe(false)
-  await act(async () => get().setMode('manual'))
+  await act(async () => void get().setMode('manual'))
+  // Both at once, the gate could store the defaults last.
+  expect(setApprovalMode).toHaveBeenCalledExactlyOnceWith('s', 'auto')
+  expect(get().settings.mode).toBe('manual')
   await act(async () => written())
+  expect(setApprovalMode).toHaveBeenLastCalledWith('s', 'manual')
   expect(get().loaded).toBe(true)
   expect(get().settings.mode).toBe('manual')
 })
