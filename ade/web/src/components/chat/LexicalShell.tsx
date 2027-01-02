@@ -21,7 +21,9 @@ import {
   $isRootNode,
   BEFORE_INPUT_COMMAND,
   CLEAR_EDITOR_COMMAND,
+  CLEAR_HISTORY_COMMAND,
   COMMAND_PRIORITY_BEFORE_LOW,
+  COMMAND_PRIORITY_CRITICAL,
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
   type EditorState,
@@ -163,6 +165,21 @@ function ChangePlugin({
   /** The text the parent knows of: what the editor was filled with, then what
       was reported. `null` until it is filled. */
   const knownRef = useRef<string | null>(isFilled ? null : '')
+  /** Emptied since. The same words can be in it again in one go with that, and
+      they are new ones. */
+  const isClearedRef = useRef(false)
+  useLayoutEffect(
+    () =>
+      editor.registerCommand(
+        CLEAR_EDITOR_COMMAND,
+        () => {
+          isClearedRef.current = true
+          return false
+        },
+        COMMAND_PRIORITY_CRITICAL,
+      ),
+    [editor],
+  )
   // Lexical's OnChangePlugin leaves out the first change of an editor nobody
   // has been in yet, which is what an insert on a phone is.
   useLayoutEffect(() => {
@@ -178,7 +195,8 @@ function ChangePlugin({
         return
       }
       // Only the caret moved, or the editor got the focus.
-      if (text === (knownRef.current ?? '')) return
+      if (!isClearedRef.current && text === (knownRef.current ?? '')) return
+      isClearedRef.current = false
       knownRef.current = text
       onChange(text)
     })
@@ -497,13 +515,15 @@ function ComposerPastePlugin() {
   return null
 }
 
-/** Replace the whole editor with `text` (empty string clears it), caret at end. */
+/** Replace the whole editor with `text` (empty string clears it), caret at end.
+ *  An undo doesn't bring back what was in it: that is another message. */
 export function loadEditorText(editor: LexicalEditor, text: string) {
   editor.update(() => {
     $fillComposerMarkdown(text)
     $getRoot().getLastChild()?.selectEnd()
     $opensNoMenu(text)
   })
+  editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
 }
 
 /**
@@ -589,17 +609,11 @@ function ArrowOutOfCodePlugin({
   return null
 }
 
-/**
- * Imperatively expose a "clear" so the parent can wipe the editor after submit.
- * We use Lexical's CLEAR_EDITOR_COMMAND, which the ClearEditorPlugin handles.
- */
-function ClearOnDemandPlugin({ token }: { token: number }) {
-  const [editor] = useLexicalComposerContext()
-  useEffect(() => {
-    if (token === 0) return
-    editor.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
-  }, [editor, token])
-  return null
+/** Empties the editor. Nothing of what was in it comes back with an undo: the
+ *  history's own listener never hears of a clear. */
+export function clearEditor(editor: LexicalEditor | null): void {
+  editor?.dispatchCommand(CLEAR_EDITOR_COMMAND, undefined)
+  editor?.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
 }
 
 /**
@@ -844,7 +858,6 @@ export interface LexicalShellHandle {
 }
 
 interface LexicalShellExtendedProps extends LexicalShellProps {
-  clearToken: number
   /** Optional one-shot initializer that runs once on mount inside the editor. */
   initialContent?: (editor: LexicalEditor) => void
   functionEntries?: FunctionEntry[]
@@ -873,7 +886,6 @@ export function LexicalShell({
   autoFocus,
   externalInput = true,
   composerId,
-  clearToken,
   initialContent,
   functionEntries,
   searchFiles,
@@ -933,7 +945,6 @@ export function LexicalShell({
           <EditorRefPlugin editorRef={lexicalEditorRef} />
         ) : null}
         <ClearEditorPlugin />
-        <ClearOnDemandPlugin token={clearToken} />
         <ChangePlugin isFilled={Boolean(initialContent)} onChange={onChange} />
         {/* The WYSIWYG blocks: `- ` / `1. ` start a list, "``` " a code
  block, `` `x` `` inline code (see lexical/composer-markdown). */}

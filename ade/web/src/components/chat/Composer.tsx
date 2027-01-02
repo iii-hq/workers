@@ -116,7 +116,7 @@ import {
 import { composerCardClass } from './composer-chrome'
 import { stageComposerHandoff } from './composer-handoff'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
-import { LexicalShell, loadEditorText } from './LexicalShell'
+import { clearEditor, LexicalShell, loadEditorText } from './LexicalShell'
 import {
   $chipOffsetsInSelection,
   $insertAttachmentNodes,
@@ -740,7 +740,6 @@ export function Composer({
     attachmentsRef.current = next
     setAttachmentsState(next)
   }, [])
-  const [clearToken, setClearToken] = useState(0)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
   const mobileLayout = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
@@ -851,7 +850,7 @@ export function Composer({
     setHasText(false)
     setAttachments([])
     setBrowse(null)
-    setClearToken((t) => t + 1)
+    clearEditor(lexicalEditorRef.current)
   }, [setAttachments, setBrowse, onEditQueued])
 
   // The message being browsed left the queue without this composer sending
@@ -1079,7 +1078,8 @@ export function Composer({
     // mistake a send for the user throwing them away. `setBrowse(null)` above
     // means this always reports (the browse gate below is open).
     updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
-    setClearToken((t) => t + 1)
+    // At once: what is put in right behind it is the next message's.
+    clearEditor(lexicalEditorRef.current)
   }, [
     submitDisabled,
     holdSubmit,
@@ -1665,7 +1665,6 @@ export function Composer({
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
-        clearToken={clearToken}
         placeholder={
           blocked
             ? blockedPlaceholder

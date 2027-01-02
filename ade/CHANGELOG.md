@@ -326,6 +326,9 @@
 - **Enter sends a pasted text that ends in `/word`, `@word` or `#word`.** It opened the menu, and Enter
   put its first entry into the text instead. The same for a waiting message taken back to edit. The
   menu opens once you write on.
+- **An undo no longer brings another message into the box.** After a send or ↑ and ↓ through the
+  waiting messages it put the sent or waiting one back, ready to be sent a second time. What is put
+  into the box right behind a send is no longer lost either.
 - **A diff pasted into the message box is sent as it was pasted.** Its `+ ` lines were read as a
   list and written back as `- `, so the agent got added lines as removed ones, and other lines lost
   some of their indent. A list with a `+ ` line in it stays text now, too, sent as written.

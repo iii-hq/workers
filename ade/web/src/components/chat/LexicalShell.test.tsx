@@ -125,7 +125,6 @@ async function renderComposer({
   await act(async () => {
     root.render(
       <LexicalShell
-        clearToken={0}
         disabled={disabled}
         onChange={onChange}
         onSubmit={onSubmit}
