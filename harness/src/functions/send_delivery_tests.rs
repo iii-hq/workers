@@ -1011,6 +1011,30 @@ async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed()
     assert_eq!(context["source"]["kind"], "unknown");
 }
 
+// Prevents: news that starts a turn into a usage limit and is not carried on, and a
+// person's next message taken for news.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_sits_in_front_of_a_turn_that_news_starts() {
+    let stack = Stack::new().await;
+    let carries_on = async |session: &str| {
+        let turn = crate::state::get_turn(&stack.deps.iii, session, 1_000).await;
+        turn.unwrap().unwrap().options.carry_on
+    };
+    for (session, status, expected) in [
+        ("idle", TurnStatus::Completed, true),
+        // It joins the turn of whoever wrote last.
+        ("busy", TurnStatus::Running, false),
+    ] {
+        stack.reset(session, status).await;
+        let news = AgentMessage::user_text("[notification] the build is done");
+        let origin = json!({ "notification": true, "binding": "sub_1" });
+        inject(&stack.deps, session, news, Some("e_news"), Some(&origin))
+            .await
+            .unwrap();
+        assert_eq!(carries_on(session).await, expected, "{session}");
+    }
+}
+
 async fn send_as(
     stack: &Stack,
     invoked: bool,

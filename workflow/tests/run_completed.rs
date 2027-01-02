@@ -1263,6 +1263,24 @@ type Calls = Arc<Mutex<Vec<Value>>>;
 /// and for the harness: sends and ledger deletes are recorded, node `a`'s turn
 /// ends on the run budget while `b`'s runs, and the ledger has used 950 tokens.
 async fn budget_stack(url: &str) -> (IIIClient, Runs, Calls, Calls) {
+    let a = workflow::ids::attempt_session_id("r-budget", "a", 0);
+    run_stack(url, move |session_id| {
+        if session_id == a {
+            json!({"status": "failed", "observing": false,
+                   "result_error": "generation requires up to 600 tokens, but only 50 remain in the shared 1000-token budget",
+                   "failure": {"code": "harness.budget_exceeded", "retryable": false}})
+        } else {
+            json!({ "status": "running" })
+        }
+    })
+    .await
+}
+
+/// [`budget_stack`] with what `harness::status` says of each session.
+async fn run_stack(
+    url: &str,
+    status: impl Fn(&str) -> Value + Send + Sync + 'static,
+) -> (IIIClient, Runs, Calls, Calls) {
     let store: Runs = Arc::default();
     let (sends, deletes): (Calls, Calls) = Default::default();
     let fake = register_worker(url, named("workflow-test-budget"));
@@ -1324,17 +1342,10 @@ async fn budget_stack(url: &str) -> (IIIClient, Runs, Calls, Calls) {
             Ok::<_, Error>(json!({ "turn_id": "t" }))
         }),
     );
-    let a = workflow::ids::attempt_session_id("r-budget", "a", 0);
     fake.register_function(
         "harness::status",
         RegisterFunction::new(move |req: Value| {
-            Ok::<_, Error>(if req["session_id"] == a {
-                json!({"status": "failed", "observing": false,
-                       "result_error": "generation requires up to 600 tokens, but only 50 remain in the shared 1000-token budget",
-                       "failure": {"code": "harness.budget_exceeded", "retryable": false}})
-            } else {
-                json!({ "status": "running" })
-            })
+            Ok::<_, Error>(status(req["session_id"].as_str().unwrap_or_default()))
         }),
     );
     fake.register_function(
@@ -2678,4 +2689,72 @@ async fn a_start_reads_at_most_sixteen_profiles_at_once() {
 
     host.shutdown_async().await;
     stack.shutdown().await;
+}
+
+/// Prevents: a run that goes on after its caller was stopped. The Stop ends the wait of
+/// a node at its usage limit and leaves its turn `failed`, which a tolerant node gets
+/// over: what reads it would start.
+#[tokio::test]
+async fn a_stopped_caller_ends_a_run_whose_tolerant_node_waited_for_its_limit() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let run_id = "r-waited";
+    for (caller, code, ends) in [
+        ("cancelled", "llm.usage_limit", true),
+        ("running", "llm.usage_limit", false),
+        // Nothing waits for this one, so the caller isn't asked.
+        ("cancelled", "llm.invalid_request", false),
+    ] {
+        let a = workflow::ids::attempt_session_id(run_id, "a", 0);
+        let of_a = a.clone();
+        let (fake, store, sends, _) = run_stack(&engine.url, move |session_id| {
+            if session_id == of_a {
+                json!({"status": "failed", "observing": false, "result_error": "no",
+                       "failure": {"code": code, "retryable": false}})
+            } else {
+                json!({ "status": if session_id == "caller" { caller } else { "running" } })
+            }
+        })
+        .await;
+        let (host, deps) = workflow_host(&engine.url);
+        let run_key = run_key(run_id);
+        let mut run = record(run_id, RunStatus::AwaitingNodes);
+        run.step = 0;
+        run.caller_session_id = Some("caller".into());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let running = NodeCheckpoint {
+            state: NodeState::Running,
+            session_id: Some(a),
+            pending_at: Some(now.as_millis() as i64),
+            ..Default::default()
+        };
+        run.nodes.insert("a".into(), running);
+        {
+            let mut rows = store.lock().unwrap();
+            rows.insert(run_key.clone(), serde_json::to_value(&run).unwrap());
+            rows.insert(
+                format!("{}/{run_id}", workflow::state::SCOPE_DEF),
+                json!({
+                    "nodes": {
+                        "a": { "agent": { "model": "m" }, "input": { "from": "run_input" },
+                               "on_error": "continue" },
+                        "b": { "agent": { "model": "m" }, "input": { "from": "node:a" } }
+                    },
+                    "output": { "from": "node:b" }
+                }),
+            );
+        }
+        first_tick(&deps, run_id).await;
+        let stored = store.lock().unwrap()[&run_key].clone();
+        let case = format!("caller {caller}, {code}: {stored}");
+        assert_eq!(stored["nodes"]["a"]["state"], "failed", "{case}");
+        assert_eq!(stored["abort"] == true, ends, "{case}");
+        assert_eq!(stored["status"] == "cancelled", ends, "{case}");
+        assert_eq!(sends.lock().unwrap().is_empty(), ends, "{case}");
+        host.shutdown_async().await;
+        fake.shutdown_async().await;
+    }
 }

@@ -1324,6 +1324,8 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
+    // Its look may have met the lock that was held just now.
+    deps.limit_waits.look_again();
     Ok(next)
 }
 

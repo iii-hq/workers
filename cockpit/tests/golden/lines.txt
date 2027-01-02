@@ -405,7 +405,10 @@ harness::limits::always  asks
 harness::limits::check  asks
 harness::limits::forget  asks
 harness::limits::get  asks
+harness::link  asks
 harness::link-card  asks
+harness::linked-chats  asks
+harness::links  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
@@ -454,7 +457,12 @@ harness::tell  each time
 harness::todo  asks
 harness::turn  each time
 harness::turn::report  each time
+harness::unlink  asks
 harness::unobserve  act
+harness::usage-limits::carry-on  each time
+harness::usage-limits::check  asks
+harness::usage-limits::dont-wait  asks
+harness::usage-limits::list  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time
@@ -662,6 +670,7 @@ router::count_tokens  asks
 router::draft  each time
 router::embed  each time
 router::embed::providers  asks
+router::goal-check  each time
 router::kinds  read
 router::models::budget  read
 router::models::get  read

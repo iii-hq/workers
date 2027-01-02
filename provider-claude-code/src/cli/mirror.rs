@@ -321,6 +321,18 @@ impl Worker {
                 b["name"].as_str(),
             ) {
                 self.call_began(id, call, tool, &b["input"]);
+                if let ("SendMessage", Some(to)) = (tool, b["input"]["to"].as_str()) {
+                    let made = entry["timestamp"]
+                        .as_str()
+                        .and_then(crate::cli::background::timestamp_ms)
+                        .unwrap_or_else(now_ms);
+                    let going = crate::cli::peer::Going {
+                        to: to.into(),
+                        made,
+                        folder: self.claude_config(id).config_dir,
+                    };
+                    self.with(id, |s| s.sends.insert(call.into(), going));
+                }
             }
         }
         let msg_id = m["id"]
@@ -422,19 +434,18 @@ impl Worker {
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
             let content = result_content(&function, b);
-            self.append(
-                id,
-                format!("cc_r_{call}"),
-                json!({
-                    "role": "function_result",
-                    "function_call_id": call,
-                    "function_id": function,
-                    "content": content,
-                    "is_error": b["is_error"] == true,
-                    "timestamp": now_ms(),
-                }),
-            )
-            .await;
+            let mut result = json!({
+                "role": "function_result",
+                "function_call_id": call,
+                "function_id": function,
+                "content": content,
+                "is_error": b["is_error"] == true,
+                "timestamp": now_ms(),
+            });
+            if let Some(recipient) = self.recipient(id, &call, b).await {
+                result["details"] = json!({ "recipient": recipient });
+            }
+            self.append(id, format!("cc_r_{call}"), result).await;
         }
     }
 

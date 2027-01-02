@@ -1078,7 +1078,7 @@ pub(crate) async fn as_agents_call(
     *payload = crate::filesystem_scope::inject(target, payload.take(), root, &grants, boundary);
     // The payload is the agent's, and a job shows in its session's Chat.
     if target == "shell::exec_bg" {
-        *payload = with_job_owner(payload, session_id, None);
+        *payload = with_job_owner(payload, session_id, None).map_err(|e| e.to_string())?;
     }
     let policy = now.map(|now| CompiledPolicy::from(Some(now)));
     crate::limits::inner_calls(deps, session_id, policy.as_ref(), target, None, payload).await?;

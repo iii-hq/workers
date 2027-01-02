@@ -780,6 +780,36 @@ async fn is_folder_gone(deps: &Deps, folder: &str) -> bool {
     }
 }
 
+/// Forget the old turn and tell anyone waiting for it if its retry ended too.
+async fn forget_turn(deps: &Deps, id: &str) -> Result<(), HarnessError> {
+    let waited = crate::child_report::waited_after(deps, id).await?;
+    if let Err(error) = super::ext_turn::forget(deps, id).await {
+        if let Some(waited) = &waited {
+            match crate::child_report::waited_after(deps, id).await {
+                // It waits on, as before.
+                Ok(Some(_)) => {}
+                // Without its wait or its turn, nothing carries the chat on any more.
+                Ok(None) => crate::child_report::say_over(deps, waited).await,
+                // Its turn is gone, so nobody could tell of it later.
+                Err(_) if matches!(super::ext_turn::get_record(deps, id).await, Ok(None)) => {
+                    crate::child_report::say_over(deps, waited).await;
+                }
+                Err(_) => {
+                    let over = Some(waited.turn_id().to_string());
+                    crate::child_report::tell_held_end(deps, id, over);
+                }
+            }
+        }
+        return Err(error);
+    }
+    // It waited for the old agent's usage limit: nobody carries that turn on, also
+    // when the switch fails from here.
+    if let Some(waited) = &waited {
+        crate::child_report::say_over(deps, waited).await;
+    }
+    Ok(())
+}
+
 /// Move a chat that [`check`] found ready, and store what was `picked` for the
 /// new harness with it. The harness it came from.
 pub(super) async fn hand_over(
@@ -913,7 +943,7 @@ pub(super) async fn hand_over(
     // The old harness's key ends here; none is taken until the chat has moved.
     let cleared = async {
         let key = crate::chat_key::end(deps, id).await?;
-        super::ext_turn::forget(deps, id).await.map(|()| key)
+        forget_turn(deps, id).await.map(|()| key)
     };
     let _key = match cleared.await {
         Ok(key) => key,
