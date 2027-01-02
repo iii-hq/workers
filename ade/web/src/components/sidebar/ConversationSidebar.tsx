@@ -858,7 +858,16 @@ export function ConversationSidebar({
         shownArrangement,
         { asleep, working },
       ),
-    [roots, grouping, pinned, projectsMode, chatProjects, shownArrangement, asleep, working],
+    [
+      roots,
+      grouping,
+      pinned,
+      projectsMode,
+      chatProjects,
+      shownArrangement,
+      asleep,
+      working,
+    ],
   )
   const { groupOrder, archivedGroups: filedGroups } = shownArrangement
   const groups = useHeldOrder(sortedGroups, {
@@ -945,7 +954,10 @@ export function ConversationSidebar({
   const touch = useMediaQuery('(hover: none)') || narrow
   /* Everything the rows read of the list as a whole keeps its identity while it
  says the same, so a change in one chat draws one row (ListedConversationRow). */
-  const usedHarnesses = usedHarnessIds(visible).join('\n')
+  const usedHarnesses = usedHarnessIds([
+    ...visible,
+    ...unsent.map((draft) => draft.conversation),
+  ]).join('\n')
   const providers = useMemo(
     () =>
       sidebarProviderEntries(

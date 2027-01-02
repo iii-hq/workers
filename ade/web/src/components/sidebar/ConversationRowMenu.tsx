@@ -120,7 +120,10 @@ export function ConversationRowMenu({
           </ChatMenuSubContent>
         </DropdownMenuSub>
       ) : null}
-      <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
+      <ChatMenuItem
+        disabled={!onTogglePin}
+        onClick={(event) => onTogglePin?.(event.detail === 0)}
+      >
         <PinIcon aria-hidden />
         {pinned ? 'Unpin' : 'Pin'}
       </ChatMenuItem>

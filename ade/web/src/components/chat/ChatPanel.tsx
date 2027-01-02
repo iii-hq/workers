@@ -17,6 +17,7 @@ import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { NO_SNOOZING } from '@/hooks/use-chat-placement'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useConversationsWithLimitWaits } from '@/hooks/use-conversations-with-limit-waits'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
@@ -101,6 +102,7 @@ export type ChatPanelDensity = 'route' | 'dock'
 
 interface ChatPanelProps {
   density?: ChatPanelDensity
+  visible?: boolean
   /** Session pinned to this workspace pane; leaves the global chat untouched. */
   conversationId?: string
   /**
@@ -147,6 +149,7 @@ const MOBILE_VIEWPORT_QUERY = '(max-width: 639px)'
  */
 export function ChatPanel({
   density = 'route',
+  visible = true,
   conversationId,
   paneKey,
   panelSide = 'left',
@@ -203,6 +206,7 @@ export function ChatPanel({
     chatProjects.available && chatProjects.loaded,
   )
   const chatCaps = useChatCapabilities(realBackend)
+  const { carryOn } = useChatSettings(realBackend)
   // An unpinned workspace pane keeps its own chat: picking another chat in
   // another tab or pane leaves this one where it was. Its first chat is one
   // an outside request opened it for, else the one it showed last, else the
@@ -719,9 +723,12 @@ export function ChatPanel({
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(
       useConversationsWithLimitWaits(
-        useConversationsWithLinkReadings(conversations, realBackend && showList),
+        useConversationsWithLinkReadings(
+          conversations,
+          realBackend && showList,
+        ),
         limitWaits,
-        chatSettings.carryOn === true,
+        carryOn === true,
       ),
       observerWaiting,
     ),
@@ -730,6 +737,7 @@ export function ChatPanel({
   const archivedChats = useConversationsWithNeeds(
     useConversationsWithWaiting(archivedConversations.chats, observerWaiting),
     needs,
+    archivedConversations.below,
   )
   const belowArchived = useConversationsWithNeeds(
     useConversationsWithWaiting(archivedConversations.below, observerWaiting),
@@ -750,8 +758,8 @@ export function ChatPanel({
   // A reply or a failure that landed while the reader was elsewhere stays
   // marked until they open the chat; a phone's list is elsewhere too.
   const onScreen = useMemo(
-    () => new Set(showChat && displayedId ? [displayedId] : []),
-    [showChat, displayedId],
+    () => new Set(visible && showChat && displayedId ? [displayedId] : []),
+    [visible, showChat, displayedId],
   )
   const wakeTime = useWakeTime(conversations)
   const woken = useWokenChats(conversations, onScreen, wakeTime)

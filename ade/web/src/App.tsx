@@ -1923,6 +1923,7 @@ function ScreenBody({
     // same way the old side dock was, especially in two-column layouts.
     return (
       <ChatPanel
+        visible={visible}
         density="dock"
         panelSide={panelSide}
         onRequestClose={onClose}

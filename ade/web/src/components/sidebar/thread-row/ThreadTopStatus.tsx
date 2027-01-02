@@ -13,10 +13,12 @@ import {
   CircleDashed,
   CircleDot,
   CircleHelp,
+  FileText,
   Gauge,
   ShieldAlert,
 } from '@iii-workers/icons'
 import { useClockValue } from '@/hooks/use-clock-value'
+import { ROW_STATUS_WORDS } from '@/lib/chat-row-status'
 import { limitWaitRowWords } from '@/lib/limit-wait-words'
 import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
@@ -33,6 +35,7 @@ const TOP_STATUS_ICONS = {
   working: CircleDashed,
   waiting: CircleDot,
   input: CircleHelp,
+  form: FileText,
   action: UserAlertFilledIcon,
   approval: ShieldAlert,
   // Not the sign of a failure: on one line nothing else tells the two apart.
@@ -91,15 +94,11 @@ function resolveThreadStatusPresentation(input: {
         className: 'text-warn-strong',
       } as const
     case 'input':
-      return {
-        label: 'Input',
-        icon: 'input',
-        className: 'text-person',
-      } as const
+    case 'form':
     case 'action':
       return {
-        label: 'Needs you',
-        icon: 'action',
+        label: ROW_STATUS_WORDS[input.status],
+        icon: input.status,
         className: 'text-person',
       } as const
     case 'limited':

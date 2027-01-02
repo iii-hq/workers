@@ -48,13 +48,14 @@ impl Default for Lines {
 }
 
 const ARRANGE: [&str; 6] = [
-    "cockpit::dashboard::apply",
-    "cockpit::dashboard::undo",
-    "cockpit::dashboard::show",
-    // The ids of before: a chat that began with them was told of no others.
+    // The ids that the chat is taught come first: the harness tells its model
+    // of these in this order.
     "home::apply",
     "home::undo",
     "home::show",
+    "cockpit::dashboard::apply",
+    "cockpit::dashboard::undo",
+    "cockpit::dashboard::show",
 ];
 
 /// Changes something on this engine that a person would not mind finding done
