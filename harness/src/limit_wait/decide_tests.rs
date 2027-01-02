@@ -899,3 +899,47 @@ fn a_send_that_joins_a_look_before_the_time_counts() {
         assert_eq!(after.due_at_ms, Some(NOW + HOUR));
     }
 }
+
+#[test]
+fn only_a_new_reading_with_room_in_the_right_window_counts() {
+    let reset = NOW + 4 * HOUR;
+    let met = waiting(Some(reset));
+    for (at, used, week, early) in [
+        (NOW, 100, 0, false),
+        (NOW - HOUR - 1, 0, 0, false),
+        (NOW - HOUR, 0, 0, false),
+        (NOW + 1, 0, 0, false),
+        (NOW, 20, 30, true),
+    ] {
+        let usage = serde_json::from_value(json!({"as_of_ms": at, "windows": [
+            {"kind":"five_hour", "used_percent":used, "resets_at_ms":reset},
+            {"kind":"week", "used_percent":week, "resets_at_ms":reset}
+        ]}))
+        .unwrap();
+        let mut wait = met.clone();
+        read_usage(&mut wait, &usage, NOW);
+        assert_eq!(is_due(&wait, NOW), early);
+        assert!(!wait.has_room());
+        if !early {
+            assert_eq!(wait, met);
+        }
+    }
+}
+
+#[test]
+fn a_reading_cannot_undo_dont_wait_or_move_a_provider_wait() {
+    let mut wait = waiting(Some(NOW + HOUR));
+    let usage = serde_json::from_value(json!({"as_of_ms":NOW,
+        "windows":[{"kind":"five_hour","used_percent":0}]}))
+    .unwrap();
+    for reason in [NotReady::ProviderAway, NotReady::SignedOut] {
+        wait.shown.reason = reason;
+        assert_eq!(reading_for(&wait, NOW), None);
+    }
+    wait.shown.reason = NotReady::Limit;
+    end_wait(&mut wait, WaitState::Off);
+    wait.person_said_no = true;
+    let off = wait.clone();
+    read_usage(&mut wait, &usage, NOW);
+    assert_eq!(wait, off);
+}

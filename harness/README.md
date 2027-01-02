@@ -2751,13 +2751,21 @@ Should such a choice
 come between the look at the account and a turn's first step in iii's loop,
 the turn fails with `harness.account_changed` and sends nothing.
 
-A chat looks before its time when there is room again: another chat's turn on the
-same model (at a limit of five hours: on any, but for Antigravity), harness and account, begun after the limit was met here, got an
-answer (one to a `/name` or a `!` command says nothing). That happens where several
-accounts stand behind one. It does so every 30 minutes at most, and refused, it
-goes back to the time it waited for: no `step` is used up, and no refusal counted
-unless the provider names a later time. `check` is `ready` then too, but
-not for a chat that waits: that one starts by itself.
+A chat can look early when another chat gets an answer on the same harness,
+account and model on a turn begun after the limit was met (any model for a limit of five hours
+except on Antigravity, and neither `/name` nor `!` counts).
+When the worker that holds the account can report its usage, the harness
+checks after two minutes, then every five minutes for an hour and every
+fifteen after that.
+If a newer reading shows room in the window that was full, the chat can try
+early even when every chat is waiting.
+
+A chat tries early every 30 minutes at most, and because of a reading at most
+three times for each limit.
+If the provider still refuses, the chat goes back to its old time without
+using a `step`. Only a later time from the provider counts as a refusal.
+An answer in another chat also makes `check` say `ready`, except for a chat
+that waits and starts by itself.
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. A try the harness

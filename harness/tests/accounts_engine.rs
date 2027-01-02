@@ -13,6 +13,8 @@ mod engine;
 mod owners;
 #[path = "accounts_engine/switch_now.rs"]
 mod switch_now;
+#[path = "accounts_engine/usage_limit.rs"]
+mod usage_limit;
 
 use engine::{Engine, isolated_engine_028, worker_options};
 

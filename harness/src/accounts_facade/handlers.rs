@@ -274,7 +274,7 @@ pub(super) async fn usage_read(
             Ok(families) => harnesses.extend(families),
             // The others still answer; `list` says what this one's error is.
             Err(error) => {
-                tracing::debug!(%error, "a family's usage could not be read");
+                tracing::debug!(code = error.code(), "a family's usage could not be read");
                 failed.get_or_insert(error);
             }
         }

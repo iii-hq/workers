@@ -25,6 +25,7 @@ mod run;
 mod store;
 mod tell;
 mod turns;
+mod usage;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -212,6 +213,9 @@ struct Wait {
     /// It looks before its time because of that: what it goes back to.
     #[serde(default)]
     early: Option<Early>,
+    /// How often a reading of its account's usage had it look early, for this limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    early_tries: u32,
     /// The rule moved it to [`Wait::picked`], and it hasn't started there yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<Moved>,
@@ -380,6 +384,7 @@ pub struct LimitWaits {
     /// that ends while the harness boots) is met by the write's
     /// compare-and-set, or when it is due.
     known: Arc<Mutex<Known>>,
+    readings: Arc<Mutex<usage::Readings>>,
     /// They could not be read at boot: any chat may have one until they are.
     unread: Arc<AtomicBool>,
     changed: Arc<tokio::sync::Notify>,

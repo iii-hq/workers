@@ -500,12 +500,17 @@ enum Served {
     Owner(owners::Owned),
 }
 
+/// tmux reads all the accounts it holds together.
+pub(crate) fn tmux_holds(family: &str) -> bool {
+    family == tmux::CLAUDE_CODE
+}
+
 /// Who serves the family a request names. `codex` with no owner is only
 /// listed (its usage), and can't do `what` was asked.
 async fn served(deps: &Deps, harness: &str, what: &str) -> Result<Served, HarnessError> {
     let harness = harness.trim();
     match harness {
-        tmux::CLAUDE_CODE => return Ok(Served::Tmux),
+        family if tmux_holds(family) => return Ok(Served::Tmux),
         "" => {
             return Err(invalid_input(
                 "`harness` names the account family, e.g. claude-code.",
@@ -539,6 +544,37 @@ pub(crate) async fn owner_family(
             None => Ok(Some(listed)),
         },
         Err(error) => Err(handlers::told(&error).1),
+    }
+}
+
+/// Refresh only the family that held the turn. A local Codex rollout from
+/// tmux cannot identify an account held by a worker.
+pub(crate) async fn refresh_usage(
+    deps: &Deps,
+    family: &str,
+    account: Option<String>,
+) -> Result<Option<wire::UsageReadResponse>, HarnessError> {
+    let request = wire::UsageReadRequest {
+        harness: Some(family.into()),
+        account,
+        refresh: Some(true),
+    };
+    let registered = deps.functions().await;
+    let present = |id: &str| registered.internal_ids.contains(id) || registered.lists(id);
+    match served(deps, family, "usage::read").await {
+        Ok(Served::Tmux) if present(tmux::USAGE_READ_ID) => {
+            handlers::usage_read(deps, request).await.map(Some)
+        }
+        Ok(Served::Owner(owned))
+            if owned.info.can.usage
+                && owned.failing.is_none()
+                && present(&owned.function("usage::read")) =>
+        {
+            owners::pass(deps, &owned, "usage::read", &request, REFRESH_MS)
+                .await
+                .map(Some)
+        }
+        _ => Ok(None),
     }
 }
 

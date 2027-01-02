@@ -23,6 +23,8 @@
   the person chose that. Only for iii's own agents: another harness hears
   `NOT_HERE` and sends the person to Settings, Private. An agent that runs
   commands on that computer could still look for the value there.
+- Chats waiting for a usage limit can carry on early when the worker that
+  holds the account reports room again, even if every chat is waiting.
 - An observer's `filters` other than `$eq`, `$exists` and a short `$in` are
   compared by the harness and not by the engine, on the call without private
   values. An observer whose filter does not match is not delivered, as before;
