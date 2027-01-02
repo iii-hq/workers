@@ -468,6 +468,7 @@ async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
             Some("ask:ask-target/q"),
             None,
         ),
+        true,
     )
     .await
     .unwrap();
@@ -1258,6 +1259,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: false,
             keyed: false,
             inherits_prompt,
             budget_ledger: None,
@@ -1300,6 +1302,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         caller_holds_session_lock: false,
         skills_explicit: false,
         written_at: None,
+        by_person: false,
         keyed: false,
         inherits_prompt: true,
         budget_ledger: None,
@@ -1491,6 +1494,7 @@ async fn session_deleted_purges_asks_and_queued_answers() {
     handle_ask(
         &stack.deps,
         request("s", "queued answer", Some("ask:s/q"), None),
+        true,
     )
     .await
     .unwrap();
@@ -3411,6 +3415,7 @@ async fn deliver_on_ledger(
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: false,
             keyed: false,
             inherits_prompt: false,
             budget_ledger: Some(id),
@@ -4989,8 +4994,17 @@ mod after_a_stop {
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send =
-            handle_with_delivery_lock(&stack.deps, req, false, direct, None, false, Some(at), None);
+        let send = handle_with_delivery_lock(
+            &stack.deps,
+            req,
+            false,
+            direct,
+            None,
+            false,
+            false,
+            Some(at),
+            None,
+        );
         Box::pin(send).await.unwrap()
     }
 
@@ -5864,6 +5878,7 @@ mod sent_again_after_a_crash {
                 caller_holds_session_lock: false,
                 skills_explicit: false,
                 written_at: Some(1),
+                by_person: false,
                 keyed: true,
                 inherits_prompt: true,
                 budget_ledger: None,

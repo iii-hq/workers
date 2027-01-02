@@ -1034,6 +1034,8 @@ pub(crate) async fn retry_locked(
         Some(&failed),
         crate::functions::send::Opening {
             preview: failed.message_preview.clone(),
+            // What it goes on with was asked by the same one.
+            by_person: failed.begun_by_person,
             by,
             asked_now: by == crate::limit_wait::Trier::Person,
             ..Default::default()

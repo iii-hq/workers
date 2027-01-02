@@ -415,6 +415,11 @@
   What a widget observes (`harness::outside::feed`) is held to the same rule, as it starts and
   before each call is passed on; a call held back there leaves a line in the harness's log, and the
   observer stays.
+- **A form for a secret comes when the person is there and has asked for something.** An agent
+  asks with `secrets::form::ask` only in a turn that a person began: with a message, or with the
+  answer to a question or to another form. In a turn of a schedule, of something it observes, of
+  another chat or of a sub-agent's report it is told to say in words what it needs, and can ask
+  once the person writes. A form that waits stays.
 - A function of iii's workers that gets a new name and goes on under the old one
   is refused, or asked for at each call, under both names, whichever the policy's
   `deny` or `ask_each` says, and a hook's `functions` glob covers both. An

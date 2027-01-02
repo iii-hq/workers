@@ -44,6 +44,7 @@ const STREET: &str = "14 Quokka Canary Lane";
 const RECIPIENT: &str = "Leonora Canaryfield";
 const KEPT_HERE: &str = "qy_live_canary_conversation_b81e";
 const LATE: &str = "qy_live_canary_late_c40d9b";
+const BY_HAND: &str = "qy_live_canary_by_hand_90b2";
 /// In the title and the words of a conversation that writes to another: it is
 /// there by right, and in none of what the other one gets.
 const NAMED: &str = "qy_live_canary_named_e4f07c";
@@ -657,6 +658,46 @@ fn quay(keep: &str) -> Says {
 
 fn uses(id: &'static str) -> Says {
     Says::Calls(id, json!({ "key": "secret://quay" }))
+}
+
+/// A person's turn asks for a form and a schedule's doesn't. The form that waits
+/// stays meanwhile, and the turn that follows the person's answer can ask for the next.
+async fn a_schedule_gets_no_form(app: &IIIClient, window: &IIIClient, model: &Model) {
+    let chat = Chat {
+        app: window,
+        model,
+        id: "canary-nobody-there".into(),
+    };
+    let asks = |name: &str| {
+        Says::Calls(
+            "secrets::form::ask",
+            json!({ "title": "Connect Quay by hand", "why": "to refund", "for": "payments",
+                "name": name, "fields": [{ "id": "key", "label": "Secret key", "kind": "secret" }] }),
+        )
+    };
+    chat.say("Refund by hand.", [asks("by-hand")]).await;
+    let form = chat.form(1).await;
+    chat.quiet().await;
+
+    model.will(&chat.id, [asks("nightly"), Says::Text("I need a key.")]);
+    let sent = json!({ "session_id": chat.id, "message": "Check last night's refunds.",
+        "model": "stand-in", "provider": "stand-in", "options": { "functions": { "allow": ["*"] } } });
+    call(app, "harness::send", sent).await.unwrap();
+    let asked = chat.results("secrets::form::ask", 2).await;
+    assert_eq!(asked[1]["is_error"], true, "{}", asked[1]);
+    assert!(
+        asked[1].to_string().contains("when the person is there"),
+        "{}",
+        asked[1]
+    );
+    chat.quiet().await;
+    assert_eq!(chat.card(&form).await["form"]["state"], "waiting");
+
+    model.will(&chat.id, [asks("by-hand-too")]);
+    let filled = chat.fill(&form, json!({ "key": BY_HAND }), None).await;
+    assert_eq!(filled["state"], "filled", "{filled}");
+    chat.form(3).await;
+    chat.quiet().await;
 }
 
 /// An agent writes to another one with a key in its words, in the id it answers
@@ -1410,6 +1451,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
 
     // 3b. What one agent writes to another, and what a third one is told of them.
     agents_write_to_each_other(&stack, &app, &window, &model).await;
+    a_schedule_gets_no_form(&app, &window, &model).await;
 
     // 4. A key that stays as long as its conversation, which is deleted.
     let here = Chat {
@@ -1786,7 +1828,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
         assert!(!found.is_empty(), "the search does not read {folder}");
     }
     let mut private = Vec::new();
-    for value in [KEY, REFUSED, STREET, RECIPIENT, KEPT_HERE, LATE] {
+    for value in [KEY, REFUSED, STREET, RECIPIENT, KEPT_HERE, LATE, BY_HAND] {
         private.extend(spellings(value));
     }
     private.extend(password.iter().flat_map(|value| spellings(value)));

@@ -2162,6 +2162,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             inherits_prompt: true,
             budget_ledger: None,
             written_at: None,
+            by_person: false,
             voice: Some(&voice),
             keyed: false,
         },

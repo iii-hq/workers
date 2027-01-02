@@ -1194,6 +1194,14 @@ pub struct QueuedMessage {
     /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// A person typed or said it, or answered a card with it: a turn that it
+    /// starts is one that a person began.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::turn::only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub by_person: bool,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1930,6 +1938,7 @@ mod tests {
                 sender: None,
                 channel: None,
                 written_at: None,
+                by_person: false,
                 turn_opts: None,
                 voice: None,
                 carry_on: false,

@@ -2691,7 +2691,8 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
 }
 
 // Prevents: a person's message held behind a usage limit because news came with it, and
-// news sent into one because a person wrote earlier, and had their answer.
+// news sent into one because a person wrote earlier, and had their answer. Nor does
+// that news start a turn that the person began.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
     for person in [false, true] {
@@ -2713,6 +2714,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         channel: Some(channel),
                         sender: None,
                         written_at,
+                        by_person: written_at.is_some(),
                         turn_opts: None,
                         voice: None,
                         carry_on: false,
@@ -2728,12 +2730,14 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                     .unwrap()
                     .unwrap();
                 (record.asked_now, record.written_at) = (true, Some(5));
+                record.begun_by_person = true;
                 finalize_completed(&deps, &deps.session().await, &mut record, None).await
             })
             .await;
         assert_eq!(result.unwrap().status, TurnStatus::Completed);
         assert_ne!(turn["turn_id"], "t1", "{turn}");
         assert_eq!(turn["asked_now"] == true, person, "{turn}");
+        assert_eq!(turn["begun_by_person"] == true, person, "{turn}");
         assert_eq!(turn["options"]["carry_on"] == true, !person, "{turn}");
     }
 }
@@ -2755,6 +2759,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     channel: None,
                     sender: None,
                     written_at: Some(9),
+                    by_person: false,
                     turn_opts: None,
                     voice: None,
                     carry_on: next_one,
@@ -2797,6 +2802,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 sender: None,
                 channel: None,
                 written_at: None,
+                by_person: false,
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
@@ -3345,6 +3351,7 @@ async fn queue_three_messages(deps: &Deps) {
             sender: None,
             channel: None,
             written_at: None,
+            by_person: false,
             turn_opts: None,
             voice: None,
             carry_on: false,
@@ -3439,6 +3446,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             sender: None,
             channel: None,
             written_at: None,
+            by_person: false,
             turn_opts: None,
             voice: None,
             carry_on: false,
@@ -4339,6 +4347,7 @@ async fn finalize_t1_after_queueing_a_notification(
         queued_at: 1,
         channel: None,
         written_at: None,
+        by_person: false,
         turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)

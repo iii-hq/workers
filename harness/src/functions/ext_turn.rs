@@ -1010,6 +1010,7 @@ pub async fn send(
                 sender,
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
+                by_person: false,
                 turn_opts: Some(opts),
                 voice,
                 carry_on: false,
@@ -1044,6 +1045,7 @@ pub async fn send(
                     origin: None,
                     sender: sender.as_ref(),
                     at_once: false,
+                    by_person: false,
                 },
             )
             .await?;
@@ -1307,6 +1309,7 @@ pub(crate) async fn delegate(
             sender: None,
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
+            by_person: false,
             turn_opts: Some(opts),
             voice: None,
             carry_on: false,
@@ -1330,6 +1333,7 @@ pub(crate) async fn delegate(
             origin: Some(&origin),
             sender: None,
             at_once: false,
+            by_person: false,
         },
     )
     .await
@@ -1360,6 +1364,7 @@ async fn queue_notification(
         sender: marks.sender.cloned(),
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
+        by_person: false,
         turn_opts: None,
         voice: None,
         carry_on: false,
@@ -1539,6 +1544,9 @@ pub(crate) struct Marks<'a> {
     /// A notification that a running turn is offered at once, as it is a
     /// person's message ([`steer_locked`]).
     pub at_once: bool,
+    /// A turn that it starts is one that a person began
+    /// ([`crate::types::turn::TurnRecord::begun_by_person`]). Of iii's own turns only.
+    pub by_person: bool,
 }
 
 async fn append_user(
@@ -1586,6 +1594,7 @@ fn append_later(
             origin: origin.as_ref(),
             sender: sender.as_ref(),
             at_once: true,
+            by_person: false,
         };
         for wait in AGAIN_SECS {
             tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -2259,6 +2268,7 @@ async fn start_queued(
                 origin: row.origin.as_ref(),
                 sender: row.sender.as_ref(),
                 at_once: false,
+                by_person: false,
             },
         )
         .await?;
