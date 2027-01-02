@@ -13,14 +13,11 @@
   and take `dictionary` out of any seed file.** Older versions do not start while
   the key is in the saved settings, also when the dictionary worker is gone, and
   ignore the whole of a seed file that has it.
-- **Voice can listen for your names.** With **Listen for my names** on
-  (`stt.listen_for_names`), the names of your projects, the words of the dictionary
-  and the phrases of your skills go with the sound to a service that listens for
-  words (ElevenLabs, Sarvam). With the text of a dictation the names and words go to
-  the model of the clean-up, which may put one where a word was misheard. Off by
-  default: they leave the machine, and ElevenLabs charges 20 % more for a recording
-  with them. Turn it off in the form before going back to an older version, which
-  refuses the key.
+- **Listen for my names** (`stt.listen_for_names`) gives local speech services
+  project names and skill phrases, and local clean-up models project names.
+  Turn on `stt.names_may_leave` to share those hints with remote services too.
+  Both switches default to off. Dictionary words can still go to remote services.
+  ElevenLabs charges 20 % more for recordings with terms.
 - **`voice::cleanup`: the clean-up of a dictation, for a text an app already
   has.** It takes `text`, and `hints`, `agreed` and `cleanup` as
   `voice::dictation::stop` does, and answers `text`, `raw_text`, `cleanup_model`,

@@ -199,6 +199,7 @@ export function VoicePage({
               <ChoiceSection key={side} host={host} side={side} data={choices?.[side] ?? null}
                 onChanged={choiceChanged} onConfigureRouter={() => setConfiguring('llm-router')} />
             ))}
+            {report.name_hints ? <p className="voice-row-hint">{report.name_hints}</p> : null}
             <SetupSection
               host={host}
               models={models?.models ?? null}

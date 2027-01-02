@@ -446,7 +446,7 @@ export function createVoiceConfigForm(host: Host) {
             ) : null}
             <SettingsField
               label="Listen for my names"
-              description="Sends project names, dictionary words and skill phrases with the sound to a service that listens for them (ElevenLabs, Sarvam), and names and words with the text to the clean-up model. ElevenLabs charges 20% more for it."
+              description="Local speech services get project names and skill phrases. Local clean-up models get project names. Dictionary words can go to either service even when remote. ElevenLabs charges 20% more for recordings with terms."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch
@@ -454,6 +454,18 @@ export function createVoiceConfigForm(host: Host) {
                   checked={booleanAt(value, ['stt', 'listen_for_names'], false)}
                   // Off is stored as nothing: a Voice from before this setting refuses the key.
                   onChange={(event) => set(['stt', 'listen_for_names'], event.target.checked || undefined)}
+                />
+              )}
+            />
+            <SettingsField
+              label="Allow names to leave this machine"
+              description="Allow remote speech services to receive project names and skill phrases, and remote clean-up models to receive project names."
+              controlSize="compact"
+              renderControl={(c) => (
+                <Switch
+                  id={c.id}
+                  checked={booleanAt(value, ['stt', 'names_may_leave'], false)}
+                  onChange={(event) => set(['stt', 'names_may_leave'], event.target.checked || undefined)}
                 />
               )}
             />

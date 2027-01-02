@@ -103,36 +103,44 @@ fn skills(engine: &Engine) -> Value {
     })
 }
 
-fn voice_config(listen: bool) -> Value {
-    json!({"stt": {"backend": "router", "router": {"model": "skyear::drizzle"},
+fn voice_config(listen: bool, provider: &str) -> Value {
+    json!({"stt": {"backend": "router", "router": {"model": format!("{provider}::drizzle")},
         "listen_for_names": listen}})
 }
 
 struct Speech {
+    id: &'static str,
     audio: String,
     requests: mpsc::UnboundedReceiver<Value>,
 }
 
 impl Speech {
-    async fn register(iii: &IIIClient) -> Self {
+    async fn register(iii: &IIIClient, id: &'static str, locality: &str) -> Self {
+        let function = format!("provider::{id}::transcribe");
         let (sent, requests) = mpsc::unbounded_channel();
         iii.register_function(
-            "provider::skyear::transcribe",
+            &function,
             RegisterFunction::new_async(move |input: Value| {
                 let reply = json!({"model": input["model"], "text": "a pale sky"});
                 sent.send(input).unwrap();
                 async move { Ok::<Value, Error>(reply) }
             }),
         );
-        ready(iii, "provider::skyear::transcribe").await;
-        let declared = call(iii, "router::provider::register", json!({
-            "id":"skyear", "locality":"local", "credential_optional":true,
-            "models":[{"id":"drizzle","provider":"skyear","context_window":0,"max_output_tokens":0,
-                "speech":{"modality":"stt","languages":["en"],"streaming":false}}]
-        })).await;
+        ready(iii, &function).await;
+        let declared = call(
+            iii,
+            "router::provider::register",
+            json!({
+                "id":id, "locality":locality, "credential_optional":true,
+                "models":[{"id":"drizzle","provider":id,"context_window":0,"max_output_tokens":0,
+                    "speech":{"modality":"stt","languages":["en"],"streaming":false}}]
+            }),
+        )
+        .await;
         assert_eq!(declared["ok"], true, "{declared}");
         let wav = voice::audio::encode_wav(&[0.0; 1600], 16000).unwrap();
         Self {
+            id,
             audio: base64::engine::general_purpose::STANDARD.encode(wav),
             requests,
         }
@@ -142,7 +150,7 @@ impl Speech {
         let heard = call(
             iii,
             "voice::transcribe",
-            json!({"audio_base64": self.audio, "agreed":["skyear"]}),
+            json!({"audio_base64": self.audio, "agreed":[self.id]}),
         )
         .await;
         assert_eq!(heard["text"], "a pale sky", "{heard}");
@@ -163,7 +171,9 @@ impl Speech {
                 if request["terms"] == expected {
                     return;
                 }
-                assert_eq!(request.get("terms"), previous.as_ref());
+                if request.get("terms").is_some() {
+                    assert_eq!(request.get("terms"), previous.as_ref());
+                }
                 sleep(Duration::from_millis(100)).await;
             }
         })
@@ -199,7 +209,7 @@ async fn skill_phrases_reach_the_speech_provider() {
         OsStr::new(env!("CARGO_BIN_EXE_voice")),
         &engine,
         "voice",
-        voice_config(false),
+        voice_config(false, "skyear"),
     );
     let iii = register_worker(&engine.url, test_init_options());
     iii.register_function(
@@ -221,7 +231,18 @@ async fn skill_phrases_reach_the_speech_provider() {
     ] {
         ready(&iii, id).await;
     }
-    let mut speech = Speech::register(&iii).await;
+    let mut speech = Speech::register(&iii, "skyear", "local").await;
+    let mut remote = Speech::register(&iii, "rainwire", "remote").await;
+    let providers = call(&iii, "router::provider::list", json!({})).await;
+    for (id, place) in [(speech.id, "local"), (remote.id, "remote")] {
+        assert!(
+            providers["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|provider| provider["id"] == id && provider["locality"] == place)
+        );
+    }
     let list = call(&iii, "directory::skills::list", json!({})).await;
     let rows = list["skills"].as_array().unwrap();
     assert_eq!(rows.len(), 3, "{list}");
@@ -235,10 +256,26 @@ async fn skill_phrases_reach_the_speech_provider() {
     call(
         &iii,
         "configuration::set",
-        json!({"id":"voice","value":voice_config(true)}),
+        json!({"id":"voice","value":voice_config(true, "skyear")}),
     )
     .await;
     speech.expect_terms(&iii, FIRST, None).await;
+
+    // Change the actual destination while both name lists are warm.
+    for provider in [remote.id, speech.id] {
+        call(
+            &iii,
+            "configuration::set",
+            json!({"id":"voice","value":voice_config(true, provider)}),
+        )
+        .await;
+        call(&iii, "voice::on-config-change", json!({})).await;
+        if provider == remote.id {
+            assert!(remote.dictate(&iii).await.get("terms").is_none());
+        } else {
+            speech.expect_terms(&iii, FIRST, None).await;
+        }
+    }
 
     let entry = call(
         &iii,
@@ -271,7 +308,7 @@ async fn skill_phrases_reach_the_speech_provider() {
     call(
         &iii,
         "configuration::set",
-        json!({"id":"voice","value":voice_config(false)}),
+        json!({"id":"voice","value":voice_config(false, "skyear")}),
     )
     .await;
     call(&iii, "voice::on-config-change", json!({})).await;
@@ -279,8 +316,17 @@ async fn skill_phrases_reach_the_speech_provider() {
     drop(voice);
     let log = fs::read_to_string(engine.dir.join("voice.log")).unwrap();
     assert!(log.contains("voice worker ready"));
-    for phrase in [FILE, FIRST, NEXT, REPLACED, MUTED, REFUSED] {
-        assert!(!log.contains(phrase), "Voice logged {phrase}");
+    for phrase in [
+        FILE,
+        FIRST,
+        NEXT,
+        REPLACED,
+        MUTED,
+        REFUSED,
+        "Lake Ember",
+        "Kite Hollow",
+    ] {
+        assert!(!log.contains(phrase), "Voice logged a name or phrase");
     }
     iii.shutdown_async().await;
 }

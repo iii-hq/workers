@@ -1,12 +1,9 @@
 //! Names somebody may say while they dictate: of their projects in the
 //! harness, and the phrases that call their skills. With the dictionary's words
 //! they go to a service that listens for words (`terms` of `router::transcribe`),
-//! and with the text to the model of the clean-up. Never to a recogniser that
-//! only reads a text as context: that one may write a name nobody said.
-//!
-//! Off until somebody turns `stt.listen_for_names` on: the names leave with the
-//! sound, and some services charge more for a recording with them. Both lists are
-//! read in the background and nothing waits for them.
+//! and only the projects and dictionary to the clean-up model. Project names
+//! and skill phrases stay local unless the person explicitly allows sharing.
+//! Projects and skills are read in the background. Locality is per request.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -261,40 +258,121 @@ pub async fn get_ready() {
     }
 }
 
-/// The names as they stand, none while the setting is off: in `cfg`, which a
-/// dictation began with, or by now.
-async fn allowed(cfg: &WorkerConfig) -> Option<Arc<Names>> {
-    let source = SOURCE.get().filter(|_| cfg.stt.listen_for_names)?;
-    let still_on = source.cfg.read().await.stt.listen_for_names;
-    still_on.then(|| source.current())
+pub(crate) const LOCALITY_LIMIT: Duration = Duration::from_millis(100);
+
+/// An explicit provider prevents the router resolving a model elsewhere if
+/// its original owner disappears. A bare model alone is not a destination.
+pub(crate) fn recipient<'a>(only: Option<&'a str>, model: &'a str) -> Option<&'a str> {
+    let named = model
+        .trim()
+        .split_once("::")
+        .filter(|(_, model)| !model.is_empty());
+    only.or_else(|| named.map(|(id, _)| id))
+        .filter(|id| !id.is_empty() && id.trim() == *id)
 }
 
-/// The words a request for one recording may send.
+pub(crate) async fn local(iii: &IIIClient, id: &str) -> bool {
+    let start = tokio::time::Instant::now();
+    let Ok(Some(listed)) =
+        tokio::time::timeout(LOCALITY_LIMIT, crate::router::providers(iii)).await
+    else {
+        return false;
+    };
+    start.elapsed() < LOCALITY_LIMIT && crate::router::is_local(&listed, id)
+}
+
+#[derive(Default)]
+pub(crate) struct Terms {
+    pub words: Vec<String>,
+    pub pin: Option<String>,
+}
+
+/// Look only when we have something to send. The answer belongs to this
+/// request alone, even if the next recording names the same provider.
+async fn local_pin(iii: &IIIClient, cfg: &WorkerConfig) -> Option<String> {
+    let source = SOURCE.get()?;
+    let route = &cfg.stt.router;
+    if !cfg.stt.listen_for_names || !source.cfg.read().await.stt.listen_for_names {
+        return None;
+    }
+    let names = source.current();
+    if cfg.stt.names_may_leave || (names.projects.is_empty() && names.phrases.is_empty()) {
+        return None;
+    }
+    let id = recipient(route.only.as_deref(), &route.model)?;
+    local(iii, id).await.then(|| id.to_owned())
+}
+
+/// Read the dictionary and both permissions after the lookup. A person may
+/// have changed them while the router was answering.
 pub(crate) async fn for_request(
+    iii: &IIIClient,
     cfg: &WorkerConfig,
-    dictionary: &Dictionary,
     language: Option<&str>,
+) -> (Terms, Arc<Dictionary>) {
+    let pin = local_pin(iii, cfg).await;
+    let dictionary = dictionary::for_request(cfg.dictionary.as_ref()).await;
+    let Some(source) = SOURCE.get().filter(|_| cfg.stt.listen_for_names) else {
+        return (Terms::default(), dictionary);
+    };
+    let live = source.cfg.read().await;
+    if !live.stt.listen_for_names {
+        return (Terms::default(), dictionary);
+    }
+    let share = cfg.stt.names_may_leave && live.stt.names_may_leave;
+    let names = if pin.is_some() || share {
+        source.current()
+    } else {
+        Arc::default()
+    };
+    let words = names.with(&dictionary, language);
+    (Terms { words, pin }, dictionary)
+}
+
+/// The same for live words, without a prompt.
+pub(crate) async fn for_live_words(
+    iii: &IIIClient,
+    cfg: &WorkerConfig,
+    language: Option<&str>,
+) -> Terms {
+    for_request(iii, cfg, language).await.0
+}
+
+/// Does a pinned clean-up model need a locality lookup for these hints?
+pub(crate) fn check_clean_up(cfg: &WorkerConfig) -> bool {
+    cfg.stt.listen_for_names
+        && !cfg.stt.names_may_leave
+        && SOURCE
+            .get()
+            .is_some_and(|source| !source.current().projects.is_empty())
+}
+
+/// Only after the clean-up has chosen its own model.
+pub(crate) async fn for_clean_up(
+    cfg: &WorkerConfig,
+    language: Option<&str>,
+    local: bool,
 ) -> Vec<String> {
-    let names = allowed(cfg).await;
-    names.map_or_else(Vec::new, |names| names.with(dictionary, language))
-}
-
-/// The same for a sentence that is heard while it is said.
-pub(crate) async fn for_live_words(cfg: &WorkerConfig, language: Option<&str>) -> Vec<String> {
-    let words = dictionary::for_request(cfg.dictionary.as_ref()).await;
-    for_request(cfg, &words, language).await
-}
-
-/// Those that the model of the clean-up may put in place of a misheard word.
-pub(crate) async fn for_clean_up(cfg: &WorkerConfig, language: Option<&str>) -> Vec<String> {
-    let Some(names) = allowed(cfg).await else {
+    let Some(source) = SOURCE.get().filter(|_| cfg.stt.listen_for_names) else {
         return Vec::new();
     };
     let configured = Some(cfg.stt.router.language.trim()).filter(|tag| !tag.is_empty());
     let language = language.or(configured);
     let words = dictionary::for_request(cfg.dictionary.as_ref()).await;
-    without_phrases(&names).with(&words, language)
+    let live = source.cfg.read().await;
+    if !live.stt.listen_for_names {
+        return Vec::new();
+    }
+    let names = if local || (cfg.stt.names_may_leave && live.stt.names_may_leave) {
+        without_phrases(&source.current())
+    } else {
+        Names::default()
+    };
+    names.with(&words, language)
 }
+
+#[cfg(test)]
+mod requests;
 
 #[cfg(test)]
 mod tests {

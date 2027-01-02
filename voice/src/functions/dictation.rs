@@ -213,9 +213,8 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         if req.agreed.is_some() {
             leave.agreed = req.agreed.into();
         }
-        let names = crate::names::for_clean_up(&cfg, language.as_deref()).await;
-        let id = Some(req.session_id.as_str());
-        cleanup::tidied(state, &cfg, text, &req.hints, &names, leave, id).await
+        let dictation = Some((req.session_id.as_str(), language.as_deref()));
+        cleanup::tidied(state, &cfg, text, &req.hints, leave, dictation).await
     } else {
         cleanup::Response::as_it_was(text)
     };

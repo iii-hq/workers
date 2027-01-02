@@ -144,12 +144,13 @@ async function run(owner) {
   await once(server, "listening");
   const { port } = server.address();
   await new Promise((done) => server.close(done));
+  assert.ok(port !== 49134 && port !== 3113);
   const url = "ws://127.0.0.1:" + port;
   const cwd = await mkdtemp(join(tmpdir(), "voice-dictionary-"));
   let log = "";
   const children = [];
   const sockets = [];
-  const env = { HOME: cwd, PATH: process.env.PATH, III_TELEMETRY_ENABLED: "false", NO_COLOR: "1" };
+  const env = { HOME: cwd, PATH: process.env.PATH, III_URL: url, III_ENGINE_WS_URL: url, III_TELEMETRY_ENABLED: "false", NO_COLOR: "1" };
   function start(bin, ...args) {
     const child = spawn(bin, args, { cwd, env, stdio: ["ignore", "pipe", "inherit"] });
     children.push(child);
@@ -178,6 +179,8 @@ dictionary: {worker: words}
     serve(worker, "router::speak", ({ text }) => ({
       provider: "test", model: "echo", audio_base64: Buffer.from(text).toString("base64"),
     }));
+    let locality = "local";
+    serve(worker, "router::provider::list", () => ({ providers: [{ id: "test", locality }] }));
     let namesAsked = 0;
     serve(worker, "harness::projects::list", ({ version }) => {
       namesAsked++;
@@ -292,6 +295,13 @@ dictionary: {worker: words}
           await call(caller, "voice::transcribe", { ...recording, agreed: ["test"] });
           return JSON.stringify(terms.at(-1)) === JSON.stringify(expected);
         });
+        if (on) {
+          const prompt = prompts.at(-1);
+          locality = "remote";
+          await call(caller, "voice::transcribe", { ...recording, agreed: ["test"] });
+          assert.deepEqual(terms.at(-1), ["iii", "future"]);
+          assert.equal(prompts.at(-1), prompt);
+        }
       }
     } else {
       assert.equal(lists, 0);

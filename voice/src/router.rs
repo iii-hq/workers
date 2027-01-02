@@ -143,6 +143,12 @@ impl RouterProvider {
     }
 }
 
+/// A missing or contradictory entry does not establish locality.
+pub(crate) fn is_local(listed: &[RouterProvider], id: &str) -> bool {
+    let mut matching = listed.iter().filter(|it| it.id == id);
+    matching.next().is_some_and(RouterProvider::is_local) && matching.next().is_none()
+}
+
 #[derive(Debug, Deserialize)]
 struct WireProviders {
     #[serde(default)]
@@ -447,7 +453,7 @@ fn why_nobody(
 
 /// `payload`, for `only` when the call has one: the router then serves it from
 /// there or refuses, and never looks for somebody else.
-fn for_one(mut payload: Value, only: &Option<String>) -> Value {
+fn for_one(mut payload: Value, only: Option<&str>) -> Value {
     if let Some(provider) = only {
         payload["provider"] = json!(provider);
     }
@@ -506,13 +512,15 @@ impl live::Writer for LiveSpeech {
         let (only, cfg) = (self.only.clone(), self.cfg.clone());
         Box::pin(async move {
             let pipe = json!({ "buffer_size": null });
-            let pipe = call(&iii, CREATE, pipe, LOOK_TIMEOUT_MS).await?;
+            let (pipe, terms) =
+                tokio::try_join!(call(&iii, CREATE, pipe, LOOK_TIMEOUT_MS), async {
+                    Ok(crate::names::for_live_words(&iii, &cfg, language.as_deref()).await)
+                },)?;
             let read = serde_json::from_value(pipe["reader"].clone())
                 .map_err(|e| format!("{CREATE} answered an unexpected shape: {e}"))?;
             let mut partials = InputStream::from_ref(read, &iii)
                 .map_err(|e| e.to_string())?
                 .messages::<WirePartial>();
-            let terms = crate::names::for_live_words(&cfg, language.as_deref()).await;
             let mut payload = json!({
                 "model": model,
                 "audio": InputStream::from_stream(sound),
@@ -520,8 +528,8 @@ impl live::Writer for LiveSpeech {
                 "partials": pipe["writer"],
                 "language": language,
             });
-            put_terms(&mut payload, &terms);
-            let payload = for_one(payload, &only);
+            put_terms(&mut payload, &terms.words);
+            let payload = for_one(payload, only.as_deref().or(terms.pin.as_deref()));
             let writing = invoke(&iii, FUNCTION, payload, LIVE_TIMEOUT_MS);
             tokio::pin!(writing);
             let reply = loop {
@@ -534,7 +542,7 @@ impl live::Writer for LiveSpeech {
             };
             let reply = reply.map_err(|e| problem_of(Side::Listening, &model, FUNCTION, &e))?;
             let wire: WireTranscript = serde_json::from_value(reply)
-                .map_err(|e| format!("{FUNCTION} answered an unexpected shape: {e}"))?;
+                .map_err(|_| format!("{FUNCTION} answered an unexpected shape"))?;
             Ok(wire.text)
         })
     }
@@ -570,25 +578,28 @@ pub async fn transcribe_within(
         .or_else(|| non_empty(&cfg.stt.router.language));
     // The dictionary's words, as hints for providers that take a prompt, and
     // with the person's names for those that listen for words.
-    let dictionary = crate::dictionary::for_request(cfg.dictionary.as_ref()).await;
+    let ((terms, dictionary), audio) = tokio::join!(
+        biased;
+        crate::names::for_request(iii, cfg, language),
+        async { base64::engine::general_purpose::STANDARD.encode(wav) },
+    );
     let prompt = dictionary.hints(language);
-    let terms = crate::names::for_request(cfg, &dictionary, language).await;
     let router = &cfg.stt.router;
     let mut payload = json!({
         "model": non_empty(&router.model),
-        "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
+        "audio_base64": audio,
         "mime": "audio/wav",
         "language": language,
     });
     if let Some(prompt) = prompt {
         payload["prompt"] = json!(prompt);
     }
-    put_terms(&mut payload, &terms);
+    put_terms(&mut payload, &terms.words);
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let reply = invoke(
         iii,
         "router::transcribe",
-        for_one(payload, &router.only),
+        for_one(payload, router.only.as_deref().or(terms.pin.as_deref())),
         timeout_ms,
     )
     .await;
@@ -602,7 +613,7 @@ pub async fn transcribe_within(
         }
     };
     let wire: WireTranscript = serde_json::from_value(reply)
-        .map_err(|e| format!("router::transcribe answered an unexpected shape: {e}"))?;
+        .map_err(|_| "router::transcribe answered an unexpected shape".to_string())?;
     let duration_secs = wire
         .duration_secs
         .map(|d| d as f32)
@@ -676,7 +687,7 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Valu
     if let Some(speed) = opts.speed {
         payload["speed"] = json!(speed);
     }
-    for_one(payload, &cfg.tts.router.only)
+    for_one(payload, cfg.tts.router.only.as_deref())
 }
 
 /// Speak `text` through `router::speak`. Returns the audio bytes, their
@@ -770,6 +781,10 @@ pub async fn providers(iii: &IIIClient) -> Option<Vec<RouterProvider>> {
     let reply = invoke(iii, PROVIDERS, json!({}), LOOK_TIMEOUT_MS)
         .await
         .ok()?;
+    providers_in(reply)
+}
+
+pub(crate) fn providers_in(reply: Value) -> Option<Vec<RouterProvider>> {
     serde_json::from_value::<WireProviders>(reply)
         .ok()
         .map(|wire| wire.providers)

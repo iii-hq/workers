@@ -202,12 +202,16 @@ pub struct SttConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub live_words_from: String,
 
-    /// Send the names of the harness's projects, the dictionary's words and the
-    /// phrases of the skills with the sound, to a service that listens for words,
-    /// and all but the phrases with the text to the model of the clean-up. Some services charge more
-    /// for a recording with them: ElevenLabs 20 %.
+    /// Listen for project names and skill phrases on this machine. The clean-up
+    /// model gets project names only. Dictionary words can go to either service
+    /// even when remote. ElevenLabs charges 20% more for recordings with terms.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listen_for_names: bool,
+
+    /// Allow remote speech services to receive project names and skill phrases,
+    /// and remote clean-up models to receive project names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_may_leave: bool,
 
     /// Local streaming model id from `voice::models::list`, the one that
     /// produces live partial text.
@@ -799,6 +803,7 @@ impl Default for SttConfig {
             live_words: default_live_words(),
             live_words_from: String::new(),
             listen_for_names: false,
+            names_may_leave: false,
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),
@@ -1086,6 +1091,18 @@ fn expand(input: &str, value: impl Fn(&str, Option<&str>) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_stay_local_by_default() {
+        let cfg = WorkerConfig::from_yaml("stt: { listen_for_names: true }").unwrap();
+        assert!(!cfg.stt.names_may_leave);
+        assert!(cfg.to_json()["stt"].get("names_may_leave").is_none());
+        let cfg = WorkerConfig::from_yaml("stt: { names_may_leave: true }").unwrap();
+        assert_eq!(cfg.to_json()["stt"]["names_may_leave"], true);
+        let schema = WorkerConfig::json_schema();
+        let stt = &schema["definitions"]["SttConfig"]["properties"];
+        assert_eq!(stt["names_may_leave"]["type"], "boolean");
+    }
 
     #[test]
     fn a_dictionary_requires_an_explicit_worker_name() {

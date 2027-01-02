@@ -176,14 +176,17 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
 
 /// What sends a person's own words away, or lets them change a text: the
 /// `dictionary`, and whether their names are listened for.
-fn own_words(record: &Value) -> [Option<Value>; 2] {
-    let names = record.pointer("/stt/listen_for_names");
-    [record.get("dictionary").cloned(), names.cloned()]
+const NAME_SETTINGS: [&str; 2] = ["listen_for_names", "names_may_leave"];
+
+type OwnWords = (Option<Value>, [Option<Value>; NAME_SETTINGS.len()]);
+
+fn own_words(record: &Value) -> OwnWords {
+    let names = NAME_SETTINGS.map(|field| record["stt"].get(field).cloned());
+    (record.get("dictionary").cloned(), names)
 }
 
-/// Those two as somebody left them, and nothing else: a choice changes other
-/// fields of `stt`.
-fn put_back(record: &mut Value, [dictionary, names]: [Option<Value>; 2]) {
+/// Restore only these settings. A choice changes other fields of `stt`.
+fn put_back(record: &mut Value, (dictionary, names): OwnWords) {
     let put = |record: Option<&mut Value>, field: &str, value: Option<Value>| {
         let Some(record) = record.and_then(Value::as_object_mut) else {
             return;
@@ -193,10 +196,12 @@ fn put_back(record: &mut Value, [dictionary, names]: [Option<Value>; 2]) {
             None => record.remove(field),
         };
     };
-    if names.is_some() && record["stt"].is_null() {
+    if names.iter().any(Option::is_some) && record["stt"].is_null() {
         record["stt"] = json!({});
     }
-    put(record.get_mut("stt"), "listen_for_names", names);
+    for (field, value) in NAME_SETTINGS.into_iter().zip(names) {
+        put(record.get_mut("stt"), field, value);
+    }
     put(Some(record), "dictionary", dictionary);
 }
 
@@ -502,7 +507,7 @@ mod tests {
 
     #[test]
     fn what_somebody_left_is_put_back_and_nothing_else() {
-        let ours = json!({ "stt": { "backend": "router", "listen_for_names": true }, "dictionary": { "worker": "words" } });
+        let ours = json!({ "stt": { "backend": "router", "listen_for_names": true, "names_may_leave": true }, "dictionary": { "worker": "words" } });
         let mut value = ours.clone();
         put_back(
             &mut value,
