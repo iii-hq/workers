@@ -9,6 +9,7 @@ import {
 import type { Need } from '../types'
 import { ActionField } from './ActionField'
 import { wordsOf } from './allowed-actions'
+import { ChoiceField } from './ChoiceField'
 import { summarizeChecks } from './checks'
 import { keepWords } from './drafts'
 import { type Extra, type Question, useItemActions } from './item-actions'
@@ -81,15 +82,20 @@ export function ActionDialog({
   const chosenBy = action.needs?.find(({ values: ids }) =>
     choices.some(({ id }) => ids?.includes(id)),
   )
-  const chosen = choices.find(({ id }) => id === values[chosenBy?.field ?? ''])
+  // Where none does, each has its own part of the input.
+  const ways = isWhole || chosenBy ? [] : choices.filter(({ input }) => input)
+  const [way, setWay] = useState<string>()
+  const chosen = choices.find(
+    ({ id }) => id === (chosenBy ? values[chosenBy.field] : way),
+  )
   const all = [...(action.needs ?? []), ...(chosen?.needs ?? [])]
   const needs = isWhole ? [] : all.filter(canFill)
   const onLines = all
     .filter((need) => need.of === 'line_comments')
     .flatMap(({ field }) => (values[field] as unknown[] | undefined) ?? [])
-  const ready = needs.every(
-    ({ field, required }) => !required || !isEmpty(values[field]),
-  )
+  const ready =
+    (ways.length === 0 || (!!chosen && !chosen.blocked)) &&
+    needs.every(({ field, required }) => !required || !isEmpty(values[field]))
   // Refused for good, since it was about another commit or text; or done
   // already.
   const over =
@@ -129,10 +135,14 @@ export function ActionDialog({
         )
       )
     }
-    const became = await run(action, send, about, onDone, {
-      filled,
-      comments,
-    })
+    const own = ways.length > 0 ? chosen?.input : null
+    const became = await run(
+      own ? { ...action, input: { ...action.input, ...own } } : action,
+      send,
+      about,
+      onDone,
+      { filled, comments },
+    )
     setOutcome(became)
     const { note } = became
     // It is there already: sending it once more would say it twice.
@@ -200,6 +210,14 @@ export function ActionDialog({
               </Fact>
             ) : null}
           </dl>
+          {ways.length > 0 ? (
+            <ChoiceField
+              label={label.replace(/…$/, '')}
+              choices={ways}
+              value={way}
+              onChange={setWay}
+            />
+          ) : null}
           {needs.map((need) => (
             <ActionField
               key={need.field}

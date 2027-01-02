@@ -333,6 +333,154 @@ it('saves a description under the name the service has for it', async () => {
   })
 })
 
+/** An issue as Jira's worker offers it: other names, and ways of its own. */
+const need = (field: string, more: object = {}) => ({
+  field,
+  name: field,
+  required: true,
+  ...more,
+})
+const choose = async (label: string, name: string) => {
+  const id = [...document.querySelectorAll('label')].find(
+    (node) => node.textContent === label,
+  )?.htmlFor
+  await settle(async () => document.getElementById(id ?? '')?.click())
+  const option = await vi.waitFor(() => {
+    const found = [...document.querySelectorAll('[role=option]')].find(
+      (node) => node.textContent === name,
+    )
+    if (!found) throw new Error(`No option ${name}`)
+    return found
+  })
+  await settle(async () => (option as HTMLElement).click())
+  await wait()
+}
+
+it('asks where an issue moves to, and sends that way with its own fields', async () => {
+  const way = (id: string, name: string, more: object = {}) => ({
+    id,
+    name,
+    input: { to: id, names: { transition: name } },
+    ...more,
+  })
+  const move = act('move', {
+    asks: true,
+    choices: [
+      way('11', 'Start'),
+      way('21', 'Finish', {
+        needs: [
+          need('fields.resolution.name', { values: ['Done', 'Dropped'] }),
+        ],
+      }),
+      way('31', 'Bill', { blocked: { why: 'Jira asks for a sum with it.' } }),
+    ],
+  })
+  await open(answerWith({ can: [move] }))
+  await press('More')
+  await settle(async () => {
+    ;[...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find((node) => node.textContent?.startsWith('Move to'))
+      ?.click()
+  })
+  await wait()
+  const send = () =>
+    dialog()?.querySelector<HTMLButtonElement>('button[type=submit]')
+  // Nothing is chosen beforehand, and nothing goes out without a choice.
+  expect(send()?.disabled).toBe(true)
+  expect(dialog()?.textContent).toContain('Bill: Jira asks for a sum with it.')
+  await choose('Move to', 'Finish')
+  expect(send()?.disabled).toBe(true)
+  await choose('fields.resolution.name', 'Done')
+  expect(send()?.disabled).toBe(false)
+  await settle(async () => send()?.click())
+  await wait()
+  expect(calls.runAction.mock.calls).toEqual([
+    [
+      {
+        ...move,
+        input: { number: 12, to: '21', names: { transition: 'Finish' } },
+      },
+      { 'fields.resolution.name': 'Done' },
+    ],
+  ])
+})
+
+it('changes the title of an issue, and never its text, where it is called a summary', async () => {
+  const can = [
+    act('edit', {
+      needs: [need('summary', { value: 'Read the winter plan' })],
+    }),
+  ]
+  await open(answerWith({ can }))
+  expect(() => button('Edit the description')).toThrow()
+  await press('Edit the title')
+  const box = document.querySelector<HTMLInputElement>(
+    'input[aria-label=Title]',
+  )
+  await settle(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(box, 'Read it twice')
+    box?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await press('Save')
+  expect(calls.runAction.mock.calls).toEqual([
+    [can[0], { summary: 'Read it twice' }],
+  ])
+})
+
+it('changes a text in another markup from the plain words its worker gives', async () => {
+  const body = { markup: 'adf', value: '{"type":"doc","content":[]}' }
+  const edit = (value?: string) =>
+    act('edit', { needs: [need('description', { value })] })
+  await open(answerWith({ body, can: [edit()] }))
+  expect(() => button('Edit the description')).toThrow()
+  await open(answerWith({ body, can: [edit('The roof leaks.')] }))
+  await press('Edit the description')
+  expect(field()?.value).toBe('The roof leaks.')
+  expect(theirs()).toBeUndefined()
+  await type('The roof leaks a lot.')
+  await press('Save')
+  expect(calls.runAction.mock.lastCall?.[1]).toEqual({
+    description: 'The roof leaks a lot.',
+  })
+})
+
+it('gives an issue to one person, or to nobody by the action for that', async () => {
+  const person = need('assignee_id', { of: 'person' })
+  const can = [
+    act('assignees', { needs: [person] }),
+    act('assignees', { input: { number: 12, assignee_id: null } }),
+  ]
+  const ada = { id: 'u-1', name: 'Ada' }
+  const bob = { id: 'u-2', name: 'Bob' }
+  others.choices = { choices: [ada, bob] }
+  const held = answerWith({ can }, { assignees: [ada] })
+  const pick = async (name: string) => {
+    await open(held)
+    await press('Change assignees')
+    await settle(async () => {
+      ;[...document.querySelectorAll<HTMLElement>('[data-choice]')]
+        .find((node) => node.textContent?.includes(name))
+        ?.click()
+    })
+    const marked = [...document.querySelectorAll('[data-choice]')].filter(
+      (node) => node.getAttribute('aria-pressed') === 'true',
+    )
+    await press('Change assignees')
+    return marked.length
+  }
+  // Another one takes the place: an id alone, and no list.
+  expect(await pick('Bob')).toBe(1)
+  expect(calls.runAction.mock.lastCall).toEqual([
+    can[0],
+    { assignee_id: 'u-2' },
+  ])
+  expect(await pick('Ada')).toBe(0)
+  expect(calls.runAction.mock.lastCall).toEqual([can[1], {}])
+})
+
 it('keeps what was typed when somebody else changed the description', async () => {
   await open(says('It reads the plan.'))
   await press('Edit the description')

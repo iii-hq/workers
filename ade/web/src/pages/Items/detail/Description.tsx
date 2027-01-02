@@ -1,7 +1,12 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { EditButton } from './EditButton'
 import { DESCRIPTION, readEdit, useEdit } from './edits'
-import { descriptionField, editOf } from './files/actions'
+import {
+  asEdited,
+  descriptionField,
+  editableText,
+  editOf,
+} from './files/actions'
 import { ofEdit } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { isBlank, SaidText } from './SaidText'
@@ -18,15 +23,16 @@ export function Description() {
   const { edit: typed, ...typing } = useEdit(drafts, DESCRIPTION)
   const edit = editOf(can, 'text')
   const field = edit && descriptionField(edit)
-  const offered = field && body.markup === 'markdown' && !body.cut
+  const words = editableText(body, edit, field)
+  const offered = words === undefined ? undefined : edit
   return (
     <Section title="Description">
       {typed ? (
         <TextEditor
           {...typed}
           label="Description"
-          now={body}
-          edit={offered ? edit : undefined}
+          now={asEdited(body, words)}
+          edit={offered}
           allowEmpty
           help={
             <WritingHelp
@@ -65,9 +71,9 @@ export function Description() {
             <SaidText text={body} className="flex-1" />
           )}
           <EditButton
-            action={offered ? edit : undefined}
+            action={offered}
             label="Edit the description"
-            onClick={() => typing.begin(body.value)}
+            onClick={() => typing.begin(words ?? '')}
           />
         </div>
       )}

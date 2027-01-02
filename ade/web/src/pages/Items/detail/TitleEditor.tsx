@@ -4,7 +4,7 @@ import { Input } from '@/components/shadcn/input'
 import { Also } from './Also'
 import { EditButton } from './EditButton'
 import { TITLE, useEdit } from './edits'
-import { editOf } from './files/actions'
+import { editOf, titleField } from './files/actions'
 import { useItemActions } from './item-actions'
 
 /** The title, which can be changed in its place where the service allows it. */
@@ -38,7 +38,9 @@ export function TitleEditor() {
   const save = () => {
     if (next === title) typing.cancel()
     else if (edit)
-      void send(edit, { title: next }, undefined, () => typing.saved(next))
+      void send(edit, { [titleField(edit) ?? 'title']: next }, undefined, () =>
+        typing.saved(next),
+      )
   }
   return (
     <form

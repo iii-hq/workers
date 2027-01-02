@@ -257,6 +257,7 @@ export interface NamedValue {
 }
 
 export interface Need {
+  /** With dots it is a field within another. */
   field: string
   name: string
   required: boolean
@@ -266,14 +267,18 @@ export interface Need {
   value?: unknown
   /** What is named here is taken away, not added. */
   removes?: boolean | null
-  /** `text` when missing. The last three are filled from `items::choices`. */
+  /** `text` when missing. The last four are filled from `items::choices`. */
   of?:
     | 'text'
     | 'boolean'
+    /** YYYY-MM-DD. */
+    | 'date'
     | 'number'
     | 'line'
     | 'line_comments'
     | 'people'
+    /** One of them, by its id alone. */
+    | 'person'
     | 'labels'
     | 'milestone'
     | null
@@ -303,6 +308,8 @@ export interface ItemAction {
          * of `needs`. */
         input?: Record<string, unknown> | null
         needs?: Need[] | null
+        /** This one can't be chosen here, the others can. */
+        blocked?: { why: string } | null
       }[]
     | null
   needs?: Need[] | null

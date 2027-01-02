@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { callWorker, problemOf } from './calls'
+import { callWorker, inputOf, problemOf } from './calls'
 
 const answer = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({
@@ -30,3 +30,34 @@ it.each([
     })
   },
 )
+
+it('puts a field with dots within another, beside what is fixed there', () => {
+  const fixed = {
+    do: 'move',
+    fields: { story: 'made-up' },
+    names: { to: 'Done' },
+  }
+  expect(
+    inputOf(
+      {
+        'fields.resolution.name': 'Fixed',
+        'fields.due': '2027-01-04',
+        to: '9',
+      },
+      fixed,
+    ),
+  ).toEqual({
+    do: 'move',
+    fields: {
+      resolution: { name: 'Fixed' },
+      due: '2027-01-04',
+      story: 'made-up',
+    },
+    names: { to: 'Done' },
+    to: '9',
+  })
+  // What is fixed counts, however deep it is.
+  expect(inputOf({ 'fields.story': 'another', do: 'delete' }, fixed)).toEqual(
+    fixed,
+  )
+})
