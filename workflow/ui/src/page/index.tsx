@@ -15,11 +15,12 @@ import {
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { ChevronRight, MessageSquare, Workflow } from '@iii-workers/icons'
+import { ChevronRight, MessageSquare, MessageSquarePlus, Workflow } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { WorkflowSteps } from '../context-section/steps'
 import { hasGaps, needsLastRead, readWorkflowDetails, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
 import { isLiveRun, type WorkflowRunView } from '../lib/run-view'
+import { line, readContinuation } from './continue'
 import { observeTurns } from './observe'
 import { type Summary, useChatNames, usePage, usePageVisible } from './use-page'
 
@@ -109,6 +110,33 @@ function Steps({ host, active, run, revision }: RowProps) {
   )
 }
 
+/** For a run that has no chat as well: one starts only if the person wants it. */
+function Continue({ host, run }: { host: Host; run: Summary }) {
+  const [state, setState] = useState<'reading' | 'gone' | 'failed'>()
+  const chat = host.chat
+  if (!chat?.openDraft || isLiveRun(run.status)) return null
+  const open = async () => {
+    setState('reading')
+    try {
+      const text = await readContinuation(host.iii, run.run_id, run.title ?? undefined)
+      if (text) chat.openDraft?.({ text, title: line(run.title || `Run ${run.run_id}`) })
+      setState(text ? undefined : 'gone')
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <>
+      <button type="button" disabled={state === 'reading'} onClick={() => void open()}>
+        <MessageSquarePlus aria-hidden />
+        <span>Continue in a new chat</span>
+      </button>
+      {state === 'gone' && <span role="status">This run is no longer available.</span>}
+      {state === 'failed' && <span role="alert">Could not read the run. Try again.</span>}
+    </>
+  )
+}
+
 function RunRow({ host, run, active, chatName, revision }: RowProps & { chatName?: string }) {
   const [open, setOpen] = useState(false)
   const format = useDateTimeFormat()
@@ -149,6 +177,7 @@ function RunRow({ host, run, active, chatName, revision }: RowProps & { chatName
         ) : (
           <span>{chatName || session || 'Started outside chat'}</span>
         )}
+        <Continue host={host} run={run} />
       </div>
       {open && <Steps host={host} active={active} run={run} revision={revision} />}
     </div>

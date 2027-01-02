@@ -537,6 +537,10 @@
   font-variant-numeric: tabular-nums;
 }
 [data-iii-ui="workflow"] .wf-run-chat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 1rem;
   padding-inline: 2.5rem 0.75rem;
 }
 [data-iii-ui="workflow"] .wf-run-chat button {

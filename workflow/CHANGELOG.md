@@ -12,3 +12,5 @@
   If the approval check fails, the page says so and lets you try again.
   The list updates on run and approval changes. It checks once a minute
   only while the run observer is unavailable or a read failed.
+  An ended run can be continued in a new chat, which starts as an unsent
+  message with the run's steps and result.

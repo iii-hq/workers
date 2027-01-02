@@ -1363,6 +1363,12 @@ steps are done and why it failed, if it did. Expand a run to see its steps.
 Choose **Review in chat** to decide on a request there. Runs stay on the page
 until the worker collects them, 24 hours after they end.
 
+**Continue in a new chat** is there for every ended run, also one that no chat
+started. It opens an unsent message with how the run ended, its steps and at most
+6,000 characters of its result, quoted. The message holds the run's text as plain
+text. Nothing starts until the person sends it, and a run that nobody continues
+gets no chat.
+
 The page reads 16 runs at a time with the internal `workflow::list-all { offset }`.
 It checks approval holds once for the list, with the same limits as
 `workflow::status`. If the check fails, the reply includes `approvals_unknown: true`.
