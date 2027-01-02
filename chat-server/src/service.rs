@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use iii_chat_protocol::api::{
     self, ASK_DOMAIN, ASK_TTL_MS, Append, Appended, Ask, CLOCK_SLACK_MS, Done, EntriesAnswer,
-    EntriesGet, Event, FileChunk, FileGet, FilePut, FullState, KeysAdd, LEAVE_DOMAIN, Leave,
-    MachineAsk, MachineDismiss, MachineLeave, Member, MuteSet, PersonCreate, PersonExtend,
+    EntriesGet, Event, FileChunk, FileDrop, FileGet, FilePut, FullState, KeysAdd, LEAVE_DOMAIN,
+    Leave, MachineAsk, MachineDismiss, MachineLeave, Member, MuteSet, PersonCreate, PersonExtend,
     PersonGet, PersonGetAnswer, PersonRecord, ReadMark, StateAnswer, StateGet, Stored, Typing,
 };
 use iii_chat_protocol::chain::{Chain, PersonBox};
@@ -251,6 +251,7 @@ impl Service {
             api::TYPING => inner.typing(me, args(payload)?),
             api::FILE_PUT => inner.file_put(me, args(payload)?, now, self.max_file_bytes),
             api::FILE_GET => inner.file_get(me, args(payload)?),
+            api::FILE_DROP => inner.file_drop(me, args(payload)?),
             api::PRESENCE_SET => {
                 let set: PresenceSet = args(payload)?;
                 inner.people.at_machine(me, machine, set.active, now);
@@ -832,9 +833,13 @@ impl Inner {
                 match body {
                     // A kind this server does not know is kept as it was signed, for who knows it.
                     Body::Open { content } if conversation.kind == Kind::Open => {
+                        // A part that is not well made, or that a later version wrote, is for its readers to leave
+                        // out: the entry is kept as it was signed, and its words are not lost.
+                        let mut content = content.clone();
+                        content.tidy();
                         content.check()?;
                         content.fits(conversation)?;
-                        if let Content::Emoji { name, file } = content {
+                        if let Content::Emoji { name, file } = &content {
                             let file = file.as_ref().map(|f| f.id.clone());
                             let had = self.check_emoji(me, name, file.is_some())?;
                             emoji = Some((name.clone(), file, had));
@@ -998,11 +1003,10 @@ impl Inner {
         }
         let taken = |name: &str| {
             self.talks.values().any(|t| {
-                t.conversation.id != entry.conversation
+                // Of a private channel nobody hears, not even that there is one of this name.
+                t.conversation.kind == Kind::Open
+                    && t.conversation.id != entry.conversation
                     && t.conversation.name == name
-                    // Nobody opens a private channel that everybody left: its name is free again.
-                    && !(t.conversation.kind == Kind::Private && t.conversation.members.is_empty())
-                    && t.conversation.kind != Kind::Direct
             })
         };
         let named = match change {
@@ -1039,9 +1043,12 @@ impl Inner {
                     "There is a channel for everyone already.",
                 ));
             }
-            return Conversation::follow(None, entry, signed);
+            let next = Conversation::follow(None, entry, signed)?;
+            next.tells_nothing(change)?;
+            return Ok(next);
         }
         let before = &self.talk(me, &entry.conversation)?.conversation;
+        before.tells_nothing(change)?;
         Conversation::follow(Some(before), entry, signed)
     }
 
@@ -1249,6 +1256,24 @@ impl Inner {
                 .add_file(&put.id, &put.conversation, me, put.total, now)?,
         }
         self.store.write_chunk(&put.id, put.index, &data)?;
+        Ok((answer(Done { ok: true })?, Vec::new()))
+    }
+
+    /// One that is not there any more is as good as dropped.
+    fn file_drop(&self, me: &str, drop: FileDrop) -> Outcome {
+        check_id(&drop.id)?;
+        if let Some((conversation, person, _)) = self.store.file(&drop.id)? {
+            if conversation != drop.conversation || person != me {
+                return Err(ChatError::new(
+                    "NOT_ALLOWED",
+                    "Only who put a file here takes it away.",
+                ));
+            }
+            if self.store.names(&conversation, &drop.id)? {
+                return Err(ChatError::new("FILE_IN_USE", "A message has this file."));
+            }
+            self.store.drop_file(&drop.id)?;
+        }
         Ok((answer(Done { ok: true })?, Vec::new()))
     }
 

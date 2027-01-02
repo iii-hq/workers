@@ -2,7 +2,6 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { summarizeChatTitle } from '@/lib/chat-title'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -25,7 +24,6 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   fetchTranscriptTail: vi.fn(),
   setSessionMeta: vi.fn(),
 }))
-vi.mock('@/lib/chat-title', () => ({ summarizeChatTitle: vi.fn() }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(),
   subscribeSessionTranscript: () => () => {},
@@ -35,7 +33,7 @@ const OLD_MODEL = 'claude-code::claude-code/claude-opus-5-5'
 const ASK =
   'give me an analysis of all the literary works of franz kafka and how each one relates to his life'
 const DERIVED = 'give me an analysis of all the literary works of franz kafka…'
-const HEADING = "Kafka's literary works and his life"
+const TITLE = "Kafka's literary works and his life"
 const meta: SessionMeta = {
   session_id: 'saved-chat',
   title: 'Saved chat',
@@ -112,71 +110,52 @@ function titleOf() {
 describe('a chat named by its first ask', () => {
   // A session that exists before its first message (a project or Kanban
   // start, a saved draft) never passes through ensureSession's draft path.
-  it("renames a server-backed session with the model's heading", async () => {
-    vi.mocked(summarizeChatTitle).mockResolvedValue(HEADING)
+  it('marks the opening words as provisional, for the harness to replace', async () => {
     await act(async () => api.watchConversation(id))
     await act(async () => api.appendMessage(id, ask(1)))
-    expect(summarizeChatTitle).toHaveBeenCalledWith(expect.anything(), {
-      sessionId: id,
-      prompt: ASK,
-      model: OLD_MODEL,
-    })
+    expect(titleOf()).toBe(DERIVED)
     await vi.waitFor(() =>
       expect(setSessionMeta).toHaveBeenCalledWith(
-        expect.objectContaining({ session_id: id, title: HEADING }),
+        expect.objectContaining({
+          session_id: id,
+          title: DERIVED,
+          metadata: expect.objectContaining({ title_by: 'client' }),
+        }),
       ),
     )
-    expect(titleOf()).toBe(HEADING)
   })
 
-  it('keeps the opening words when no heading comes back', async () => {
-    vi.mocked(summarizeChatTitle).mockResolvedValue(null)
+  it('shows the title the harness wrote', async () => {
     await act(async () => api.appendMessage(id, ask(1)))
-    await vi.waitFor(() => expect(summarizeChatTitle).toHaveBeenCalled())
-    expect(titleOf()).toBe(DERIVED)
-    expect(setSessionMeta).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: expect.anything() }),
-    )
-  })
-
-  it('lets a rename made before the heading lands win', async () => {
-    let resolve: (title: string) => void = () => {}
-    vi.mocked(summarizeChatTitle).mockReturnValue(
-      new Promise((r) => {
-        resolve = r
-      }),
-    )
-    await act(async () => api.appendMessage(id, ask(1)))
-    await act(async () => api.rename(id, 'Kafka notes'))
-    await act(async () => resolve(HEADING))
-    expect(titleOf()).toBe('Kafka notes')
-    expect(setSessionMeta).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: HEADING }),
-    )
-  })
-
-  it("keeps the agent's own name when it equals the opening words", async () => {
-    let resolve: (title: string) => void = () => {}
-    vi.mocked(summarizeChatTitle).mockReturnValue(
-      new Promise((r) => {
-        resolve = r
-      }),
-    )
-    await act(async () => api.appendMessage(id, ask(1)))
-    const metadata = { ...meta.metadata, title_by: 'agent' }
     await act(async () =>
       directory.onMetaUpdated?.({
         session_id: id,
-        title: DERIVED,
+        title: TITLE,
         description: '',
-        metadata,
+        metadata: { ...meta.metadata, title_by: 'harness' },
         timestamp: 3,
       } as never),
     )
-    await act(async () => resolve(HEADING))
-    expect(titleOf()).toBe(DERIVED)
+    expect(titleOf()).toBe(TITLE)
+  })
+
+  it.each([
+    ['the person', { title_manual: true }],
+    ['the harness', { title_by: 'harness' }],
+  ])('leaves a name %s gave alone', async (_who, named) => {
+    await act(async () =>
+      directory.onMetaUpdated?.({
+        session_id: id,
+        title: TITLE,
+        description: '',
+        metadata: { ...meta.metadata, ...named },
+        timestamp: 3,
+      } as never),
+    )
+    await act(async () => api.appendMessage(id, ask(1)))
+    expect(titleOf()).toBe(TITLE)
     expect(setSessionMeta).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: HEADING }),
+      expect.objectContaining({ title: DERIVED }),
     )
   })
 
@@ -211,13 +190,15 @@ describe('a chat named by its first ask', () => {
     await act(async () => listed([meta]))
     await act(async () => api.appendMessage(id, ask(1, 'Continue')))
     expect(titleOf()).toBe('Saved chat')
-    expect(summarizeChatTitle).not.toHaveBeenCalled()
+    expect(setSessionMeta).not.toHaveBeenCalled()
   })
 
-  it('asks once: a later message does not rename the chat', async () => {
-    vi.mocked(summarizeChatTitle).mockResolvedValue(HEADING)
+  it('marks once: a later message does not rename the chat', async () => {
     await act(async () => api.appendMessage(id, ask(1)))
     await act(async () => api.appendMessage(id, ask(2, 'and his letters too')))
-    expect(summarizeChatTitle).toHaveBeenCalledTimes(1)
+    expect(titleOf()).toBe(DERIVED)
+    expect(
+      vi.mocked(setSessionMeta).mock.calls.filter(([write]) => write.title),
+    ).toHaveLength(1)
   })
 })

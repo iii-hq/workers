@@ -13,17 +13,17 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use iii_chat_protocol::api::{
-    APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
-    FILE_PUT, FileChunk, FileGet, FilePut, KEYS_ADD, KeysAdd, LEAVE_DOMAIN, Leave, MACHINE_ASK,
-    MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk, MachineDismiss, MachineLeave, MuteSet,
-    PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate, PersonExtend, PersonGet,
-    PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING, ThreadRead, Typing,
-    UNKNOWN,
+    APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event,
+    FILE_DROP, FILE_GET, FILE_PUT, FileChunk, FileDrop, FileGet, FilePut, KEYS_ADD, KeysAdd,
+    LEAVE_DOMAIN, Leave, MACHINE_ASK, MACHINE_DISMISS, MACHINE_LEAVE, MUTE, MachineAsk,
+    MachineDismiss, MachineLeave, MuteSet, PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate,
+    PersonExtend, PersonGet, PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING,
+    ThreadRead, Typing, UNKNOWN,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
     CHANGED_MEANWHILE, Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name,
-    direct_id,
+    direct_id, unnamed,
 };
 use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, Text, file_context};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
@@ -101,6 +101,11 @@ pub enum Note {
         name: String,
         waiting: bool,
     },
+    /// What an agent wrote for the person to send is another there.
+    Held {
+        conversation: String,
+        thread: Option<String>,
+    },
 }
 
 pub struct Session {
@@ -141,6 +146,8 @@ const FEATURES: &str = "features";
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
 /// How long a machine that waits reads the open channels before it shows its code: mostly they are there at once.
 const LOOK_FIRST: Duration = Duration::from_secs(2);
+/// A file that was put and is not sent by then goes.
+const UNSENT_FOR: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The server can not be reached now; the same call may work later.
 pub const OFFLINE: &str = "OFFLINE";
@@ -167,6 +174,16 @@ pub fn passing(error: &ChatError) -> bool {
         error.code.as_str(),
         OFFLINE | "TEAM_HELLO_FIRST" | "IDENTITY_UNAVAILABLE" | "STORAGE" | "INTERNAL"
     )
+}
+
+fn call_it(conversation: &str, id: String, content: Content) -> Outgoing {
+    Outgoing {
+        id,
+        conversation: conversation.to_owned(),
+        item: Item::Content { content },
+        at: now_ms(),
+        error: None,
+    }
 }
 
 pub(crate) fn new_id() -> String {
@@ -912,7 +929,8 @@ impl Session {
         Ok(known)
     }
 
-    pub(crate) fn tell_touched(&self, all: Vec<Touched>) {
+    pub(crate) fn tell_touched(&self, mut all: Vec<Touched>) {
+        self.say_answers_gone(&mut all);
         let mut messages: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let (mut new, mut personal) = (Vec::new(), Vec::new());
         let (mut lists, mut emoji) = (false, false);
@@ -1038,6 +1056,7 @@ impl Session {
             }
             core.store.outbox()?
         };
+        self.send_names().await?;
         for out in waiting {
             // As it is now: a preview may have come for it, or the person may have taken it back.
             let now = self.core().store.outgoing(&out.id)?;
@@ -1377,15 +1396,28 @@ impl Session {
     ) -> Res<String> {
         self.need_ready()?;
         let name = channel_name(name)?;
+        let topic = topic.trim().to_owned();
+        self.free_name(&name, None)?;
+        let (wanted, about) = (name.clone(), topic.clone());
+        if private {
+            let (name, topic) = (Some(name.clone()), Some(topic.clone()));
+            Content::Called { name, topic }.check()?;
+        }
         let mut members: BTreeSet<String> = people.iter().cloned().collect();
         members.insert(self.core().me.clone());
+        let salt = new_id();
+        // The server is told the name of an open channel only.
+        let (kind, name, topic) = match private {
+            true => (Kind::Private, unnamed(&salt), String::new()),
+            false => (Kind::Open, name, topic),
+        };
         let create = Op::Create {
-            kind: if private { Kind::Private } else { Kind::Open },
+            kind,
             name,
-            topic: topic.trim().to_owned(),
+            topic,
             members: members.iter().cloned().collect(),
             main: false,
-            salt: new_id(),
+            salt,
         };
         let id = channel_id(&self.core().me, &create)?;
         let keys = if private {
@@ -1393,8 +1425,74 @@ impl Session {
         } else {
             Vec::new()
         };
-        self.change(&id, create, keys).await?;
+        if private {
+            let core = self.core();
+            core.store.call_first(&id, &new_id(), &wanted, &about)?;
+        }
+        match self.change(&id, create, keys).await {
+            // It is there; the line went down after that. Made again, it would be there twice.
+            Err(error) if passing(&error) && self.conversation(&id).is_ok() => {}
+            Err(error) => {
+                if !passing(&error) && self.conversation(&id).is_err() {
+                    self.core().store.call_nothing(&id)?;
+                }
+                return Err(error);
+            }
+            Ok(()) => {}
+        }
         Ok(id)
+    }
+
+    /// Tells the people of private channels what these begin with, where that did not go out yet.
+    async fn send_names(&self) -> Res<()> {
+        let waiting = self.core().store.to_be_called()?;
+        for (id, entry, called) in waiting {
+            if self.may_write(&id).is_err() {
+                continue;
+            }
+            // Always as the same entry: the server may have it, and only its answer was lost.
+            match self.post(&call_it(&id, entry, called)).await {
+                Err(error) if passing(&error) => return Err(error),
+                Err(error) => tracing::warn!(%error, "the name of a private channel was refused"),
+                Ok(()) => self.note(Note::Lists),
+            }
+        }
+        Ok(())
+    }
+
+    /// Nobody tells which channel is meant when two have one name. The server sees to it for the open ones, and knows
+    /// of no private one what it is called.
+    fn free_name(&self, name: &str, of: Option<&str>) -> Res<()> {
+        let talks = self.core().store.talks()?;
+        let mut known = talks.into_iter().filter(|t| !t.gone);
+        let taken = known.any(|t| {
+            let other = t.conversation.filter(|c| c.kind != Kind::Direct);
+            other.is_some_and(|c| c.name == name && Some(c.id.as_str()) != of)
+        });
+        if taken {
+            return Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("There is a channel named {name} already."),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Calls a private channel something else, or says what it is for. Its server sees only that somebody wrote.
+    async fn change_called(&self, id: &str, change: Op) -> Res<()> {
+        self.may_write(id)?;
+        let (name, topic) = match change {
+            Op::Rename { name } => {
+                self.free_name(&name, Some(id))?;
+                (Some(name), None)
+            }
+            Op::Topic { topic } => (None, Some(topic)),
+            _ => unreachable!("only these two are not for the server"),
+        };
+        let content = Content::Called { name, topic };
+        content.check()?;
+        let _line = self.line.lock().await;
+        self.post(&call_it(id, new_id(), content)).await
     }
 
     /// The person opened a conversation. That with themselves is in the list from then on.
@@ -1446,6 +1544,11 @@ impl Session {
 
     pub async fn change_conversation(&self, id: &str, change: Op) -> Res<()> {
         self.need_ready()?;
+        if matches!(change, Op::Rename { .. } | Op::Topic { .. })
+            && self.conversation(id)?.kind == Kind::Private
+        {
+            return self.change_called(id, change).await;
+        }
         for last in [false, false, true] {
             self.conversation(id)?;
             match self.change(id, change.clone(), Vec::new()).await {
@@ -1755,6 +1858,50 @@ impl Session {
                 })
             })
             .collect()
+    }
+
+    /// Takes away a file that was put here and is sent in no message, on this machine and on the server. One that is not
+    /// known is as good as gone.
+    pub async fn drop_file(&self, id: &str) -> Res<()> {
+        self.need_ready()?;
+        check_id(id)?;
+        let conversation = {
+            let core = self.core();
+            if core.store.is_sent(id)? {
+                return Err(ChatError::new("FILE_IN_USE", "A message has this file."));
+            }
+            let Some(conversation) = core.store.upload_to(id)? else {
+                return Ok(());
+            };
+            let _ = std::fs::remove_file(core.store.file_path(id)?);
+            conversation
+        };
+        let id = id.to_owned();
+        let drop = FileDrop {
+            conversation,
+            id: id.clone(),
+        };
+        match self.ask::<Value>(FILE_DROP, drop).await {
+            // The server is away: it stays known here, for [`Self::sweep`].
+            Err(error) if passing(&error) => Ok(()),
+            // Or it does not know how, and keeps it.
+            _ => self.core().store.drop_upload(&id),
+        }
+    }
+
+    /// Takes away the files that were put here long ago and never sent. Only who put them can tell: the server can not
+    /// read which files a private message has.
+    pub async fn sweep(&self) -> Res<()> {
+        let old = self.core().store.uploads_before(now_ms() - UNSENT_FOR)?;
+        for id in old {
+            match self.drop_file(&id).await {
+                Err(error) if error.code == "FILE_IN_USE" => {
+                    self.core().store.drop_upload(&id)?;
+                }
+                other => other?,
+            }
+        }
+        Ok(())
     }
 
     /// The names of `people` that are not in the chat yet, so that a caller can say it before trying.

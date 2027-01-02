@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildNativeUi } from '@iii-dev/native-ui/build'
 import type { TestProject } from 'vitest/node'
+import own from '../package.json' with { type: 'json' }
 
 declare module 'vitest' {
   export interface ProvidedContext {
@@ -20,8 +21,11 @@ export default async function setup(project: TestProject) {
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
       ns: 'chat-client',
-      // As build.mjs makes the one that the app runs.
+      failBytes: own.nativeUi.failBytes,
+      // As build.mjs makes the one that the app runs, but for the names that the tests find things by.
       dropUnusedTypes: true,
+      shortChildren: true,
+      shareStrings: true,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))
