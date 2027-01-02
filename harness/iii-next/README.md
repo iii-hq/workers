@@ -7,6 +7,7 @@ What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo
 `needs-you::list`, `filesystem::info`, `grants`, `grant` and `revoke`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::call`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask`, `on-ask-settled`, `on-ask-relay` and `on-needs-you`. Options of `send` that belong to later parts are not read yet.
+Also here: `accounts::*` with the sign-in, `harnesses::*`, `switch`, `turn::report`, `handoff::render`, `side-chat::*`, `context-items`, `limits::check` and `budget::*`.
 All 61 integration scenarios pass.
 
 How it holds together:
@@ -64,6 +65,23 @@ How it holds together:
   its sub-agents have worked. Nobody waits for that, and what a person wrote stays.
 - The sizes that people see are estimates until the provider has counted the prompt and the functions (`src/counts.iii`). That happens beside the
   step, once for the same content, and from the next step on they are exact.
+- An account is chosen for each turn (`src/accounts.iii`): the conversation's own, that of its project, the default. A sign-in (`src/sign_in.iii`) is done by
+  the worker that keeps the accounts. The harness keeps only what it was started with and how it ended, never its link or code. `src/account_usage.iii` says what is left of an account and whose
+  work used it, and `src/switch_now.iii` moves what runs to another account at once.
+- A conversation of another harness (`src/others.iii`, `src/harnesses.iii`) has the same record and the same queue. Its worker gets one message for each
+  turn and reports how the turn ended. `src/held.iii` refuses to send where nobody would hold the agent to the limits of the conversation.
+- Such an agent may use iii from its shell. Its worker asks about each command first (`src/shell_limits.iii`). `src/shell_line.iii` reads the line as
+  bash does and never runs it, and `src/shell.iii` says what it does with iii: one plain call is judged as the function it names, a call in any other form
+  is refused with the form to use, and what may be iii is for the person. The same reader judges `shell::exec` of iii's own agents.
+- A side chat (`src/side_chat.iii`) is a fork that starts from the same prompt, so the provider's cache holds. Beside a conversation of another harness there
+  is nothing to fork: it reads that conversation through two functions of its own (`src/consult.iii`, `src/consult_source.iii`), and what it
+  reads goes through `src/mask.iii` before a provider sees it, after the person said yes to that provider.
+- What a conversation gathered (`src/gathered.iii`) is read from its messages and those of its sub-agents, each once.
+- What the agent read is kept with the time of the file (`src/reread.iii`). A file that somebody else changed after that is told once, before the
+  first step of a turn and before an edit of it.
+- The limits of a conversation count for it and its sub-agents (`src/budget.iii`). A ledger of the workflow worker (`src/run_budget.iii`) is above that and
+  counts for many conversations: a generation takes its worst case there first, waits while others only hold the room, and settles what it used. On an
+  objective, a claim of a harness that is gone is counted in full.
 - Locks and mailboxes inside the process only save waiting. Nothing relies on them for order.
 
 `sh build.sh` builds it, and `iiic test .` runs the tests of the parts. `node tests/limits.mjs <engine> <workers>` tests what a
@@ -76,6 +94,9 @@ folders. Both need `approval-gate` among the workers, and the second one also `i
 `node tests/watch.mjs <engine> <workers>` kills the harness while a conversation waits for an observer or a sub-agent.
 `node tests/compact.mjs <engine> <workers>` tests compaction there: on command, stopped, with the harness killed, with a summary that fails, and in
 the middle of a turn. `node tests/projects.mjs <engine> <workers>` tests projects, titles and token counts. These need `effects/build/effects`.
+`accounts.mjs`, `switches.mjs`, `tmux.mjs`, `others.mjs`, `held.mjs`, `side_chats.mjs`, `consults.mjs`, `context_items.mjs`, `shell_lines.mjs`, `reread.mjs` and
+`run_budgets.mjs` in `tests/` do the same for accounts, other harnesses, side chats and the rest above. With `HARNESS=<program>` they run against today's harness, which
+they were written from. Run at most four files at once: each scenario starts an engine and its workers.
 
 Not here yet, of titles: what a title costs is not in the usage of its day.
 
