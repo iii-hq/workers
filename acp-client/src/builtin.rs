@@ -372,11 +372,11 @@ pub const BUILTINS: &[Builtin] = &[
     looked(Asks::Seen, shared("fx", "fx", "fx", &["acp"])),
     row("gemini", "Gemini CLI", "gemini", &["--acp"]),
     row("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[]),
-    row("goose", "goose", "goose", &["acp"]),
+    looked(Asks::Seen, row("goose", "goose", "goose", &["acp"])),
     row("grok", "Grok Build", "grok", &["agent", "stdio"]),
     row("harn", "Harn", "harn", &["serve", "acp"]),
     row("junie", "Junie", "junie", &["--acp=true"]),
-    row("kilo", "Kilo", "kilo", &["acp"]),
+    looked(Asks::Seen, row("kilo", "Kilo", "kilo", &["acp"])),
     row("kimchi", "Kimchi", "kimchi", &["--mode", "acp"]),
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     // No engine is named: that is Kiro's choice, or the person's in its

@@ -138,7 +138,7 @@ The agent CLIs the worker knows:
 
 **Asks first** says whether we have seen the real program ask before it acts, in a chat on Manual or Auto:
 
-- **Yes:** it asked before it ran a command. OpenCode, pi and fx are run each week with a made-up model. Codex was run with adapter 2.13.0, not yet with the 2.18.0 the worker brings.
+- **Yes:** it asked before it ran a command. OpenCode, pi, fx, Kilo and Goose are run each week with a made-up model. Codex was run with adapter 2.13.0, not yet with the 2.18.0 the worker brings.
 - **Partly:** it acts on some things without asking; see [omp](#omp).
 - **Not checked:** nobody has looked yet. A chat on Manual or Auto says so once, in a line of its own. What this README says of such an agent comes from its documentation and from T3 Code's adapters, and is tested against a scripted agent.
 - **Not checked, off:** as above, and it doesn't become a Chat harness by itself. `acp-client::agents::list` names those it found under `off`. Turn one on with `"agents": {"<key>": {"disabled": false}}`. If it can't be, because its command isn't found, another agent of yours runs it or `auto_detect` is off, `issues` in the same list says so.
@@ -169,11 +169,11 @@ The agent CLIs the worker knows:
 | `fx` | fx | `fx acp` | [fx.sh](https://fx.sh) | Yes |
 | `gemini` | Gemini CLI | `gemini --acp` | ACP registry | Not checked |
 | `glm-acp` | GLM ACP Agent | `glm-acp-agent` | ACP registry | Not checked |
-| `goose` | goose | `goose acp` | ACP registry | Not checked |
+| `goose` | goose | `goose acp` | ACP registry | Yes |
 | `grok` | Grok Build | `grok agent stdio` | ACP registry | Not checked |
 | `harn` | Harn | `harn serve acp` | ACP registry | Not checked |
 | `junie` | Junie | `junie --acp=true` | ACP registry | Not checked |
-| `kilo` | Kilo | `kilo acp` | ACP registry | Not checked |
+| `kilo` | Kilo | `kilo acp` | ACP registry | Yes |
 | `kimchi` | Kimchi | `kimchi --mode acp` | ACP registry | Not checked |
 | `kimi` | Kimi Code | `kimi acp` | ACP registry | Not checked |
 | `kiro` | Kiro CLI | `kiro-cli acp` | ACP registry | Not checked |
