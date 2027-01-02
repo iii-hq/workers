@@ -1025,6 +1025,56 @@ describe('worker pages at startup', () => {
     await vi.waitFor(() => expect(hinted()).toEqual([]))
     harness.stop()
   })
+
+  it('asks for a script that failed at a new address on a reconnect, and hints that one', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const again = deferred<UiModule>()
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockRejectedValueOnce(new Error('404'))
+      .mockImplementationOnce(() => again.promise)
+    const harness = createHarness({ importModule })
+    const sync = () =>
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'a/page.js', kind: 'script', hash: '1' }],
+      })
+    sync()
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+
+    sync()
+    await vi.waitFor(() => expect(importModule).toHaveBeenCalledTimes(2))
+    expect(hinted()).toEqual(['a/page.js?v=1&retry=1'])
+    expect(importModule.mock.calls.map(([url]) => url)).toEqual([
+      'http://console.test/base/ui/a/page.js?v=1',
+      'http://console.test/base/ui/a/page.js?v=1&retry=1',
+    ])
+    again.resolve(page('a', 'a'))
+    await vi.waitFor(() => expect(hinted()).toEqual([]))
+    harness.stop()
+  })
+
+  it('keeps the address of a script that loaded and then failed to set up', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const setup = vi.fn().mockImplementationOnce(() => {
+      throw new Error('not yet')
+    })
+    const importModule = vi.fn(async (_url: string) => ({ default: setup }))
+    const harness = createHarness({ importModule })
+    for (const calls of [1, 2]) {
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'w/page.js', kind: 'script', hash: 'one' }],
+      })
+      await vi.waitFor(() => expect(setup).toHaveBeenCalledTimes(calls))
+    }
+    const address = 'http://console.test/base/ui/w/page.js?v=one'
+    expect(importModule.mock.calls.map(([url]) => url)).toEqual([
+      address,
+      address,
+    ])
+    harness.stop()
+  })
 })
 
 describe('module assets (ade::ui::asset kind module)', () => {
