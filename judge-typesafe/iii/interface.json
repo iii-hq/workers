@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "judge-typesafe",
   "source": {
-    "iii.worker.yaml": "sha256:a0e3cae665d376c883d5a0c240125214fb903e40ae8a44541016719fa6a0ac8f",
+    "iii.worker.yaml": "sha256:33c2da209de8b2dc02bba2384bb9b6955748f2cdeece078937021c4946f0cab3",
     "src/functions.iii": "sha256:42d0b6c2e1a95cc624c5b0bba6e5c6bae6c4c56ae324f9fe4d29db4a86a4ad43",
     "src/key.iii": "sha256:4562cf961d0cc5f1697e01d8907dd3ea1fb479c2ce7acaa8bfaeb378b1d8a822",
     "src/screens.iii": "sha256:991e89d30f273dd07a91828d4b2385a0481603d98d867e4da56cfb87992b55c2",

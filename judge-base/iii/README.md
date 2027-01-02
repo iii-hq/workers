@@ -8,9 +8,18 @@ as `Evaluation` and `EvaluateReply`, and the others import them.
 - `cancel`: ends a call by the `request_id` that its caller gave it
 - `status`: whether a judge has a key, and what to do when it has none
 
+- `decide`, `loaded`: the same two for a judge that runs its model in its own process
+- `here`, `started`: how such a judge and this worker find each other, whoever starts first or is replaced
+
 A judge says where its service is, in `Service`, and hands over what goes there for each evaluation. When the service speaks another
 form, the judge has functions that read its answers, and names them in `read` and `read_models`. `renew` names one that gets
 another key. So no judge has code for requests, retries, limits, redaction or error texts.
+
+A judge with a model of its own has three functions, `load`, `run` and `release`. `run` gets evaluations whose JSON is text already,
+in the spelling that the model was trained on (`Words`), and gives what the model thinks of each option, by name. This worker
+loads the model once for all who wait, keeps it while the hub selects the judge or somebody uses it, releases it after 10 idle
+minutes, tries a failed load again after 30 s, sends one pass at a time, and makes the answers and their confidences. So such a
+judge is its prompts and its model, and nothing else. Which judge it is, the engine says: `caller()`, and not an argument.
 
 Only four requests of all judges are on their way at one time. `JUDGE_HOSTS` can name the machines that they may go to, and a cancelled one ends there at once.
 A judge asks for its secret itself, since the secrets worker looks at who asks.

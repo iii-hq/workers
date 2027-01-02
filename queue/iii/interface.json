@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "queue",
   "source": {
-    "iii.worker.yaml": "sha256:bf77e7779cdb8933b984e27c25e332df6f85c0cb34ea3d550d808caefa3b6365",
+    "iii.worker.yaml": "sha256:9e635b5af36dd4ad069d39fea6a47de7b9266cfd94064388ddbb559a509613c5",
     "src/cut.iii": "sha256:cc38d066c5bead75e8823a38cec3af81652b31d932fcfbe9bbb39eb4780a8cd6",
     "src/dispatch.iii": "sha256:f287c2c66c937faf101ff3728c8ce4f0e579aca1f4ace1a2c44f35c513c14817",
     "src/envelope.iii": "sha256:c47f601f1c6872d772fdc661218e0c99ad73778660860c4924583a7fbf59c9a1",

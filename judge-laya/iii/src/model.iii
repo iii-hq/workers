@@ -1,29 +1,26 @@
 // laya: a small encoder that reads a question, its options and the state in one row, with a mark before each option where the
 // head gives its score (`build_sequence` and `render_options` of laya).
 
+import { ToldQuestion, ToldOption, Kind, Weights, Words, ErrorCode } from judge-base
+
 const REPO = "convaiinnovations/laya"
 const REVISION = "55cf4c4ebb4ebe31b2550e8bdf3bd21b99753851"
-/// Questions of all evaluations share the passes.
-const PASS = 512
+const WORDS = Words {}
+/// So many evaluations go to the model at a time. Between two of them a call can end.
+fn together(): Int = int(config.batch_questions)
 
 type Row = { kind: String, instructions: String, options: String[] }
 /// `keep_end`: a list is a conversation, whose last turns matter most when there is too much of it.
 type Job = { state: String, keep_end: Bool, rows: Row[], checkpoint: String }
 
-fn text_of(j: Json): String = j.string().or(as_python(j, loose()))
-fn described(j: Json?): String? = j.filter(v => v != null && v != "").map(v => text_of(v))
-fn row_of(q: Question): Row = q ?> {
-  Noul { instructions, criteria } => { kind: "noul", instructions: described(instructions).or(""), options: [
-    "false: ${described(criteria.then(c => c.get("false"))).or("no, the statement does not hold")}",
-    "true: ${described(criteria.then(c => c.get("true"))).or("yes, the statement holds")}",
-  ] }
-  Choice { instructions, criteria } => { kind: "choice", instructions: described(instructions).or(""), options: criteria.entries().map(c => described(Some(c.value)).map(d => "${c.key}: ${d}").or(c.key)) }
-  Score { instructions, criteria } => { kind: "score", instructions: described(instructions).or(""), options: criteria.indexed().map(l => "level ${l.index}: ${text_of(l.value)}") }
-}
-fn keys_of(q: Question): String[] = q ?> {
-  Noul { instructions: _, criteria: _ } => ["false", "true"]
-  Choice { instructions: _, criteria } => criteria.keys()
-  Score { instructions: _, criteria } => level_names(criteria.len())
+fn row_of(q: ToldQuestion): Row = { kind: "${q.kind}", instructions: q.instructions.or(""), options: q.options.map(o => shown(o, q.kind)) }
+fn shown(o: ToldOption, kind: Kind): String {
+  const about = o.about.filter(a => a != "")
+  return kind ?> {
+    IsNoul => "${o.name}: ${about.or(if o.name == "true" { "yes, the statement holds" } else { "no, the statement does not hold" })}"
+    IsChoice => about.map(a => "${o.name}: ${a}").or(o.name)
+    IsScore => "level ${o.name}: ${about.or("")}"
+  }
 }
 
 // ── which checkpoint
@@ -35,16 +32,13 @@ const WORKFLOWS = [
   ["discrepancy_severity", "disposition", "duplicate", "matches_order", "urgency"],
   ["credential_compromise", "disposition", "severity", "true_positive", "urgency"],
 ]
-fn is_workflow(e: Evaluation): Bool = WORKFLOWS.contains(e.questions.keys())
+fn is_workflow(e: Told): Bool = WORKFLOWS.contains(e.questions.map(q => q.id).sorted())
 /// The one that is asked for, then the one for a workflow, and else the default.
-fn checkpoint_for(e: Evaluation, model: String?, loaded: String[], detect: Bool): String {
+fn checkpoint_for(e: Told, model: String?, loaded: String[], detect: Bool): String {
   const workflows = "laya-typed-decisions"
   return model.or(if detect && is_workflow(e) && loaded.contains(workflows) { workflows } else { loaded[0] })
 }
-fn job_of(e: Evaluation, model: String?, loaded: Loaded[]): Job {
-  const is_list = e.state ?> { List(_) => true, _ => false }
-  return { state: text_of(e.state), keep_end: is_list, rows: e.questions.values().map(q => row_of(q)), checkpoint: checkpoint_for(e, model, loaded.map(l => l.name), config.auto_task_detection) }
-}
+fn job_of(e: Told, model: String?): Job throws Misfit = { state: e.state, keep_end: e.is_list, rows: e.questions.map(q => row_of(q)), checkpoint: checkpoint_for(e, model, options().models, config.auto_task_detection) }
 
 // ── what the encoder reads
 
@@ -75,7 +69,7 @@ fn sequence(job: Job, r: Row, v: Vocabulary, tokens: (String) => Int[]): Sequenc
   ids = ids.concat(if job.keep_end { state.slice(state.len() - kept, state.len()) } else { state.take(kept) })
   ids.push(v.end)
   // Every option needs its mark inside of the window.
-  if marks.any(m => m >= v.window) { throw failed(PayloadTooLarge) }
+  if marks.any(m => m >= v.window) { throw Unfit { code: PayloadTooLarge } }
   return { ids: ids.take(v.window), marks, dropped: state.len() - kept }
 }
 
@@ -91,21 +85,27 @@ fn temperature(a: Agent, kind: String, options: Int): Float {
   const raw = a.temperature_by_options.then(t => t.get("${kind}:${size}")).or(scales.skip(place).first().or(1.0))
   return if raw.is_finite() { raw.clamp(0.5, 5.0) } else { 1.0 }
 }
-/// The answers, from the scores of each row's options, which `forward` has divided by the temperature.
-fn answers_in(e: Evaluation, logits: Float[][]): Map<String, Answer>? {
-  if logits.len() != e.questions.len() { return None }
-  let out: Map<String, Answer> = map()
-  for x in e.questions.entries().zip(logits) {
-    const keys = keys_of(x.left.value)
-    if x.right.len() != keys.len() { return None }
-    out.set(x.left.key, readout(x.left.value, keys, shares(x.right)?))
+/// What the model can not read, though it is a good request.
+enum Misfit { Unfit { code: ErrorCode } }
+/// What the model thinks of each option, by name.
+fn weights_of(e: Told, logits: Float[][]): Map<String, Weights> throws Never {
+  let out: Map<String, Weights> = map()
+  for x in e.questions.zip(logits) {
+    let of: Map<String, Float> = map()
+    for o in x.left.options.zip(x.right) { of.set(o.left.name, o.right) }
+    out.set(x.left.id, Logits { of })
   }
-  return Some(out)
+  return out
 }
 
+fn question(kind: Kind, instructions: String?, options: ToldOption[]): ToldQuestion = { id: "q", kind, instructions, options }
+fn named(name: String, about: String? = None, given: Bool = false): ToldOption = { name, about, given: given || about != None }
+fn levels(all: String[]): ToldOption[] = all.indexed().map(l => named("${l.index}", Some(l.value)))
+fn evaluation(questions: ToldQuestion[]): Told = { id: "ticket", state: "state", is_list: false, questions: questions.indexed().map(q => ToldQuestion { ..q.value, id: "q${q.index}" }) }
+
 test "options as the checkpoint knows them" {
-  const e = asked({ a: { type: "choice", criteria: { x: null, y: "", z: { k: [1, 2] } } }, b: { type: "score", criteria: ["low", { at: 2 }] }, c: { type: "noul", instructions: "Is it?", criteria: { "true": "it is" } } })
-  expect job_of(e, None, [{ name: "laya", revision: "", description: "" }]).rows == [
+  const e = evaluation([question(IsChoice, None, [named("x", None, true), named("y", Some("")), named("z", Some("{\"k\": [1, 2]}"))]), question(IsScore, None, levels(["low", "{\"at\": 2}"])), question(IsNoul, Some("Is it?"), [named("false"), named("true", Some("it is"))])])
+  expect job_of(e, None).rows == [
     { kind: "choice", instructions: "", options: ["x", "y", "z: {\"k\": [1, 2]}"] },
     { kind: "score", instructions: "", options: ["level 0: low", "level 1: {\"at\": 2}"] },
     { kind: "noul", instructions: "Is it?", options: ["false: no, the statement does not hold", "true: it is"] },
@@ -121,10 +121,10 @@ test "a row that is too long loses a part of its state" {
   expect s.dropped > 0 && !s.ids.contains(122)
   // The last turns of a conversation stay.
   expect sequence(Job { ..job, keep_end: true }, r, v, by_letter).ids[78] == 122
-  expect sequence(job, Row { ..r, options: "abcdefghijklmnopqrstuvwxyz".chars() }, Vocabulary { ..v, window: 30 }, by_letter) throws Stopped
+  expect sequence(job, Row { ..r, options: "abcdefghijklmnopqrstuvwxyz".chars() }, Vocabulary { ..v, window: 30 }, by_letter) throws Unfit
 }
 test "which checkpoint answers" {
-  const e = asked({ action: { type: "noul" }, needs_review: { type: "noul" }, outcome: { type: "noul" }, risk: { type: "noul" }, urgency: { type: "noul" } })
+  const e = Told { ..evaluation([]), questions: ["urgency", "action", "needs_review", "outcome", "risk"].map(id => ToldQuestion { ..question(IsNoul, None, []), id }) }
   const all = ["laya", "laya-typed-decisions"]
   expect checkpoint_for(e, None, all, true) == "laya-typed-decisions"
   expect checkpoint_for(e, None, all, false) == "laya"
