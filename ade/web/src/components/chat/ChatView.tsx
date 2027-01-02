@@ -139,6 +139,7 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
+import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
 import {
   chatAccountResolution,
@@ -295,12 +296,6 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
-import {
-  Composer,
-  type ComposerSubmitPayload,
-  composerControlNodes,
-  type HeldDropReason,
-} from './Composer'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -311,6 +306,13 @@ import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { ChatComposer } from './composer/ChatComposer'
+import type {
+  ComposerHost,
+  ComposerSubmitPayload,
+  HeldDropReason,
+} from './composer/host'
+import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -627,6 +629,7 @@ export function ChatView({
   // This chat's composer on the insert bus: its own palette row focuses it,
   // not whichever chat beside it was used last.
   const composerId = useId()
+  const composerChoice = useComposerChoice()
   const viewRef = useRef<HTMLElement>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
@@ -5089,6 +5092,149 @@ export function ChatView({
       </>
     ) : undefined
 
+  /* All the composer may use of this chat (`composer/host`). */
+  const composerHost: ComposerHost = {
+    chat: {
+      sessionId: conversation.id,
+      composerId,
+      externalInput: !side,
+      harness: harnessUi ? harnessId : undefined,
+      capabilities: harnessControls,
+      blocked: harnessBlocked,
+      blockedPlaceholder: conversationsCtx
+        ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
+        : undefined,
+      idlePlaceholder:
+        side?.placeholder ??
+        idleComposerPlaceholder(
+          conversation.agentProfile,
+          conversation.messages.length > 0,
+        ),
+      inputLabel: side?.placeholder,
+      autoFocus:
+        (caret === 'box' ||
+          (caret === 'free' &&
+            (side ? side.autoFocus === true : focusComposerOnOpen))) &&
+        !harnessBlocked,
+      compact: side?.compact,
+      showSuggestions: welcome,
+      header: side?.quote ? (
+        <QuoteChip
+          quote={side.quote}
+          onRemove={side.onRemoveQuote}
+          compact={side.compact}
+        />
+      ) : undefined,
+    },
+    draft: {
+      initialText: composerInitialText,
+      initialAttachments: composerInitialAttachments,
+      syncedAttachments: conversation.draftAttachments,
+      onTextChange: handleComposerTextChange,
+      onAttachmentsChange: handleComposerAttachmentsChange,
+    },
+    models: {
+      selected: effectiveModel ?? side?.locked?.model ?? null,
+      options: modelOptions,
+      loading: catalogLoading,
+      providers: ownModelList ? ownModels.presentProviders : undefined,
+      openRequest: modelPickerOpenRequest,
+      locked:
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        (!importedAwaitingSetup && (modelLocked || sessionHydrating)),
+      fixed: side?.locked
+        ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
+        : undefined,
+      onSelect: modelSwitch.request,
+      thinkingLevel,
+      onThinkingLevelChange: handleThinkingLevelChange,
+      speed,
+      onSpeedChange: side ? undefined : handleSpeedChange,
+      harnessPicker,
+    },
+    commands: {
+      functions: functionEntries,
+      mentionContext,
+      chatTitle: (id) => listedConversations?.find((c) => c.id === id)?.title,
+    },
+    files: {
+      search: searchFiles,
+      onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
+      folder: {
+        shown: workingDirEnabled && !side,
+        pending: workingDirPending && !side,
+        value: conversation.workingDir ?? null,
+        fallback: defaultWorkingDir,
+        color: composerProjectColor,
+        noProject: workingDirNoProject,
+        worktrees: worktreeEnabled
+          ? { enabled: true, onPick: handlePickWorktree }
+          : undefined,
+        onChange: handleWorkingDirChange,
+      },
+    },
+    send: {
+      submit: handleSubmit,
+      stop: handleStop,
+      streaming: streamingIndicator,
+      stopping: stopping || stopGoingOut,
+      queueWhileStreaming: !!backend.queueMessage,
+      submitBlocked: composerBlocked,
+      // Blocks that end by themselves: an Enter meanwhile waits for it instead
+      // of doing nothing. The folder is checked after every turn.
+      holdSubmit:
+        sessionHydrating ||
+        workingDirResolving ||
+        (checkingImportedTurn && !importTurnError) ||
+        switching ||
+        startingModelComing ||
+        preparing > 0 ||
+        stopGoingOut,
+      insertsWait: preparing > 0,
+      dropHeld: failedSwitches,
+      onHeldDropped: tellNotSent,
+      onHeld: onUsed,
+      heldSends: heldSendsRef,
+      claimDraftSend: claimComposerSend,
+    },
+    queue: backend.removeQueued
+      ? {
+          messages: queuedForEdit,
+          onEdit: queuedEdits.edit,
+          onReserve: queuedEdits.reserve,
+          onRelease: queuedEdits.release,
+          onAbandon: queuedEdits.abandon,
+        }
+      : undefined,
+    onBrowseQueued: setBrowsedQueuedId,
+    editQueuedRequest,
+    options: {
+      permissions: {
+        shown: approvalEnabled,
+        mode: approvalSettings.settings.mode,
+        loading: !approvalSettings.loaded,
+        onChange: (next) => void approvalSettings.setMode(next),
+      },
+      memory: {
+        shown:
+          !side &&
+          backend.id === 'real' &&
+          (conversationsCtx?.memoryAvailable ?? false),
+        bank: conversation.memoryBank ?? null,
+        onChange: (next) =>
+          conversationsCtx?.setMemoryBank(conversation.id, next),
+      },
+      agent: agentOptions,
+      agentPicker,
+    },
+    workers: {
+      actions: composerActions,
+      controls: composerControls?.footer,
+      projectControls: composerControls?.project,
+    },
+  }
+
   const view = (
     <section
       ref={viewRef}
@@ -5674,153 +5820,10 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <Composer
-                attachmentSessionId={conversation.id}
-                projectColor={composerProjectColor}
+              <ChatComposer
                 key={composerGeneration}
-                model={effectiveModel ?? side?.locked?.model ?? null}
-                lockedModel={
-                  side?.locked
-                    ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
-                    : undefined
-                }
-                modelOptions={modelOptions}
-                catalogLoading={catalogLoading}
-                modelPickerOpenRequest={modelPickerOpenRequest}
-                modelLocked={
-                  modelSwitch.pending ||
-                  harnessSwitch.pending ||
-                  (!importedAwaitingSetup && (modelLocked || sessionHydrating))
-                }
-                functionEntries={functionEntries}
-                searchFiles={searchFiles}
-                mentionContext={mentionContext}
-                onOpenFileMention={
-                  workingDirEnabled ? handleOpenFileMention : undefined
-                }
-                permissionMode={approvalSettings.settings.mode}
-                permissionModeLoading={!approvalSettings.loaded}
-                showPermissionMode={approvalEnabled}
-                thinkingLevel={thinkingLevel}
-                onThinkingLevelChange={handleThinkingLevelChange}
-                speed={speed}
-                onSpeedChange={side ? undefined : handleSpeedChange}
-                onModelChange={modelSwitch.request}
-                showWorkingDir={workingDirEnabled && !side}
-                workingDirPending={workingDirPending && !side}
-                workingDir={conversation.workingDir ?? null}
-                workingDirNoProject={workingDirNoProject}
-                showMemoryBank={
-                  !side &&
-                  backend.id === 'real' &&
-                  (conversationsCtx?.memoryAvailable ?? false)
-                }
-                memoryBank={conversation.memoryBank ?? null}
-                onMemoryBankChange={(next) =>
-                  conversationsCtx?.setMemoryBank(conversation.id, next)
-                }
-                agentOptions={agentOptions}
-                workingDirLocked={false}
-                defaultWorkingDir={defaultWorkingDir}
-                onWorkingDirChange={handleWorkingDirChange}
-                worktreePicker={
-                  worktreeEnabled
-                    ? { enabled: true, onPick: handlePickWorktree }
-                    : undefined
-                }
-                onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
-                }
-                initialText={composerInitialText}
-                onTextChange={handleComposerTextChange}
-                initialAttachments={composerInitialAttachments}
-                onAttachmentsChange={handleComposerAttachmentsChange}
-                syncedAttachments={conversation.draftAttachments}
-                composerActions={composerActions}
-                agentPicker={agentPicker}
-                harnessPicker={harnessPicker}
-                harnessControls={harnessControls}
-                harness={harnessUi ? harnessId : undefined}
-                modelProviders={
-                  ownModelList ? ownModels.presentProviders : undefined
-                }
-                showSuggestions={welcome}
-                composerControls={composerControls?.footer}
-                projectControls={composerControls?.project}
-                onSubmit={handleSubmit}
-                onStop={handleStop}
-                stopping={stopping || stopGoingOut}
-                queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
-                onEditQueued={
-                  backend.removeQueued ? queuedEdits.edit : undefined
-                }
-                onReserveQueued={
-                  backend.removeQueued ? queuedEdits.reserve : undefined
-                }
-                onReleaseQueued={
-                  backend.removeQueued ? queuedEdits.release : undefined
-                }
-                onAbandonQueued={
-                  backend.removeQueued ? queuedEdits.abandon : undefined
-                }
-                onBrowseChange={setBrowsedQueuedId}
-                editQueuedRequest={editQueuedRequest}
-                isStreaming={streamingIndicator}
-                queueWhileStreaming={!!backend.queueMessage}
-                blocked={harnessBlocked}
-                submitBlocked={composerBlocked}
-                // Blocks that end by themselves: an Enter meanwhile waits for
-                // it instead of doing nothing. The folder is checked after
-                // every turn.
-                holdSubmit={
-                  sessionHydrating ||
-                  workingDirResolving ||
-                  (checkingImportedTurn && !importTurnError) ||
-                  switching ||
-                  startingModelComing ||
-                  preparing > 0 ||
-                  stopGoingOut
-                }
-                insertsWait={preparing > 0}
-                dropHeld={failedSwitches}
-                onHeldDropped={tellNotSent}
-                onHeld={onUsed}
-                heldSends={heldSendsRef}
-                claimDraftSend={claimComposerSend}
-                autoFocus={
-                  (caret === 'box' ||
-                    (caret === 'free' &&
-                      (side
-                        ? side.autoFocus === true
-                        : focusComposerOnOpen))) &&
-                  !harnessBlocked
-                }
-                externalInput={!side}
-                composerId={composerId}
-                sessionId={conversation.id}
-                compact={side?.compact}
-                header={
-                  side?.quote ? (
-                    <QuoteChip
-                      quote={side.quote}
-                      onRemove={side.onRemoveQuote}
-                      compact={side.compact}
-                    />
-                  ) : undefined
-                }
-                inputLabel={side?.placeholder}
-                idlePlaceholder={
-                  side?.placeholder ??
-                  idleComposerPlaceholder(
-                    conversation.agentProfile,
-                    conversation.messages.length > 0,
-                  )
-                }
-                blockedPlaceholder={
-                  conversationsCtx
-                    ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
-                    : undefined
-                }
+                host={composerHost}
+                choice={composerChoice}
               />
             </div>
           </footer>

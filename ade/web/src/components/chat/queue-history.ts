@@ -20,6 +20,11 @@ export type HistoryNavResult =
   /** Replace the editor with this message ('' text = back to a live draft). */
   | { kind: 'load'; target: HistoryTarget }
 
+/** The same chip, and not elsewhere in the words, where both say where. */
+const isSameChip = (a: Attachment, b: Attachment | undefined) =>
+  a.id === b?.id &&
+  (a.offset === undefined || b.offset === undefined || a.offset === b.offset)
+
 /**
  * Whether the editor holds nothing of the person's own: blank for a live
  * draft, or exactly the browsed message unedited (text and chips).
@@ -34,9 +39,9 @@ function isPristine(
   const originalAttachments = browsed?.attachments ?? []
   const sameChips =
     currentAttachments.length === originalAttachments.length &&
-    currentAttachments.every((a, i) => a.id === originalAttachments[i]?.id)
+    currentAttachments.every((a, i) => isSameChip(a, originalAttachments[i]))
   return browseId === null
-    ? current === ''
+    ? current === '' && currentAttachments.length === 0
     : current === (browsed?.text ?? '') && sameChips
 }
 

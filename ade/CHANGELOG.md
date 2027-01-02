@@ -178,6 +178,9 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Drag a chat from the chat list into a message.** Dropped anywhere on another chat, it becomes the
+  same `@session` chip the `@` menu makes, where the caret is. Pinned chats and a project's chats
+  are still rearranged by dragging them within the list.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -200,6 +203,11 @@
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **A new message box to try: Settings › Chat › "Rich text composer".** It shows headings, lists,
+  bold and code as you write, instead of their Markdown. It's off by default and set per browser. Both
+  boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
+  loaded, the usual one takes over and says so. A build starts everybody on it with
+  `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -313,9 +321,13 @@
   chat picked before is still being read.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
+- **A folder dropped on a chat says that it can't be attached.** It became a chip like a file's, but
+  its content couldn't be read. Files dropped with it are attached as before.
 - **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
   itself. It shows now; from the fifth on it is "2 more".
 - The context pane names a sub-agent once when its title is its display name.
+- **A draft that is only a file stays when you press ↑ or Edit a queued message.** Without words
+  it counted as empty, and the queued message took its place.
 - In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
   while its result is not fetched yet. It showed the function id and the raw arguments until it was
   opened. A row whose arguments are not fetched either still shows the function id.
@@ -376,6 +388,8 @@
   apart (an agent's notice and the empty-turn line, a burst of imported messages) could show in the
   wrong order until a reload, because the chat listed them as their events arrived. It now follows
   the stored order.
+- **A file you take out of a draft and bring back with an undo arrives.** Taking it out had deleted
+  its stored copy, and the message then pointed at a file that was gone. It is stored again now.
 - **A click in the chat list opens the chat you aimed at.** Sorted by activity, a row could move away
   just before the click, which then opened its neighbor. The order now waits while the pointer moves in
   the list or the keyboard walks through it.

@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CHAT_DRAG_MIME } from '@/lib/chat-drag'
 import type { Conversation } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import {
@@ -234,7 +235,7 @@ describe('ConversationRow row actions', () => {
     )
   })
 
-  it('is draggable only when it can be rearranged', () => {
+  it('shows the grip and the drop edge only when it can be rearranged', () => {
     const reorder = {
       dragging: false,
       dropEdge: 'before' as const,
@@ -261,7 +262,11 @@ describe('ConversationRow row actions', () => {
       )
     expect(row(true)).toContain('draggable="true"')
     expect(row(true)).toContain('data-drop="before"')
-    expect(row(false)).not.toContain('draggable')
+    expect(row(true)).toContain('reorder-grip')
+    // Any chat can be dragged into a message.
+    expect(row(false)).toContain('draggable="true"')
+    expect(row(false)).not.toContain('data-drop')
+    expect(row(false)).not.toContain('reorder-grip')
   })
 
   it('puts the sub-agent caret last, so hover actions never slide into its place', () => {
@@ -488,6 +493,63 @@ describe('ConversationRow menu', () => {
     expect(item('Move down')?.hasAttribute('data-disabled')).toBe(true)
     act(() => item('Move up')?.click())
     expect(onMove).toHaveBeenCalledWith(-1)
+  })
+})
+
+describe('ConversationRow drag into a chat', () => {
+  let root: Root | null = null
+
+  afterEach(() => {
+    act(() => root?.unmount())
+    root = null
+    document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+  })
+
+  function mount() {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() =>
+      root?.render(
+        <ConversationRow
+          conversation={conversation('Mobile chat', { id: 'session-42' })}
+          active={false}
+          onSelect={vi.fn()}
+          onRename={vi.fn()}
+          onRemove={vi.fn()}
+        />,
+      ),
+    )
+    return document.querySelector<HTMLElement>(
+      '[data-conversation-id="session-42"]',
+    ) as HTMLElement
+  }
+
+  function dragFrom(element: HTMLElement) {
+    const dataTransfer = { effectAllowed: 'uninitialized', setData: vi.fn() }
+    const event = new MouseEvent('dragstart', { bubbles: true })
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+    act(() => {
+      element.dispatchEvent(event)
+    })
+    return dataTransfer
+  }
+
+  it('carries its id under a type of its own, and no text', () => {
+    const { effectAllowed, setData } = dragFrom(mount())
+    expect(setData.mock.calls).toEqual([[CHAT_DRAG_MIME, 'session-42']])
+    expect(effectAllowed).toBe('copy')
+  })
+
+  it('stays put while it is renamed, and leaves the dialog its own drags', () => {
+    const row = mount()
+    act(() => {
+      row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(row.getAttribute('draggable')).toBe('false')
+    const input = document.querySelector<HTMLElement>('[role="dialog"] input')
+    expect(input).not.toBeNull()
+    expect(dragFrom(input as HTMLElement).setData).not.toHaveBeenCalled()
   })
 })
 
