@@ -461,6 +461,15 @@ impl Received {
             sleep(Duration::from_millis(50)).await;
         }
     }
+
+    /// Exactly `count` so far, and no more follow.
+    async fn settle_at(&self, count: usize) -> Vec<Value> {
+        self.wait_for("the events so far", count).await;
+        sleep(QUIET).await;
+        let all = self.all();
+        assert_eq!(all.len(), count, "{all:?}");
+        all
+    }
 }
 
 /// Registers `id` on `client`; every payload it is called with is recorded.
@@ -1853,8 +1862,10 @@ async fn run_changes_follow_visible_writes_once_each() {
     run.nodes.get_mut("a").unwrap().held_ms = 100;
     save(&host, &run).await.unwrap();
     run.paused = true;
+    received.settle_at(2).await;
     fail.store(true, Ordering::SeqCst);
     assert!(save(&host, &run).await.is_err());
+    received.settle_at(2).await;
     fail.store(false, Ordering::SeqCst);
     save(&host, &run).await.unwrap();
     run.paused = false;
@@ -1866,8 +1877,10 @@ async fn run_changes_follow_visible_writes_once_each() {
     save(&host, &run).await.unwrap();
     save(&host, &run).await.unwrap();
     // Collecting it: nothing while the store is away, one event once it is gone.
+    received.settle_at(6).await;
     fail.store(true, Ordering::SeqCst);
     assert!(workflow::state::delete_run(&host, &run).await.is_err());
+    received.settle_at(6).await;
     fail.store(false, Ordering::SeqCst);
     workflow::state::delete_run(&host, &run).await.unwrap();
 
@@ -1880,12 +1893,7 @@ async fn run_changes_follow_visible_writes_once_each() {
         ("failed", false),
         ("failed", false),
     ];
-    received
-        .wait_for("the visible writes", expected.len())
-        .await;
-    sleep(QUIET).await;
-    let mut events = received.all();
-    assert_eq!(events.len(), expected.len(), "{events:?}");
+    let mut events = received.settle_at(expected.len()).await;
     events.sort_by_key(|e| e["output"]["revision"].as_u64().unwrap());
     let mut previous = 0;
     for (event, (status, paused)) in events.iter().zip(expected) {
@@ -1927,6 +1935,8 @@ fn real_state(engine: &Engine) -> Option<StateWorker> {
         eprintln!("skipped: no state worker (III_STATE_BIN)");
         return None;
     }
+    // It starts in another folder, and a relative path counts from this one.
+    let bin = bin.canonicalize().expect("the state worker's path");
     let config = engine.dir.join("state.yaml");
     let memory = json!({"adapter": {"name": "kv", "config": {"store_method": "in_memory"}}});
     std::fs::write(&config, memory.to_string()).expect("the state worker's config");
