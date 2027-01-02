@@ -36,7 +36,9 @@ WATCH_IN_SKILL = {"web": "web::page::watch", "email": "email::message::watch"}
 # What a session may do without being asked. Everything else is held by the approval gate, and declined here.
 GRANTS = ["parcels::*", "web::page::*", "harness::observe", "harness::unobserve", "harness::observers::list",
           "harness::ask", "engine::functions::list", "engine::functions::info", "directory::skills::get",
-          "directory::skills::list", "directory::search_functions", "directory::registry::workers::info"]
+          "directory::skills::list", "directory::search_functions", "directory::registry::workers::info",
+          "directory::registry::workers::list", "engine::workers::list", "engine::workers::info",
+          "engine::observers::list", "engine::observers::get"]
 # Only in a session with the stand-in of mails.py. The real worker would send real mail.
 MAIL_GRANTS = ["email::accounts::list", "email::send", "email::list", "email::get", "email::message::*"]
 DENIED = ["harness::spawn", "harness::send", "coder::*"]
