@@ -8,13 +8,12 @@ use serde_json::{Value, json};
 
 use crate::writing::config::Rules;
 use crate::writing::kinds::{CHAT, Kind, TITLE};
-use crate::writing::prompt::{cut, section, without_middle};
+use crate::writing::prompt::{cut, section, without_middle, without_start};
 
 /// The longest title, in characters.
 pub const MAX_TITLE_CHARS: usize = 60;
 /// More text than this doesn't make a better title.
 const MAX_TEXT_CHARS: usize = 8_000;
-const EARLIER_CUT: &str = "[Earlier content truncated]\n";
 
 const GOAL: &str =
     "One line that helps a person recognize a text weeks later: its subject and its outcome.";
@@ -160,11 +159,8 @@ pub fn title_message(text: &str) -> String {
 /// The message with the conversation of a previous title. Its caller chose
 /// what is in it, so only a longer one than agreed is cut, at the start.
 pub fn conversation_message(text: &str) -> String {
-    let text = text.trim();
-    let over = text.chars().count().saturating_sub(MAX_TEXT_CHARS);
-    let mark = if over > 0 { EARLIER_CUT } else { "" };
-    let kept: String = text.chars().skip(over).collect();
-    format!("The conversation to name:\n<<<\n{mark}{kept}\n>>>")
+    let text = without_start(text, MAX_TEXT_CHARS);
+    format!("The conversation to name:\n<<<\n{text}\n>>>")
 }
 
 /// The title in the model's answer, or `None` when it holds none.

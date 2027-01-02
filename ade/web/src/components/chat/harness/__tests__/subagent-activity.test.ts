@@ -103,6 +103,15 @@ describe('sub-agent activity', () => {
     ).toBe('error')
     expect(
       displayedSubagentActivity(
+        conversation({
+          status: 'error',
+          statusFailure: { code: 'llm.usage_limit' },
+        }),
+        signal,
+      ),
+    ).toBe('error')
+    expect(
+      displayedSubagentActivity(
         conversation({ status: 'working' }),
         signal,
         'reconnecting',

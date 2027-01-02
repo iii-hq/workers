@@ -2,7 +2,8 @@
 
 The Home of the [iii app](https://github.com/iii-hq/app) is kept by the
 [`cockpit`](https://github.com/iii-hq/workers/tree/main/cockpit) worker, which serves `home::*`. This one has no function
-of its own: it depends on `cockpit`, so that a project that names `home` gets it.
+to call: it depends on `cockpit`, so that a project that names `home` gets it. Its only one, `home::moved`, is private,
+and tells `cockpit` that no older `home` is coming back, so that it takes over at once.
 
 ## Install
 

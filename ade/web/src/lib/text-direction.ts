@@ -1,5 +1,10 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
-// Changed for ADE.
+/**
+ * From T3 Code (packages/shared/src/textDirection.ts at 72387102edd).
+ * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
+ *
+ * Changed for iii: only the direction of a plain text. The marks for native text
+ * and the reading of Markdown are left out.
+ */
 
 export type TextDirection = 'ltr' | 'rtl'
 
