@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { resetKnownChecksForTests } from '@/lib/known-checks'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -220,6 +221,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetKnownChecksForTests()
   act(() => root?.unmount())
   container?.remove()
   root = null
@@ -756,6 +758,9 @@ describe('ChatContextPanel', () => {
           : respond(fn, payload),
       )
       const timers = vi.spyOn(window, 'setInterval')
+      // An answer is shared for a while: a round is really later here.
+      let now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
       const view = await render(chat('main', { workingDir: '/work/repo' }))
       const section = view.querySelector(
         'section[aria-label="Pull requests and issues"]',
@@ -769,6 +774,7 @@ describe('ChatContextPanel', () => {
         const live = timers.mock.calls
           .filter(([, every]) => every === LIVE_CHECKS_MS)
           .at(-1)?.[0] as () => void
+        now += LIVE_CHECKS_MS
         await act(async () => {
           live()
           await new Promise((resolve) => setTimeout(resolve, 0))
@@ -796,6 +802,7 @@ describe('ChatContextPanel', () => {
       })
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
       timers.mockRestore()
+      clock.mockRestore()
     })
 
     it('turns merge when ready on with gh and reads the PR again', async () => {
@@ -805,7 +812,9 @@ describe('ChatContextPanel', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
       expect(ghCalls()).toContain('pr merge 9 -R o/r --auto --squash')
-      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+      for (const read of ['pr list', 'pr checks']) {
+        expect(ghCalls().filter((c) => c.startsWith(read))).toHaveLength(2)
+      }
     })
 
     it('dismisses a PR', async () => {

@@ -3,7 +3,11 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatNeed, Conversation } from '@/types/chat'
-import { useConversationsWithNeeds, withNeedsYou } from './use-needs-you'
+import {
+  useConversationsWithNeeds,
+  useNeedsYou,
+  withNeedsYou,
+} from './use-needs-you'
 
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
@@ -43,6 +47,23 @@ describe('withNeedsYou', () => {
     expect(other[0].needsYou).toBe('approval')
   })
 
+  it('joins since when, and draws a row again only when that changed', () => {
+    const list = [chat('held')]
+    const pass = (since: number) =>
+      withNeedsYou(
+        list,
+        Object.assign(new Map([['held', 'input' as const]]), {
+          since: new Map([['held', since]]),
+        }),
+      )[0]
+    expect(pass(7).needsYouSince).toBe(7)
+    expect(pass(7)).toBe(pass(7))
+    expect(pass(8).needsYouSince).toBe(8)
+    expect(withNeedsYou([pass(8)], new Map())[0]).not.toHaveProperty(
+      'needsYouSince',
+    )
+  })
+
   it('returns the same list when nothing changed', () => {
     const list = [chat('a'), chat('b')]
     expect(withNeedsYou(list, new Map())).toBe(list)
@@ -68,7 +89,7 @@ describe('useConversationsWithNeeds', () => {
     const list = Array.from({ length: 50 }, (_, i) => chat(`c${i}`))
     let shown: Conversation[] = []
     function List() {
-      shown = useConversationsWithNeeds(list, backend, true)
+      shown = useConversationsWithNeeds(list, useNeedsYou(backend, true))
       return null
     }
     const root = createRoot(document.createElement('div'))
@@ -98,8 +119,10 @@ describe('useConversationsWithNeeds', () => {
     function List(props: { read: typeof listNeedsYou }) {
       shown = useConversationsWithNeeds(
         list,
-        { listNeedsYou: props.read, onNeedsYouChanged: undefined },
-        true,
+        useNeedsYou(
+          { listNeedsYou: props.read, onNeedsYouChanged: undefined },
+          true,
+        ),
       )
       return null
     }
@@ -134,7 +157,7 @@ describe('useConversationsWithNeeds', () => {
     const backend = { listNeedsYou, onNeedsYouChanged: undefined }
     const list = [chat('c1')]
     function List() {
-      useConversationsWithNeeds(list, backend, true)
+      useConversationsWithNeeds(list, useNeedsYou(backend, true))
       return null
     }
     const root = createRoot(document.createElement('div'))

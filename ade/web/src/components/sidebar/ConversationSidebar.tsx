@@ -12,7 +12,10 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type CSSProperties,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,20 +35,33 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
+import type { ChatPinning } from '@/hooks/use-chat-pinning'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SingleConversations } from '@/hooks/use-single-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
-import type { ChatProject } from '@/lib/backend/projects'
-import { hideSideChats } from '@/lib/chat-aside'
+import { useWakeTime } from '@/hooks/use-wake-time'
+import { useWorkingChats } from '@/hooks/use-working-chats'
+import { isChildSession } from '@/lib/archive-calls'
+import { archiveHolds } from '@/lib/archive-hold'
+import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
+import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { type ChatGroup, chatGroupKey } from '@/lib/chat-groups'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
+import { NO_SELECTION, selectTo, toggleSelected } from '@/lib/chat-selection'
+import { settledChats, settledRows, settleViews } from '@/lib/chat-settled'
+import { approvalHolds, asleepChats, asleepRows } from '@/lib/chat-snooze'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
+  CHAT_PROJECT_KEY_PREFIX,
+  type ConversationGroup,
   type ConversationGrouping,
   capProjectRoots,
   groupConversationRoots,
+  isFiledAway,
   isProjectGroupKey,
   NO_PROJECT_GROUP_KEY,
   PINNED_GROUP_KEY,
@@ -62,7 +78,8 @@ import {
   DEFAULT_CONVERSATION_LIST_VIEW,
   effectiveConversationKind,
   filterConversationsByKind,
-  parseConversationListView,
+  LIST_VIEW_KEY,
+  loadConversationListView,
   sortConversationRoots,
 } from '@/lib/conversation-view'
 import { harnessEntry, useHarnessCatalog } from '@/lib/harnesses'
@@ -72,16 +89,35 @@ import {
   hoverTitle,
   type KeybindingActionId,
 } from '@/lib/keybindings/registry'
+import type { SeenOrder } from '@/lib/list-order'
+import {
+  listSections,
+  openRows,
+  SETTLED_GROUP_KEY,
+  startsFolded,
+} from '@/lib/list-sections'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
-import { DEFAULT_SIDEBAR_ROW_LAYOUT } from '@/lib/sidebar-row-layout'
+import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
+import type { PageCommandsApi } from '@/types/injectable-ui'
+import type { GroupActions } from '../chat/use-group-actions'
+import type { ChatArchiving } from '../chat/use-leave-archived'
+import type { SettleActions } from '../chat/use-settle-actions'
+import type { SnoozeActions } from '../chat/use-snooze-actions'
+import { ArchiveEnd } from './ArchiveEnd'
+import { ArchiveQuestion } from './ArchiveQuestion'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
+import { archiveSeveral, fromTheLastPin } from './archive-several'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
-import { ConversationGroupHeader } from './ConversationGroupHeader'
 import {
+  ConversationGroupHeader,
+  HeadingStatus,
+} from './ConversationGroupHeader'
+import {
+  type ConversationBadges,
   type ConversationRowContext,
   conversationRowHeight,
   conversationRowViews,
@@ -90,15 +126,27 @@ import {
   sidebarProviderEntries,
   usedHarnessIds,
 } from './conversation-thread'
+import { FiledHereLine } from './FiledHereLine'
+import { GroupHeader } from './groups/GroupHeader'
+import { groupTint } from './groups/GroupMark'
+import { groupStatus } from './groups/GroupStatus'
+import { someNeedPerson } from './groups/group-status'
+import { groupPlace, projectPlace } from './groups/use-group-drag'
+import { groupFolders, useListGroups } from './groups/use-list-groups'
 import {
   type ConversationRowActions,
   ListedConversationRow,
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
+import { useProjectMoves } from './projects/use-project-moves'
+import { type SelectedAction, SelectedChatsMenu } from './SelectedChatsMenu'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
 import { UnreadPinned } from './UnreadPinned'
+import { useSweep } from './use-archive-sweep'
+import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
+import { useListCommands } from './use-list-commands'
 import { useHeldOrder, useIsPicking } from './use-steady-order'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
@@ -109,6 +157,28 @@ import './conversation-tree.css'
 
 interface ConversationSidebarProps {
   conversations: Conversation[]
+  /** The archive the engine keeps. */
+  archive?: ArchivedConversations
+  /** Where the list offers what it does with the open chat. */
+  commands?: PageCommandsApi
+  /** A chat is being archived from this list. */
+  onArchiving?: ChatArchiving
+  /** Kept up to date with the order the list shows. */
+  seenOrder?: RefObject<SeenOrder>
+  /** Putting chats to sleep and waking them (`Conversation.snoozed`). */
+  snooze?: SnoozeActions
+  /** Settling chats and opening them again (`Conversation.settled`). */
+  settle?: SettleActions
+  /** The person's groups (`Conversation.chatGroup`). */
+  groups?: GroupActions
+  /** The pins the engine keeps; without them they are this browser's. */
+  pinning?: ChatPinning
+  /** Start a chat that joins a group once it is sent. */
+  onCreateInGroup?: (group: ChatGroup, folder?: string) => void
+  /** Chats that woke by themselves and were not opened since. */
+  woken?: ReadonlySet<string>
+  /** What waits on the person was read, so `needsYou` can be trusted. */
+  needsKnown?: boolean
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -141,6 +211,8 @@ interface ConversationSidebarProps {
   single?: SingleConversations
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** Delete chats together; asks first. Without it several can't be. */
+  onRemoveSeveral?: (ids: readonly string[]) => void
   /** Discard what a chat holds unsent; one that was never sent goes with it. */
   onDiscardDraft?: (id: string, keyboard: boolean) => void
   /**
@@ -156,8 +228,9 @@ interface ConversationSidebarProps {
   defaultFolder?: string | null
   /** Save "Conversation details" for a row. */
   onSaveDetails?: (id: string, draft: ConversationDetailsDraft) => Promise<void>
-  /** "Move to project" in a row's menu. */
+  /** "Move to project…" in a row's menu, and a chat dragged to another. */
   onMoveToProject?: (id: string, projectId: string) => Promise<void>
+  workingDirEnabled?: boolean
   /** "New project", next to New chat. */
   onNewProject?: () => void
   /** "Edit project" from a project's menu. */
@@ -166,6 +239,8 @@ interface ConversationSidebarProps {
   finishedUnseen?: ReadonlySet<string>
   /** Failed chats that were opened since. */
   seenFailures?: ReadonlySet<string>
+  /** The badges of what a chat is linked to. */
+  badgesOf?: (conversation: Conversation) => ConversationBadges | undefined
   /** The model catalog, for the names of the chats' models. */
   modelOptions?: readonly ModelOption[]
   /** Files dropped on a chat's row. */
@@ -176,7 +251,6 @@ const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
 /** Parents whose inactive sub-agents the reader chose to show. */
 const INACTIVE_SHOWN_KEY = 'iii-chat-tree-inactive-shown'
 const GROUPS_COLLAPSED_KEY = 'iii-chat-groups-collapsed'
-const LIST_VIEW_KEY = 'iii-chat-list-view'
 const rootKey = ({ conversation }: ConvNode) => conversation.id
 const groupKey = ({ key }: { key: string }) => key
 const always = () => true
@@ -184,6 +258,31 @@ const always = () => true
 const DRAG_MIME = 'application/x-iii-chat-list-item'
 /** The drag scope of the project headers themselves. */
 const GROUPS_SCOPE = '__groups__'
+/** The drag scopes of the person's groups: those under Pinned, and the rest. */
+const CHAT_GROUPS_SCOPE = '__chat-groups__'
+const NO_CHATS: Conversation[] = []
+
+/** An archive that could not be read has a section to say so in. */
+function withArchiveSection(
+  groups: ConversationGroup[],
+  failed: boolean,
+): ConversationGroup[] {
+  if (!failed || groups.some(({ key }) => key === ARCHIVED_GROUP_KEY))
+    return groups
+  const { length } = groups.filter((group) => !group.archived)
+  return [
+    ...groups.slice(0, length),
+    { key: ARCHIVED_GROUP_KEY, label: 'Archived', roots: [], archived: true },
+    ...groups.slice(length),
+  ]
+}
+
+/** How many are archived, as far as the archive was read. */
+const archiveCount = (
+  count: number,
+  { hasMore, failed }: ArchivedConversations,
+) => (hasMore ? `${count}+` : failed && count === 0 ? '' : String(count))
+
 /** Collapse-set entries that mean the opposite: an archived section opened. */
 const OPEN_PREFIX = 'open:'
 
@@ -205,8 +304,6 @@ const LIST_OVERSCAN_ROWS = 12
 /** `.iii-ui-tree`'s gap: a spacer is a flex child, so it brings one itself. */
 const LIST_GAP_PX = 1
 
-/** The grouping-only key this view record replaced; read as a fallback. */
-const LEGACY_GROUPING_KEY = 'iii-chat-grouping'
 /**
  * Set once the reader picks a grouping on this device. Until then an engine
  * with chat projects groups by Project (chat-projects §1.3.1).
@@ -282,21 +379,19 @@ function persistStringSet(storageKey: string, set: Set<string>): void {
   }
 }
 
-function loadListView(): ConversationListView {
-  if (typeof window === 'undefined') return DEFAULT_CONVERSATION_LIST_VIEW
-  try {
-    const raw = window.localStorage.getItem(LIST_VIEW_KEY)
-    return parseConversationListView(
-      raw ? JSON.parse(raw) : undefined,
-      window.localStorage.getItem(LEGACY_GROUPING_KEY),
-    )
-  } catch {
-    return DEFAULT_CONVERSATION_LIST_VIEW
-  }
-}
-
 export function ConversationSidebar({
   conversations,
+  archive,
+  commands,
+  onArchiving,
+  seenOrder,
+  snooze,
+  settle,
+  groups,
+  pinning,
+  onCreateInGroup,
+  woken,
+  needsKnown = false,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -311,15 +406,18 @@ export function ConversationSidebar({
   single,
   onRename,
   onRemove,
+  onRemoveSeveral,
   onDiscardDraft,
   chatProjects,
   defaultFolder,
   onSaveDetails,
   onMoveToProject,
+  workingDirEnabled,
   onNewProject,
   onEditProject,
   finishedUnseen,
   seenFailures,
+  badgesOf,
   modelOptions,
   onDropFiles,
 }: ConversationSidebarProps) {
@@ -359,7 +457,9 @@ export function ConversationSidebar({
   }, [collapsedGroups])
 
   /* Kinds shown, grouping and order — one record, one Clear filters. */
-  const [view, setView] = useState<ConversationListView>(loadListView)
+  const [view, setView] = useState<ConversationListView>(
+    loadConversationListView,
+  )
   /* Project is the default grouping while the engine has projects and the
      reader has not picked one on this device. */
   const [groupingChosen, setGroupingChosen] = useState(loadGroupingChosen)
@@ -370,7 +470,8 @@ export function ConversationSidebar({
       : DEFAULT_CONVERSATION_LIST_VIEW.grouping
   /* Group by Harness needs an engine that runs chats on harnesses; on
  another, a saved choice falls back to the default. */
-  const harnessesAvailable = useKnownChatCapabilities().harnesses
+  const { harnesses: harnessesAvailable, needsYou: knowsWhoWaits } =
+    useKnownChatCapabilities()
   const harnessCatalog = useHarnessCatalog(harnessesAvailable)
   const chosenGrouping =
     view.grouping === 'harness' && !harnessesAvailable
@@ -406,13 +507,32 @@ export function ConversationSidebar({
       return next
     })
   }, [])
-  const pins = usePinnedConversations()
+  const pins = usePinnedConversations(pinning)
   const { pinned: savedPinned, movePin } = pins
 
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing)
+  const undoable = useUndoableList(
+    pins,
+    filing,
+    archive,
+    settle,
+    (id, refused) => onArchiving?.(id, refused, awakeOrder()),
+  )
+  /* The Archived section holds the engine's archive and what this browser
+     filed by itself. */
+  const inArchive = archive?.available ? archive.chats : NO_CHATS
+  /* Their sub-agents and side chats go with them, a kept side chat too. */
+  const belowArchived = archive?.available ? archive.below : NO_CHATS
+  const archivedIds = useMemo(
+    () =>
+      new Set([
+        ...[...inArchive, ...belowArchived].map((c) => c.id),
+        ...archivedChats,
+      ]),
+    [inArchive, belowArchived, archivedChats],
+  )
 
   /* Pinned chats, a project's chats and the projects themselves rearrange by
  drag, each within its own scope (a pin never lands among a project's chats).
@@ -461,9 +581,15 @@ export function ConversationSidebar({
     | null
   >(null)
   const onListDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (drag) event.preventDefault()
+    if (drag || listGroups.drag.id) event.preventDefault()
   }
   const onListDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (listGroups.drag.drop()) {
+      event.preventDefault()
+      setDrag(null)
+      setDrop(null)
+      return
+    }
     if (!drag) return
     event.preventDefault()
     if (drop && dragPreview.current?.scope === drag.scope) {
@@ -500,20 +626,26 @@ export function ConversationSidebar({
         : savedPinned,
     [preview, savedPinned],
   )
+  const filed = useMemo(
+    () => ({ ...arrangement, archivedChats: [...archivedIds] }),
+    [arrangement, archivedIds],
+  )
   const shownArrangement = useMemo(
     () =>
-      !preview || preview.scope === PINNED_GROUP_KEY
-        ? arrangement
+      !preview ||
+      preview.scope === PINNED_GROUP_KEY ||
+      preview.scope.startsWith(CHAT_GROUPS_SCOPE)
+        ? filed
         : preview.scope === GROUPS_SCOPE
-          ? { ...arrangement, groupOrder: preview.order }
+          ? { ...filed, groupOrder: preview.order }
           : {
-              ...arrangement,
+              ...filed,
               rowOrder: {
                 ...arrangement.rowOrder,
                 [preview.scope]: preview.order,
               },
             },
-    [arrangement, preview],
+    [filed, arrangement.rowOrder, preview],
   )
   const reorderFor = useCallback(
     (
@@ -601,9 +733,9 @@ export function ConversationSidebar({
     })
   }, [])
 
-  /* Archived sections start folded, so their entry in the set means open. */
-  const toggleGroup = useCallback((key: string, archived = false) => {
-    const entry = archived ? OPEN_PREFIX + key : key
+  /* What stands aside starts folded, so its entry in the set means open. */
+  const toggleGroup = useCallback((key: string, aside = false) => {
+    const entry = aside ? OPEN_PREFIX + key : key
     setCollapsedGroups((prev) => {
       const next = new Set(prev)
       if (next.has(entry)) next.delete(entry)
@@ -612,8 +744,13 @@ export function ConversationSidebar({
     })
   }, [])
   const isFolded = useCallback(
-    (group: { key: string; archived?: boolean }) =>
-      group.archived
+    (
+      group: Pick<
+        ConversationGroup,
+        'key' | 'archived' | 'shelf' | 'chatGroup'
+      >,
+    ) =>
+      startsFolded(group)
         ? !collapsedGroups.has(OPEN_PREFIX + group.key)
         : collapsedGroups.has(group.key),
     [collapsedGroups],
@@ -622,24 +759,27 @@ export function ConversationSidebar({
   /* What was written and never sent leads the list, whatever it is filtered
  or grouped by. */
   const unsent = useUnsentRows(conversations, activeId)
-  const unsentText = useUnsentTexts(conversations, activeId)
 
   /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
-  const started = useMemo(
-    // A side chat (and what it spawned) lives in its conversation's side
-    // panel until it is kept.
-    () => hideSideChats(conversations.filter((c) => !c.draft)),
-    [conversations],
+  const known = useMemo(
+    () => [...conversations, ...inArchive, ...belowArchived],
+    [conversations, inArchive, belowArchived],
   )
+  const held = useMemo(() => known.filter((c) => !c.draft), [known])
+  // Archived chats too: nothing else says that words wait in one.
+  const unsentText = useUnsentTexts(held, activeId)
+  // A side chat (and what it spawned) lives in its conversation's side
+  // panel until it is kept.
+  const started = useMemo(() => hideSideChats(held), [held])
   const visible = useMemo(
     () => filterConversationsByKind(started, view.kinds),
     [started, view.kinds],
   )
   const byId = useMemo(
-    () => new Map(conversations.map((c) => [c.id, c])),
-    [conversations],
+    () => new Map([...held, ...conversations].map((c) => [c.id, c])),
+    [held, conversations],
   )
   /* Pinned chats show however old they are, so the ones the list doesn't hold
      are read by themselves. Also when no older page is left: a side chat that
@@ -671,6 +811,149 @@ export function ConversationSidebar({
     placed: useCallback((id: string) => id === activeId, [activeId]),
   })
 
+  /* The chats asleep now. One that needs the person is awake at once, however
+     long the engine takes to say so. */
+  const canSnooze = snooze?.available === true
+  const canSettle = settle?.available === true
+  const canGroup = groups?.available === true
+  const wakeTime = useWakeTime(held)
+  const asleep = useMemo(
+    () => asleepRows(roots, asleepChats(held, wakeTime), byId),
+    [roots, held, wakeTime, byId],
+  )
+  /* The settled ones, as long as nothing in them goes on. */
+  const settled = useMemo(
+    () => settledRows(roots, settledChats(held), byId, pinned),
+    [roots, held, byId, pinned],
+  )
+  const settleOf = useMemo(() => settleViews(held, pinned), [held, pinned])
+  /* The chats at work, off the list's own order until they are done. One that
+     waits for an approval works too by its status, so not before that is read. */
+  const workingOn = view.workingSection && knowsWhoWaits && needsKnown
+  const filedAway = useMemo(
+    () => isFiledAway(filed, projectsMode ? chatProjects : undefined),
+    [filed, projectsMode, chatProjects],
+  )
+  const working = useWorkingChats(
+    started,
+    held,
+    workingOn,
+    useCallback(
+      (node: ConvNode) =>
+        pinned.has(node.conversation.id) ||
+        node.conversation.chatGroup !== undefined ||
+        asleep.has(node.conversation.id) ||
+        filedAway(node),
+      [pinned, asleep, filedAway],
+    ),
+  )
+  const waitsForApproval = useMemo(
+    () => approvalHolds(canSnooze ? held : NO_CHATS),
+    [canSnooze, held],
+  )
+
+  /* What speaks against archiving each chat. Without the engine's archive a
+     chat is only filed here, and still seen; until that is known, it counts. */
+  const canArchiveInEngine = archive?.available === true
+  const mayArchiveInEngine =
+    archive !== undefined && archive.available !== false
+  const holds = useMemo(
+    () => archiveHolds(mayArchiveInEngine ? held : NO_CHATS),
+    [mayArchiveInEngine, held],
+  )
+  /** Chats that wait for the person: archived only on a yes. */
+  const [askArchive, setAskArchive] = useState<{
+    /** All it was asked for, the waiting ones and those at work among them. */
+    chats: readonly { id: string; title: string }[]
+    waiting: readonly { id: string; title: string }[]
+  } | null>(null)
+  const howToArchive = {
+    holds,
+    pinned: savedPinned,
+    archivedIds,
+    archive: undoable.archive,
+  }
+  const toggleArchive = (id: string, to?: boolean) => {
+    const archived = archivedIds.has(id)
+    if (archived === to) return
+    const hold = holds.get(id)
+    if (hold && !archived) {
+      const chats = [{ id, title: byId.get(id)?.title ?? '' }]
+      if (hold === 'work') archiveSeveral(chats, howToArchive)
+      else setAskArchive({ chats, waiting: chats })
+    } else undoable.archive(id)
+  }
+  /* Filed in this browser before the engine's archive was used here. */
+  useForgetArchivedElsewhere(archive, archivedChats, filing.archiveChat)
+  const filedOnlyHere = useMemo(() => {
+    const engineHas = new Set(inArchive.map((c) => c.id))
+    return [...archivedChats].filter((id) => {
+      const c = byId.get(id)
+      return c && !engineHas.has(id) && !isChildSession(c)
+    })
+  }, [archivedChats, inArchive, byId])
+  const filedHere = useFiledHere({
+    engine: archive,
+    filed: filedOnlyHere,
+    held: useCallback((id: string) => holds.get(id) !== undefined, [holds]),
+    file: filing.archiveChat,
+  })
+  /* Those past the end of the list are read by themselves, once the section is
+     open: what is gone, or archived in the engine by now, isn't found. */
+  const archiveOpen =
+    canArchiveInEngine && !isFolded({ key: ARCHIVED_GROUP_KEY, archived: true })
+  useEffect(() => {
+    if (archiveOpen)
+      single?.read([...archivedChats].filter((id) => !byId.has(id)))
+  }, [archiveOpen, single, archivedChats, byId])
+
+  const filedShown = filedHere.shown
+  /* The section's end stays once it was used: the keyboard keeps its place when
+     the last page is in. */
+  const [archiveReadOn, setArchiveReadOn] = useState(false)
+
+  /* The folded section says it when one of its chats needs the person. */
+  const inEngineArchive = new Set(
+    [...inArchive, ...belowArchived].map((c) => c.id),
+  )
+  const asksInArchive = started.filter((c) => {
+    if (holds.get(c.id) !== 'asks') return false
+    // The engine's archive, and what this browser filed: a chat or its project.
+    const isThere =
+      inEngineArchive.has(c.id) ||
+      filedAway({ conversation: c, depth: 0, children: [] })
+    if (!isThere) return false
+    // Counted with the chat it belongs to, if that is here.
+    const above = c.parentId ?? sideChatOf(c)
+    return !above || !byId.has(above)
+  }).length
+
+  const projectMoves = useProjectMoves({
+    chats: held,
+    projects: chatProjects,
+    archived: (id) => archivedGroups.has(CHAT_PROJECT_KEY_PREFIX + id),
+    harnesses: harnessCatalog,
+    onMove: onMoveToProject,
+    openChat: workingDirEnabled ? onSelect : undefined,
+  })
+  const listGroups = useListGroups({
+    actions: groups,
+    snooze,
+    settle,
+    held: known,
+    pinned: savedPinned,
+    archivedIds,
+    filedAway,
+    archiveHolds: holds,
+    onPin: undoable.pin,
+    onArchive: undoable.archive,
+    onNewChat: onCreateInGroup,
+    awakeOrder: () => awakeOrder(),
+    projects: projectMoves,
+    onDragOver: () => setDrop(null),
+  })
+  const draggedChat = listGroups.drag.id
+
   /* What the Archived header counts: its chats and its projects. */
   const archivedCount = useMemo(() => {
     const groups = groupConversationRoots(
@@ -679,14 +962,14 @@ export function ConversationSidebar({
       0,
       pinned,
       projectsMode ? chatProjects : undefined,
-      arrangement,
+      filed,
     ).filter((group) => group.archived)
     return groups.reduce(
       (total, group) =>
         total + (group.key === ARCHIVED_GROUP_KEY ? group.roots.length : 1),
       0,
     )
-  }, [roots, grouping, pinned, projectsMode, chatProjects, arrangement])
+  }, [roots, grouping, pinned, projectsMode, chatProjects, filed])
 
   /* `Date.now()` is read here rather than held in state: the bucket a chat
  falls into is only ever read beside its own relative timestamp, which the
@@ -694,32 +977,71 @@ export function ConversationSidebar({
  update. */
   const sortedGroups = useMemo(
     () =>
-      groupConversationRoots(
+      listSections(
         roots,
         grouping,
         Date.now(),
         pinned,
         projectsMode ? chatProjects : undefined,
         shownArrangement,
+        {
+          asleep,
+          settled,
+          expandSettled:
+            canGroup &&
+            canSettle &&
+            !isFolded({ key: SETTLED_GROUP_KEY, shelf: 'settled' }),
+          working,
+          groupOrder: preview?.scope.startsWith(CHAT_GROUPS_SCOPE)
+            ? preview.order
+            : undefined,
+        },
       ),
-    [roots, grouping, pinned, projectsMode, chatProjects, shownArrangement],
+    [
+      roots,
+      grouping,
+      pinned,
+      projectsMode,
+      chatProjects,
+      shownArrangement,
+      asleep,
+      settled,
+      working,
+      preview,
+      canGroup,
+      canSettle,
+      isFolded,
+    ],
   )
   const { groupOrder, archivedGroups: filedGroups } = shownArrangement
-  const groups = useHeldOrder(sortedGroups, {
+  const ownGroups = sortedGroups
+    .flatMap(({ key, chatGroup, shelf }) => (chatGroup && !shelf ? [key] : []))
+    .join(' ')
+  const orderedGroups = useHeldOrder(sortedGroups, {
     held: picking,
     // Not all of the arrangement: filing one chat away is no wish for another
     // order of the projects.
     by: useMemo(
-      () => [grouping, groupOrder, filedGroups],
-      [grouping, groupOrder, filedGroups],
+      () => [grouping, groupOrder, filedGroups, ownGroups],
+      [grouping, groupOrder, filedGroups, ownGroups],
     ),
     keyOf: groupKey,
     placed: always,
   })
+  const archiveFailed = archive?.available === true && archive.failed
   const sections = useMemo(
     () =>
-      groups
-        // An archived project shows only inside an opened Archived section.
+      withArchiveSection(orderedGroups, archiveFailed)
+        // An archived project shows only inside an opened Archived section, a
+        // group with a pin only under an open Pinned one, or with the open chat,
+        // or while one of its chats needs the person.
+        .filter(
+          (group) =>
+            !group.lifted ||
+            !isFolded({ key: PINNED_GROUP_KEY }) ||
+            openRows(group.roots, activeId).length > 0 ||
+            someNeedPerson(group.roots, seenFailures),
+        )
         .filter(
           (group) =>
             !group.archived ||
@@ -727,7 +1049,9 @@ export function ConversationSidebar({
             !isFolded({ key: ARCHIVED_GROUP_KEY, archived: true }),
         )
         .map((group) => {
-          const folded = isFolded(group)
+          const folded =
+            isFolded(group) ||
+            (group.lifted === true && isFolded({ key: PINNED_GROUP_KEY }))
           // A chat project lists its 3 newest roots, then "N more".
           const capped =
             group.chatProject && !group.archived
@@ -739,13 +1063,22 @@ export function ConversationSidebar({
               : { shown: group.roots, hidden: 0 }
           return {
             group,
+            folded,
             count:
               group.key === ARCHIVED_GROUP_KEY
                 ? archivedCount
-                : group.roots.length,
+                : group.roots.length + (group.inGroups ?? 0),
             hidden: folded ? 0 : capped.hidden,
+            // What "N more" stands for, and speaks for.
+            rest:
+              folded || capped.hidden === 0
+                ? []
+                : group.roots.filter((root) => !capped.shown.includes(root)),
             rows: folded
-              ? []
+              ? // The open chat stays in sight, wherever the person put it.
+                group.chatGroup || group.shelf
+                ? openRows(group.roots, activeId)
+                : []
               : flattenConversationTree(
                   capped.shown,
                   collapsedNodes,
@@ -755,18 +1088,24 @@ export function ConversationSidebar({
           }
         }),
     [
-      groups,
+      orderedGroups,
       projectsExpanded,
       isFolded,
       archivedCount,
+      archiveFailed,
       collapsedNodes,
       inactiveShown,
       activeId,
+      seenFailures,
     ],
   )
+  const hasGroups = sections.some(({ group }) => group.chatGroup)
   /* The flat list has one section and no header to collapse it by — unless
- pins split it, when both halves need naming. */
-  const headers = grouping !== 'none' || pinned.size > 0
+ pins, groups or what stands aside split it, when every part needs naming. */
+  const headers =
+    grouping !== 'none' ||
+    pinned.size > 0 ||
+    sections.some(({ group }) => group.chatGroup || startsFolded(group))
 
   /* Windowed: only the rows around the viewport are mounted, in normal flow,
  with a spacer for each run of the others. Sections are flattened for it, and
@@ -790,22 +1129,26 @@ export function ConversationSidebar({
       ),
     [harnessesAvailable, harnessCatalog, usedHarnesses],
   )
+  const rowLayout = useSidebarRowLayout()
   const rowContext = useMemo<ConversationRowContext>(
     () => ({
       rows: view.rows,
-      layout: DEFAULT_SIDEBAR_ROW_LAYOUT,
+      layout: rowLayout,
       projects: projectsMode ? chatProjects : undefined,
       defaultFolder,
       providers,
+      badgesOf,
       models: modelOptions,
       touch,
     }),
     [
       view.rows,
+      rowLayout,
       projectsMode,
       chatProjects,
       defaultFolder,
       providers,
+      badgesOf,
       modelOptions,
       touch,
     ],
@@ -827,28 +1170,43 @@ export function ConversationSidebar({
         look: draftRowView(draft.conversation, rowContext),
         last: index === unsent.length - 1,
       })),
-      ...sections.flatMap(({ group, count, rows, hidden }) => {
+      ...sections.flatMap(({ group, folded, count, rows, hidden, rest }) => {
         // A project folder heads its own chats; date buckets stay labels.
         const project =
           Boolean(group.chatProject) ||
           (group.key.startsWith('project:') &&
             group.key !== NO_PROJECT_GROUP_KEY)
-        const folded = isFolded(group)
         const expanded = projectsExpanded.has(group.key)
+        const tint = group.chatGroup && groupTint(group.chatGroup)
         return [
           ...(headers
             ? [
                 {
                   kind: 'header' as const,
                   key: `header:${group.key}`,
+                  tint,
+                  lastInGroup: rows.length === 0,
                   group,
+                  folded,
                   count,
+                  project,
+                },
+              ]
+            : []),
+          ...(group.key === ARCHIVED_GROUP_KEY && !folded && filedShown
+            ? [
+                {
+                  kind: 'filed-here' as const,
+                  key: 'filed-here',
+                  group,
                   project,
                 },
               ]
             : []),
           ...rows.map((row, position) => ({
             kind: 'row' as const,
+            tint,
+            lastInGroup: position === rows.length - 1,
             // Not by section: a chat changing bucket keeps its menu or dialog.
             key: isInactiveToggle(row)
               ? `inactive:${row.parentId}`
@@ -895,7 +1253,25 @@ export function ConversationSidebar({
                   group,
                   project,
                   hidden,
+                  rest,
                   expanded,
+                },
+              ]
+            : []),
+          // Where the pages read so far end.
+          ...(group.key === ARCHIVED_GROUP_KEY &&
+          !folded &&
+          archive?.available &&
+          (archive.hasMore ||
+            archive.loading ||
+            archive.failed ||
+            archiveReadOn)
+            ? [
+                {
+                  kind: 'archive-end' as const,
+                  key: 'archive-end',
+                  group,
+                  project,
                 },
               ]
             : []),
@@ -906,12 +1282,14 @@ export function ConversationSidebar({
       unsent,
       sections,
       headers,
-      isFolded,
       projectsExpanded,
       activeId,
       rowContext,
       rowViewOf,
       runningSubagents,
+      archive,
+      archiveReadOn,
+      filedShown,
     ],
   )
   /* Once a one-line row ends in a sub-agent caret, all of them keep that column
@@ -938,10 +1316,11 @@ export function ConversationSidebar({
       }
       if (item.kind !== 'row' || isInactiveToggle(item.row)) return
       const { id } = item.row.conversation
-      if (id === activeId || id === drag?.id) held.add(index)
+      if (id === activeId || id === drag?.id || id === draggedChat)
+        held.add(index)
     })
     return held
-  }, [items, focusedKey, activeId, drag])
+  }, [items, focusedKey, activeId, drag, draggedChat])
   const listRef = useRef<HTMLDivElement>(null)
   const getItemKey = useCallback(
     (index: number) => items[index]?.key ?? index,
@@ -1015,12 +1394,13 @@ export function ConversationSidebar({
     projectsMode && chatProjects?.length,
     defaultFolder,
   ].join()
-  const measuredBy = useRef(linesBy)
+  const measuredBy = useRef({ linesBy, rowLayout })
   useLayoutEffect(() => {
-    if (measuredBy.current === linesBy) return
-    measuredBy.current = linesBy
+    const before = measuredBy.current
+    if (before.linesBy === linesBy && before.rowLayout === rowLayout) return
+    measuredBy.current = { linesBy, rowLayout }
     virtualizer.measure()
-  }, [virtualizer, linesBy])
+  }, [virtualizer, linesBy, rowLayout])
   const virtualItems = windowed ? virtualizer.getVirtualItems() : null
   useLayoutEffect(() => {
     const list = listRef.current
@@ -1052,17 +1432,242 @@ export function ConversationSidebar({
     }
   })
 
+  /** The chats a person goes on to from one that they put aside. */
+  const awakeOrder = () =>
+    sections
+      .filter(
+        ({ group }) =>
+          !group.archived &&
+          group.shelf !== 'snoozed' &&
+          group.shelf !== 'settled',
+      )
+      .flatMap(({ group }) => group.roots.map((n) => n.conversation.id))
+  const awakeOrderRef = useRef(awakeOrder)
+  useEffect(() => {
+    awakeOrderRef.current = awakeOrder
+  })
+  useEffect(() => {
+    if (!seenOrder) return
+    const read = () => awakeOrderRef.current()
+    seenOrder.current = { read, last: null }
+    return () => {
+      seenOrder.current = { read: null, last: read() }
+    }
+  }, [seenOrder])
+
+  /* Several chats picked together, by Shift and by Ctrl or ⌘. Main chats
+     that are not archived, as they stand in the list; one that is gone from it
+     counts no more. */
+  const [selection, setSelection] = useState(NO_SELECTION)
+  const pickable = items.flatMap((item) =>
+    item.kind === 'row' &&
+    !isInactiveToggle(item.row) &&
+    item.row.depth === 0 &&
+    !item.group.archived &&
+    !isChildSession(item.row.conversation)
+      ? [item.row.conversation]
+      : [],
+  )
+  const picked = pickable.filter((c) => selection.ids.has(c.id))
+  /** Whether the click picks the chat, instead of opening it. */
+  const pick = (id: string, event: ReactMouseEvent | ReactKeyboardEvent) => {
+    const mod = shortcutPlatform() === 'mac' ? event.metaKey : event.ctrlKey
+    if (!mod && !event.shiftKey) return false
+    const order = pickable.map((c) => c.id)
+    if (!order.includes(id)) return false
+    const open = activeId !== null && order.includes(activeId) ? activeId : null
+    const now = { ...selection, ids: new Set(picked.map((c) => c.id)) }
+    setSelection(
+      mod ? toggleSelected(now, id, open) : selectTo(now, id, order, open),
+    )
+    return true
+  }
+  const pickedIds = new Set(picked.map((c) => c.id))
+  const sweep = useSweep({
+    listRef,
+    takes: (kind, from, to) => {
+      const roots = new Set(
+        sections
+          .find(({ group }) =>
+            group.roots.some((n) => n.conversation.id === from),
+          )
+          ?.group.roots.map((n) => n.conversation.id),
+      )
+      const rows = items.flatMap((item) =>
+        item.kind === 'row' && !isInactiveToggle(item.row)
+          ? [item.row.conversation]
+          : [],
+      )
+      const [start, end] = [from, to].map((id) =>
+        rows.findIndex((c) => c.id === id),
+      )
+      if (start === -1 || end === -1) return []
+      // Its own section only, and no chat that waits for the person. One at work
+      // isn't archived either, but settles once it is done.
+      return rows
+        .slice(Math.min(start, end), Math.max(start, end) + 1)
+        .filter(
+          (c) =>
+            roots.has(c.id) &&
+            pickable.includes(c) &&
+            (kind === 'settle'
+              ? settleOf(c).state === 'open'
+              : !holds.has(c.id)),
+        )
+        .map((c) => c.id)
+    },
+    run: (kind, ids) =>
+      kind === 'settle'
+        ? settle?.settle(ids, { order: awakeOrder(), group: true })
+        : archiveSeveral(
+            ids.flatMap((id) => byId.get(id) ?? []),
+            howToArchive,
+          ),
+  })
+  // One alone is where the next click starts from, if the open chat isn't.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat was opened.
+  useEffect(() => {
+    setSelection((now) => (now.ids.size < 2 ? NO_SELECTION : now))
+  }, [activeId])
+  /** The selected chats each action of their menu is for. */
+  const selectedFor = () => {
+    const awake = picked.filter((c) => !asleep.has(c.id))
+    const when = (can: boolean, chats: Conversation[]) => (can ? chats : [])
+    return {
+      pin: picked.filter((c) => !pinned.has(c.id)),
+      unpin: picked.filter((c) => pinned.has(c.id)),
+      snooze: when(canSnooze, awake),
+      wake: when(
+        canSnooze,
+        picked.filter((c) => asleep.has(c.id) && !waitsForApproval.has(c.id)),
+      ),
+      // Not one that is pinned or waits for the person: its row says why.
+      settle: when(
+        canSettle,
+        picked.filter((c) => settleOf(c).state === 'open'),
+      ),
+      reopen: when(
+        canSettle,
+        picked.filter((c) => ['settled', 'soon'].includes(settleOf(c).state)),
+      ),
+      group: when(canGroup, awake),
+      ungroup: when(
+        canGroup,
+        awake.filter((c) => c.chatGroup !== undefined),
+      ),
+      archive: picked.filter((c) => holds.get(c.id) !== 'work'),
+      delete: when(onRemoveSeveral !== undefined, picked),
+    }
+  }
+  const runOnSelected = (
+    action: SelectedAction,
+    { keyboard, until }: { keyboard: boolean; until?: number },
+  ) => {
+    const clear = () => setSelection(NO_SELECTION)
+    if (action === 'clear') return clear()
+    const chats = selectedFor()[action]
+    const ids = chats.map((c) => c.id)
+    if (action === 'archive') {
+      const waiting = picked.filter((c) => holds.get(c.id) === 'asks')
+      if (waiting.length > 0) return setAskArchive({ chats: picked, waiting })
+      archiveSeveral(picked, howToArchive)
+    } else if (ids.length === 0) return
+    // They stay picked until the person has said yes: gone, they count no more.
+    else if (action === 'delete') return onRemoveSeveral?.(ids)
+    else if (action === 'group') return listGroups.askAdd(ids, clear)
+    else if (action === 'ungroup') listGroups.leave(ids, keyboard)
+    else if (action === 'wake') snooze?.wake(ids, { keyboard })
+    else if (action === 'settle')
+      // One Undo for all, those that settle once they are done as well.
+      settle?.settle(ids, { order: awakeOrder(), keyboard, group: true })
+    else if (action === 'reopen') settle?.reopen(ids, { keyboard, group: true })
+    else if (action === 'snooze')
+      snooze?.snooze(ids, until === undefined ? {} : { until }, {
+        order: awakeOrder(),
+        keyboard,
+      })
+    // Each goes on top, so the last one first.
+    else if (action === 'pin') for (const id of ids.reverse()) undoable.pin(id)
+    else
+      for (const { id } of fromTheLastPin(chats, savedPinned)) undoable.pin(id)
+    clear()
+  }
+
+  const opened =
+    activeId === null
+      ? undefined
+      : (byId.get(activeId) ?? inArchive.find((c) => c.id === activeId))
+  /** Its project is archived, so its row has no pin either. */
+  const awayWithProject = (id: string) => {
+    const node = roots.find((n) => n.conversation.id === id)
+    return (
+      node !== undefined &&
+      isFiledAway(filed, projectsMode ? chatProjects : undefined)(node)
+    )
+  }
+  useListCommands({
+    commands,
+    chat:
+      opened && !opened.draft && !isChildSession(opened)
+        ? {
+            id: opened.id,
+            archived: archivedIds.has(opened.id),
+            pinned: savedPinned.has(opened.id),
+            canPin: !awayWithProject(opened.id),
+          }
+        : null,
+    toggleArchive,
+    togglePin: undoable.pin,
+  })
+
   const rowActions = useStableActions<ConversationRowActions>({
-    select: onSelect,
+    select: (id, event) => {
+      if (event && pick(id, event)) return
+      setSelection(NO_SELECTION)
+      onSelect(id)
+    },
+    selectedMenu: () => {
+      const chats = selectedFor()
+      return (
+        <SelectedChatsMenu
+          count={picked.length}
+          counts={{
+            pin: chats.pin.length,
+            unpin: chats.unpin.length,
+            snooze: chats.snooze.length,
+            wake: chats.wake.length,
+            settle: chats.settle.length,
+            reopen: chats.reopen.length,
+            group: chats.group.length,
+            ungroup: chats.ungroup.length,
+            archive: chats.archive.length,
+            delete: chats.delete.length,
+          }}
+          grouped={chats.ungroup.length > 0}
+          run={(action, from) => rowActions.runOnSelected(action, from)}
+        />
+      )
+    },
+    runOnSelected,
     rename: onRename,
     remove: onRemove,
     saveDetails: async (id, draft) => onSaveDetails?.(id, draft),
-    moveToProject: async (id, projectId) => onMoveToProject?.(id, projectId),
+    askProject: projectMoves.ask,
     discardDraft: (id, keyboard) => onDiscardDraft?.(id, keyboard),
     dropFiles: (id, files) => onDropFiles?.(id, files),
     toggleTree: toggleNode,
     togglePin: undoable.pin,
-    toggleArchive: undoable.archive,
+    toggleArchive,
+    snooze: (id, to, keyboard) =>
+      snooze?.snooze([id], to, { order: awakeOrder(), keyboard }),
+    wake: (id, keyboard) => snooze?.wake([id], { keyboard }),
+    settle: (id, to, keyboard) =>
+      to
+        ? settle?.settle([id], { order: awakeOrder(), keyboard })
+        : settle?.reopen([id], { keyboard }),
+    askGroup: (id) => listGroups.askAdd([id]),
+    leaveGroup: (id, keyboard) => listGroups.leave([id], keyboard),
+    dragStart: listGroups.drag.start,
     reorder: (groupKey, id) => {
       const roots = sections.find(({ group }) => group.key === groupKey)?.group
         .roots
@@ -1088,11 +1693,30 @@ export function ConversationSidebar({
   })
   const saveDetails = onSaveDetails !== undefined
   const moveToProject = onMoveToProject !== undefined && projectsMode
+  // The list shows its projects, so there is one to drag a chat to.
+  const toProjects =
+    moveToProject && sections.some(({ group }) => group.chatProject)
   const discardDraft = onDiscardDraft !== undefined
   const dropFiles = onDropFiles !== undefined
   const rowsCan = useMemo(
-    () => ({ saveDetails, moveToProject, discardDraft, dropFiles }),
-    [saveDetails, moveToProject, discardDraft, dropFiles],
+    () => ({
+      saveDetails,
+      moveToProject,
+      discardDraft,
+      dropFiles,
+      snooze: canSnooze,
+      settle: canSettle,
+      group: canGroup,
+    }),
+    [
+      saveDetails,
+      moveToProject,
+      discardDraft,
+      dropFiles,
+      canSnooze,
+      canSettle,
+      canGroup,
+    ],
   )
 
   const renderRow = ({
@@ -1113,9 +1737,15 @@ export function ConversationSidebar({
     const { conversation: c, depth, hasChildren } = row
     const reorderable =
       depth === 0 &&
-      !group.archived &&
+      !startsFolded(group) &&
       group.roots.length > 1 &&
       (group.key === PINNED_GROUP_KEY || isProjectGroupKey(group.key))
+    // Neither put aside nor below another chat.
+    const inPlay =
+      depth === 0 &&
+      !group.archived &&
+      group.shelf !== 'snoozed' &&
+      group.shelf !== 'settled'
     return (
       <ListedConversationRow
         conversation={c}
@@ -1123,6 +1753,8 @@ export function ConversationSidebar({
         can={rowsCan}
         view={look}
         active={c.id === activeId}
+        selected={depth === 0 && (pickedIds.has(c.id) || sweep.swept.has(c.id))}
+        several={depth === 0 && picked.length > 1 && pickedIds.has(c.id)}
         depth={depth}
         hasChildren={hasChildren}
         caretColumn={caretColumn}
@@ -1133,8 +1765,38 @@ export function ConversationSidebar({
         failureSeen={seenFailures?.has(c.id) ?? false}
         unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
-        canPin={!group.archived}
-        archived={depth === 0 && archivedChats.has(c.id)}
+        // The engine keeps no pin for what goes with its main chat.
+        canPin={!group.archived && (pinned.has(c.id) || !isChildSession(c))}
+        archived={depth === 0 && archivedIds.has(c.id)}
+        archivedWith={
+          depth !== 0 || !mayArchiveInEngine
+            ? undefined
+            : // One filed in this browser by itself can still be taken out here.
+              isChildSession(c) && !archivedChats.has(c.id)
+              ? 'Goes with its main chat'
+              : holds.get(c.id) === 'work' && !archivedIds.has(c.id)
+                ? 'Still working'
+                : undefined
+        }
+        asleep={depth === 0 && asleep.has(c.id)}
+        wakesAt={depth === 0 ? asleep.get(c.id)?.until : undefined}
+        woke={depth === 0 && (woken?.has(c.id) ?? false)}
+        snoozeHold={
+          depth !== 0 || !canSnooze
+            ? undefined
+            : isChildSession(c)
+              ? 'Goes with its main chat'
+              : waitsForApproval.has(c.id)
+                ? 'Needs your approval first'
+                : undefined
+        }
+        settleState={canSettle && depth === 0 ? settleOf(c).state : 'open'}
+        settleNote={canSettle && depth === 0 ? settleOf(c).note : undefined}
+        groupable={inPlay && !isChildSession(c)}
+        draggable={
+          inPlay && !touch && (toProjects || (hasGroups && !isChildSession(c)))
+        }
+        grouped={c.chatGroup !== undefined}
         reorderIn={reorderable ? group.key : undefined}
         dragging={drag?.scope === group.key && drag.id === c.id}
         canMoveUp={reorderable && group.roots[0].conversation.id !== c.id}
@@ -1151,10 +1813,58 @@ export function ConversationSidebar({
     .map(({ group }) => ({ id: group.key, title: group.label }))
   const projectKeys = projectOrder.map((entry) => entry.id)
 
+  /* What chats out of sight say: a folded section's, or those behind "N more". */
+  const statusOf = (roots: readonly ConvNode[], iconOnly = false) =>
+    groupStatus({ roots, finishedUnseen, seenFailures, iconOnly })
+
   const renderHeader = (
     item: Extract<(typeof items)[number], { kind: 'header' }>,
   ) => {
-    const { group } = item
+    const { group, folded } = item
+    if (group.chatGroup) {
+      const { chatGroup, lifted } = group
+      // Its place among the headings of the same part of the list.
+      const order = sections
+        .filter(
+          (s) =>
+            s.group.chatGroup && !s.group.shelf && s.group.lifted === lifted,
+        )
+        .map((s) => ({ id: s.group.key, title: s.group.label }))
+      return (
+        <GroupHeader
+          group={chatGroup}
+          count={item.count}
+          collapsed={folded}
+          onToggle={() => {
+            // Folded with Pinned: that opens, and the group with it.
+            if (folded && lifted && isFolded({ key: PINNED_GROUP_KEY })) {
+              toggleGroup(PINNED_GROUP_KEY)
+              if (isFolded(group)) toggleGroup(group.key)
+            } else toggleGroup(group.key)
+          }}
+          narrow={narrow}
+          touch={touch}
+          status={(iconOnly) => statusOf(group.roots, iconOnly)}
+          pinned={lifted === true}
+          settled={group.shelf === 'settled'}
+          folders={groupFolders(group)}
+          reorder={
+            !group.shelf && order.length > 1
+              ? reorderFor(
+                  `${CHAT_GROUPS_SCOPE}${lifted ? 'pinned' : ''}`,
+                  group.key,
+                  order,
+                  (id, targetId, place) =>
+                    listGroups.move(id, targetId, place, (g) =>
+                      chatGroupKey(g.id),
+                    ),
+                )
+              : undefined
+          }
+          actions={listGroups.headerActions({ ...group, chatGroup })}
+        />
+      )
+    }
     const archivable = isProjectGroupKey(group.key)
     const reorder =
       archivable && !group.archived && projectOrder.length > 1
@@ -1181,13 +1891,30 @@ export function ConversationSidebar({
         label={harness?.name ?? group.label}
         title={group.title}
         count={item.count}
+        countText={
+          group.key === ARCHIVED_GROUP_KEY && archive?.available
+            ? archiveCount(item.count, archive)
+            : undefined
+        }
         harness={harness}
         collapsed={isFolded(group)}
-        onToggle={() => toggleGroup(group.key, group.archived)}
+        onToggle={() => toggleGroup(group.key, startsFolded(group))}
         narrow={narrow}
         project={item.project}
         chatProject={group.chatProject}
         archived={group.archived}
+        shelf={group.shelf}
+        asks={group.key === ARCHIVED_GROUP_KEY ? asksInArchive : 0}
+        // Archived itself counts who waits (`asks`), and what stands aside
+        // says no more than that somebody does.
+        status={
+          folded &&
+          !group.shelf &&
+          group.key !== ARCHIVED_GROUP_KEY &&
+          (!group.archived || someNeedPerson(group.roots, seenFailures))
+            ? (iconOnly) => statusOf(group.roots, iconOnly)
+            : undefined
+        }
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
         menu={
@@ -1259,16 +1986,41 @@ export function ConversationSidebar({
     flipOffsets.current = next
   })
 
+  /** Where a chat that is let go on this item goes. */
+  const placeOf = (item: (typeof items)[number]) => {
+    if (item.kind === 'unsent') return undefined
+    const { chatGroup, chatProject, noProject, archived } = item.group
+    if (chatGroup) return groupPlace(chatGroup.id)
+    if (!moveToProject || archived) return undefined
+    if (chatProject) return projectPlace(chatProject.id)
+    return noProject ? projectPlace(NO_PROJECT) : undefined
+  }
+
   const renderItem = (item: (typeof items)[number], index: number) => (
     <div
       key={item.key}
       data-flip-key={item.key}
       ref={windowed ? virtualizer.measureElement : undefined}
       data-index={index}
-      className={
-        item.kind === 'row' && item.project
-          ? 'conversation-project-rows'
+      {...('tint' in item && item.tint)}
+      data-group-end={
+        'tint' in item && item.tint && item.lastInGroup ? '' : undefined
+      }
+      data-place={placeOf(item)}
+      data-drop-here={
+        listGroups.drag.into !== undefined &&
+        listGroups.drag.into === placeOf(item)
+          ? ''
           : undefined
+      }
+      className={
+        item.kind !== 'row'
+          ? undefined
+          : item.project
+            ? 'conversation-project-rows'
+            : item.group.chatGroup
+              ? 'conversation-group-rows'
+              : undefined
       }
       data-stacked={item.kind === 'row' && item.stacked ? '' : undefined}
       onFocusCapture={() => setFocusedKey(item.key)}
@@ -1306,7 +2058,26 @@ export function ConversationSidebar({
           <span className={uiClasses.treeItemLabel}>
             {item.expanded ? 'Show less' : `${item.hidden} more`}
           </span>
+          <HeadingStatus>
+            {item.expanded ? null : statusOf(item.rest)}
+          </HeadingStatus>
         </Pressable>
+      ) : item.kind === 'filed-here' ? (
+        <FiledHereLine
+          filed={filedHere}
+          // The keyboard goes on from the section's header.
+          onGone={() =>
+            listRef.current
+              ?.querySelector<HTMLElement>(
+                '.conversation-group-header[data-archived]',
+              )
+              ?.focus({ preventScroll: true })
+          }
+        />
+      ) : item.kind === 'archive-end' ? (
+        archive && (
+          <ArchiveEnd archive={archive} onUse={() => setArchiveReadOn(true)} />
+        )
       ) : item.kind === 'header' ? (
         renderHeader(item)
       ) : (
@@ -1420,6 +2191,7 @@ export function ConversationSidebar({
             narrow={narrow}
             defaults={viewDefaults}
             harnesses={harnessesAvailable}
+            working={knowsWhoWaits}
           />
         </div>
       </div>
@@ -1438,11 +2210,20 @@ export function ConversationSidebar({
       <div
         ref={listRef}
         {...pickProps}
+        onKeyDown={(event) => {
+          pickProps.onKeyDown()
+          if (event.key !== 'Escape' || picked.length === 0) return
+          event.preventDefault()
+          setSelection(NO_SELECTION)
+        }}
         // Taken on the way in too: the rows part under a pointer that rests, and
         // a release right then would be refused.
+        onDragEnterCapture={listGroups.drag.track}
+        onDragOverCapture={listGroups.drag.track}
         onDragEnter={onListDragOver}
         onDragOver={onListDragOver}
         onDrop={onListDrop}
+        onPointerDownCapture={sweep.start}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
       >
         {items.length > 0 ? (
@@ -1495,7 +2276,34 @@ export function ConversationSidebar({
             older than the listed ones. */}
         {onLoadMore ? <LoadMore onLoadMore={onLoadMore} /> : null}
       </div>
+      <div role="status" className="sr-only">
+        {picked.length > 1
+          ? `${picked.length} chats selected. The menu of one of them is for all.`
+          : picked.length === 1
+            ? '1 chat selected'
+            : ''}
+      </div>
       <UndoNotice />
+      {listGroups.dialog}
+      {projectMoves.dialog}
+      <ArchiveQuestion
+        waiting={askArchive?.waiting ?? null}
+        count={
+          askArchive && askArchive.chats.length > 1
+            ? askArchive.chats.filter(({ id }) => holds.get(id) !== 'work')
+                .length
+            : 1
+        }
+        onClose={() => setAskArchive(null)}
+        onConfirm={() => {
+          if (!askArchive) return
+          archiveSeveral(askArchive.chats, {
+            ...howToArchive,
+            allowed: new Set(askArchive.waiting.map(({ id }) => id)),
+          })
+          if (askArchive.chats.length > 1) setSelection(NO_SELECTION)
+        }}
+      />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter notice={notice} />

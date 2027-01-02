@@ -14,7 +14,7 @@ let root: Root
 let host: HTMLElement
 const draw = (props: Partial<SidebarThreadRowProps> = {}) =>
   act(() => root.render(<SidebarThreadRow {...base} {...props} />))
-const row = () => host.querySelector('[role="button"]') as HTMLElement
+const row = () => host.querySelector('[data-row-variant]') as HTMLElement
 const line = (name: string) =>
   host.querySelector(`[data-row-line="${name}"]`)?.textContent ?? null
 /** The harness marks on a line, in the order they are drawn. */
@@ -49,9 +49,9 @@ describe('what stands on a card', () => {
     expect(line('bottom')).toBeNull()
   })
 
-  it('opens the bottom line for sub-agents at work', () => {
-    draw({ thread: sample({ runningSubagentCount: 2 }) })
-    expect(line('bottom')).toBe('2')
+  it('opens the bottom line for what a chat is linked to', () => {
+    draw({ pullRequestBadge: <b>+53</b>, issueBadge: <b>2256</b> })
+    expect(line('bottom')).toBe('+532256')
   })
 
   it('follows the layout it is given', () => {
@@ -223,10 +223,10 @@ describe('without a pointer that hovers', () => {
 
 describe('the other variants', () => {
   it('does not name the project under its header', () => {
-    const thread = sample({ runningSubagentCount: 12 })
-    const all = { ...base, underProject: true, thread }
+    const pullRequestBadge = <b>12</b>
+    const all = { ...base, underProject: true, pullRequestBadge }
     const layout = cardLayout(all.layout, sidebarRowContent(all))
-    draw({ underProject: true, thread, layout })
+    draw({ underProject: true, pullRequestBadge, layout })
     expect(host.textContent).not.toContain('acme-web')
     expect(line('top')).toBe('codex5m')
     expect(line('middle')).toBe('Port the parser')
@@ -236,7 +236,8 @@ describe('the other variants', () => {
   it('has one line, whatever the layout says', () => {
     draw({
       variant: 'folder',
-      thread: sample({ hasPendingApprovals: true, runningSubagentCount: 12 }),
+      pullRequestBadge: <b>12</b>,
+      thread: sample({ hasPendingApprovals: true }),
     })
     expect(host.textContent).toBe('Port the parserApproval')
     expect(host.querySelector('[data-row-line="bottom"]')).toBeNull()
@@ -253,9 +254,16 @@ describe('a filed row, and what the layout hides', () => {
   })
 
   it('keeps what the layout hides off the one-line rows too', () => {
-    draw({ variant: 'slim' })
+    const issueBadge = <b>2256</b>
+    draw({ variant: 'slim', issueBadge })
+    expect(host.textContent).toContain('2256')
     expect(host.querySelector('[data-project-color]')).not.toBeNull()
-    draw({ variant: 'slim', layout: hide('projectIcon') })
+    draw({
+      variant: 'slim',
+      issueBadge,
+      layout: hide('issues', 'projectIcon'),
+    })
+    expect(host.textContent).not.toContain('2256')
     expect(host.querySelector('[data-project-color]')).toBeNull()
   })
 })
@@ -426,5 +434,12 @@ describe('what the row does', () => {
     expect(onFileDropThreads.mock.calls).toEqual([])
     const file = dropFile(['Files'], gap)
     expect(onFileDropThreads.mock.calls).toEqual([[[file]]])
+  })
+
+  it('takes no files as a preview', () => {
+    const onFileDropThreads = vi.fn()
+    draw({ preview: true, onFileDropThreads })
+    dropFile(['Files'])
+    expect(onFileDropThreads).not.toHaveBeenCalled()
   })
 })

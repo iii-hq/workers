@@ -80,8 +80,11 @@ import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { useChatProjects } from '@/hooks/use-chat-projects'
+import { useChecksOfEach } from '@/hooks/use-checks'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
+import { useGhRunner } from '@/hooks/use-gh-runner'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
+import { useLinkedItems } from '@/hooks/use-linked-items'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
 import {
@@ -106,12 +109,9 @@ import {
   collectChatTickets,
   createPullRequestPrompt,
   dismissedPullRequests,
-  folderGh,
-  type GhRunner,
   type GitFileChange,
   type GitSummary,
   ghSource,
-  githubWorkerGh,
   isDefaultBranch,
   type KanbanBoard,
   keepUnread,
@@ -143,13 +143,13 @@ import {
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { sharedSource } from '@/lib/known-checks'
 import {
   githubPullRequest,
   githubPullRequestId,
   isPageOf,
   LINKED_PR_LIMIT,
   linkErrorText,
-  linkedItems,
   linkedPullRequests,
   linkHolder,
   newestOpenFirst,
@@ -179,6 +179,7 @@ import {
   resolveSubagentAppearance,
   type SubagentVisualStatus,
 } from './active-subagents'
+import { ChecksDot } from './ChecksMark'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -541,13 +542,11 @@ export function ChatContextPanel({
           },
     [fromEngine, conversation.messages],
   )
-  const { sessionMetadata: linkMetadata } = linkHolder(
-    conversation,
-    conversations,
-  )
-  const linked = useMemo(
-    () => linkedItems({ sessionMetadata: linkMetadata }),
-    [linkMetadata],
+  // Read again when a turn ends, which the status tells.
+  const linked = useLinkedItems(
+    linkHolder(conversation, conversations),
+    active,
+    conversation.status,
   )
   const namedLinks = useMemo<LinkRow[]>(
     () =>
@@ -638,25 +637,12 @@ export function ChatContextPanel({
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
   const worktreeOf = summary?.worktreeOf ?? null
-  // `gh` for reads and actions: the github worker when it is there,
-  // otherwise `gh` in the folder.
-  const ghVia = githubAvailable
-    ? 'worker'
-    : shellAvailable && workingDir
-      ? 'folder'
-      : null
-  const withGh = useCallback(async (): Promise<GhRunner | null> => {
-    if (!ghVia) return null
-    const client = await getIiiClient()
-    const call = client.call.bind(client)
-    return ghVia === 'worker' || !workingDir
-      ? githubWorkerGh(call)
-      : folderGh(call, workingDir)
-  }, [ghVia, workingDir])
+  // `gh` for reads and actions.
+  const withGh = useGhRunner({ githubAvailable, shellAvailable, workingDir })
   const readPullRequest = useCallback<ReadPullRequest>(
     async ({ repo, number }) => {
-      const gh = await withGh()
-      return gh && ghSource(gh).view(repo, number)
+      const gh = await withGh?.()
+      return gh ? ghSource(gh).view(repo, number) : null
     },
     [withGh],
   )
@@ -664,20 +650,23 @@ export function ChatContextPanel({
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
   const [prTick, setPrTick] = useState(0)
+  const seenPrTick = useRef(0)
   /** The branch `pullRequests` was read for. */
   const readTarget = useRef<string | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: mentionedKey stands for `mentioned`; status and prTick re-read
   useEffect(() => {
     if (!active) return
-    if (!ghVia || (!(repo && branch) && mentioned.length === 0)) {
+    if (!withGh || (!(repo && branch) && mentioned.length === 0)) {
       setPullRequests([])
       return
     }
     let alive = true
+    // Something was done to a pull request: an answer from before doesn't do.
+    const fresh = prTick !== seenPrTick.current
     void (async () => {
-      const gh = await withGh()
+      const gh = await withGh?.()
       const read = gh
-        ? await readPullRequests(ghSource(gh), {
+        ? await readPullRequests(sharedSource(ghSource(gh), { fresh }), {
             repo,
             branch,
             mentioned,
@@ -685,6 +674,7 @@ export function ChatContextPanel({
           }).catch(() => null)
         : null
       if (!alive) return
+      seenPrTick.current = prTick
       const target = `${repo}@${branch}`
       const sameBranch = readTarget.current === target
       readTarget.current = target
@@ -699,7 +689,7 @@ export function ChatContextPanel({
     }
   }, [
     active,
-    ghVia,
+    withGh,
     workingDir,
     repo,
     branch,
@@ -756,10 +746,10 @@ export function ChatContextPanel({
     rows: pullRequests.filter(shown),
     since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
     read:
-      active && ghVia
+      active && withGh
         ? async (pr) => {
             const gh = await withGh()
-            return gh && ghSource(gh).checks(pr.repo, pr.number)
+            return sharedSource(ghSource(gh)).checks(pr.repo, pr.number)
           }
         : null,
     onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
@@ -798,12 +788,14 @@ export function ChatContextPanel({
   const otherLinked = newestOpenFirst(linked).filter(
     (item) => !listedPrIds.has(item.id),
   )
+  // For the checks in `linkedItemRow`.
+  useChecksOfEach(otherLinked)
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
     setPrBusy((current) => ({ ...current, [pullRequestKey(pr)]: on }))
   const [prError, setPrError] = useState<string | null>(null)
   const actOnPr = async (pr: PullRequestRow, action: PullRequestAction) => {
-    const gh = await withGh()
+    const gh = await withGh?.()
     if (!gh) return
     busy(pr, true)
     setPrError(null)
@@ -828,7 +820,7 @@ export function ChatContextPanel({
       onAutoFixChange(pullRequestKey(pr), null)
       return
     }
-    const gh = await withGh()
+    const gh = await withGh?.()
     if (!gh) return
     busy(pr, true)
     try {
@@ -1491,7 +1483,7 @@ export function ChatContextPanel({
               <LinkItemButton
                 sessionId={conversation.id}
                 repo={repo}
-                readPullRequest={ghVia ? readPullRequest : undefined}
+                readPullRequest={withGh ? readPullRequest : undefined}
               />
             ) : undefined
           }
@@ -1578,10 +1570,10 @@ export function ChatContextPanel({
                         : undefined
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
-                    canWrite={ghVia !== null}
+                    canWrite={withGh !== null}
                     autoFix={pullRequestKey(pr) in autoFixing}
                     autoFixAvailable={
-                      ghVia !== null && Boolean(onAutoFixChange && onAskAgent)
+                      withGh !== null && Boolean(onAutoFixChange && onAskAgent)
                     }
                     onViewChanges={() =>
                       workingDir && pr.headRefName === branch
@@ -2427,20 +2419,10 @@ function PullRequestFacts({
       {/* First: the line is cut at its end, and this is what changes. */}
       {pr.checks ? (
         <>
-          <StatusDot
-            tone={
-              pr.checksOld
-                ? 'ghost'
-                : pr.checks === 'fail'
-                  ? 'alert'
-                  : pr.checks === 'pending'
-                    ? 'accent'
-                    : 'ok'
-            }
-            pulse={
-              !pr.checksOld &&
-              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
-            }
+          <ChecksDot
+            state={pr.checks}
+            running={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+            old={pr.checksOld}
           />
           <span className="text-ink tabular-nums">{checksText(pr)}</span>
         </>

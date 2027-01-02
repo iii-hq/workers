@@ -25,13 +25,13 @@ describe('resolveSidebarRowShape', () => {
       touch,
     }).height
   }
-  const agents = { thread: sample({ runningSubagentCount: 2 }) }
+  const badge = { pullRequestBadge: 'x' }
 
   it('knows a row’s height from what it has to show', () => {
     expect(height({})).toBe(64)
-    expect(height(agents)).toBe(82)
+    expect(height(badge)).toBe(82)
     expect(height({ variant: 'folder' })).toBe(36)
-    expect(height({ variant: 'folder', ...agents })).toBe(36)
+    expect(height({ variant: 'folder', ...badge })).toBe(36)
     expect(height({ variant: 'slim' }, true)).toBe(44)
   })
 
@@ -59,6 +59,18 @@ describe('resolveSidebarRowShape', () => {
     const kept = layout as typeof base.layout
     expect(height({ layout: kept })).toBe(82)
     expect(draftCardHeight(kept, { compact: false, touch: false })).toBe(82)
+  })
+
+  it('keeps no blank line for items the editor does not show', () => {
+    const layout = resolveSidebarRowLayout({
+      top: ['projectName', 'spacer', 'time'],
+      middle: ['title', 'agents'],
+      bottom: ['environment', 'terminals'],
+      hidden: ['projectIcon', 'subagents', 'pullRequest', 'issues'],
+      keep: ['middle', 'bottom'],
+    })
+    expect(height({ layout })).toBe(64)
+    expect(draftCardHeight(layout, { compact: false, touch: false })).toBe(64)
   })
 })
 
@@ -140,6 +152,10 @@ describe('a card that would have nothing beside its time', () => {
     }
     expect(look({ ...loose, ...two }, lines).top).not.toContain('agents')
     expect(look(loose, lines).top).toContain('agents-name')
+    const linked = { ...loose, pullRequestBadge: 'x' }
+    const badge = { ...lines, top: ['pullRequest', 'time'] }
+    expect(look(linked, badge).top).not.toContain('agents')
+    expect(look(linked).top).toContain('agents-name')
     const own = { ...lines, top: ['agents', 'time'], bottom: [] }
     expect(look(loose, own).top.slice(0, 2)).toEqual(['agents', 'time'])
     expect(look(nameless, { ...lines, top: ['title', 'time'] }).top).toEqual([

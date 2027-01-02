@@ -101,6 +101,7 @@ const LOGO_OF: Record<string, string> = {
   'opencode-v2': 'opencode',
   'pi-acp': 'pi',
   // Services only.
+  github: 'github',
   anthropic: 'anthropic',
   openrouter: 'openrouter',
   ollama: 'ollama',

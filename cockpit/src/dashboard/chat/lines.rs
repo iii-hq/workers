@@ -395,6 +395,7 @@ const DENIED: &[&str] = &[
     "harness::folders::delete",
     "harness::projects::create",
     "harness::projects::update",
+    "harness::projects::icon",
     "harness::projects::upsert",
     "harness::projects::delete",
     "harness::projects::assign",

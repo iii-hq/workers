@@ -160,6 +160,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<projects::ProjectsListRequest, projects::ProjectsListResponse>(projects::LIST_ID),
         spec::<projects::ProjectCreateRequest, projects::ProjectWriteResponse>(projects::CREATE_ID),
         spec::<projects::ProjectUpdateRequest, projects::ProjectWriteResponse>(projects::UPDATE_ID),
+        spec::<projects::ProjectIconRequest, projects::ProjectIconResponse>(projects::ICON_ID),
         spec::<projects::ProjectDeleteRequest, projects::ProjectDeleteResponse>(
             projects::DELETE_ID,
         ),

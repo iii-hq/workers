@@ -567,6 +567,7 @@ dependencies = [
  "clap",
  "futures-util",
  "globset",
+ "icu_normalizer",
  "iii-attachment-names",
  "iii-console-ui",
  "iii-harness-accounts",

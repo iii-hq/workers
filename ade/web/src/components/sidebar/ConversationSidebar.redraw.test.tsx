@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { linkReadingCopies, withLinkReadings } from '@/hooks/use-link-readings'
 import { withNeedsYou } from '@/hooks/use-needs-you'
 import {
   waitingCopies,
   withObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { noteChecks, resetKnownChecksForTests } from '@/lib/known-checks'
 import { PINNED_CONVERSATIONS_KEY } from '@/lib/pinned-conversations'
 import type { Conversation } from '@/types/chat'
 
@@ -22,7 +25,19 @@ vi.mock('./thread-row/SidebarThreadRow', async (original) => {
   }
 })
 
+const badgesMade = vi.hoisted(() => vi.fn())
+vi.mock('./LinkedItemBadges', async (original) => {
+  const real = await original<typeof import('./LinkedItemBadges')>()
+  return {
+    linkedItemBadges: (...args: Parameters<typeof real.linkedItemBadges>) => {
+      badgesMade(args[0].map((item) => item.key).join())
+      return real.linkedItemBadges(...args)
+    },
+  }
+})
+
 import { ConversationSidebar } from './ConversationSidebar'
+import { conversationBadges } from './conversation-badges'
 
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
@@ -42,6 +57,7 @@ let host: HTMLElement
 const render = (
   conversations: Conversation[],
   onSelect: (id: string) => void = () => {},
+  can: Partial<ComponentProps<typeof ConversationSidebar>> = {},
 ) => {
   drawn.length = 0
   act(() =>
@@ -56,6 +72,8 @@ const render = (
           onSaveDetails={async () => {}}
           onDiscardDraft={() => {}}
           onDropFiles={() => {}}
+          badgesOf={conversationBadges}
+          {...can}
         />
       </TooltipProvider>,
     ),
@@ -70,6 +88,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  resetKnownChecksForTests()
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -94,6 +113,153 @@ it('draws only the row of the chat that changed', () => {
     ...others.slice(1),
   ])
   expect(new Set(drawn)).toEqual(new Set(['streaming', 'helper']))
+})
+
+it('draws only the row of the chat whose links changed', () => {
+  const linked = (id: string, ...numbers: number[]) =>
+    chat(id, {
+      sessionMetadata: {
+        linked_items: numbers.map((number) => ({
+          id: `issue:acme.example/shop#${number}`,
+          kind: 'issue',
+          key: String(number),
+        })),
+      },
+    })
+  const [first, second] = [linked('chat-a', 1), linked('chat-b', 2)]
+  render([first, second, ...chats])
+  const badges = () =>
+    [...host.querySelectorAll('[data-linked-badge]')].map((b) => b.textContent)
+  expect(badges()).toEqual(['1', '2'])
+  expect(badgesMade.mock.calls).toEqual([['1'], ['2']])
+  // A reply streams into the first: it has the same links, read only once.
+  render([{ ...first, updatedAt: 2 }, second, ...chats])
+  expect(drawn).toEqual(['chat-a'])
+  expect(badgesMade).toHaveBeenCalledTimes(2)
+  render([linked('chat-a', 1, 3), second, ...chats])
+  expect(drawn).toEqual(['chat-a'])
+  expect(badges()).toEqual(['+2', '2'])
+  expect(badgesMade.mock.calls.slice(2)).toEqual([['1,3']])
+})
+
+it('draws no row again when a count of checks changes, only its badge', () => {
+  const chats = ['a', 'b'].map((id, at) =>
+    chat(id, {
+      sessionMetadata: {
+        linked_items: [
+          {
+            id: `pull_request:github.com/acme/shop#${at + 1}`,
+            kind: 'pull_request',
+            provider: 'github',
+            host: 'github.com',
+            scope: 'acme/shop',
+            key: String(at + 1),
+            url: `https://github.com/acme/shop/pull/${at + 1}`,
+            state: { category: 'open' },
+          },
+        ],
+      },
+    }),
+  )
+  render(chats)
+  drawn.length = 0
+  act(() =>
+    noteChecks(
+      { repo: 'acme/shop', number: 1 },
+      { total: 22, passed: 13, failed: 0, running: 9 },
+    ),
+  )
+  const texts = [...host.querySelectorAll('[data-linked-badge]')].map(
+    (badge) => badge.textContent,
+  )
+  expect(texts.sort()).toEqual(['19/22', '2'])
+  expect(drawn).toEqual([])
+})
+
+it('draws only the row whose linked item stands otherwise', () => {
+  const linked = (id: string) =>
+    chat(id, {
+      sessionMetadata: { linked_items: [{ id: 'i', kind: 'issue', key: '1' }] },
+    })
+  const list = [linked('chat-a'), linked('chat-b'), ...chats]
+  const read = (category: 'open' | 'closed') => [
+    { id: 'i', state: { category } },
+  ]
+  const [a, b] = [read('open'), read('open')]
+  const copies = linkReadingCopies()
+  render(
+    withLinkReadings(
+      list,
+      new Map([
+        ['chat-a', a],
+        ['chat-b', b],
+      ]),
+      copies,
+    ),
+  )
+  const next = new Map([
+    ['chat-a', read('closed')],
+    ['chat-b', b],
+  ])
+  render(withLinkReadings(list, next, copies))
+  expect(drawn).toEqual(['chat-a'])
+  // Another chat's reply: the rows with readings are left alone.
+  const [first, second, streaming, ...others] = list
+  render(
+    withLinkReadings(
+      [first, second, { ...streaming, updatedAt: 2 }, ...others],
+      next,
+      copies,
+    ),
+  )
+  expect(drawn).toEqual(['streaming'])
+})
+
+it('draws only that row where chats sleep, work and stand in groups', async () => {
+  vi.useFakeTimers()
+  setChatCapabilitiesForTests({ needsYou: true })
+  localStorage.setItem('iii-chat-list-view', '{"workingSection":true}')
+  localStorage.setItem(
+    'iii-chat-groups-collapsed',
+    '["open:snoozed","open:working"]',
+  )
+  const chatGroup = { id: 'g', name: 'Group', position: 0, revision: 1 }
+  const placed = [
+    ...chats.map((c) => (c.id === 'streaming' ? { ...c, chatGroup } : c)),
+    chat('grouped', { chatGroup }),
+    chat('sleeps', { snoozed: { at: 1, until: Date.now() + 9 * 60_000 } }),
+    chat('works', { status: 'working' }),
+  ]
+  const can = {
+    needsKnown: true,
+    snooze: { available: true, snooze: () => {}, wake: () => {} },
+    groups: {
+      available: true,
+      join: async () => ({}),
+      create: async () => ({}),
+      edit: async () => ({}),
+      leave: () => {},
+      move: () => {},
+      ungroup: () => {},
+      list: async () => [],
+    },
+  }
+  render(placed, undefined, can)
+  expect(new Set(drawn).size).toBe(25)
+  const next = placed.map((c) =>
+    c.id === 'streaming' ? { ...c, updatedAt: 2 } : c,
+  )
+  render(next, undefined, can)
+  expect(drawn).toEqual(['streaming'])
+  // The clock ticks: a label may change, no row is drawn for it.
+  drawn.length = 0
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 60_000)))
+  expect(drawn).toEqual([])
+  // One is due: that one.
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5 * 60_000)))
+  expect(drawn).toEqual(['sleeps'])
+  setChatCapabilitiesForTests(null)
+  vi.useRealTimers()
 })
 
 it('leaves the rows alone that wait on the reader or an observer', () => {

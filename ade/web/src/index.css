@@ -371,6 +371,9 @@
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
   --color-ok-strong: color-mix(in oklab, var(--success) 70%, var(--foreground));
+  /* Work that landed (a merged pull request, a finished issue), as a mark or
+     small text: 5.5:1 on white, 6.4:1 on the dark sidebar. */
+  --color-merged: oklch(0.55 0.247 292);
   /* Skills and the agents that carry them: the seed purple, as a glyph,
      a chip tint (`bg-skill/10`) or a 12px label. */
   --color-skill: var(--skill);
@@ -715,6 +718,7 @@
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
   --color-ok-strong: var(--success);
+  --color-merged: oklch(0.7 0.158 292);
   --color-workdir: var(--chart-2);
   --color-workdir-muted: color-mix(in oklab, var(--chart-2) 14%, transparent);
   /* Glyph tones brighten on near-black so the tint reads as strongly as
@@ -1522,7 +1526,7 @@
     box-shadow: 0 0 0 0 var(--pulse-dot-color, var(--color-accent));
   }
   100% {
-    box-shadow: 0 0 0 8px transparent;
+    box-shadow: 0 0 0 var(--pulse-dot-reach, 8px) transparent;
   }
 }
 
@@ -2497,6 +2501,25 @@
 
 .project-folder-stop-bottom {
   stop-color: var(--folder-bottom);
+}
+
+/* A project's symbol (ProjectIcon) in the project's colour. Unlayered, and
+   on every shape, so a menu row's hover ink doesn't take it away. */
+.project-symbol,
+.project-symbol * {
+  color: var(--project-symbol);
+}
+
+/* A project's letters (ProjectMonogram) on a tint of its colour. The letters
+   lean towards the ink, as the light swatches alone are too pale to read, and
+   are unlayered for the same reason as the symbol. */
+.project-letters {
+  background-color: color-mix(in srgb, var(--project-letters) 16%, transparent);
+}
+
+.project-letters text {
+  fill: color-mix(in srgb, var(--project-letters) 65%, var(--color-ink));
+  font-family: var(--font-mono);
 }
 
 /* iOS zooms the page into any field under 16px on focus and never zooms
