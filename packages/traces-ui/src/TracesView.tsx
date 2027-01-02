@@ -83,12 +83,12 @@ import { useTraceFilters } from './hooks/useTraceFilters'
 import { GROUP_SAMPLE_LIMIT, useTraceGroups } from './hooks/useTraceGroups'
 import { useTraceViews } from './hooks/useTraceViews'
 import {
+  PageHeldContext,
   type TracesHost,
   TracesProvider,
+  useIsOutOfSight,
   useOnVisibilityChange,
   useTraceSource,
-  PageHeldContext,
-  useIsOutOfSight,
   VisibilityChangeContext,
 } from './host'
 import { turnTracesFor } from './lib/followTurn'
