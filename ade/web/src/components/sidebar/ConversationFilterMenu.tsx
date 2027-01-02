@@ -47,6 +47,8 @@ interface ConversationFilterMenuProps {
   defaults?: ConversationListView
   /** The engine runs chats on harnesses: offer Group by Harness. */
   harnesses?: boolean
+  /** The harness says which chats wait on the person: offer the Working section. */
+  working?: boolean
 }
 
 interface SettingProps {
@@ -155,6 +157,26 @@ function RowsChoices({ view, onViewChange, className }: SettingProps) {
   )
 }
 
+function WorkingChoice({ view, onViewChange, className }: SettingProps) {
+  return (
+    <DropdownMenuCheckboxItem
+      checked={view.workingSection}
+      onCheckedChange={(checked) =>
+        onViewChange({ ...view, workingSection: checked === true })
+      }
+      closeOnClick={false}
+      className={className}
+    >
+      <span className="flex flex-col">
+        Working section
+        <span className="text-xs text-ink-faint">
+          Chats at work, folded below the others
+        </span>
+      </span>
+    </DropdownMenuCheckboxItem>
+  )
+}
+
 /**
  * The sidebar's quiet filter affordance: one 16px glyph beside the heading
  * that opens the list's view options — Type (multi-select), Group by, Sort
@@ -173,8 +195,13 @@ export function ConversationFilterMenu({
   narrow = false,
   defaults = DEFAULT_CONVERSATION_LIST_VIEW,
   harnesses = false,
+  working = false,
 }: ConversationFilterMenuProps) {
-  const filtering = !isDefaultConversationListView(view, defaults)
+  /* The working section counts only where the menu offers it. */
+  const inForce = working
+    ? view
+    : { ...view, workingSection: defaults.workingSection }
+  const filtering = !isDefaultConversationListView(inForce, defaults)
   const grouping = CONVERSATION_GROUPING_OPTIONS.find(
     (option) => option.value === view.grouping,
   )
@@ -195,7 +222,7 @@ export function ConversationFilterMenu({
         render={
           <IconButton
             label="Chat view options"
-            tooltip={describeConversationListView(view)}
+            tooltip={describeConversationListView(inForce)}
             data-filtering={filtering || undefined}
             className={cn(
               'relative shrink-0',
@@ -288,6 +315,12 @@ export function ConversationFilterMenu({
           </>
         )}
 
+        {working ? (
+          <>
+            <DropdownMenuSeparator />
+            <WorkingChoice {...choices} />
+          </>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           disabled={!filtering}

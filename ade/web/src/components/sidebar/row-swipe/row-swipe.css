@@ -1,0 +1,139 @@
+/* A chat's row that a finger swipes to the left, over its buttons. The numbers
+   are T3 Code's (thread-swipe-actions.tsx at 12de944f25, Copyright (c) 2026 T3
+   Tools Inc., MIT: see ade/NOTICE). use-row-swipe.ts sets --row-swiped. */
+.row-swipe {
+  position: relative;
+}
+
+/* Sideways is the row's, everything else stays the browser's. */
+.row-swipe[data-swipes] {
+  touch-action: pan-y pinch-zoom;
+}
+
+/* Only while it is moved: a focus ring and a sub-agent's line reach past it. */
+.row-swipe[data-swiped] {
+  overflow: clip;
+}
+
+.row-swipe[data-swiped] > .row-swipe__row {
+  transform: translateX(calc(-1 * var(--row-swiped, 0px)));
+}
+
+.row-swipe__actions {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  width: var(--row-swiped, 0px);
+  overflow: hidden;
+  container-type: size;
+}
+
+.row-swipe__buttons {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  display: flex;
+  width: 100%;
+  min-width: calc(var(--row-swipe-buttons) * 58px);
+}
+
+.row-swipe[data-settling] > :is(.row-swipe__row, .row-swipe__actions) {
+  transition: 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  transition-property: transform, width;
+}
+
+.row-swipe__button {
+  display: flex;
+  flex: 0 0 58px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-ink-faint);
+  font-family: var(--font-inter);
+  /* Larger than this "Unarchive" doesn't fit. */
+  font-size: min(0.6875rem, 11.5px);
+  font-weight: var(--font-weight-medium);
+  line-height: 14px;
+  outline: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* It grows with a long swipe, and past the middle it has all the room. */
+.row-swipe__button[data-full] {
+  flex: 1 1 58px;
+}
+
+.row-swipe__button:not([data-full]) {
+  transition:
+    flex-basis 160ms ease,
+    opacity 160ms ease;
+}
+
+.row-swipe[data-armed="first"] .row-swipe__button:not([data-full]),
+.row-swipe[data-armed="second"] .row-swipe__button[data-full] {
+  flex: 0 0 0;
+  opacity: 0;
+}
+
+.row-swipe[data-armed="second"] .row-swipe__button:not([data-full]) {
+  flex: 1 1 58px;
+}
+
+.row-swipe__pill {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(100% - 22px);
+  height: 36px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.row-swipe__button[data-full] > .row-swipe__pill {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.row-swipe__pill > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.row-swipe__button:active {
+  opacity: 0.72;
+}
+
+.row-swipe__button:focus-visible > .row-swipe__pill {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* A row of one line. */
+@container (max-height: 53px) {
+  .row-swipe__button {
+    gap: 0;
+  }
+
+  .row-swipe__pill {
+    width: calc(100% - 30px);
+    height: 28px;
+  }
+
+  .row-swipe__pill > svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row-swipe[data-settling] > :is(.row-swipe__row, .row-swipe__actions),
+  .row-swipe__button:not([data-full]) {
+    transition: none;
+  }
+}

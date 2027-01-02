@@ -5,7 +5,7 @@ import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
 import { FunctionAllowlistTree } from '@/components/permissions/FunctionAllowlistTree'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -23,6 +23,8 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Switch } from '@/components/shadcn/switch'
+import { SidebarRowLayoutRow } from '@/components/sidebar/row-layout/SidebarRowLayoutRow'
+import { RowSwipeSettings } from '@/components/sidebar/row-swipe/RowSwipeSettings'
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
@@ -341,6 +343,8 @@ export function ConsoleSettingsTab({
             }
           />
           <DateTimeRows />
+          <SidebarRowLayoutRow id={GENERAL_ANCHOR.chatRows} />
+          <RowSwipeSettings id={GENERAL_ANCHOR.rowSwipe} />
         </SettingsList>
       </SettingsSection>
 
@@ -431,7 +435,7 @@ export function ConsoleSettingsTab({
                         aria-label={`Edit project ${project.name}`}
                         className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
                       >
-                        <ProjectDot color={project.color} />
+                        <ProjectIcon project={project} />
                         <span className="shrink-0 text-sm font-medium text-ink">
                           {project.name}
                         </span>

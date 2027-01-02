@@ -426,6 +426,7 @@ harness::peers  asks
 harness::projects::assign  never
 harness::projects::create  never
 harness::projects::delete  never
+harness::projects::icon  never
 harness::projects::list  read
 harness::projects::update  never
 harness::projects::upsert  never

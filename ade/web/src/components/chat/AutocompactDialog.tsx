@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import { Switch } from '@/components/shadcn/switch'
@@ -652,7 +652,7 @@ export function AutocompactDialog({
                       >
                         <span className="flex items-center gap-2 text-sm font-medium text-ink">
                           {row.project ? (
-                            <ProjectDot color={row.project.color} />
+                            <ProjectIcon project={row.project} />
                           ) : null}
                           <span className="min-w-0 flex-1 truncate">
                             {row.where}
@@ -697,8 +697,8 @@ export function AutocompactDialog({
                           <TableCell>
                             <span className="flex min-w-32 items-start gap-2 font-medium whitespace-normal text-ink">
                               {row.project ? (
-                                <ProjectDot
-                                  color={row.project.color}
+                                <ProjectIcon
+                                  project={row.project}
                                   className="mt-1.5"
                                 />
                               ) : null}

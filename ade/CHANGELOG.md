@@ -35,6 +35,11 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **A chat's row shows its pull requests and issues.** A badge for the pull requests and one for the
+  issues, with the number of the one that is linked or how many there are, in the colour of their
+  state. One opens its page; several open their list. Resting on the row names the pull requests,
+  and Customize in Settings moves or hides both badges. One-line rows show the issues only. An
+  engine that keeps no links shows none.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
@@ -74,6 +79,11 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **A chat's row says how the checks stand.** Behind the badge of its pull requests stands a dot and,
+  where there is room, a count: `9/22` while nine of 22 run, `2/22` when two failed. The lists behind
+  the badges, the Context panel and links in a reply show it too, for every service whose worker says
+  it, not only GitHub. The list asks nobody by itself: it shows what was read last and says so when
+  you rest on it, and a grey dot means that checks ran then and nobody has looked since.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where
@@ -113,6 +123,19 @@
   something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
   approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
   `harness::waiting::needs-person`.
+- **The chat’s title opens its menu.** Pin, snooze, settle or archive a chat without going
+  back to the list. Double-click the title or choose Conversation details to change its name.
+- **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
+  browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
+  the Archived section shows what any device archived, the last one first. A chat that works, or whose
+  sub-agent does, can't be archived; one that waits for you asks first, and the folded section says
+  when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
+  itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
+  projects are still per browser. A session-manager without the two functions: as before.
+- **Archiving the open chat opens the next one,** as snoozing it does, so going through finished
+  chats is one click each. It goes on at once; when the engine refuses, the chat opens again, unless
+  you have gone elsewhere by then. Undo brings the chat back to the list; one archived on another
+  device leaves this one as before.
 - **Chats have no description any more.** Conversation details no longer edits one, its recent ones
   or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
   only. Names work as before, and a chat that has a description keeps it in the store, unread.
@@ -147,6 +170,13 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A project has an icon of its own**: the favicon or app icon in its repository, else one or two
+  letters from its name, in its colour. It takes the coloured folder's place in the sidebar and
+  its rows, the chat header, "Move to project", Settings and the dialogs that list projects. **Edit project** has
+  an Icon row to choose another: a symbol or letters in the project's colour, an emoji, a picture,
+  or "Only the colour" for the folder; "Automatic" takes the choice away. A picked file (PNG, JPEG,
+  WebP or SVG) is scaled to at most 128 by 128 pixels in the browser. The row shows only with a
+  harness that takes icons, and the repository's icon needs an `ide` with `shell::workspace::icon`.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -159,6 +189,38 @@
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
+- **Pinned chats are the same on every device.** The engine keeps the pins and their order
+  (`session::pin`), so a chat pinned on the phone is on top on the desktop too. Pins made in a
+  browser before go there when it opens the console, in their order. An archived chat keeps its pin
+  and is back in its place once it is unarchived. With a session-manager without `session::pin`
+  they stay in the browser, as before.
+- **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
+  until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
+  "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by
+  itself, on every device. It comes back early when it needs you: an approval, a new question or a
+  failure. A turn that merely ends leaves it asleep, and a question that was open before stays put
+  off. Undo gives an earlier time back, unless the chat needs you by then or was changed elsewhere;
+  with the list out of sight it is above the message. Snoozing the open chat goes on to the next one at once;
+  a sleeping chat you open says how long is left, with "Wake now", and does not ring when its turn
+  ends. "Woke" stays on a row until you open the chat. Needs a session-manager with `session::snooze`
+  and a harness that wakes a snoozed chat when it needs you; with older ones nothing changes.
+- **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
+  of its chats with the symbol their rows use, and its card on hover the word: a question, an
+  approval, a limit, a failure, work. So do folded folders and groups. Folded days and harnesses,
+  and "N more" for the chats it hides, show it, too. An archived project says it when a chat in it waits for you. A heading's name has
+  the whole line now: its buttons take their room only under the pointer.
+- **What is read is the same on every device.** A reply read on the phone is read at the desk, and
+  "Mark unread" in a chat's menu, or in the one for several, keeps a finished one for later. "Failed"
+  and "Woke" go quiet on every device as well, once the chat was opened on one. A chat on screen
+  counts as read for the other devices only while somebody looks at the page. It is kept with the session
+  (`session::mark-read`, `session::mark-unread`); a session-manager without them: per browser, as
+  before. A chat behind another tab of its pane is no longer taken for one on screen.
+- **Drag a chat onto another project.** Let go on the project's heading or between its chats, it moves
+  there; over "No project" it leaves its project, and a chat in a group leaves that too. Undo takes it
+  back. "Move to project…" in a chat's menu opens a list with a search now, by name or folder, with or
+  without accents. When a move fails, it says why; before, the chat went back without a word.
+  "Also work in the project’s folder" there opens the chat and changes its folder too, from the next
+  message on.
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
@@ -166,6 +228,24 @@
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
+- **Swipe a chat in the list, on a phone or a tablet.** A long swipe to the left archives it, a short one
+  shows two buttons: Archive and Snooze, which asks how long. Archived and snoozed chats have the way
+  back there. Undo works as from the row's menu, and a chat that can't be archived or snoozed right now
+  doesn't have that button. Settings › Appearance chooses what the long swipe and the second button
+  do: archive, snooze or pin. It is kept per browser. Up and down still scrolls, and a mouse has
+  what it had.
+- **Groups of chats, made by you.** "Add to group…" in a chat's menu puts it under a heading of your
+  own, whatever its project; a chat is in one group at most, and neither its folder nor its account
+  changes. Drag a chat onto a heading or between the chats of a group to add it, anywhere else to take
+  it out; with a finger the menu does it. A group has a name, letters or an emoji, and a colour. Groups
+  lead the list in the order you give them, by drag or in their menu, on every device, and don't move
+  when their chats work. Folded, a heading shows what is most urgent inside. Its menu starts a new chat
+  in the group, archives the chats under it, pins or snoozes all that are open, also those a filter
+  hides, and ungroups them. One pinned chat brings
+  its group under Pinned, and its heading stays in sight there while one of its chats needs you.
+  Leaving, ungrouping and the last chat's leaving can be undone; a chat that another device put
+  elsewhere since stays there. Two devices never write over each other: the second one sees what
+  changed first, or that the group is gone. Needs a session-manager with `session::groups`.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
@@ -178,6 +258,37 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **Settle a chat.** The check on its row, its menu or the command palette says that it is done. It goes to
+  "Settled" at the end of the list, folded, the last one on top, on every device; its files and its
+  history stay. Writing in it opens it again. One that still works stands in its place, "Settles when
+  it’s done" with "Keep open", and folds away after its turn. An open one says "Settled · Reopen" above
+  the message; looking at it changes nothing. Undo takes it back. A pinned chat has to be unpinned
+  first, and one that needs you dealt with. Archiving is in the menu now. Needs a session-manager with
+  `session::settle`; with an older one nothing changes.
+- **A chat that will settle by itself says when.** After "settle this once the pull requests are merged"
+  a line above the message says so, with who set it up and "7 of 10" while it waits for several things,
+  and "Don’t" takes it off, after a question. Needs a harness with `harness::settle`; the agent's own words and the numbers
+  need one whose `harness::observers::list` has `rule`, `progress` and `made_by`.
+- **Settle a group of chats.** Choose "Settle group" in its menu. Chats still at work settle when
+  they finish. Pinned chats, chats with drafts and chats that need you stay open, and the list says
+  how many and why. One Undo takes back the change. "Reopen group" brings back the settled chats
+  even if others stayed open. When the whole group is settled, find its menu under Settled.
+  A group's colour now shows lightly behind its heading and chats.
+- **A Working section.** It gathers the chats at work: a folded section below the others, the one
+  you wrote to last on top. A chat comes back
+  two seconds after its turn, so the list stays still between two turns, and at once when it needs you
+  or failed. Pinned and snoozed chats stay where they are, and a chat that only waits for an observer
+  is not at work. "Working section" in the list's view options turns it off; needs a harness with the
+  Needs-you index.
+- **Several chats at once.** Ctrl-click (⌘-click on a Mac) picks chats in the list and Shift-click a
+  range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
+  menu of a picked chat is then for all of them: pin, snooze, settle, add to a group, archive, with
+  one Undo.
+  A chat that waits for you is archived only after a question, one at work stays and is named. A
+  plain click or Escape ends it. Delete is for all of them too, after one question.
+- **Settle or archive several chats with one drag.** Press the button on a chat's row and drag along
+  the list: the chats in between go with it, with one Undo. One that waits for you stays, and one that
+  works is not archived. Let go outside the list, or press Escape, and nothing happens.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -198,6 +309,13 @@
   in settings search.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
+- **Archive and pin the open chat by key.** Alt+Shift+S and Alt+Shift+P, on a Mac ⌃⌘S and ⌃⌘P,
+  while the chat pane has the keyboard, also when it is too narrow to show the list; also in the
+  palette, and shown in the menu of the open chat.
+  A chat that waits for you still asks first.
+- **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
+  as the project, the time or the harness, on the line you want, or hides it, with sample chats that
+  show the result. Kept per browser; "Compact" rows stay on one line.
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
@@ -296,6 +414,10 @@
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
   after a save whose answer got lost, a message stayed in the session as an unsent draft and was
   back in the composer after a reload.
+- **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats
+  counted, and nothing said that there were more. Scrolling down near its end now reads the next 200,
+  and "Show older chats" does where the list is too short to scroll. A project whose chats are all
+  older says "No recent conversations" until they are read.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness

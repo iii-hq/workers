@@ -26,6 +26,7 @@ const INTERNAL = [
   'harness::projects::create',
   'harness::projects::assign',
   'harness::context-items',
+  'harness::links::standing',
   'harness::chat-settings::get',
   'harness::chat-settings::set',
   'session::patch-meta',
@@ -53,11 +54,19 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
       folders: true,
       projects: true,
       setDescription: true,
       contextItems: true,
       links: true,
+      linkStandings: true,
       chatSettings: true,
       sideChats: true,
       harnessRetry: false,
@@ -69,12 +78,34 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      projectIcons: false,
       regenerateTitle: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
     })
+  })
+
+  it('takes the first answer though a second read has begun, and no older one after it', async () => {
+    const answers: ((ids: string[]) => void)[] = []
+    mocks.call.mockReset()
+    mocks.call.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          answers.push((ids) =>
+            resolve({ functions: ids.map((id) => ({ function_id: id })) }),
+          ),
+        ),
+    )
+    const reads = [1, 2, 3].map(() => refreshChatCapabilities())
+    await vi.waitFor(() => expect(answers).toHaveLength(3))
+    answers[0](['session::archive'])
+    expect(await reads[0]).toMatchObject({ loaded: true, archive: true })
+    answers[2](['session::archive', 'session::patch-meta'])
+    expect(await reads[2]).toMatchObject({ patchMeta: true })
+    answers[1]([])
+    expect(await reads[1]).toMatchObject({ archive: true, patchMeta: true })
   })
 
   it('turns each feature on only when its function is in the catalogue', () => {
@@ -90,11 +121,19 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
       folders: false,
       projects: true,
       setDescription: false,
       contextItems: true,
       links: false,
+      linkStandings: false,
       chatSettings: false,
       sideChats: true,
       harnessRetry: false,
@@ -106,6 +145,7 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessModels: false,
       sessionPreview: false,
       agentSignIn: false,
+      projectIcons: false,
       regenerateTitle: false,
       adoptHarnesses: [],
       sessionHarnesses: [],
@@ -125,6 +165,14 @@ describe('chat capabilities (spec §0.2)', () => {
         functions: [{ function_id: 'acp-opencode::harness::sessions' }],
       }).sessionPreview,
     ).toBe(false)
+  })
+
+  it('turns the icons in the repositories on with shell::workspace::icon', () => {
+    const projectIcons = (function_id: string) =>
+      capabilitiesFromCatalog({ functions: [{ function_id }] }).projectIcons
+    expect(projectIcons('shell::workspace::icon')).toBe(true)
+    // An older ide.
+    expect(projectIcons('shell::workspace::validate')).toBe(false)
   })
 
   it('turns the ACP sign-in buttons on with acp-client::sign_in::start', () => {
@@ -245,6 +293,13 @@ describe('chat capabilities (spec §0.2)', () => {
       harnessRetry: true,
       tmuxCredential: true,
       patchMeta: true,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
     })
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
@@ -298,6 +353,13 @@ describe('chat capabilities (spec §0.2)', () => {
       loaded: true,
       projects: true,
       patchMeta: false,
+      archive: false,
+      pins: false,
+      snooze: false,
+      settle: false,
+      chatGroups: false,
+      readMarks: false,
+      needsYou: false,
     })
   })
 })

@@ -1,0 +1,175 @@
+{
+  "about": "Letters a person can give a project's icon. harness/src/projects/letters.rs and ade/web/src/lib/project-monogram.ts both have to agree with it.",
+  "accepted": [
+    {
+      "text": "A",
+      "is": "one letter"
+    },
+    {
+      "text": "AW",
+      "is": "two letters"
+    },
+    {
+      "text": "W2",
+      "is": "a letter and a digit"
+    },
+    {
+      "text": "\u00c4\u00d6",
+      "is": "two with their signs"
+    },
+    {
+      "text": "A\u0301E\u0301",
+      "is": "the same, the signs apart"
+    },
+    {
+      "text": "\u5065",
+      "is": "one ideograph"
+    },
+    {
+      "text": "\u5065\u5eb7",
+      "is": "two"
+    },
+    {
+      "text": "\u0915\u094d\u0937",
+      "is": "one conjunct"
+    },
+    {
+      "text": "\u0915\u094d\u0937\u0924\u094d\u0930",
+      "is": "two conjuncts"
+    },
+    {
+      "text": "\u0995\u09cd\u09b7",
+      "is": "one conjunct"
+    },
+    {
+      "text": "\u0c95\u0ccd\u0cb7\u0c95\u0ccd\u0cb7",
+      "is": "two conjuncts"
+    },
+    {
+      "text": "\u0d9a\u0dca\u200d\u0dc2",
+      "is": "one conjunct"
+    },
+    {
+      "text": "\u1781\u17d2\u1798",
+      "is": "one stack"
+    },
+    {
+      "text": "\u1000\u102c\u1038\u1001\u102b",
+      "is": "two with their signs"
+    },
+    {
+      "text": "\u0e19\u0e49\u0e17",
+      "is": "two"
+    },
+    {
+      "text": "\u0e17\u0e4d\u0e32\u0e07",
+      "is": "a vowel written as two characters"
+    },
+    {
+      "text": "\u0e97\u0ecd\u0eb2\u0e87",
+      "is": "a vowel written as two characters"
+    },
+    {
+      "text": "\ud804\udd07\ud804\udd33\ud804\udd07\ud804\udd07",
+      "is": "a conjunct and a letter"
+    },
+    {
+      "text": "\u1a20\u1a60\u1a21",
+      "is": "one stack"
+    },
+    {
+      "text": "\u0e17\u0e33\u0e07",
+      "is": "a vowel written as one character"
+    },
+    {
+      "text": "\u00df",
+      "is": "one that is two in capitals"
+    },
+    {
+      "text": "\ufb01",
+      "is": "two that are written as one"
+    },
+    {
+      "text": "w2",
+      "is": "small ones"
+    }
+  ],
+  "refused": [
+    {
+      "text": "",
+      "is": "nothing"
+    },
+    {
+      "text": "ABC",
+      "is": "three letters"
+    },
+    {
+      "text": "A\u0301E\u0301I\u0301",
+      "is": "three, the signs apart"
+    },
+    {
+      "text": "A\u0301BC",
+      "is": "three, a sign after the first"
+    },
+    {
+      "text": "\u5065\u5eb7\u987e",
+      "is": "three"
+    },
+    {
+      "text": "\u0915\u0916\u0917",
+      "is": "three"
+    },
+    {
+      "text": "\u0915\u094d\u200c\u0937A",
+      "is": "three: the joiner keeps the first two apart"
+    },
+    {
+      "text": "\u0915\u094d\u0937\u0924\u094d\u0930A",
+      "is": "two conjuncts and a letter"
+    },
+    {
+      "text": "A\u094dBC",
+      "is": "a sign of another script joins nothing"
+    },
+    {
+      "text": "A\ud804\udd33\ud804\udd07B",
+      "is": "neither does this one"
+    },
+    {
+      "text": "\u0301",
+      "is": "a sign alone"
+    },
+    {
+      "text": "A B",
+      "is": "a space"
+    },
+    {
+      "text": "A-",
+      "is": "a dash"
+    },
+    {
+      "text": "A\n",
+      "is": "a line's end"
+    },
+    {
+      "text": "\ud83e\udd86",
+      "is": "an emoji"
+    },
+    {
+      "text": "A\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301",
+      "is": "too many signs"
+    },
+    {
+      "text": "\u0e33\u0e07",
+      "is": "a vowel without its letter"
+    },
+    {
+      "text": "\u00dfA",
+      "is": "three in capitals"
+    },
+    {
+      "text": "\ufb03",
+      "is": "three that are written as one"
+    }
+  ]
+}

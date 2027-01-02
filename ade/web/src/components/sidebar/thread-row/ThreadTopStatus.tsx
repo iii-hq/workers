@@ -7,6 +7,7 @@
  * T3's minute and second ticks, plain words.
  */
 import {
+  BellRing,
   CircleAlert,
   CircleCheck,
   CircleDashed,
@@ -116,6 +117,19 @@ function resolveThreadStatusPresentation(input: {
           } as const)
         : null
   }
+}
+
+/** Back from a snooze, for a row that has nothing stronger to say. */
+export function WokeLabel({ iconOnly = false }: { iconOnly?: boolean }) {
+  return (
+    <span
+      data-status="woke"
+      className="inline-flex items-center gap-1 font-medium text-accent-ink"
+    >
+      <BellRing aria-hidden className="size-4 shrink-0" />
+      <span className={iconOnly ? 'sr-only' : 'contents'}>Woke</span>
+    </span>
+  )
 }
 
 /** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */

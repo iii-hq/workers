@@ -1,18 +1,23 @@
 import { useLayoutEffect, useMemo, useRef } from 'react'
+import type { ChatReading } from '@/hooks/use-chat-reading'
+import { endedAt } from '@/lib/read-marks'
 import type { Conversation } from '@/types/chat'
 import { browserListState } from './browser-list-state'
 
 /**
  * Failures the reader has looked at: a chat's row says "Failed" until the chat
- * was opened, like a finished one says "Done". Per browser, as that is the
- * reader's own state, and one for the page, whichever list shows it. Each chat
- * is kept with the time it had then, so a failure from while this browser was
- * closed is new.
+ * was opened, like a finished one says "Done". On another device that is the
+ * session's read mark. What this browser saw is kept here as well: a sub-agent
+ * has no mark, nor has any chat on an older engine. Each chat is kept with the
+ * time it had then, so a failure from while this browser was closed is new.
  */
 export const SEEN_FAILURES_KEY = 'iii-chat-seen-failures'
 
 type SeenFailures = Readonly<Record<string, number>>
-type Row = Pick<Conversation, 'id' | 'status' | 'updatedAt' | 'statusSince'>
+type Row = Pick<
+  Conversation,
+  'id' | 'status' | 'updatedAt' | 'statusSince' | 'statusChangedAt'
+>
 
 /** Kept for chats that are not in the list, which may still be loading. */
 const MAX_SEEN = 200
@@ -83,11 +88,13 @@ export function nextSeenFailures(
 /**
  * The failed chats whose failure was looked at. `visible`: those on screen.
  * `current`: the list is connected and read, so nothing was missed since.
+ * `readAt`: how far the person has seen a chat, on any device.
  */
 export function useSeenFailures(
   conversations: readonly Row[],
   visible: ReadonlySet<string>,
   current: boolean,
+  readAt: ChatReading['readAt'],
 ): ReadonlySet<string> {
   const seen = seenFailures.use()
   const previous = useRef<ReadonlyMap<string, Row>>(new Map())
@@ -118,9 +125,13 @@ export function useSeenFailures(
     () =>
       new Set(
         conversations
-          .filter((c) => c.status === 'error' && seen[c.id] >= c.updatedAt)
+          .filter(
+            (c) =>
+              c.status === 'error' &&
+              (seen[c.id] >= c.updatedAt || (readAt(c.id) ?? 0) >= endedAt(c)),
+          )
           .map((c) => c.id),
       ),
-    [conversations, seen],
+    [conversations, seen, readAt],
   )
 }

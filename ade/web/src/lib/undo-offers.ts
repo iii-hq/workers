@@ -10,7 +10,7 @@ export const UNDO_MS = 5_000
 
 export interface UndoOffer {
   /** Actions of one kind in a row are one notice, undone together. */
-  kind: string
+  kind: string | symbol
   /** What was done, for that many of them: "2 chats archived". */
   summary: (count: number) => string
   undo: () => void
@@ -118,12 +118,18 @@ function releaseShortcut(): void {
   window.removeEventListener('beforeinput', releaseShortcut, true)
 }
 
-/** Offer to undo what was just done. Each new offer starts the time again. */
-export function offerUndo(offer: UndoOffer): void {
+/** Offer to undo what was just done. Each new offer starts the time again.
+ *  What it returns takes the offer back: it wasn't done after all. */
+export function offerUndo(offer: UndoOffer): () => void {
   offers = [...offers, offer]
   claimShortcut()
   refresh(offer.focus)
   countDown()
+  return () => {
+    if (!offers.includes(offer)) return
+    offers = offers.filter((other) => other !== offer)
+    refresh()
+  }
 }
 
 /** The pointer or the focus is on the notice: it stays until both are gone. */

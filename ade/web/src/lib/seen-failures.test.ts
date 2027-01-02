@@ -86,6 +86,25 @@ describe('useSeenFailures', () => {
     vi.unstubAllGlobals()
   })
 
+  it('is seen once the chat was read on another device, not without a mark', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(document.createElement('div'))
+    const rows = ['unread', 'read', 'agent'].map((id) => ({
+      ...failed(id, 90),
+      statusChangedAt: 50,
+    }))
+    const marks: Record<string, number> = { unread: 49, read: 50 }
+    const readAt = (id: string) => marks[id]
+    let seen: ReadonlySet<string> = none
+    const Probe = () => {
+      seen = useSeenFailures(rows, none, true, readAt)
+      return null
+    }
+    act(() => root.render(createElement(Probe)))
+    expect([...seen]).toEqual(['read'])
+    act(() => root.unmount())
+  })
+
   it('takes a failure from while the connection was gone as new', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const root = createRoot(document.createElement('div'))
@@ -95,7 +114,12 @@ describe('useSeenFailures', () => {
       visible: ReadonlySet<string>
       current: boolean
     }) => {
-      seen = useSeenFailures(props.rows, props.visible, props.current)
+      seen = useSeenFailures(
+        props.rows,
+        props.visible,
+        props.current,
+        () => undefined,
+      )
       return null
     }
     const show = (rows: Row[], current: boolean, visible = none) => {
