@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The prompt cases with a real model, once with the editorial rules and once
 # without them. The first run has to pass and the second has to fail: if it
-# passes too, the cases don't notice the rules.
+# passes too, the cases don't notice the rules. Then the verdicts on a goal, once.
 #
 # Needs cargo, node, an iii CLI (III_BIN, or iii on the PATH) and
 # ANTHROPIC_API_KEY. Starts an engine of its own with iii's released llm-router
-# and provider-anthropic. About 330 short calls; every text is made up.
+# and provider-anthropic. About 390 short calls; every text is made up.
 #
 #   WRITING_MODEL        another model (provider::model), of Anthropic's
 #   WRITING_API_URL      another address for it, such as a made-up server
@@ -76,34 +76,42 @@ if [[ -z "${ready:-}" ]]; then
   exit 1
 fi
 
-cases() { # cases NAME [VARIABLE=VALUE]: writes what it says to NAME.txt
-  local name="$1"
-  shift
+cases() { # cases NAME TEST [VARIABLE=VALUE]: writes what it says to NAME.txt
+  local name="$1" test="$2"
+  shift 2
   local run=(cargo test --locked --manifest-path "$here/../../Cargo.toml" --test writing_prompts \
     --no-default-features --)
   [[ -z "${WRITING_PROMPTS_BIN:-}" ]] || run=("$WRITING_PROMPTS_BIN")
   # The router has the key; the test needs none.
   env -u ANTHROPIC_API_KEY "$@" III_URL="$url" III_NAMESPACE=default WRITING_MODEL="$model" \
-    "${run[@]}" --ignored --nocapture 2>&1 | tee "$work/$name.txt"
+    "${run[@]}" "$test" --ignored --nocapture 2>&1 | tee "$work/$name.txt"
 }
 result=0
-cases with WRITING_WITHOUT_RULES=0 || { result=1; echo 'The prompts do not hold.' >&2; }
-if cases without WRITING_WITHOUT_RULES=1; then
+cases with real_models_pass_the_cases WRITING_WITHOUT_RULES=0 || { result=1; echo 'The prompts do not hold.' >&2; }
+if cases without real_models_pass_the_cases WRITING_WITHOUT_RULES=1; then
   result=1
   echo 'It passes without the rules too: the cases do not notice them.' >&2
 fi
+cases verdicts real_models_judge_the_cases WRITING_WITHOUT_RULES=0 || { result=1; echo 'The verdicts on a goal do not hold.' >&2; }
 # Where a run stopped, or the model didn't answer each time, nothing is known
 # about the rules, and a failure is no sign that the cases notice them.
 for name in with without; do
   grep -q 'texts passed$' "$work/$name.txt" || { result=1; echo "The run $name the rules says nothing." >&2; }
 done
+grep -q 'verdicts right$' "$work/verdicts.txt" || { result=1; echo 'The run of the verdicts says nothing.' >&2; }
 
+failed() { # failed NAME: how often each case of that run failed
+  sed -n 's/.*FAILED \([^:]*\): .*/- \1/p' "$work/$1.txt" | sort | uniq -c | sed 's/^ *\([0-9]*\) - \(.*\)/- \2: \1 of 3 failed/'
+}
 {
   echo '## The writing prompts with a real model'
   for name in with without; do
     echo
     grep -h 'texts passed$' "$work/$name.txt" || echo "The run $name the rules says nothing: it stopped, or not every text was written."
-    sed -n 's/.*FAILED \([^:]*\): .*/- \1/p' "$work/$name.txt" | sort | uniq -c | sed 's/^ *\([0-9]*\) - \(.*\)/- \2: \1 of 3 failed/'
+    failed "$name"
   done
+  echo
+  grep -h 'verdicts right$' "$work/verdicts.txt" || echo 'The run of the verdicts says nothing: it stopped, or not every verdict was given.'
+  failed verdicts
 } | tee -a "$summary"
 exit "$result"

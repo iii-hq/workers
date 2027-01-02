@@ -158,7 +158,7 @@ const meta = {
 export default meta
 type Story = StoryObj
 
-/** The list grouped by project: 3 newest, "1 more", an empty project, No project last. */
+/** The list grouped by project: all four of one, an empty project, No project last. */
 export const ListByProject: Story = {
   render: () => <Sidebar width={300} />,
 }
