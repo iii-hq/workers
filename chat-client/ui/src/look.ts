@@ -19,7 +19,13 @@ const BEGINS = /^(\s*(?:[-*•]|\d{1,9}[.)])\s+|#{1,6}\s+)/
 function words(source: string, names: Names, as: readonly As[], out: Look[]): void {
   const put = (text: string, ...more: As[]) => text && out.push({ text, as: [...as, ...more] })
   let at = 0
-  for (const found of source.matchAll(INLINE)) {
+  let next = 0
+  // `matchAll` makes the expression anew for each piece of a line, which takes the iii app's engine longer than all else.
+  for (;;) {
+    INLINE.lastIndex = next
+    const found = INLINE.exec(source)
+    if (!found) break
+    next = INLINE.lastIndex
     if (found.index < at) continue
     const g = found.groups as Record<string, string | undefined>
     put(source.slice(at, found.index))

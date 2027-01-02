@@ -1,5 +1,11 @@
 import { defineConfig } from 'vitest/config'
 
+/** Each test runs as in an iii app of today, and as in one with the field for messages: test/fake.ts reads which. */
+const app = (catalog) => ({
+  extends: true,
+  test: { name: `app ${catalog}`, env: { APP_CATALOG: `${catalog}` } },
+})
+
 export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
@@ -13,5 +19,6 @@ export default defineConfig({
     },
     testTimeout: 30_000,
     hookTimeout: 120_000,
+    projects: [app(12), app(13)],
   },
 })

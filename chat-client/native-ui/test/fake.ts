@@ -26,6 +26,10 @@ import type {
   ThreadItem,
 } from '../../ui/src/api'
 
+/** What the app draws in this run: see vitest.config.ts. */
+const APP = Number(process.env.APP_CATALOG)
+export const draws13 = APP >= 13
+
 const ana = { name: 'ana', display_name: 'Ana' }
 const bia = { name: 'bia', display_name: 'Bia' }
 
@@ -289,7 +293,7 @@ export async function open(
     ui: ui as never,
     storage: storage as never,
     micAllowed: w.mayHear,
-    ...(catalog ? { catalog } : {}),
+    catalog: catalog ?? APP,
     calls: Object.fromEntries([
       reads('status', () => {
         if (w.failing.status) throw new HostError('function_not_found', w.failing.status)

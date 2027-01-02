@@ -13,9 +13,11 @@ import {
   type JSX,
   type JsonObject,
   type NodeRef,
+  onCleanup,
   Page,
   Row,
   Show,
+  Spacer,
   StatusPanel,
   Text,
   usePage,
@@ -29,20 +31,36 @@ import { type Field, useField } from '../half-done'
 import { showPerson } from '../names'
 import { dot } from '../own'
 import {
+  Between,
   columnWidth,
   dots,
+  edge,
   fieldSide,
   firstName,
   Head,
   hasHeads,
   hasRoom,
+  isComputer,
+  isOpened,
   joined,
   lookOf,
   NO_LOOK,
   sides,
-  THREAD,
+  threadWidth,
 } from '../parts'
-import { conversation, me, online, outside, people, read, readLists, setOpen, setShown, shown } from '../state'
+import {
+  conversation,
+  me,
+  online,
+  outside,
+  people,
+  read,
+  readLists,
+  setAside,
+  setOpen,
+  setShown,
+  shown,
+} from '../state'
 import { type Talk, useTalk } from '../talk'
 import { textIn } from '../writing'
 import { Composer } from './composer'
@@ -150,6 +168,10 @@ const Foot = (props: {
   field: Field
   onReady: (send: () => void) => void
 }) => {
+  const lastOwn = () => {
+    const own = props.talk.messages().filter((m) => m.mine && m.seq > 0 && !m.deleted && !m.happened && !m.app)
+    return own[own.length - 1]
+  }
   createEffect(() => {
     // Nobody is heard where nothing can be sent.
     if (props.conversation && !canWrite(props.conversation)) props.field.recorder.drop()
@@ -167,6 +189,7 @@ const Foot = (props: {
               column={props.column}
               of={props.field}
               onSent={props.talk.wrote}
+              lastOwn={lastOwn}
               onReady={props.onReady}
             />
           </Show>
@@ -194,12 +217,16 @@ export function ConversationView(props: {
   beside?: boolean
   onLeft?: () => void
   onAgain?: () => void
+  /** The conversations, for a phone that stands half open: under the field. */
+  list?: () => JSX.Element
 }) {
   /** The thread that stands beside it. */
   const [thread, setThread] = createSignal<{ message: string; at?: string } | null>(null)
   const side = () => sides(!!props.beside, !!thread())
   /** Its own head, as the list has one: over it are neither the app's bar nor the way back. */
   const hasHead = () => !!props.beside && hasHeads()
+  /** There the title has the menu, and the button what the title has on a phone: open or not, it stays as it was. */
+  const isDesk = () => hasHead() && isComputer()
   const c = createMemo(() => conversation(props.id))
   const talk = useTalk(props.id, null, c()?.unread ? (c()?.seen ?? 0) : 0, props.at ?? takeShown(props.id))
   createEffect(() => {
@@ -219,6 +246,8 @@ export function ConversationView(props: {
     setThread(null)
     sends = own
   }
+  createEffect(() => void setAside(!!thread()))
+  onCleanup(() => void setAside(false))
   createEffect(() => {
     const now = thread()
     if (!now || hasRoom()) return
@@ -277,7 +306,7 @@ export function ConversationView(props: {
       <Avatar
         testTag="header-face"
         visible={!!c()}
-        a11yLabel={hasHead() ? 'More' : other() ? `About ${other()?.display_name}` : 'Details'}
+        a11yLabel={isDesk() ? 'More' : other() ? `About ${other()?.display_name}` : 'Details'}
         name={look().who}
         image={look().face}
         icon={look().icon}
@@ -286,8 +315,8 @@ export function ConversationView(props: {
         status={dot(other())}
         size={p.size}
         alignSelf="center"
-        // The app's title takes no press: on a phone what stands beside it does, and the menu has a button.
-        onPress={() => (hasHead() ? menu() : details())}
+        // An older app's title takes no press: on a phone what stands beside it does, and the menu has a button.
+        onPress={() => (isDesk() ? menu() : details())}
       />
     )
   }
@@ -305,10 +334,10 @@ export function ConversationView(props: {
         ref={(node) => {
           more = node
         }}
-        icon={hasHead() ? 'panel-right' : 'ellipsis'}
-        label={hasHead() ? 'Details' : 'More'}
+        icon={isDesk() ? 'panel-right' : 'ellipsis'}
+        label={isDesk() ? 'Details' : 'More'}
         visible={!!c()}
-        onPress={() => (hasHead() ? details() : menu())}
+        onPress={() => (isDesk() ? details() : menu())}
       />
     </>
   )
@@ -362,11 +391,13 @@ export function ConversationView(props: {
   return (
     <Page
       testTag="conversation"
+      weight={1}
       shortcuts={writable() ? SEND : []}
       onShortcut={() => sends()}
       title={title()}
       subtitle={under(talk, subtitle())}
       topBar={!hasHead()}
+      onPress={c() ? details : undefined}
       leading={
         <Show when={!hasHead()}>
           <Picture size={32} />
@@ -387,24 +418,32 @@ export function ConversationView(props: {
       <Show when={hasHead()} fallback={<Talks />}>
         <Row weight={1} gap={0} align="stretch">
           <Column weight={1} gap={0}>
-            <Head
-              testTag="conversation-title"
-              title={title()}
-              subtitle={under(talk, subtitle())}
-              leading={<Picture size={36} />}
-              onTitle={menu}
-              sides={[24, 14]}
-            >
-              <Buttons />
-            </Head>
-            {bookmarks.bar()}
-            <Talks />
+            {/* Half open and standing, what is said is on the upper half, and what one does on the lower. */}
+            <Column testTag="above" weight={edge() ? null : 1} height={edge()?.at ?? null} gap={0}>
+              <Head
+                testTag="conversation-title"
+                title={title()}
+                subtitle={under(talk, subtitle())}
+                leading={<Picture size={36} />}
+                onTitle={() => (isDesk() ? menu() : details())}
+                sides={isOpened() ? [14, 8] : [24, 14]}
+              >
+                <Buttons />
+              </Head>
+              {bookmarks.bar()}
+              <Talks />
+            </Column>
+            <Show when={edge()}>{(at) => <Spacer size={at().size} />}</Show>
             <Below />
+            <Show when={edge()}>
+              <Divider />
+              {props.list?.()}
+            </Show>
           </Column>
           <Show when={thread()} keyed>
             {(now: { message: string; at?: string }) => (
               <>
-                <Divider vertical />
+                <Between />
                 <Beside
                   conversation={props.id}
                   message={now.message}
@@ -506,12 +545,12 @@ function Beside(props: {
     () => !hasRoom(),
   )
   return (
-    <Column testTag="beside" width={THREAD} gap={0}>
+    <Column testTag="beside" width={threadWidth()} gap={0}>
       <Head testTag="thread-title" title="Replies" subtitle={subtitle()} sides={[20, 8]}>
         <IconButton testTag="close-thread" icon="x" label="Close the thread" onPress={props.onClose} />
       </Head>
-      <Said side={18} column={THREAD} narrow />
-      <Below side={10} column={THREAD} onReady={props.onReady} />
+      <Said side={18} column={threadWidth()} narrow />
+      <Below side={10} column={threadWidth()} onReady={props.onReady} />
     </Column>
   )
 }

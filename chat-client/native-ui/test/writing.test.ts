@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { DraftItem, Scheduled } from '../../ui/src/api'
-import { command, message, open, person, teamEmoji, type World, world } from './fake'
+import { command, draws13, message, open, person, teamEmoji, type World, world } from './fake'
 
 type Host = Awaited<ReturnType<typeof open>>['host']
 const PAUSE = 2_100
@@ -10,7 +10,10 @@ const into = async (host: Host, id = 'general') => {
   await host.itemPress('conversations', id)
   await host.tick(20)
 }
-const field = (host: Host, tag = 'message') => host.prop(tag, 'value')
+/** A newer app shows the mark as what it makes, with a ground while it is on. */
+const isOn = (host: Host) => (draws13 ? host.prop('mark-bold', 'kind') === 'quiet' : host.prop('mark-bold', 'selected'))
+const field = (host: Host, tag = 'message') =>
+  draws13 && (tag === 'message' || tag === 'reply') ? host.field(tag).text : String(host.prop(tag, 'value'))
 const type = async (host: Host, text: string, tag = 'message') => {
   await host.type(tag, text)
   await host.tick(20)
@@ -194,6 +197,26 @@ describe('what is offered over the field', () => {
     expect(field(host)).toBe('done :robot-team: ')
   })
 
+  test('emoji, when all of them cannot be had: they are asked for once for each letter', async () => {
+    let asked = 0
+    const { host } = await open(
+      world(),
+      {},
+      {
+        'emoji::all': () => {
+          asked += 1
+          throw new Error('not now')
+        },
+      },
+    )
+    await into(host)
+    await type(host, 'done :r')
+    expect(asked).toBe(1)
+    await type(host, 'done :ro')
+    expect(asked).toBe(2)
+    expect(offered(host)[0]).toBe(':rocket:: ')
+  })
+
   test('commands, with what the first one does', async () => {
     const w = world()
     w.commands.push(command('topic', '/topic', 'Say what this channel is for', 1, false))
@@ -305,6 +328,10 @@ describe('under the words', () => {
     w.emoji = [teamEmoji('lgtm')]
     const { host } = await open(w, {})
     await into(host)
+    // A phone writes the @ itself.
+    expect(host.findAll('mention')).toHaveLength(0)
+    await host.env({ width: 1280, windowClass: 'wide' })
+    await host.tick(20)
     await type(host, 'hi')
     await press(host, 'mention')
     expect(field(host)).toBe('hi @')
@@ -316,10 +343,11 @@ describe('under the words', () => {
     expect(host.findAll('formatting')).toHaveLength(0)
     await press(host, 'format')
     await press(host, 'mark-bold')
-    expect([field(host), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **', true])
-    await type(host, 'fine :lgtm: **really')
+    expect([field(host), isOn(host)]).toEqual([draws13 ? 'fine :lgtm: ****' : 'fine :lgtm: **', true])
+    if (draws13) await host.field('message').type('really')
+    else await type(host, 'fine :lgtm: **really')
     await press(host, 'mark-bold')
-    expect([field(host), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **really**', false])
+    expect([field(host).trim(), isOn(host)]).toEqual(['fine :lgtm: **really**', false])
   })
 
   test('puts a link on the last word, and takes only an address', async () => {
@@ -489,7 +517,9 @@ describe("the team's emoji", () => {
     const row = (key: string) => (host.items('messages') as Record<string, any>[]).find((r) => r.key === key)
     expect(row('a')?.text.trim()).toBe('It is ![:lgtm:](emoji:lgtm) and `:lgtm:` at https://a.dev/:lgtm: or :gone:')
     expect(row('a')?.images['emoji:lgtm'].file.payload).toEqual({ file: 'file-lgtm' })
-    expect(row('a')?.reaction0.text).toBe(':lgtm: 1')
+    expect(row('a')?.reaction0).toMatchObject(
+      draws13 ? { text: ':lgtm:', count: '1' } : { text: ':lgtm: 1', count: '' },
+    )
     expect(row('b')?.images).toEqual({})
     await host.itemPress('messages', 'a', 'reaction-0')
     await host.tick(20)

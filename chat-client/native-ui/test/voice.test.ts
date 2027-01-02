@@ -361,6 +361,8 @@ describe('a recording goes on', () => {
     ['a window made narrower', ['wide', 'web', 1368, 900], ['compact', 'web', 390, 800]],
     ['one with no room for a thread beside', ['wide', 'web', 1368, 900], ['wide', 'web', 800, 900]],
     ['a phone that is turned', ['compact', 'ios', 390, 800], ['wide', 'ios', 850, 390]],
+    ['a phone that is opened', ['compact', 'ios', 466, 624], ['compact', 'ios', 669, 813]],
+    ['one that is closed', ['wide', 'ios', 879, 648], ['compact', 'ios', 466, 624]],
     ['a tablet with another app beside', ['wide', 'ios', 1180, 820], ['compact', 'ios', 400, 820]],
   ].map(([name, ...both]) => {
     const [from, to] = (both as [string, string, number, number][]).map(([windowClass, platform, width, height]) => ({

@@ -43,10 +43,10 @@ export const INLINE = new RegExp(
     String.raw`(?<![\p{L}\p{N}_])_(?<under>[^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])`,
     String.raw`!?\[(?<label>[^\]\n]+)\]\((?<href>(?:https?:\/\/|mailto:)[^\s)]+)\)`,
     String.raw`(?<![\p{L}\p{N}])(?<url>https?:\/\/[^\s<>]+|iii:\/\/chat\/[\w-]+|www\.[\p{L}\p{N}-]+\.[^\s<>]+)`,
-    String.raw`(?<![\p{L}\p{N}._%+\-])(?<mail>[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)+)`,
-    String.raw`(?<![\p{L}\p{N}])@(?<person>[\p{L}\p{N}_.\-]+)`,
-    String.raw`(?<![\p{L}\p{N}&/])#(?<channel>[\p{L}\p{N}_\-]+)`,
-    String.raw`(?<![\p{L}\p{N}]):(?<emoji>[a-z0-9_\-]{1,32}):`,
+    String.raw`(?<![\p{L}\p{N}._%+-])(?<mail>[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+)`,
+    String.raw`(?<![\p{L}\p{N}])@(?<person>[\p{L}\p{N}_.-]+)`,
+    String.raw`(?<![\p{L}\p{N}&/])#(?<channel>[\p{L}\p{N}_-]+)`,
+    String.raw`(?<![\p{L}\p{N}]):(?<emoji>[a-z0-9_-]{1,32}):`,
   ].join('|'),
   'gu',
 )
@@ -75,7 +75,7 @@ export function inline(source: string, names: Names): Inline[] {
     value.split('\n').forEach((line, i) => {
       if (i > 0) out.push({ is: 'break' })
       if (!line) return
-      const last = out.at(-1)
+      const last = out[out.length - 1]
       if (last?.is === 'text') last.text += line
       else out.push({ is: 'text', text: line })
     })

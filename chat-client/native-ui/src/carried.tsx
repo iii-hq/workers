@@ -4,6 +4,7 @@
  */
 import {
   Avatar,
+  Band,
   type Bound,
   Box,
   Button,
@@ -18,13 +19,45 @@ import {
   Text,
   Waveform,
 } from '@iii-dev/native-ui'
-import { tall } from './parts'
+import { draws13 } from './drawn'
+import { isWide, tall } from './parts'
 import type { Asked, Choice, Row as MessageRow, Shown, Spoken } from './rows'
 
 type Press = (row: MessageRow) => void
 
-/** One to press: its colour with the number on it, and under it what it says and who chose it. */
+/** One to press: all that it says on its colour, and under it who chose it. */
 const One = (p: { of: Bound<Choice>; all: Bound<Asked>; onPress: Press; onLongPress: Press; at: number }) => (
+  <Column visible={p.of.on} width={p.all.wide} gap={6}>
+    <Card
+      testTag={`choice-${p.at}`}
+      flush
+      tone={p.of.mine}
+      a11yLabel={p.of.label}
+      onPress={p.onPress}
+      onLongPress={p.onLongPress}
+    >
+      {/* In the row of a List a share of the room is none, so what stands at the foot is spread from the top. */}
+      <Band fill={p.of.fill} height={tall()} padding={[10, 10, 12, 12]} justify="spaceBetween">
+        <Text visible={p.of.hasFigure} size={p.of.large} fontWeight="semibold" maxLines={1} text={p.of.number} />
+        <Text visible={p.of.isWords} role="heading" fontWeight="semibold" maxLines={3} text={p.of.text} />
+        <Column>
+          <Image
+            visible={p.of.hasCrew}
+            src={p.of.crew}
+            width={isWide() ? 48 : 40}
+            height={isWide() ? 36 : 30}
+            alignSelf="end"
+          />
+          <Text visible={p.of.hasFigure} role="strong" fontWeight="semibold" maxLines={2} text={p.of.text} />
+        </Column>
+      </Band>
+    </Card>
+    <Text role="small" tone="muted" maxLines={2} padding={[0, 2]} text={p.of.who} />
+  </Column>
+)
+
+/** In an older app its colour is a picture with the number on it, and what it says stands under that. */
+const Old = (p: { of: Bound<Choice>; all: Bound<Asked>; onPress: Press; onLongPress: Press; at: number }) => (
   <Column visible={p.of.on} width={p.all.wide} gap={4}>
     <Card
       testTag={`choice-${p.at}`}
@@ -56,12 +89,13 @@ export const Question = (p: {
   onAnswer: (row: MessageRow, at: number) => void
   onLongPress: Press
 }) => {
+  const Choice = draws13() ? One : Old
   const Tile = (t: { of: Bound<Choice>; at: number }) => (
-    <One of={t.of} all={p.of} at={t.at} onPress={(row) => p.onAnswer(row, t.at)} onLongPress={p.onLongPress} />
+    <Choice of={t.of} all={p.of} at={t.at} onPress={(row) => p.onAnswer(row, t.at)} onLongPress={p.onLongPress} />
   )
   return (
     <Card testTag="question" visible={p.of.on} width={p.of.room} padding={[13, 11, 12, 11]} gap={10}>
-      <Text role="heading" padding={[0, 4]} text={p.of.question} />
+      <Text role="heading" fontWeight="semibold" padding={[0, 4]} text={p.of.question} />
       <Row gap={6} align="start" wrap>
         <Tile of={p.of.choice0} at={0} />
         <Tile of={p.of.choice1} at={1} />

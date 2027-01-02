@@ -2,7 +2,7 @@
  * The files of a message that is being written. Each goes to the worker as soon as it was chosen, and the message names
  * it by the id that it has there. The app sends them: nothing of what is in them comes here.
  */
-import { createSignal, iii, type PickedFile } from '@iii-dev/native-ui'
+import { createSignal, drawsCatalog, iii, type PickedFile, type RefusedFile } from '@iii-dev/native-ui'
 import type { Message, ThingItem } from './api'
 import { act, call, isError, say } from './api'
 import { size } from './rows'
@@ -35,7 +35,7 @@ const change = (key: string, id: number, to: Partial<Attached>) =>
   )
 
 /** An older app has no way to choose one. */
-export const canAttach = () => iii.env.catalog >= 11
+export const canAttach = () => drawsCatalog(11)
 
 const WHY = {
   too_many: `A message has at most ${MOST} files.`,
@@ -44,34 +44,49 @@ const WHY = {
   unreadable: 'It can not be read. A folder can not be sent.',
 }
 
+/** How many more a message takes, and how large each. */
+export const takes = (key: string) => ({
+  max: MOST - filesIn(key).length,
+  maxBytes: status()?.max_file_bytes,
+  preview: true,
+})
+
 export const attach = (key: string, conversation: string) =>
   act(async () => {
-    const max = MOST - filesIn(key).length
-    if (max < 1) throw new Error(WHY.too_many)
-    const maxBytes = status()?.max_file_bytes
-    const { files, refused } = await iii.files.pick({ max, maxBytes, preview: true })
-    const [no] = refused
-    if (no) {
-      const why = no.why === 'too_big' ? `It is larger than ${size(maxBytes ?? 0)}.` : WHY[no.why]
-      const more = refused.length > 1 ? ` ${refused.length - 1} more could not be taken.` : ''
-      iii.ui.toast(no.why === 'too_many' ? why : `${no.name}: ${why}${more}`, 'error')
-    }
-    for (const file of files) picked.set(file.id, file)
-    put(key, [
-      ...filesIn(key),
-      ...files.map(({ id, name, mime, size, preview }) => ({
-        id,
-        name,
-        mime,
-        size,
-        preview,
-        part: 0,
-        file: null,
-        error: size === 0 ? 'This is empty' : null,
-      })),
-    ])
-    for (const file of files) if (file.size > 0) send(key, conversation, file)
+    if (takes(key).max < 1) throw new Error(WHY.too_many)
+    const { files, refused } = await iii.files.pick(takes(key))
+    take(key, conversation, files, refused)
   })
+
+/** Those that were chosen, or pasted into the field, or dropped on it. */
+export function take(key: string, conversation: string, all: readonly PickedFile[], refused: readonly RefusedFile[]) {
+  const [no] = refused
+  const { max, maxBytes } = takes(key)
+  // One that was dropped while another was on its way in may be one too many.
+  const files = all.slice(0, max)
+  for (const file of all.slice(max)) file.drop()
+  const why = no ? no.why : files.length < all.length ? 'too_many' : null
+  if (why) {
+    const more = refused.length > 1 ? ` ${refused.length - 1} more could not be taken.` : ''
+    const words = why === 'too_big' ? `It is larger than ${size(maxBytes ?? 0)}.` : WHY[why]
+    iii.ui.toast(why === 'too_many' ? words : `${no?.name}: ${words}${more}`, 'error')
+  }
+  for (const file of files) picked.set(file.id, file)
+  put(key, [
+    ...filesIn(key),
+    ...files.map(({ id, name, mime, size, preview }) => ({
+      id,
+      name,
+      mime,
+      size,
+      preview,
+      part: 0,
+      file: null,
+      error: size === 0 ? 'This is empty' : null,
+    })),
+  ])
+  for (const file of files) if (file.size > 0) send(key, conversation, file)
+}
 
 function send(key: string, conversation: string, file: PickedFile) {
   const { id } = file

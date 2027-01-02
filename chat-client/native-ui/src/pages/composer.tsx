@@ -9,11 +9,13 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  type FieldKey,
   For,
   Icon,
   IconButton,
   Index,
   iii,
+  type JSX,
   type NodeRef,
   onCleanup,
   Row,
@@ -27,22 +29,25 @@ import { type Asking, ready as canAsk, choicesIn } from '../../../ui/src/ask'
 import { beginsCommand, commandLine, readCommand, saidIn } from '../../../ui/src/commands'
 import { asksBefore, type Choice, choicesFor, wordAt } from '../../../ui/src/complete'
 import { withEmoji } from '../../../ui/src/emoji'
-import type { Mark } from '../../../ui/src/format'
+import { format, type Mark, marksAt, withoutEmpty } from '../../../ui/src/format'
 import { goesOut, NEEDS_A_MACHINE, waitsIn } from '../../../ui/src/later'
 import { plain } from '../../../ui/src/plain'
 import { Adding } from '../add'
 import type { Command, Conversation, Message, Ran } from '../api'
 import { act, call, say, silent } from '../api'
-import { allThere, filesIn, takeFiles, takeOut } from '../attached'
+import { allThere, canAttach, filesIn, take, takeFiles, takeOut, takes } from '../attached'
+import { useCaret } from '../caret'
 import { leave } from '../conversation-actions'
+import { draws13 } from '../drawn'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { AskCard, fileWidth, Going, GoingThing, HeldTray, MakeIt, Offer, Tray, UnderTray, Words } from '../field'
+import { AskCard, fileWidth, Going, GoingThing, HeldTray, MakeIt, Offer, Signs, Tray, UnderTray, Words } from '../field'
 import { discards, type Field } from '../half-done'
 import { useHeld } from '../held'
+import { looksOf } from '../looks'
 import { closed, goesOn, isOn, lastWord, MARKS, withLink, withMark } from '../marks'
 import { used } from '../own'
-import { hasHeads, joined } from '../parts'
+import { isComputer, isWide, joined } from '../parts'
 import { Paused } from '../paused'
 import { namesOf, withoutQuestion } from '../question'
 import { quoted, setQuoted } from '../quote'
@@ -57,6 +62,9 @@ import { commandsOf, drafts, emoji, scheduled, textIn, write } from '../writing'
 const TOOL = 42
 /** What stands in a box of its own: what adds to a message, and what sends it. */
 const BOX = 40
+
+/** Whether what follows stands in a block of code, where Enter is a new line. */
+const inCode = (before: string) => (before.match(/^\s*(?:```|~~~)/gm)?.length ?? 0) % 2 === 1
 
 /** A message has up to so many letters; the worker refuses more. */
 const MAX_TEXT = 12_000
@@ -83,6 +91,8 @@ export function Composer(props: {
   /** What stands in it besides its words. */
   of: Field
   onSent: (message: string) => void
+  /** What the person wrote last: the arrow up in an empty field changes it. */
+  lastOwn: () => Message | undefined
   /** Given what sends it, for the page's own keys, and again as it is written in: two may be on one page. */
   onReady: (send: () => void) => void
 }) {
@@ -97,8 +107,8 @@ export function Composer(props: {
   const text = () => (editing() ? edited() : textIn(key))
   /** How wide it is inside, without its edge and the room beside that. */
   const room = () => props.column - 2 * props.side - 22
-  /** Five of them between the first button and the last, which the smallest phones have less room for. */
-  const tool = () => Math.min(TOOL, Math.floor((room() - 2 * BOX) / 5))
+  /** Up to five of them between the first button and the last, which the smallest phones have less room for. */
+  const tool = () => Math.min(TOOL, Math.floor((room() - 2 * BOX) / (isWide() ? 5 : 4)))
   let told = 0
   drafts.place(key, props.conversation.id, props.thread)
   const cancel = async () => {
@@ -122,6 +132,7 @@ export function Composer(props: {
       void call('typing', { conversation: props.conversation.id, thread: props.thread }).catch(() => {})
     }
   }
+  const { written, write: put, insert, typed, value } = useCaret(text, change)
   createEffect(() => {
     const quote = quoted()
     if (quote?.key !== key) return
@@ -153,14 +164,26 @@ export function Composer(props: {
     return now?.is === 'none' ? now.why : null
   }
 
-  /* what completes the last word: the field does not say where its caret is */
+  /* what completes the word at the caret */
 
-  const word = () => (editing() && text().startsWith('/') ? null : wordAt(text(), text().length))
+  const word = createMemo(() => {
+    const { text: now, from, to } = written()
+    return from !== to || (editing() && now.startsWith('/')) ? null : wordAt(now, from)
+  })
+  /** The word whose list the person sent away. */
+  const [hidden, setHidden] = createSignal<string | null>(null)
+  const wordKey = () => {
+    const now = word()
+    return now ? `${now.start}${now.mark}` : null
+  }
+  createEffect(() => {
+    if (wordKey() !== hidden()) setHidden(null)
+  })
   createEffect(() => {
     if (word()?.mark === ':' && word()?.query) void askEmoji()
   })
   const choices = createMemo(() => {
-    if (!word()) return []
+    if (!word() || wordKey() === hidden()) return []
     return choicesFor(
       {
         conversation: props.conversation,
@@ -172,13 +195,24 @@ export function Composer(props: {
         presence: !!status()?.can.people,
       },
       text(),
-      text().length,
+      written().from,
     )
   })
-  const choose = (choice: Choice) => {
-    const from = word()?.start
-    if (from !== undefined) change(text().slice(0, from) + choice.insert)
+  const choose = (choice: Choice | undefined) => {
+    const start = word()?.start
+    if (start === undefined || !choice) return
+    const { text: now, to } = written()
+    const upTo = now.slice(0, start) + choice.insert
+    put({ text: upTo + now.slice(to), from: upTo.length, to: upTo.length })
   }
+  /** The one that the arrows are at. */
+  const [walked, setAt] = createSignal(0)
+  const picked = () => Math.min(walked(), choices().length - 1)
+  createEffect(() => {
+    choices()
+    setAt(0)
+  })
+
   /* what goes with the words */
 
   const added = () => (editing() ? { ask: null, things: [] } : addedIn(key))
@@ -197,12 +231,20 @@ export function Composer(props: {
     changeAdded(key, { ask, from: { text: text(), left: rest } })
     // Behind a name there is room for the next word: nobody else is offered.
     change(rest && `${rest} `)
+    // The answers and the keyboard do not go together on a phone.
+    if (!isComputer() && field) iii.ui.focus(field, false)
   }
   /** The words it was made of come back, unless others were written since. */
   const dropAsk = () => {
     const { from } = added()
     changeAdded(key, { ask: null, from: null })
     if (from && text().trim() === from.left) change(from.text)
+  }
+  /** The answers that the person wants to stay words. */
+  const [refused, setRefused] = createSignal('')
+  const makes = () => {
+    const ask = offered()
+    return ask && ask.options.join('\n') !== refused() ? ask : null
   }
   const isAdding = () => sheet() === 'add'
   const Add = () => <Adding field={key} conversation={props.conversation} onDone={() => setSheet(null)} />
@@ -231,7 +273,7 @@ export function Composer(props: {
 
   /** The marks that were begun with a button: what is left open is closed when it goes. */
   const begun = new Set<Mark>()
-  const finished = () => closed(text(), begun).trim()
+  const finished = () => (draws13() ? withoutEmpty(written()) : closed(text(), begun)).trim()
   /** Of what goes out, as the worker counts it: an emoji is one letter, not two. */
   const left = () => {
     const goes = text().length > MAX_TEXT / 2 ? finished() : text()
@@ -239,12 +281,25 @@ export function Composer(props: {
     return MAX_TEXT - (said.length > MAX_TEXT / 2 ? [...said].length : said.length)
   }
   const mark = async (which: Mark) => {
+    const { text: all, from, to } = written()
+    if (which !== 'link' && draws13()) {
+      const next = format(written(), which)
+      // It steps out of the mark: the app moves the caret only with other words.
+      const isOut = next.text === all && from === to
+      put(
+        isOut
+          ? { text: `${all.slice(0, next.from)} ${all.slice(next.from)}`, from: next.from + 1, to: next.from + 1 }
+          : next,
+      )
+      return
+    }
     if (which !== 'link') {
-      change(withMark(text(), which))
+      change(withMark(all, which))
       if (isOn(text(), which)) begun.add(which)
       return
     }
-    const on = lastWord(text())
+    const upTo = all.slice(0, to)
+    const on = all.slice(from, to).replace(/\s+/g, ' ').trim() || lastWord(upTo)
     const address = await iii.ui.prompt({
       title: 'Link',
       message: on ? `“${plain(on) || on}” leads there.` : undefined,
@@ -253,8 +308,8 @@ export function Composer(props: {
       keyboard: 'url',
     })
     if (!address?.trim()) return
-    const linked = withLink(text(), address)
-    if (linked) change(linked)
+    const linked = withLink(upTo, address, all.slice(from, to) || on)
+    if (linked) put({ text: linked + all.slice(to), from: linked.length, to: linked.length })
     else iii.ui.toast('That is no address.', 'error')
   }
 
@@ -419,7 +474,7 @@ export function Composer(props: {
 
   let field: NodeRef | undefined
   const mention = () => {
-    change(`${text()}${/\S$/.test(text()) ? ' ' : ''}@`)
+    insert('@', true)
     if (field) iii.ui.focus(field)
   }
   const hasMore = () => files().length > 0 || !!added().ask || added().things.length > 0
@@ -442,9 +497,10 @@ export function Composer(props: {
       ask,
       recorder.on(),
       recorder.words().length > 0,
-      sheet() === 'add',
+      !draws13() && sheet() === 'add',
     ].map((is) => Number(!!is))
-    const some = `${choices().length} ${first()?.id ?? ''}`
+    // What lies over the page takes no room in it.
+    const some = `${draws13() ? 0 : choices().length} ${first()?.id ?? ''}`
     const [letters, lines] = [text().length, text().split('\n').length]
     const isTall = letters > 50 || lines > 2
     if (!isTall && some === '0 ' && !parts.some(Boolean)) return ''
@@ -465,6 +521,48 @@ export function Composer(props: {
     left() >= 0 &&
     isWhole()
   props.onReady(go)
+
+  /* how it is drawn */
+
+  const marks = createMemo(() => marksAt(written()))
+  const looks = createMemo(() => (draws13() ? looksOf(text()) : []))
+  const keys = (): FieldKey[] | null => {
+    if (choices().length > 0) return ['arrowup', 'arrowdown', 'enter', 'tab', 'escape']
+    if (makes()) return ['tab', 'escape']
+    return editing() ? ['escape'] : text() ? null : ['arrowup']
+  }
+  const onKey = (pressed: FieldKey) => {
+    const many = choices().length
+    if (many > 0) {
+      if (pressed === 'arrowdown') setAt((picked() + 1) % many)
+      else if (pressed === 'arrowup') setAt((picked() + many - 1) % many)
+      else if (pressed === 'escape') setHidden(wordKey())
+      else choose(choices()[picked()])
+    } else if (makes()) {
+      if (pressed === 'tab') makeIt()
+      // From here on Tab leaves the field again.
+      else if (pressed === 'escape') setRefused(makes()?.options.join('\n') ?? '')
+    } else if (pressed === 'escape') void cancel()
+    else if (pressed === 'arrowup' && !text()) {
+      const own = props.lastOwn()
+      if (own) props.of.edit(own)
+    }
+  }
+  /** The field's card has no room of its own in a newer app: what stands in it brings it. */
+  const inset = (over: number, under = 0): [number, number, number, number] | null =>
+    draws13() ? [over, 10, under, 10] : null
+  const offer = (): JSX.Element => (
+    <Show when={choices().length > 0}>
+      <Offer mark={word()?.mark ?? ''} choices={choices()} picked={picked()} onChoose={choose} />
+    </Show>
+  )
+  const adding = (): JSX.Element => (
+    <Show when={isAdding() && isComputer()}>
+      <Card testTag="adding" kind={draws13() ? 'raised' : 'card'} width={394} padding={7} alignSelf="start">
+        <Add />
+      </Card>
+    </Show>
+  )
   return (
     <Column gap={8} padding={[8, props.side]}>
       <Paused conversation={props.conversation} />
@@ -498,9 +596,7 @@ export function Composer(props: {
           </Show>
         </Row>
       </Show>
-      <Show when={choices().length > 0}>
-        <Offer mark={word()?.mark ?? ''} choices={choices()} onChoose={choose} />
-      </Show>
+      <Show when={!draws13()}>{offer()}</Show>
       <Show when={first()}>
         {(one) => (
           <HeldTray
@@ -512,21 +608,21 @@ export function Composer(props: {
           />
         )}
       </Show>
-      {/* On a computer it stands over the button; the app has nothing that floats. On a phone it comes from below. */}
-      <Show when={isAdding() && hasHeads()}>
-        <Card testTag="adding" width={394} padding={7} alignSelf="start">
-          <Add />
-        </Card>
-      </Show>
-      <Box>
+      {/* On a computer it stands over the button, and on a phone it comes from below. */}
+      <Show when={!draws13()}>{adding()}</Show>
+      <Box
+        testTag="around-field"
+        above={<Show when={draws13()}>{offer()}</Show>}
+        onDismiss={() => setHidden(wordKey())}
+      >
         <Show when={isSealed() && me()}>{(who) => <Tray who={who()} icon="lock" rule="Encrypted end to end" />}</Show>
         <Column gap={0} width={-1}>
           <Show when={isSealed()}>
             <UnderTray />
           </Show>
-          <Card padding={[10, 10, 8, 10]} gap={6}>
+          <Card kind={draws13() ? 'raised' : 'card'} padding={draws13() ? 0 : [10, 10, 8, 10]} gap={draws13() ? 0 : 6}>
             <Show when={editing()}>
-              <Row gap={8} align="center">
+              <Row gap={8} align="center" padding={inset(8)}>
                 <Icon name="pencil" size={14} tone="muted" />
                 <Text role="small" tone="secondary" weight={1}>
                   Editing your message
@@ -539,32 +635,36 @@ export function Composer(props: {
             <Show
               when={!recorder.on()}
               fallback={
-                <Speaking
-                  of={recorder}
-                  send={
-                    <Button
-                      testTag="send-spoken"
-                      small
-                      width={BOX}
-                      height={BOX}
-                      a11yLabel={recorder.as() === 'voice' ? 'Send' : 'Put the words into the message'}
-                      icon="arrow-up"
-                      kind="primary"
-                      loading={recorder.busy()}
-                      onPress={() => void sendSpoken()}
-                    />
-                  }
-                />
+                <Column gap={6} padding={inset(10, 8)}>
+                  <Speaking
+                    of={recorder}
+                    send={
+                      <Button
+                        testTag="send-spoken"
+                        small
+                        width={BOX}
+                        height={BOX}
+                        a11yLabel={recorder.as() === 'voice' ? 'Send' : 'Put the words into the message'}
+                        icon="arrow-up"
+                        kind="primary"
+                        loading={recorder.busy()}
+                        onPress={() => void sendSpoken()}
+                      />
+                    }
+                  />
+                </Column>
               }
             >
               <Show when={added().ask}>
                 {(ask) => (
-                  <AskCard
-                    of={ask()}
-                    room={room()}
-                    onChange={(next) => changeAdded(key, { ask: next })}
-                    onOut={dropAsk}
-                  />
+                  <Column gap={draws13() ? 8 : 6} padding={inset(10)}>
+                    <AskCard
+                      of={ask()}
+                      room={room()}
+                      onChange={(next) => changeAdded(key, { ask: next })}
+                      onOut={dropAsk}
+                    />
+                  </Column>
                 )}
               </Show>
               <Words
@@ -577,14 +677,25 @@ export function Composer(props: {
                     ? 'Reply in the thread'
                     : `Message ${props.conversation.kind === 'direct' ? '' : '#'}${props.conversation.title}`
                 }
-                value={text()}
-                onChange={(typed) => change(goesOn(text(), typed))}
+                value={value()}
+                look={looks()}
+                keys={keys()}
+                takesFiles={!editing() && canAttach() ? { ...takes(key), max: Math.max(1, takes(key).max) } : null}
+                onChange={(now) => change(goesOn(text(), now))}
+                onType={typed}
+                onKey={onKey}
+                onSubmit={() => (inCode(text().slice(0, written().from)) ? insert('\n') : go())}
+                onFiles={(files, refused) => take(key, props.conversation.id, files, refused)}
               />
-              <Show when={offered()}>
-                {(ask) => <MakeIt options={room() > 500 ? ask().options : []} onPress={makeIt} />}
+              <Show when={makes()}>
+                {(ask) => (
+                  <Column padding={inset(2, 6)}>
+                    <MakeIt options={room() > 500 ? ask().options : []} onPress={makeIt} />
+                  </Column>
+                )}
               </Show>
               <Show when={files().length + added().things.length > 0}>
-                <Scroll testTag="attached" axis="horizontal" gap={8}>
+                <Scroll testTag="attached" axis="horizontal" gap={8} padding={inset(2, 6)}>
                   <Index each={files()}>
                     {(f) => <Going of={f()} width={fileWidth(room())} onOut={() => takeOut(key, f().id)} />}
                   </Index>
@@ -595,35 +706,43 @@ export function Composer(props: {
                   </For>
                 </Scroll>
               </Show>
-              <Show when={formatting() && choices().length === 0}>
-                <Scroll testTag="formatting" axis="horizontal" gap={8}>
-                  <For each={MARKS}>
-                    {({ mark: which, label }) => (
-                      <Chip
-                        testTag={`mark-${which}`}
-                        text={label}
-                        selected={isOn(text(), which)}
-                        onPress={() => void mark(which)}
-                      />
-                    )}
-                  </For>
+              <Show when={formatting() && (draws13() || choices().length === 0)}>
+                <Scroll testTag="formatting" axis="horizontal" gap={draws13() ? 2 : 8} padding={inset(2, 6)}>
+                  <Show when={!draws13()} fallback={<Signs on={marks()} onMark={(which) => void mark(which)} />}>
+                    <For each={MARKS}>
+                      {({ mark: which, label }) => (
+                        <Chip
+                          testTag={`mark-${which}`}
+                          text={label}
+                          selected={isOn(text(), which)}
+                          onPress={() => void mark(which)}
+                        />
+                      )}
+                    </For>
+                  </Show>
                 </Scroll>
               </Show>
-              <Row align="center">
+              <Row align="center" padding={inset(2, 10)}>
                 <Show when={!editing()}>
-                  <Button
-                    testTag="attach"
-                    small
-                    kind={isAdding() ? 'primary' : 'outline'}
-                    icon={isAdding() ? 'x' : 'plus'}
-                    a11yLabel="Add to the message"
-                    width={BOX}
-                    height={BOX}
-                    onPress={() => {
-                      if (!isAdding()) void readKinds()
-                      setSheet(isAdding() ? null : 'add')
-                    }}
-                  />
+                  <Box
+                    testTag="around-add"
+                    above={<Show when={draws13()}>{adding()}</Show>}
+                    onDismiss={() => isComputer() && setSheet(null)}
+                  >
+                    <Button
+                      testTag="attach"
+                      small
+                      kind={isAdding() ? 'primary' : 'outline'}
+                      icon={isAdding() ? 'x' : 'plus'}
+                      a11yLabel="Add to the message"
+                      width={BOX}
+                      height={BOX}
+                      onPress={() => {
+                        if (!isAdding()) void readKinds()
+                        setSheet(isAdding() ? null : 'add')
+                      }}
+                    />
+                  </Box>
                 </Show>
                 <IconButton
                   testTag="format"
@@ -633,14 +752,40 @@ export function Composer(props: {
                   active={formatting()}
                   onPress={() => setFormatting((on) => !on)}
                 />
-                <IconButton
-                  testTag="add-emoji"
-                  icon="heart"
-                  label="Emoji"
-                  size={tool()}
-                  onPress={() => setSheet('emoji')}
-                />
-                <IconButton testTag="mention" icon="at-sign" label="Mention somebody" size={tool()} onPress={mention} />
+                <Show
+                  when={draws13()}
+                  fallback={
+                    // The icons of an older app have no face.
+                    <Text
+                      testTag="add-emoji"
+                      text="🙂"
+                      a11yLabel="Emoji"
+                      size={18}
+                      align="center"
+                      width={tool()}
+                      padding={[7, 0]}
+                      onPress={() => setSheet('emoji')}
+                    />
+                  }
+                >
+                  <IconButton
+                    testTag="add-emoji"
+                    icon="smile"
+                    label="Emoji"
+                    size={tool()}
+                    onPress={() => setSheet('emoji')}
+                  />
+                </Show>
+                {/* On a phone the keyboard has it, one touch away. */}
+                <Show when={isWide()}>
+                  <IconButton
+                    testTag="mention"
+                    icon="at-sign"
+                    label="Mention somebody"
+                    size={tool()}
+                    onPress={mention}
+                  />
+                </Show>
                 <Show when={!editing() && status()?.can.voice}>
                   <IconButton
                     testTag="speak"
@@ -705,12 +850,17 @@ export function Composer(props: {
         open={sheet() === 'emoji'}
         onPick={(one) => {
           setSheet(null)
-          change(`${text()}${/\S$/.test(text()) ? ' ' : ''}${one} `)
+          insert(`${one} `, true)
         }}
         onDismiss={() => setSheet(null)}
       />
-      <Sheet testTag="add" open={isAdding() && !hasHeads()} title="Add to the message" onDismiss={() => setSheet(null)}>
-        <Show when={isAdding() && !hasHeads()}>
+      <Sheet
+        testTag="add"
+        open={isAdding() && !isComputer()}
+        title="Add to the message"
+        onDismiss={() => setSheet(null)}
+      >
+        <Show when={isAdding() && !isComputer()}>
           <Add />
         </Show>
       </Sheet>

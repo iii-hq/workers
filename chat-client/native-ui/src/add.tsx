@@ -24,7 +24,8 @@ import { lastWins } from '../../ui/src/reads'
 import type { Conversation, Thing, ThingItem, ThingKind } from './api'
 import { act, call, say } from './api'
 import { attach, attachStored, canAttach } from './attached'
-import { hasHeads, Loading } from './parts'
+import { Line } from './field'
+import { isComputer, Loading } from './parts'
 import { namesOf } from './question'
 import { size, workerOf } from './rows'
 import { status } from './state'
@@ -98,7 +99,7 @@ function Finding(props: { of: ThingKind; onBack: () => void; onChoose: (item: Th
       </Row>
       <TextField
         testTag="add-search"
-        autofocus={hasHeads()}
+        autofocus={isComputer()}
         leadingIcon="search"
         clearable
         placeholder="Search"
@@ -198,12 +199,10 @@ export function Adding(props: { field: string; conversation: Conversation; onDon
           <Card selected padding={[7, 7, 7, 12]}>
             <Row gap={10} align="center">
               <Icon name="wand-sparkles" size={14} />
-              <TextField
+              <Line
                 testTag="make-text"
-                weight={1}
                 role="body"
                 placeholder="Thursday, Friday or Monday?"
-                imeAction="done"
                 value={text()}
                 onChange={setText}
                 onSubmit={make}
@@ -219,7 +218,7 @@ export function Adding(props: { field: string; conversation: Conversation; onDon
             testTag="add-files"
             icon="paperclip"
             padding={[0, 8]}
-            title={hasHeads() ? 'Files from this computer' : 'Photos, camera and files'}
+            title={isComputer() ? 'Files from this computer' : 'Photos, camera and files'}
             onPress={files}
           />
         </Show>

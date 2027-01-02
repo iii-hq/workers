@@ -4,6 +4,7 @@ import { follows } from '../../ui/src/order'
 import { changeOf } from '../../ui/src/telling'
 import type { Day, Message, Person, PersonRef, TeamEmoji, Thing } from './api'
 import { isToday } from './days'
+import { draws13 } from './drawn'
 import { crewOf, faceOf, figureOn, groundOf, pairOf } from './face'
 import { literal, withLinks } from './links'
 import { named, withNames } from './names'
@@ -13,6 +14,8 @@ import { dots, firstName, joined, QUESTION, tall } from './parts'
 export interface Reaction {
   on: boolean
   text: string
+  /** How many gave it, where the app draws that by itself. */
+  count: string
   mine: boolean
   /** The chat's colour, on what the person said, too. */
   hue: 'teal' | 'none'
@@ -61,10 +64,17 @@ export interface Passed {
 export interface Choice {
   on: boolean
   text: string
+  /** Its colour, and a picture of nothing else for an older app. */
+  fill: string
   ground: string | null
-  /** The number of it, large, in black. */
+  /** The number of it, and a picture of that, large and in black, for an older app. */
+  number: string
   figure: string | null
   hasFigure: boolean
+  /** How large the number stands on it. */
+  large: number
+  /** It has no number: what it says stands large in its place. */
+  isWords: boolean
   /** Those who chose it, as figures. */
   crew: string | null
   hasCrew: boolean
@@ -166,6 +176,8 @@ export interface Row {
   me: boolean
   isEvent: boolean
   hasMenu: boolean
+  /** The team has it: there is something to react to, and to answer. */
+  isSent: boolean
   /** Of kind 3: a day, or where new ones begin. */
   line: string
   hasLine: boolean
@@ -215,6 +227,8 @@ export interface Row {
   hasFresh: boolean
   note: string
   noteIcon: IconName
+  /** That a message was edited is only said, as in the ADE: nothing is to be done about it. */
+  hasNoteIcon: boolean
   noteTone: Tone
   hasNote: boolean
   failed: boolean
@@ -342,7 +356,7 @@ function note(m: Message): [string, IconName, Tone] {
   if (m.doubt === 'changed_key')
     return ['Written with a key you have not accepted. Check it on their page.', 'triangle-alert', 'warning']
   if (m.doubt === 'removed_machine') return ['Written from a machine that was removed', 'triangle-alert', 'warning']
-  return m.edited && !m.deleted ? ['Edited', 'pencil', 'faint'] : ['', 'pencil', 'faint']
+  return m.edited && !m.deleted ? ['(edited)', 'pencil', 'faint'] : ['', 'pencil', 'faint']
 }
 
 /** A place of a row with nothing in it. What it does not say is nothing to the app, too. */
@@ -478,8 +492,15 @@ const passed = (m: Message, words: string, around: Around): Passed => {
 
 const name = (p: PersonRef, me: string | undefined) => (p.name === me ? 'you' : firstName(p.display_name))
 
-/** The button for more stands beside what follows another message of the same person, and takes so much of its line. */
-export const MENU = 36
+/**
+ * In an older app the button for more stands beside what follows another message of the same person, and takes so much
+ * of its line.
+ */
+export const menuRoom = () => (draws13() ? 0 : 36)
+
+/** How large a number stands on an answer so wide: all of it in one line. */
+export const largeOn = (number: string, wide: number) =>
+  Math.max(18, Math.min(48, Math.floor((wide - 20) / (number.length * 0.62 || 1))))
 
 /** What a day of the week needs, and so much more on both sides. */
 const LEAST = 72
@@ -495,13 +516,20 @@ const asked = ({ ask, deleted }: Message, { me }: Around, most: number): Asked =
     const o = ask.options[at]
     if (!o) return OFF as Choice
     const number = figureOf(o.text)
-    const [figure, crew] = [number && figureOn(number), crewOf(o.people.length)]
+    const colour = colourOfOption(o.text, at)
+    const figure = number && !draws13() ? figureOn(number) : null
+    const crew = crewOf(o.people.length)
     return {
       on: true,
       text: o.text,
-      ground: groundOf(colourOfOption(o.text, at), wide - 8, tall()),
+      fill: colour,
+      ground: draws13() ? null : groundOf(colour, wide - 8, tall()),
+      number: number ?? '',
       figure,
-      hasFigure: !!figure,
+      hasFigure: !!(draws13() ? number : figure),
+      // Two lines of words under it leave it less room.
+      large: Math.min(largeOn(number ?? '', wide), o.text.length * 7 > wide - 22 ? 36 : 48),
+      isWords: !number,
       crew,
       hasCrew: !!crew,
       who: dots(
@@ -557,7 +585,13 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
   const reaction = (at: number): Reaction => {
     const r = m.reactions[at]
     return r
-      ? { on: true, text: `${r.emoji} ${r.people.length}`, mine: r.mine, hue: r.mine ? 'teal' : 'none' }
+      ? {
+          on: true,
+          text: draws13() ? r.emoji : `${r.emoji} ${r.people.length}`,
+          count: draws13() ? `${r.people.length}` : '',
+          mine: r.mine,
+          hue: r.mine ? 'teal' : 'none',
+        }
       : (OFF as Reaction)
   }
   const pages = pagesOf(m)
@@ -573,7 +607,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
       text,
       picture: image ? hostFile(m.id, image.id) : null,
       hasPicture: !!image,
-      room: image ? [6, 14, 6, 6] : [12, 14, 12, 14],
+      room: draws13() ? (image ? [0, 14, 0, 0] : [13, 14, 13, 14]) : image ? [6, 14, 6, 6] : [12, 14, 12, 14],
       mine: m.mine && around.writable && m.seq > 0,
     }
   }
@@ -625,6 +659,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     me: does,
     isEvent: !!m.happened,
     hasMenu: !m.happened && !m.deleted,
+    isSent: m.seq > 0,
     line: '',
     hasLine: false,
     lineTone: 'muted',
@@ -632,7 +667,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     card0: card(0),
     card1: card(1),
     card2: card(2),
-    asked: asked(m, around, around.room - (kind === 1 ? MENU : 0)),
+    asked: asked(m, around, around.room - (kind === 1 ? menuRoom() : 0)),
     thing0: thing(0),
     thing1: thing(1),
     thing2: thing(2),
@@ -678,6 +713,7 @@ export function row(m: Message, before: Message | undefined, first: boolean, aro
     hasFresh: !!answered?.unread,
     note: told,
     noteIcon,
+    hasNoteIcon: noteTone !== 'faint',
     noteTone,
     hasNote: told !== '',
     failed: !!m.error,

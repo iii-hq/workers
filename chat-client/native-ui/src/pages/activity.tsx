@@ -50,7 +50,7 @@ export function ActivityPage() {
   createEffect(() => {
     const all = found.items() ?? []
     for (const it of all) if (it.new) fresh.add(`${keyOf(it)} ${it.at}`)
-    const isNew = (it: ActivityItem) => fresh.has(`${keyOf(it)} ${it.at}`)
+    const draws13 = (it: ActivityItem) => fresh.has(`${keyOf(it)} ${it.at}`)
     const drawn = (of: ActivityItem[]) =>
       of.map((it) =>
         line(keyOf(it), lineOf(it.message), {
@@ -60,7 +60,7 @@ export function ActivityPage() {
           to: { conversation: it.message.conversation, message: it.message.id, thread: it.message.thread ?? undefined },
         }),
       )
-    const [now, before] = [drawn(all.filter(isNew)), drawn(all.filter((it) => !isNew(it)))]
+    const [now, before] = [drawn(all.filter(draws13)), drawn(all.filter((it) => !draws13(it)))]
     list.set(
       now.length > 0 && before.length > 0 ? [...part('New', now), ...part('Earlier', before)] : [...now, ...before],
     )

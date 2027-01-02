@@ -1,7 +1,7 @@
 /** The people in a conversation: who wrote, who is named, and how the other one is. */
 import { describe, expect, test } from 'vitest'
 import type { ActivityItem } from '../../ui/src/api'
-import { message, open, person, world } from './fake'
+import { draws13, message, open, person, world } from './fake'
 
 const ana = { name: 'ana', display_name: 'Ana Souza' }
 const bia = { name: 'bia', display_name: 'Bia Ramos' }
@@ -26,7 +26,8 @@ const words = async (...texts: string[]) => {
     (host.items('messages') as { key: string; text: string }[]).find((r) => r.key === `m${i}`)?.text.trim(),
   )
 }
-const ANA = '[**@Ana Souza**](person:ana)'
+/** Where the app draws a name as one, one's own needs no more. */
+const ANA = draws13 ? '[@Ana Souza](person:ana)' : '[**@Ana Souza**](person:ana)'
 const BIA = '[@Bia Ramos](person:bia)'
 
 describe('who is named', () => {

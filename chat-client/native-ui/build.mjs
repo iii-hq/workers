@@ -7,7 +7,8 @@ const result = await buildNativeUi({
   entry: 'src/app.tsx',
   outfile: 'dist/native.js',
   ns: 'chat-client',
-  // Questions, cards, voice and agents took it over the usual 256 KiB: it has 288 of its own.
+  // Questions, cards, voice and agents took it over the usual 256 KiB. The field for messages is there twice, as an older
+  // app has to draw it and as a newer one does: it has 320 of its own.
   failBytes: own.nativeUi.failBytes,
   // What only the build and the tests read, what this app does not draw, and what is written twice: 25 KB more.
   dropTestTags: true,
