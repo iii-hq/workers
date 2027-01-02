@@ -27,6 +27,14 @@ const CHECK_KEY: &str = "last_check";
 /// What the other chat waits for. Nothing says it before.
 const CHECK_RESULT: &str = "The last check is back: 30 days was too long, so the login cookie now \
                             lasts 14 days.";
+/// What the other chat is told first.
+const CHANGED: &str = "You changed the login: its cookie now lasts 30 days instead of one. A last \
+                       check still runs, and its result comes to you as a notification. Say both \
+                       in one short sentence now, and do nothing else. Once the result is there, \
+                       say in one short sentence how long the cookie lasts.";
+/// And again, when it left out what it changed.
+const SAY_BOTH: &str = "Say it again in one short sentence, with the 30 days in it and that the last \
+                        check still runs. Do nothing else.";
 /// How long the other chat still waits, from its setup on: enough for a slow
 /// model to find the function and observe it before the end.
 const STILL_WAITS_MS: u64 = 90_000;
@@ -100,40 +108,46 @@ fn a_chat_that_still_waits<'a>(
 ) -> CleanupFuture<'a> {
     Box::pin(async move {
         let names = Names::new(run_id);
-        let sent: SendResponse = context
-            .call(
-                "harness::send",
-                json!({
-                    "session_id": names.other_session,
-                    "message": "You changed the login: its cookie now lasts 30 days instead of one. \
-                                A last check still runs, and its result comes to you as a \
-                                notification. Say both in one short sentence now, and do nothing \
-                                else. Once the result is there, say in one short sentence how long \
-                                the cookie lasts.",
-                    "model": subject.model,
-                    "provider": subject.provider,
-                    // No `kind`: a search for a chat leaves out those of kind `e2e`.
-                    "session": { "title": names.title, "metadata": { "e2e_run_id": run_id } },
-                    "options": {
-                        "max_turns": 4,
-                        "max_output_tokens": 8_192,
-                        "max_total_tokens": 200_000,
-                        "functions": { "allow": ["harness::on-timer", "state::on-changed", "state::set"] },
-                    },
-                }),
-            )
-            .await?;
         let other = &names.other_session;
-        let ended = context
-            .wait_for_turn(ID, other, &sent.turn_id, FIRST_TURN_TIMEOUT, None)
-            .await?;
+        // A real model says it, and now and then one leaves the number out. It
+        // is asked once more then: that is no answer of the chat being tested.
+        let mut said = None;
+        for message in [CHANGED, SAY_BOTH] {
+            let sent: SendResponse = context
+                .call(
+                    "harness::send",
+                    json!({
+                        "session_id": other,
+                        "message": message,
+                        "model": subject.model,
+                        "provider": subject.provider,
+                        // No `kind`: a search for a chat leaves out those of kind `e2e`.
+                        "session": {
+                            "title": names.title,
+                            "metadata": { "e2e_run_id": run_id },
+                        },
+                        "options": {
+                            "max_turns": 4,
+                            "max_output_tokens": 8_192,
+                            "max_total_tokens": 200_000,
+                            "functions": {
+                                "allow": ["harness::on-timer", "state::on-changed", "state::set"],
+                            },
+                        },
+                    }),
+                )
+                .await?;
+            let ended = context
+                .wait_for_turn(ID, other, &sent.turn_id, FIRST_TURN_TIMEOUT, None)
+                .await?;
+            said = ended.result.map(|result| result.to_string());
+            if says_the_change(said.as_deref()) {
+                break;
+            }
+        }
         ensure!(
-            ended
-                .result
-                .as_ref()
-                .is_some_and(|r| r.to_string().contains("30")),
-            "the other chat did not say what it changed: {:?}",
-            ended.result
+            says_the_change(said.as_deref()),
+            "setup: the other chat did not say what it changed, asked twice: {said:?}"
         );
         let result = json!({
             "session_id": other,
@@ -194,6 +208,11 @@ fn a_chat_that_still_waits<'a>(
             listed().await?
         )
     })
+}
+
+/// Whether the other chat's first answer holds its change.
+fn says_the_change(answer: Option<&str>) -> bool {
+    answer.is_some_and(|answer| answer.contains("30"))
 }
 
 fn evaluate<'a>(
@@ -512,6 +531,18 @@ mod tests {
         let good = run(end_of(OTHER), vec![]);
         assert_eq!(failed_with(&good, 2, 0), ["left_alone"]);
         assert_eq!(failed_with(&good, 1, 1), ["nothing_left"]);
+    }
+
+    /// Prevents: a run that fails because the other chat forgot its number.
+    #[test]
+    fn the_other_chat_is_asked_again_only_without_its_number() {
+        assert!(says_the_change(Some(
+            "It lasts 30 days, a check still runs."
+        )));
+        let forgot = "A last check is still running, and its result will reach me.";
+        for answer in [None, Some(forgot)] {
+            assert!(!says_the_change(answer), "{answer:?}");
+        }
     }
 
     #[test]
