@@ -97,7 +97,7 @@ fn listed(all: String[]): String[] {
 
 /// Refresh the OpenAI catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
 export fn refresh_models(): Offered metadata { internal: true } {
-  const found = look({ provider: PROVIDER, own: own() })
+  const found = look({ provider: PROVIDER, own: own() }) with { timeout: 70000 }
   const ids = listed(found.ids.or([]))
   const resting = gpt_can_rest(ids)
   const models = ids.map(id => model_of(id, resting))

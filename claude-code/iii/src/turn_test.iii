@@ -5,7 +5,7 @@ import { Said } from programs
 /// Says these lines as the program of a talk, and ends with this code.
 fn plays(lines: Json[], code: Int): Stream<Said> {
   for l in lines { yield Line { text: l.text() } }
-  yield Ended { well: code == 0, code, signal: None, how: "exit status: ${code}", lost: false, errors: "" }
+  yield Ended { well: code == 0, code, signal: None, how: "exit status: ${code}", lost: false, stopped: false, errors: "" }
 }
 fn no_progress(): Progress {
   const record = SessionRecord { session_id: "s", claude_session_id: Some(None), cwd: "", model: "", status: Working, turns: 1, total_cost_usd: 0.5, usage: Some(None), updated_at_ms: 0 }

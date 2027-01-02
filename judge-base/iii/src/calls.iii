@@ -40,11 +40,11 @@ fn call_name(judge: String, caller: String?, id: String): String throws Trouble 
   return "${judge} ${who.len()}:${who}/${id}"
 }
 /// Begins one. Two at once with one name are refused.
-fn begin(s: Service, c: Call): { id: String, name: String? } throws Trouble {
-  const left = time_left(c.timeout_ms, c.expires_at_unix_ms, s.limits.timeout)
-  const attempt_ms = c.attempt_timeout_ms ?> { Some(ms) => Some(time_of(ms, s.limits.timeout)), None => None }
+fn begin(judge: String, most: Int, c: Call): { id: String, name: String? } throws Trouble {
+  const left = time_left(c.timeout_ms, c.expires_at_unix_ms, most)
+  const attempt_ms = c.attempt_timeout_ms ?> { Some(ms) => Some(time_of(ms, most)), None => None }
   const id = uuid()
-  const name = c.request_id ?> { Some(r) => Some(call_name(s.judge, c.caller, r)), None => None }
+  const name = c.request_id ?> { Some(r) => Some(call_name(judge, c.caller, r)), None => None }
   name ?> {
     Some(n) => {
       if Named.get(n) != None { throw failed(InvalidRequest) }
@@ -75,7 +75,8 @@ fn break_off(id: String, why: Failing) {
   Calls.set(id, Running { ..r, why: Some(why) })
   land(r)
 }
-fn fly(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1, flying: r.flying.concat([w]) }) }, None => {} } }
+fn count_attempt(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1 }) }, None => {} } }
+fn fly(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, flying: r.flying.concat([w]) }) }, None => {} } }
 fn landed(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, flying: r.flying.filter(x => x.c != w.c) }) }, None => {} } }
 fn lose_usage(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, unknown_usage: true }) }, None => {} } }
 /// The call, while it goes on.
@@ -95,18 +96,17 @@ fn pause(id: String, ms: Int) throws Trouble {
   going(id)
 }
 
-const X = Service { judge: "judge-x", url: "", models_url: "", key: { variable: "X_KEY" }, limits: { request: 1000, response: 1000, timeout: 5000 } }
 fn called(caller: String?): Call = { caller, request_id: Some("run"), timeout_ms: u64(1000) }
 test "only who made a call can end it, and its name is free when it is over" {
-  const c = begin(X, called(Some("a")))
-  expect begin(X, called(Some("a"))) throws Stopped
+  const c = begin("judge-x", 5000, called(Some("a")))
+  expect begin("judge-x", 5000, called(Some("a"))) throws Stopped
   expect !cancel_named("judge-x", Some("b"), "run") && !cancel_named("judge-y", Some("a"), "run")
   expect cancel_named("judge-x", Some("a"), "run")
   expect going(c.id) throws Stopped
-  expect begin(X, called(Some("a"))) throws Stopped
+  expect begin("judge-x", 5000, called(Some("a"))) throws Stopped
   finish(c)
   expect !cancel_named("judge-x", Some("a"), "run")
-  finish(begin(X, called(Some("a"))))
+  finish(begin("judge-x", 5000, called(Some("a"))))
   expect cancel_named("judge-x", None, "run") throws Stopped
 }
 test "a call has the shorter of its two times" {

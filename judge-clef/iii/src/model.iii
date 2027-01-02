@@ -2,6 +2,8 @@
 // schema with every field and its options. Each piece becomes tokens on its own, and the head reads those of the questions and
 // of the options.
 
+import { ToldQuestion, ToldOption, Kind, Weights, Words, Spelling, ErrorCode } from judge-base
+
 const MODEL = "clef-flash"
 const REPO = "ggml-org/Clef-Flash-GGUF"
 const FILE = "Clef-Flash-Q4_K_M.gguf"
@@ -9,8 +11,10 @@ const REVISION = "4a7a08c09bc63baf043b62b5ba89dd67a0357d95"
 const TOKENIZER_REPO = "Cloudflare/clef-flash"
 const TOKENIZER_REVISION = "17f0b0ad64efb65d273590632833508766b2aae6"
 const ABOUT = "Clef-Flash: Qwen3.5-9B backbone and joint schema head, Q4_K_M (6.5 GB), Cloudflare's joint decision model"
+const TIGHT = Spelling { comma: ",", colon: ":", sorted: true, own_floats: true }
+const WORDS = Words { state: Some(TIGHT), instructions: Some(TIGHT), options: Some(Spelling { ..TIGHT, quoted: true }) }
 /// Each evaluation is a pass of its own.
-const PASS = 1
+fn together(): Int = 1
 
 const PREFIX = "<|im_start|>system\nRead the complete state and schema. Decide every field jointly. Each answer must be exactly one of that field's allowed options.<|im_end|>\n<|im_start|>user\nSTATE:\n"
 const SUFFIX = "\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nJOINT SCHEMA DECISIONS:"
@@ -21,38 +25,25 @@ type Piece = { role: Role, text: String }
 /// `schema`: all that comes after the state.
 type Job = { state: String, schema: Piece[] }
 
-fn rendered(j: Json): String = j.string().or(as_python(j, { comma: ",", colon: ":", sorted: true, indexed: false, own_floats: true }))
-/// A description that is given as null is left out.
-type Offer = { id: String, about: Json }
-fn said_or(criteria: Map<String, Json>?, id: String, usual: String): Offer = { id, about: criteria.then(c => c.get(id)).or(usual) }
-fn offers(q: Question): Offer[] = q ?> {
-  Noul { instructions: _, criteria } => [said_or(criteria, "true", "The proposition is true or the answer is yes."), said_or(criteria, "false", "The proposition is false or the answer is no.")]
-  Choice { instructions: _, criteria } => criteria.entries().map(c => Offer { id: c.key, about: c.value })
-  Score { instructions: _, criteria } => criteria.indexed().map(l => Offer { id: "${l.index}", about: l.value })
+/// True comes first. Only an option of which nothing was said has a description of the model's own.
+fn offers(q: ToldQuestion): ToldOption[] = if q.kind == IsNoul { q.options.reverse() } else { q.options }
+fn usual(name: String): Json = if name == "true" { "The proposition is true or the answer is yes." } else { "The proposition is false or the answer is no." }
+fn option_text(o: ToldOption, q: ToldQuestion): String {
+  const id: Json = o.name
+  const about = o.about.or(if q.kind == IsNoul && !o.given { usual(o.name).text() } else { "" })
+  return if about == "" { "{\"option_id\":${id.text()}}" } else { "{\"description\":${about},\"option_id\":${id.text()}}" }
 }
-type Shown = { role: Role, name: String, instructions: Json? }
-fn shown(q: Question): Shown = q ?> {
-  Noul { instructions, criteria: _ } => { role: AskNoul, name: "noul", instructions }
-  Choice { instructions, criteria: _ } => { role: AskChoice, name: "choice", instructions }
-  Score { instructions, criteria: _ } => { role: AskScore, name: "score", instructions }
-}
+fn role_of(k: Kind): Role = k ?> { IsNoul => AskNoul, IsChoice => AskChoice, IsScore => AskScore }
 fn plain(text: String): Piece = { role: Plain, text }
-fn option_text(o: Offer): String {
-  const named: Json = { option_id: o.id }
-  const whole: Json = { description: o.about, option_id: o.id }
-  return rendered(if o.about == null { named } else { whole })
-}
-fn schema_of(e: Evaluation): Piece[] {
+fn schema_of(e: Told): Piece[] {
   let out = [plain("\n\nSCHEMA FIELDS:\n")]
-  for q in e.questions.entries().indexed() {
-    const s = shown(q.value.value)
-    const asked_ = s.instructions.or(null)
-    out.push(plain("\nFIELD ${q.index + 1}\nID: ${q.value.key}\nTYPE: ${s.name}\nINSTRUCTION: "))
-    out.push({ role: s.role, text: if asked_ == null || asked_ == "" { q.value.key } else { rendered(asked_) } })
+  for q in e.questions.indexed() {
+    out.push(plain("\nFIELD ${q.index + 1}\nID: ${q.value.id}\nTYPE: ${q.value.kind}\nINSTRUCTION: "))
+    out.push({ role: role_of(q.value.kind), text: q.value.instructions.filter(i => i != "").or(q.value.id) })
     out.push(plain("\nALLOWED OPTIONS:\n"))
-    for o in offers(q.value.value).indexed() {
+    for o in offers(q.value).indexed() {
       out.push(plain("OPTION ${o.index + 1}: "))
-      out.push({ role: Option_, text: option_text(o.value) })
+      out.push({ role: Option_, text: option_text(o.value, q.value) })
       out.push(plain("\n"))
     }
     out.push(plain("END FIELD\n"))
@@ -60,7 +51,7 @@ fn schema_of(e: Evaluation): Piece[] {
   out.push(plain(SUFFIX))
   return out
 }
-fn job_of(e: Evaluation, model: String?, loaded: Loaded[]): Job = { state: rendered(e.state), schema: schema_of(e) }
+fn job_of(e: Told): Job throws Misfit = { state: e.state, schema: schema_of(e) }
 
 /// What the model reads: its tokens, and what each of them is to the head. `counts`: the options of each question.
 type Encoded = { ids: Int[], roles: Role[], counts: Int[], dropped: Int }
@@ -74,7 +65,7 @@ fn encoded(job: Job, window: Int, tokens: (String) => Int[]): Encoded {
     const last = counts.len() - 1
     if p.role == Option_ { counts[last] += 1 } else if p.role != Plain {
       // The head would make a number that is none of a question without tokens.
-      if ids.is_empty() { throw failed(InvalidRequest) }
+      if ids.is_empty() { throw Unfit { code: InvalidRequest } }
       counts.push(0)
     }
     schema = schema.concat(ids)
@@ -82,38 +73,43 @@ fn encoded(job: Job, window: Int, tokens: (String) => Int[]): Encoded {
   }
   const before = tokens(PREFIX)
   const room = window - before.len() - schema.len()
-  if room < 0 { throw failed(PayloadTooLarge) }
+  if room < 0 { throw Unfit { code: PayloadTooLarge } }
   const state = tokens(job.state)
   const kept = state.take(room)
   return { ids: before.concat(kept).concat(schema), roles: before.concat(kept).map(_ => Plain).concat(roles), counts, dropped: state.len() - kept.len() }
 }
-/// The answers, from the scores of the options of each question.
-fn answers_in(e: Evaluation, logits: Float[][]): Map<String, Answer>? {
-  if logits.len() != e.questions.len() { return None }
-  let out: Map<String, Answer> = map()
-  for x in e.questions.entries().zip(logits) { out.set(x.left.key, readout(x.left.value, offers(x.left.value).map(o => o.id), shares(x.right)?)) }
-  return Some(out)
+/// What the model can not read, though it is a good request.
+enum Misfit { Unfit { code: ErrorCode } }
+/// What the model thinks of each option, by name.
+fn weights_of(e: Told, logits: Float[][]): Map<String, Weights> throws Never {
+  let out: Map<String, Weights> = map()
+  for x in e.questions.zip(logits) {
+    let of: Map<String, Float> = map()
+    for o in offers(x.left).zip(x.right) { of.set(o.left.name, o.right) }
+    out.set(x.left.id, Logits { of })
+  }
+  return out
 }
 
+fn question(kind: Kind, instructions: String?, options: ToldOption[]): ToldQuestion = { id: "q", kind, instructions, options }
+fn named(name: String, about: String? = None, given: Bool = false): ToldOption = { name, about, given: given || about != None }
+fn logits(j: Json): Weights? = Some(Logits { of: j.read<Map<String, Float>>().or(map()) })
+fn evaluation(questions: ToldQuestion[], state: String = "state"): Told = { id: "ticket", state, is_list: false, questions: questions.indexed().map(q => ToldQuestion { ..q.value, id: "q${q.index}" }) }
 fn by_letter(text: String): Int[] = text.bytes().list().map(b => int(b))
 test "a schema as the model knows it" {
-  const e = Evaluation { ..asked({ who: { type: "choice", criteria: { b: null, a: { z: 1, y: 2.5 } } }, yes: { type: "noul", instructions: "Is it?", criteria: { "true": null } } }), state: { b: 1, a: "é" } }
-  const job = job_of(e, None, [])
-  expect job.state == "{\"a\":\"é\",\"b\":1}"
-  expect job.schema.map(p => p.text).join("") == "\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: who\nTYPE: choice\nINSTRUCTION: who\nALLOWED OPTIONS:\nOPTION 1: {\"description\":{\"y\":2.5,\"z\":1},\"option_id\":\"a\"}\nOPTION 2: {\"option_id\":\"b\"}\nEND FIELD\n\nFIELD 2\nID: yes\nTYPE: noul\nINSTRUCTION: Is it?\nALLOWED OPTIONS:\nOPTION 1: {\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n${SUFFIX}"
+  const who = question(IsChoice, None, [named("a", Some("{\"y\":2.5,\"z\":1}")), named("b", None, true)])
+  const job = job_of(evaluation([who, question(IsNoul, Some("Is it?"), [named("false"), named("true", None, true)])]))
+  expect job.schema.map(p => p.text).join("") == "\n\nSCHEMA FIELDS:\n\nFIELD 1\nID: q0\nTYPE: choice\nINSTRUCTION: q0\nALLOWED OPTIONS:\nOPTION 1: {\"description\":{\"y\":2.5,\"z\":1},\"option_id\":\"a\"}\nOPTION 2: {\"option_id\":\"b\"}\nEND FIELD\n\nFIELD 2\nID: q1\nTYPE: noul\nINSTRUCTION: Is it?\nALLOWED OPTIONS:\nOPTION 1: {\"option_id\":\"true\"}\nOPTION 2: {\"description\":\"The proposition is false or the answer is no.\",\"option_id\":\"false\"}\nEND FIELD\n${SUFFIX}"
 }
 test "only the state is cut" {
-  const job = job_of(asked({ q: { type: "noul" } }), None, [])
+  const job = job_of(evaluation([question(IsNoul, None, [named("false"), named("true")])]))
   const all = encoded(job, 100000, by_letter)
   expect all.dropped == 0 && all.counts == [2]
   expect encoded(job, all.ids.len() - 2, by_letter).dropped == 2
   expect encoded(job, all.ids.len() - 5, by_letter).ids.len() == all.ids.len() - 5
-  expect encoded(job, all.ids.len() - 6, by_letter) throws Stopped
+  expect encoded(job, all.ids.len() - 6, by_letter) throws Unfit
 }
 test "scores are read in the order of the prompt" {
-  const e = asked({ bad: { type: "score", criteria: ["low", "mid", "high"] }, who: { type: "choice", criteria: { b: null, a: null } }, yes: { type: "noul" } })
-  const a = answers_in(e, [[0.0, 0.0, 30.0], [0.0, 1.0], [2.0, 0.0]])?
-  expect a.get("bad") ?> { Some(SaidScore { score, probabilities: _, confidence: _, legend: _ }) => is_near(score, 2.0), _ => false }
-  expect a.get("who") ?> { Some(SaidChoice { choice, probabilities: _, confidence: _ }) => choice == "b", _ => false }
-  expect a.get("yes") ?> { Some(SaidNoul { noul }) => noul > 0.88, _ => false }
+  const w = weights_of(evaluation([question(IsNoul, None, [named("false"), named("true")]), question(IsChoice, None, [named("a"), named("b")])]), [[2.0, 0.0], [0.0, 1.0]])
+  expect w.get("q0") == logits({ "true": 2.0, "false": 0.0 }) && w.get("q1") == logits({ a: 0.0, b: 1.0 })
 }

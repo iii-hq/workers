@@ -40,7 +40,7 @@ fn may_chat(id: String): Bool = id.lower().matches(r"^(kimi|moonshot)") && !id.l
 
 /// Refresh the Kimi catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
 export fn refresh_models(): Offered {
-  const found = look({ provider: PROVIDER, own: own() })
+  const found = look({ provider: PROVIDER, own: own() }) with { timeout: 70000 }
   return offer({ provider: PROVIDER, look: found, models: found.ids.or([]).filter(may_chat).map(model_of) })
 }
 

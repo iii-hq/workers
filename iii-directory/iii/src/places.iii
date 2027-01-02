@@ -110,7 +110,7 @@ fn split_front(text: String): Parts {
 /// The front matter as a record, or why it is none.
 fn front_json(text: String): Json throws DirectoryError {
   const front = split_front(text).front ?> { Some(f) => f, None => throw refused("missing YAML frontmatter (expected --- ... --- block at file start)") }
-  return yaml_in(front) ?> { Ok(v) => if v == null { const none: Map<String, Json> = map(); none } else { v }, Err(NotYaml { why, line }) => throw refused("invalid frontmatter YAML: ${why} at line ${line}") }
+  return front.yaml() ?> { Some(v) => if v == null { const none: Map<String, Json> = map(); none } else { v }, None => throw refused("invalid frontmatter YAML: line ${front.yaml_fault().or(1)} is no YAML") }
 }
 
 /// The whole text of a file, up to the limit.

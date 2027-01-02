@@ -6,7 +6,7 @@ license: Apache-2.0
 tags: [http, client, fetch, rest, api]
 description: Outbound HTTP client on the iii bus (web::fetch).
 scripts:
-  build: iiic build .
+  build: ./build.sh
   start: ./build/web
 dependencies:
   configuration: "latest"

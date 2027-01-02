@@ -86,6 +86,9 @@ struct Test {
     /// How many orders of the messages between the workers it tries.
     #[serde(default)]
     orders: Option<u32>,
+    /// Also says which lines of the worker no test ran.
+    #[serde(default)]
+    cover: bool,
 }
 #[derive(Deserialize, JsonSchema)]
 struct New {
@@ -114,6 +117,15 @@ struct Checked {
     problems: Vec<Value>,
     /// What the worker gives to the mesh, and what each function of it touches. Empty when something is wrong.
     functions: Vec<Touched>,
+}
+#[derive(Serialize, JsonSchema)]
+struct Linted {
+    /// It compiles, and nothing was found.
+    ok: bool,
+    /// Why it does not compile. Nothing else is looked for then.
+    problems: Vec<Value>,
+    /// What is most likely not meant, each with its place, its fix, and the name of its rule at the end of the message.
+    found: Vec<Value>,
 }
 #[derive(Serialize, JsonSchema)]
 struct Touched {
@@ -331,6 +343,16 @@ async fn check(l: L, a: Folder) -> Result<Checked, Error> {
             .collect(),
     })
 }
+async fn lint(l: L, a: Folder) -> Result<Linted, Error> {
+    let (w, live) = (l.work(&a.folder, &a.open)?, l.live().await);
+    let problems = w.look(&live).problems;
+    let found = if problems.is_empty() { w.lint(&live) } else { vec![] };
+    Ok(Linted {
+        ok: problems.is_empty() && found.is_empty(),
+        problems: problems.iter().map(value::<&Problem>).collect(),
+        found: found.iter().map(value::<&Problem>).collect(),
+    })
+}
 async fn complete(l: L, a: At) -> Result<Value, Error> {
     let (w, live) = (l.work(&a.folder, &a.open)?, l.live().await);
     Ok(
@@ -385,6 +407,7 @@ async fn test(l: L, a: Test) -> Result<Ran, Error> {
     let mut v = vec!["test".into(), l.folder(&a.folder)?.display().to_string()];
     v.extend(a.name);
     v.extend(a.orders.map(|n| format!("--orders={n}")));
+    v.extend(a.cover.then(|| "--cover".into()));
     l.run(v, 600).await
 }
 async fn build(l: L, a: Build) -> Result<Ran, Error> {
@@ -671,11 +694,14 @@ iii is the language of this mesh. Prefer it for a new worker, unless the work ne
 of any function of any worker reads like a local call, the compiler knows the types of all of them, and it proves what the
 worker touches. A file that ends in `.iii` belongs to a worker in iii. The `lang::*` functions are the compiler.
 
+Before you write a worker, look for one that does it already, with `engine::functions::list`. Call it, and never copy its code.
+
 1. Before you write iii for the first time in this conversation: `lang::learn { topic: "start" }`. It is not a language that
    you know from elsewhere. It names the other topics.
 2. `lang::new { folder }` makes a worker. Write its files like all code. After every write you read what the compiler found,
    with the fix in each message. Fix those before you go on.
-3. Write tests beside the code. They run with the workers that it calls, in many orders of their messages.
+3. Write tests beside the code. They run with the workers that it calls, in many orders of their messages. `lang::test` with
+   `cover: true` names the lines that no test ran, and `lang::lint { folder }` finds what compiles and is most likely not meant.
 4. `lang::plan { folder }` checks, tests and builds it, and says all that it will be able to touch. Tell the user that list
    in your own words, then make the `call` in the answer exactly as it stands. The engine refuses whatever goes beyond it.
 5. After an edit, `lang::plan` again. Never start or edit the worker in another way."#;
@@ -826,6 +852,7 @@ async fn serve() {
     macro_rules! give { ($($f:ident: $t:ty, $d:expr;)*) => { $({ let l = l.clone(); iii.register_function(concat!("lang::", stringify!($f)), RegisterFunction::new_async(move |a: $t| $f(l.clone(), a)).description($d)); })* } }
     give! {
         check: Folder, "Checks a worker written in iii: every problem with its place and its fix, and when there is none, each function with all that it can touch. Files that are not saved yet go in `open`.";
+        lint: Folder, "Finds what compiles and is most likely not meant in a worker written in iii: values that are read, and written back after a wait, files copied from another worker, names that nothing uses, and more. `// allow <rule>: <why>` above a line says that it is meant.";
         complete: At, "What can stand at a place in a file: names in reach, fields and methods of a value, functions of every worker that runs now, and what they take.";
         hover: At, "What a name in a file is: its type or how it is called, what it does, and what it touches. Null where there is nothing to say.";
         definition: At, "Where a name is made, also in the source of another worker beside this one.";

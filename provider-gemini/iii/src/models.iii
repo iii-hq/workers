@@ -76,7 +76,7 @@ fn models_of(list: Json): Model[] = list.get("models").or(null).items().map(mode
 
 /// Reconcile the Google Gemini catalog slice through the router: list the upstream models, enrich each with local metadata, and return the model count written.
 export fn refresh_models(): Offered metadata { internal: true } {
-  const found = look({ provider: PROVIDER, route: "models?pageSize=1000", own: own() })
+  const found = look({ provider: PROVIDER, route: "models?pageSize=1000", own: own() }) with { timeout: 70000 }
   // With a key that Google refuses no model can be used, which is no reason to keep the last list.
   const look = if found.outcome == Authentication || found.outcome == Permission { { ..found, outcome: NotConfigured } } else { found }
   return offer({ provider: PROVIDER, look, models: models_of(found.list.or(null)) })

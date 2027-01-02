@@ -1,7 +1,8 @@
 // The way out. An agent names the URL, and this machine stands in networks that the agent does not, so each URL is asked
 // with the kinds of address that it may lead to: every address of the host is looked at, and one of these is dialed.
 
-resource Anywhere = web("*")
+/// Who runs it can name the hosts: a system that holds it opens no others, and can only open exact ones.
+resource Anywhere = web(env "WEB_HOSTS", "*")
 
 fn allowed(): Reach[] = if config.allow_loopback { [Everybody, ThisMachine] } else { [Everybody] }
 

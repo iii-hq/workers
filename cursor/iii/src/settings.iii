@@ -8,12 +8,12 @@ type Positive = Int where it > 0
 config "Cursor" metadata { ui_form: "cursor" } {
   /// Local Cursor backend; cli-acp reuses the normal Cursor Agent login
   local_backend: Backend = CliAcp,
-  /// Optional path to the official Cursor Agent CLI binary
-  agent_binary: String = from_env("CURSOR_AGENT_BIN"),
-  /// Cursor API key environment reference used only by the SDK Bridge backend
-  api_key: String = from_env("CURSOR_API_KEY"),
-  /// Path to a separately installed cursor-sdk-bridge v1.0.28 binary
-  bridge_binary: String = from_env("CURSOR_SDK_BRIDGE_BIN"),
+  /// Optional path to the official Cursor Agent CLI binary. Empty = `CURSOR_AGENT_BIN` of this worker's environment
+  agent_binary: String = "",
+  /// Cursor API key, used only by the SDK Bridge backend. Empty = `CURSOR_API_KEY` of this worker's environment
+  api_key: String = "",
+  /// Path to a separately installed cursor-sdk-bridge v1.0.28 binary. Empty = `CURSOR_SDK_BRIDGE_BIN` of this worker's environment
+  bridge_binary: String = "",
   /// Default workspace used for cloud bridge processes
   workspace: String = ".",
   startup_timeout_ms: Positive = 30000,
@@ -25,19 +25,17 @@ config "Cursor" metadata { ui_form: "cursor" } {
   /// Deprecated, ignored. Raw Cursor frames are delivered on the cursor::on-raw-event function.
   raw_events_stream: String?,
 }
-/// What is stored names the variable, and never holds its secret. The configuration worker puts the value in its place.
-fn from_env(name: String): String = "$" + "{${name}:}"
-/// The setting, and what the environment says when nobody filled it in.
-fn filled(value: String, name: String, here: String?): String {
+/// The setting, and what the environment says without one. What is stored may name a variable, as the Node worker stores it, and one
+/// that nobody put in its place is none.
+fn filled(value: String, here: String?): String {
   const v = value.trim()
-  return if v != "" && v != from_env(name) { v } else { here.or("").trim() }
+  return if v == "" || v.starts_with("$" + "{") { here.or("").trim() } else { v }
 }
-fn agent_binary(): String = filled(config.agent_binary, "CURSOR_AGENT_BIN", env("CURSOR_AGENT_BIN"))
-fn bridge_binary(): String = Some(filled(config.bridge_binary, "CURSOR_SDK_BRIDGE_BIN", env("CURSOR_SDK_BRIDGE_BIN"))).filter(b => b != "").or("cursor-sdk-bridge")
-/// Only what is configured: the variable alone does not turn the Bridge on.
+fn agent_binary(): String = filled(config.agent_binary, env("CURSOR_AGENT_BIN"))
+fn bridge_binary(): String = Some(filled(config.bridge_binary, env("CURSOR_SDK_BRIDGE_BIN"))).filter(b => b != "").or("cursor-sdk-bridge")
 fn api_key(): String throws CursorTrouble {
-  const key = config.api_key.trim()
-  if key == "" || key == from_env("CURSOR_API_KEY") { throw Failed { why: "Cursor API key is not configured; set CURSOR_API_KEY or update the cursor configuration entry" } }
+  const key = filled(config.api_key, env("CURSOR_API_KEY"))
+  if key == "" { throw Failed { why: "Cursor API key is not configured; set CURSOR_API_KEY or update the cursor configuration entry" } }
   return key
 }
 
@@ -59,6 +57,6 @@ fn stop() { close_all() }
 
 test "paths and settings" {
   expect resolved("/a/./b//../c/") == "/a/c" && resolved("/") == "/" && resolved("/../x") == "/x"
-  expect filled(from_env("X"), "X", Some(" here ")) == "here" && filled(" set ", "X", Some("here")) == "set" && filled("", "X", None) == ""
+  expect filled("$" + "{X:}", Some(" here ")) == "here" && filled(" set ", Some("here")) == "set" && filled("", None) == ""
   expect api_key() throws Failed
 }

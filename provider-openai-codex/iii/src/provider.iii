@@ -3,6 +3,8 @@
 
 import { chat, gpt_effort, join, known, refuse, stop, ChatRequest, Access, Declaration, Dialect, ErrorKind, Header, Known, Renewal, Renewed } from provider-base
 
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "openai-codex"
 const API = "https://chatgpt.com/backend-api/codex/responses"
 /// What this says it is to the backend, which lists and serves a model only from that model's own lowest version on. When the
@@ -86,7 +88,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
     more: { model, reasoning: if summary == None && effort == None { None } else { Some({ summary, effort }) } },
     // The backend finds what it has in its cache by the headers.
     dialect: Dialect { speaks: Responses, name: "Codex", codex: true, cache_key_in: "prompt_cache_key", session_headers: ["session-id", "thread-id", "x-client-request-id"], renew: renewal(s) },
-  })
+  }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

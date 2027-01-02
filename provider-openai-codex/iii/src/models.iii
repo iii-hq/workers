@@ -69,7 +69,7 @@ resource LastList = memory<Model[]>() aside
 fn list_now(anyway: Bool): Offered? throws Refusal {
   using t = turn("models") then t.give()
   const s = signed_in(None) ?> { Ok(s) => s, Err(Stuck { what, text }) => throw for_caller(what, text) }
-  const found = look({ provider: PROVIDER, route: "models?client_version=${COMPAT_VERSION}", own: own(s), headers: s.headers, renew: renewal(s) }) ?> { Ok(f) => f, Err(e) => throw UpstreamUnavailable { why: e.message } }
+  const found = look({ provider: PROVIDER, route: "models?client_version=${COMPAT_VERSION}", own: own(s), headers: s.headers, renew: renewal(s) }) with { timeout: 70000 } ?> { Ok(f) => f, Err(e) => throw UpstreamUnavailable { why: e.message } }
   const models = found.list.then(l => l.get("models")).then(rows => rows.read<CatalogRow[]>()).map(models_of).or([])
   const as_before = found.outcome == Success && LastList.get("") == Some(models)
   if as_before && !anyway { return None }

@@ -15,4 +15,4 @@ export fn embed_texts as "embed"(
   model: String,
   /// One embedding per input, in input order.
   embeddings: Float[][],
-} metadata { internal: true } = vectors({ provider: PROVIDER, own: own(), model, input, local_only: local_only.or(false), hint: "llama-server needs --embeddings and an embedding-capable model" })
+} metadata { internal: true } = vectors({ provider: PROVIDER, own: own(), model, input, local_only: local_only.or(false), hint: "llama-server needs --embeddings and an embedding-capable model" }) with { timeout: 600000 }

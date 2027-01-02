@@ -4,6 +4,8 @@
 import { chat, join, refuse, stop, ChatRequest, Access, Declaration, Dialect, ErrorKind } from provider-base
 
 /// Its name with the router, in `provider::github-copilot::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "github-copilot"
 const API = "https://api.githubcopilot.com/chat/completions"
 /// The program that this says it is. Without them nobody is answered.
@@ -46,7 +48,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } {
     forbidden: Permanent,
     patient: true,
     explains: [{ code: NOT_IN_PLAN, why: "${model} is not available on this Copilot plan (upstream: ${NOT_IN_PLAN}). Enable the model in your GitHub Copilot settings, or pick another copilot/ model; it has been removed from the catalog until the next refresh." }],
-  } })
+  } }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

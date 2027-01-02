@@ -18,7 +18,7 @@ fn compose_file(file: String?): String = compose_status(file).text_at("file") ?>
 /// A file anywhere on this machine. It may hold secrets, so it is read in a way that nobody can observe.
 fn text_of(path: String): String? = ran_well("cat", ["--", path], 10000)
 fn compose_text(file: String): String throws ComposeError = text_of(file) ?> { Some(t) => t, None => throw compose_error("PROJECT_READ_ERROR", "cannot read ${file}") }
-fn compose_yaml(text: String): Json throws ComposeError = yaml_in(text) ?> { Ok(v) => v, Err(e) => throw compose_error("PROJECT_READ_ERROR", e.message) }
+fn compose_yaml(text: String): Json throws ComposeError = text.yaml() ?> { Some(v) => v, None => throw compose_error("PROJECT_READ_ERROR", "line ${text.yaml_fault().or(1)} is no YAML") }
 
 export enum ContainerSource { Path "path", Package "package", Unknown "unknown" }
 type Container = {
@@ -40,7 +40,7 @@ fn scalar_in(v: Json?): String? = v.then(j => j.string() ?> { Some(t) => Some(t)
 fn keys_in(v: Json?): String[] = v ?> { Some(Object(all)) => all.keys(), _ => [] }
 /// The names below a place, in the order of the file: an object of JSON here has its own order.
 fn names_below(text: String, path: String[], v: Json?): String[] {
-  let lines = text.lines().filter(l => !is_blank(l))
+  let lines = text.lines().filter(l => !l.matches(r"^\s*(#.*)?$"))
   for name in path {
     const depth = lines.map(l => depth_of(l)).min().or(0)
     const at = lines.find_index(l => depth_of(l) == depth && key_of(l) == Some(name)) ?> { Some(i) => i, None => { return keys_in(v) } }
@@ -51,7 +51,8 @@ fn names_below(text: String, path: String[], v: Json?): String[] {
   const order = lines.filter(l => depth_of(l) == level).map(l => key_of(l)).compact()
   return keys_in(v).sorted_by(k => order.index_of(k).or(order.len()))
 }
-fn key_of(line: String): String? = pair_in(line.trim()).then(p => bare_key(p.key, 0) ?> { Ok(k) => Some(k), Err(_) => None })
+fn depth_of(line: String): Int = line.len() - line.trim_start().len()
+fn key_of(line: String): String? = line.trim().find_match("^(?<key>\"(\\\\.|[^\"\\\\])*\"|'(''|[^'])*'|[^\"'-].*?)\\s*:(\\s|$)").then(m => keys_in("${m.key}: 0".yaml()).first())
 fn worker_ref(ref: String): { source: ContainerSource, ref: String } = if ref.starts_with("path://") { { source: Path, ref: ref.slice(7, ref.len()) } } else if ref.starts_with("package://") { { source: Package, ref: ref.slice(10, ref.len()) } } else { { source: Unknown, ref } }
 fn project_in(file: String, text: String, v: Json, lock: Json): ComposeProject {
   const engine = v.get("engine").then(e => said_by_file(e.get("url")))
@@ -77,7 +78,7 @@ fn container_in(name: String, text: String, v: Json, locked: Json): Container {
 fn read_project(file: String): ComposeProject throws ComposeError {
   const text = compose_text(file)?
   const v = compose_yaml(text)?
-  const lock = text_of("${file.replace_match(r"\.[^./]+$", m => "")}.lock").map(t => yaml_in(t) ?> { Ok(v) => v, Err(_) => null }).or(null)
+  const lock = text_of("${file.replace_match(r"\.[^./]+$", m => "")}.lock").then(t => t.yaml()).or(null)
   return project_in(file, text, v, lock)
 }
 /// Read the compose file as declared: namespace, engine endpoint, timeouts, and each container's source, version (with the version the compose lock resolved it to), start_after, environment keys and run script.
@@ -117,7 +118,7 @@ fn entry_in(name: String, text: String, v: Json): Entry {
   return {
     name, worker: scalar_in(v.get("worker")).or(""), version: scalar_in(v.get("version")), start_after: strings_in(v.get("start_after")), env_file: strings_in(v.get("env_file")),
     environment: names_below(text, ["containers", name, "environment"], vars).map(key => env_var(key, scalar_in(vars.get(key)).or(""))), run: v.get("scripts").then(s => scalar_in(s.get("run"))),
-    config_override: v.get("config_override").filter(o => o != null).map(o => yaml_text(o)),
+    config_override: v.get("config_override").filter(o => o != null).map(o => o.yaml_text()),
   }
 }
 fn env_var(key: String, value: String): EnvVar {
@@ -133,19 +134,6 @@ export fn compose_container as "compose::container"(
   const text = compose_text(compose_file(file))
   return entry_in(container, text, declared(text, container))
 }
-
-/// JSON as YAML in blocks. A text is bare only when nobody can read it as something else.
-fn yaml_text(v: Json, in: String = ""): String throws Never = v ?> {
-  Object(all) => if all.is_empty() { "${in}{}\n" } else { all.entries().map(e => "${in}${list_word(e.key)}:${under(e.value, in)}").join("") }
-  List(all) => if all.is_empty() { "${in}[]\n" } else { all.map(x => "${in}-${under(x, in)}").join("") }
-  _ => "${in}${yaml_word(v)}\n"
-}
-fn under(v: Json, in: String): String throws Never = v ?> {
-  Object(all) if !all.is_empty() => "\n${yaml_text(v, "${in}  ")}"
-  List(all) if !all.is_empty() => "\n${yaml_text(v, "${in}  ")}"
-  _ => " ${yaml_text(v)}"
-}
-fn yaml_word(v: Json): String = v.string() ?> { Some(t) => if word(t).string() == None { quoted(t) } else { list_word(t) }, None => v.text() }
 
 type EnvPatch = { set: Map<String, String>?, unset: String[]? }
 type Edit = { container: String, worker: String?, run: String?, start_after: String[]?, environment: EnvPatch?, config_override: String? }
@@ -185,7 +173,7 @@ fn changed_entry(text: String, e: Edit): Json throws ComposeError {
     }
     None => {}
   }
-  e.config_override ?> { Some(t) => { out.set("config_override", yaml_in(t) ?> { Ok(v) => v, Err(x) => throw compose_error("INVALID_CONFIG_OVERRIDE", x.message) }) }, None => {} }
+  e.config_override ?> { Some(t) => { out.set("config_override", t.yaml() ?> { Some(v) => v, None => throw compose_error("INVALID_CONFIG_OVERRIDE", "line ${t.yaml_fault().or(1)} is no YAML") }) }, None => {} }
   if out.len() == 1 && worker == current { throw compose_error("NOTHING_TO_CHANGE", "the edit names no field") }
   return out
 }
@@ -283,7 +271,7 @@ export fn compose_search as "compose::search"(query: String): { workers: Registr
 
 test "a compose file as it says" {
   const text = "namespace: shop\nengine:\n  url: ws://127.0.0.1:49134\ncontainers:\n  web:\n    worker: path:///src/web\n    scripts:\n      run: ./web\n  state:\n    worker: package://api.workers.iii.dev/state\n    start_after: [web]\n    environment:\n      API_KEY: abc\n      OTHER_KEY: \${X}\n      N: 3\n    config_override:\n      a: \"1\"\n      list:\n        - x\n"
-  const lock = yaml_in("containers:\n  state:\n    worker: package://api.workers.iii.dev/state\n    requested: '*'\n    resolved:\n      version: 1.2.3\n")
+  const lock = "containers:\n  state:\n    worker: package://api.workers.iii.dev/state\n    requested: '*'\n    resolved:\n      version: 1.2.3\n".yaml().or(null)
   const p = project_in("/c.yaml", text, compose_yaml(text), lock)
   expect p.engine_port == Some(49134)
   expect p.containers.map(c => c.name) == ["web", "state"]

@@ -6,7 +6,7 @@ license: Apache-2.0
 tags: [queue, async, jobs, retry, rabbitmq, redis]
 description: Durable function queues - hosts `queue::on-message`, which topic subscribers observe, and the queue/DLQ service functions.
 scripts:
-  build: iiic build .
+  build: ./build.sh
   start: ./build/queue
 dependencies:
   configuration: "latest"

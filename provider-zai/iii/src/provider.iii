@@ -3,6 +3,8 @@
 import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::zai::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "zai"
 /// The GLM Coding Plan. Who pays as they go sets `https://api.z.ai/api/paas/v4/chat/completions`.
 fn own(): Access = { url: "https://api.z.ai/api/coding/paas/v4/chat/completions", key: env("ZAI_API_KEY").or(""), max_tokens: 8192 }
@@ -28,7 +30,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
   if request.thinking_level != None && !can { warnings.push("thinking_level ignored: ${model} is not a reasoning model") }
   if t.level != request.thinking_level { warnings.push("thinking_level off degraded to low: ${model} always reasons") }
   const tool_stream = if request.tools.or([]).is_empty() || !streams_calls(model) { None } else { Some(true) }
-  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { tool_stream, thinking: t.type.map(type => ({ type })), reasoning_effort: t.effort }, dialect: Dialect { json: Object } })
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { tool_stream, thinking: t.type.map(type => ({ type })), reasoning_effort: t.effort }, dialect: Dialect { json: Object } }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

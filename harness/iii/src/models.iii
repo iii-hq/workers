@@ -220,6 +220,8 @@ fn abort_chat(request_id: String): Bool = call("router::abort", { request_id }) 
 // ── how a reply ended
 
 type Settled = { message: Message, error: ChatError? }
+/// The router went away during the reply, as when it is replaced. Nothing is wrong with the request, and the next router takes it.
+const ROUTER_GONE = ["invocation_stopped", "function_not_found", "engine_lost", "not_connected"]
 /// The error that `router::chat` answered, or failed with.
 fn router_error(r: RouterSaid): ChatError? = r ?> {
   Nothing => None
@@ -229,7 +231,9 @@ fn router_error(r: RouterSaid): ChatError? = r ?> {
   })
   Refused { code, message } => {
     const raw = in_words(code, message)
-    if code == "TIMEOUT" || code == "engine_lost" || code == "not_connected" {
+    if ROUTER_GONE.contains(code) {
+      Some({ message: "The model router went away during the reply.", detail: Some(raw), kind: Some(Transient), retryable: Some(true) })
+    } else if code == "TIMEOUT" {
       Some({ message: "The model request could not be completed.", detail: Some(raw) })
     } else {
       const shape = message.json().filter(j => j.is_object()).or({})
@@ -361,6 +365,11 @@ test "a reply grows by its frames" {
   p = with_frame(p, StreamFrame { type: "functioncall_delta", id: Some("c"), delta: Some("b\"}") })
   expect shown_so_far(p)?.content[1] == FunctionCall { id: "c", function_id: "agent_call", arguments: Some(Some({ function: "a::b" })) }
   expect last_bytes("aéé", 3) == "é"
+}
+test "a router that is replaced during a reply is asked again" {
+  const s = settled(None, None, Refused { code: "invocation_stopped", message: "Invocation stopped" }, "p", "m")
+  expect s.error.then(e => e.retryable) == Some(true)
+  expect s.message.error_kind == Some(Transient)
 }
 test "a usage limit is never tried again" {
   const s = settled(None, None, Refused { code: "router/rate_limited", message: "{\"message\":\"limit\",\"kind\":\"rate_limited\",\"retryable\":true,\"error_details\":{\"usage_limit\":true}}" }, "p", "m")

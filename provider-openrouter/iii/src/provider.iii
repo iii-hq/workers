@@ -3,6 +3,8 @@
 import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Header, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::openrouter::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "openrouter"
 fn own(): Access = { url: "https://openrouter.ai/api/v1/chat/completions", key: env("OPENROUTER_API_KEY").or(""), max_tokens: 8192 }
 /// For its list of apps. They say what this is, and never who uses it.
@@ -36,7 +38,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } {
     patient: true,
     session_in: "session_id",
     holds_back: true,
-  } })
+  } }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

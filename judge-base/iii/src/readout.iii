@@ -1,0 +1,78 @@
+// From what a model thinks of each option to an answer. The confidences are the ones of TypeSafe,
+// so that a threshold means the same whoever answers.
+
+/// Their shares, which add up to 1. None when one of them is no number.
+fn shares(z: Float[]): Float[]? {
+  if z.is_empty() || z.any(v => !v.is_finite()) { return None }
+  const top = z.fold(z[0], (m, v) => max(m, v))
+  const e = z.map(v => (v - top).exp())
+  const all = e.sum()
+  return Some(e.map(v => v / all))
+}
+/// The first one of those that are the largest.
+fn likeliest(p: Float[]): Int = p.indexed().fold(0, (best, x) => if x.value > p[best] { x.index } else { best })
+fn normalized(p: Float[]): Float[] {
+  const all = p.sum()
+  return if all == 0.0 { p.map(_ => 1.0 / float(p.len())) } else { p.map(x => x / all) }
+}
+/// 0 when all are as likely, 1 when it is one of them for sure.
+fn choice_confidence(given: Float[]): Float {
+  if given.len() <= 1 { return 1.0 }
+  const p = normalized(given)
+  const n = float(p.len())
+  return ((n * p[likeliest(p)] - 1.0) / (n - 1.0)).clamp(0.0, 1.0)
+}
+/// 1 less how far the levels lie from the likeliest one, measured by how far they all lie from the middle of the scale.
+fn score_confidence(given: Float[]): Float {
+  if given.len() <= 1 { return 1.0 }
+  const p = normalized(given)
+  const best = likeliest(p)
+  const spread = p.indexed().map(x => x.value * (float(x.index) - float(best)).abs()).sum()
+  const middle = (float(p.len()) - 1.0) / 2.0
+  const even = p.indexed().map(x => (float(x.index) - middle).abs()).sum() / float(p.len())
+  return (1.0 - spread / even).clamp(0.0, 1.0)
+}
+/// The names of what a question offers, in the order of `Map.keys()`.
+fn offered_by(q: Question): String[] = q ?> {
+  Noul { instructions: _, criteria: _ } => ["false", "true"]
+  Choice { instructions: _, criteria } => criteria.keys()
+  Score { instructions: _, criteria } => level_names(criteria.len())
+}
+/// The answer to a question, from the weights of its options. None when they are not the ones of its options.
+fn readout(q: Question, w: Weights): Answer? {
+  const of = w ?> { Logits { of } => of, Fits { of } => of }
+  const names = offered_by(q)
+  if of.keys() != names { return None }
+  const p = (w ?> { Logits { of } => shares(of.values()), Fits { of } => if of.values().all(v => v.is_finite() && v >= 0.0) { Some(normalized(of.values())) } else { None } })?
+  let by: Map<String, Float> = map()
+  for x in names.zip(p) { by.set(x.left, x.right) }
+  return Some(q ?> {
+    Noul { instructions: _, criteria: _ } => SaidNoul { noul: p[1] }
+    Choice { instructions: _, criteria: _ } => SaidChoice { choice: names[likeliest(p)], probabilities: by, confidence: choice_confidence(p) }
+    Score { instructions: _, criteria } => SaidScore { score: p.indexed().map(x => float(x.index) * x.value).sum(), probabilities: by, confidence: score_confidence(p), legend: legend_of(criteria) }
+  })
+}
+
+fn is_near(a: Float, b: Float): Bool = (a - b).abs() < 0.000000001
+type Known = { p: Float[], choice: Float, score: Float }
+fn known(p: Float[], choice: Float, score: Float): Known = { p, choice, score }
+test "confidences are the ones of the reference" {
+  for x in [known([0.9, 0.06, 0.04], 0.85, 0.79), known([0.25, 0.25, 0.25, 0.25], 0.0, 0.0), known([1.0], 1.0, 1.0), known([0.0, 0.0, 0.0], 0.0, 0.0), known([0.2, 0.7, 0.1], 0.55, 0.55)] {
+    expect is_near(choice_confidence(x.p), x.choice)
+    expect is_near(score_confidence(x.p), x.score)
+  }
+}
+test "shares" {
+  expect shares([3.0]) == Some([1.0])
+  expect shares([]) == None && shares([0.0 / 0.0, 1.0]) == None
+  expect is_near(shares([2.0, 0.0]).or([]).sum(), 1.0)
+}
+test "weights become an answer, by the names of the options" {
+  const e = asked({ bad: { type: "score", criteria: ["low", "mid", "high"] }, who: { type: "choice", criteria: { b: null, a: null } }, yes: { type: "noul" } })
+  const q = e.questions.values()
+  const w = weigh({ bad: { type: "fits", of: { "0": 0.0, "1": 0.0, "2": 0.2 } }, who: { type: "logits", of: { a: 0.0, b: 1.0 } }, yes: { type: "logits", of: { "true": 2.0, "false": 0.0 } } }).values()
+  expect readout(q[0], w[0]) ?> { Some(SaidScore { score, probabilities: _, confidence: _, legend: _ }) => is_near(score, 2.0), _ => false }
+  expect readout(q[1], w[1]) ?> { Some(SaidChoice { choice, probabilities: _, confidence: _ }) => choice == "b", _ => false }
+  expect readout(q[2], w[2]) ?> { Some(SaidNoul { noul }) => noul > 0.88, _ => false }
+  expect readout(q[1], w[2]) == None
+}
