@@ -3,6 +3,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/../../../provi
 from providers import *
 def gate(m):
     provider(m, "deepseek", "/chat/completions", "deepseek-flash"); m.beside("provider-deepseek")
+    for w in ("openai", "openai-codex"): os.makedirs(f"{m.root}/data/provider-{w}/images") # a seal opens only folders that are there
+    os.makedirs(m.root + "/data/provider-base/images")
     def before():
         """Only the worker that registered a provider has its requests sent, and nothing that would do for it lies in `state`."""
         own = {"url": "http://elsewhere.test/chat/completions", "key": ""}

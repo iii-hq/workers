@@ -1,6 +1,6 @@
 // What this worker promises of who may have the token, and of the accounts on this computer.
 
-resource HomeFolderForTest = folder(env "CODEX_TEST_HOME", "data/provider-openai-codex/nowhere")
+resource HomeFolderForTest = folder(env "CODEX_TEST_HOME", "/dev/null")
 
 test "only one worker may have the token" {
   expect token_for(Some("harness"), None) throws Stuck

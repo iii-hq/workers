@@ -41,12 +41,13 @@ def service(m, models, other=None):
             with lock: n["begun"] += 1
             def say(e):
                 b = ((f"event: {e.get('type') or e.get('event_type')}\n" if isinstance(e, dict) and ("type" in e or "event_type" in e) else "") + f"data: {e if isinstance(e, str) else json.dumps(e)}\n\n").encode(); self.wfile.write(b"%x\r\n" % len(b) + b + b"\r\n"); self.wfile.flush()
+            said = [0]
             try:
                 self.send_response(200); self.send_header("content-type", "text/event-stream"); self.send_header("transfer-encoding", "chunked"); self.end_headers()
-                for _ in write(say): time.sleep(.05)
+                for said in enumerate(write(say), 1): time.sleep(.05)
                 self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
-                with lock: n["whole"] += 1
-            except OSError: self.close_connection = True
+            except OSError: self.close_connection = True # some go when they have the last word, before the end of the stream
+            with lock: n["whole"] += said[0] == len(WORDS)
     port = m.service(Service); m.served = lambda: (n["begun"], n["whole"]); m.secrets += [KEY]
     return f"http://{m.host}:{port}"
 def whole(r): return r["message"]["content"][-1].get("text") == WHOLE and r["message"]["stop_reason"] == "end"

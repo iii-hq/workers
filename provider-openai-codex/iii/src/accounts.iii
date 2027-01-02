@@ -2,11 +2,11 @@
 // Codex CLI signs in. Nothing here writes into one, and nothing here makes, renames or removes one.
 
 /// The CLI's own folder, when the environment says where it is, and the home folder that it is in otherwise.
-resource OwnCodex = folder(env "CODEX_HOME", "data/provider-openai-codex/nowhere") read
-resource HomeFolder = folder(env "HOME", "data/provider-openai-codex/nowhere") read
+resource OwnCodex = folder(env "CODEX_HOME", "/dev/null") read
+resource HomeFolder = folder(env "HOME", "/dev/null") read
 /// Where the added accounts are.
-resource AccountsFolder = folder(env "III_CODEX_ACCOUNTS_DIR", "data/provider-openai-codex/nowhere") read
-resource DataFolder = folder(env "XDG_DATA_HOME", "data/provider-openai-codex/nowhere") read
+resource AccountsFolder = folder(env "III_CODEX_ACCOUNTS_DIR", "/dev/null") read
+resource DataFolder = folder(env "XDG_DATA_HOME", "/dev/null") read
 
 fn named_folder(name: String?): Bool = name.map(n => n.starts_with("/")).or(false)
 fn accounts_folder(): File? {

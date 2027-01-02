@@ -22,6 +22,7 @@ What differs:
 - The hidden terminal of a sign-in comes from the program `script` (Linux with util-linux, macOS), in calls that nobody can observe.
   Without `script` a sign-in fails. A second process of this worker on the same computer is not seen, so two sign-ins there can
   get in each other's way.
+- Each answer has a folder in `TMPDIR`, where `programs` runs agy. A sealed worker has a `/tmp` of its own, so set `TMPDIR` to a folder that both see when it runs sealed.
 - `PATH` and `HOME` are those of the `shell` worker, which lets nobody else set them.
 - `agy` runs in the `shell` worker, in calls that nobody can observe. `/bin/sh` takes away every variable that it may not see.
 - The MCP server that names the functions of the caller is a small script (`src/mcp-stub.sh`) for `sh` and `awk`, and not this

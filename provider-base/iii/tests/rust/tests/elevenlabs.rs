@@ -315,7 +315,14 @@ impl Side {
         let mut asked = self.world.asked.lock().unwrap().clone();
         // Some ask for several things at once.
         asked.sort_by_key(|a| a.to_string());
-        json!({"answer": answer, "asked": asked, "told": *self.world.told.lock().unwrap()})
+        let mut told = self.world.told.lock().unwrap().clone();
+        // Ours says for which worker it asks.
+        for t in &mut told {
+            if let Some(p) = t["payload"].as_object_mut() {
+                p.remove("for_worker");
+            }
+        }
+        json!({"answer": answer, "asked": asked, "told": told})
     }
     /// The sound goes in pieces of this size, and then ends or is given up.
     async fn say(&self, mut payload: Value, sound: &[u8], piece: usize, ends: bool) -> Value {

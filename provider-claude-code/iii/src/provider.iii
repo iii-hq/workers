@@ -50,6 +50,13 @@ fn list_again() {
   }
 }
 
+/// The worker that has the accounts can start after this one, and nobody is signed in before it is there.
+engine::on-functions-changed ~> () => {
+  const last = Held.get("").filter(l => !l.held) ?> { Some(l) => l, None => { return } }
+  Held.set("", { ..last, at: last.at - KNOWN_FOR })
+  if holds_accounts() ?> { Ok(held) => held, Err(_) => false } { refresh_models() ?> { Ok(_) => {}, Err(e) => log.warn("the models could not be listed; the last list stays", { why: e.message }) } }
+}
+
 /// The router has no key for this provider, and what it has under that name is none.
 fn own(key: String): Access = { url: DEFAULT_API_URL, key, max_tokens: DEFAULT_MAX_TOKENS, signs_in: true }
 fn upstream_model(id: String): String = if id.starts_with("claude-code/") { id.slice(12, id.len()) } else { id }

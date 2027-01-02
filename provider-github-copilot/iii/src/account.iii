@@ -12,7 +12,7 @@ enum Signed {
   Github { token: String }
 }
 /// The home folder, for the sign-in of an editor. Nothing is written there.
-resource HomeFolder = folder(env "HOME", "data/provider-github-copilot/nowhere") read
+resource HomeFolder = folder(env "HOME", "/dev/null") read
 const OAUTH = "oauth_token"
 
 /// What somebody set for this process counts more than a sign-in of before, and an editor's comes last.

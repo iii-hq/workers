@@ -1265,6 +1265,8 @@ fn in_our_way(v: &mut Value) {
             if o.get("default_models") == Some(&json!([])) {
                 o.remove("default_models");
             }
+            // Ours says for which worker it asks.
+            o.remove("for_worker");
             // A call that never started has no id.
             if o.get("id") == Some(&json!("")) {
                 o.remove("id");

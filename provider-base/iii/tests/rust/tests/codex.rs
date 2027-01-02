@@ -112,6 +112,8 @@ async fn serve(mut tcp: TcpStream, world: Arc<World>) {
                 "connection",
                 "accept-encoding",
                 "user-agent",
+                // Only ours are in the trace.
+                "traceparent",
             ]
             .contains(&&n[..])
                 && (size > 0 || !["content-type", "accept"].contains(&&n[..]))
@@ -279,6 +281,8 @@ impl Side {
 fn in_one_way(v: &mut Value) {
     match v {
         Value::Object(o) => {
+            // Ours says for which worker it asks.
+            o.remove("for_worker");
             // That arguments can be left out is said, as it is to OpenAI.
             if o.get("type") == Some(&json!("function")) {
                 o.remove("strict");

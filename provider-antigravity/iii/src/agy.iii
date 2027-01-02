@@ -7,7 +7,7 @@ const NAME = "Antigravity (CLI)"
 const INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
 
 /// The home folder: agy is looked for in it, and has its own folder there.
-resource Home = folder(env "HOME", "/")
+resource Home = folder(env "HOME", "/dev/null")
 /// Each answer has an empty folder of its own there, for as long as it takes.
 resource Temporary = folder(env "TMPDIR", "/tmp")
 /// What the system says of itself, such as its name.
@@ -96,10 +96,12 @@ fn kind_of(text: String, passes: Bool): ErrorKind {
   return if text.find_match(BAD_REQUEST) != None || !passes { Permanent } else { Transient }
 }
 
+/// Nobody can answer before this is put right, so it is no moment's trouble. Only a worker that ended comes back by itself.
+fn not_started(e: Failure): ErrorKind = if e.code == "cut_off" { Transient } else { Permanent }
 /// Why agy does not start, for the person who chats: what is wrong, on which machine, and what to do.
 fn setup_error(e: Failure, host: String): String = e.code ?> {
   "no_program" => "The Antigravity CLI is not installed on ${host} (${e.message}). Install it there with `${INSTALL}`, or set the agy path in Settings > Antigravity."
-  "can_not_run" => e.message
+  "can_not_run" | "cut_off" => e.message
   _ => "${e.message} on ${host}; set the agy path in Settings > Antigravity or AGY_BIN"
 }
 
@@ -140,7 +142,7 @@ fn agy_output(bin: String, args: String[], within: Int): Output throws AgyError 
   return output_of({ bin, args, env: agy_env(), folder: home_path() }, within) ?> {
     Ok(o) => o
     Err(TookTooLong) => throw AgyFailed { message: "agy ${args.join(" ")} timed out after ${within / 1000}s", kind: Transient }
-    Err(e) => throw AgyFailed { message: setup_error(e, host()), kind: Permanent }
+    Err(e) => throw AgyFailed { message: setup_error(e, host()), kind: not_started(e) }
   }
 }
 /// What `agy ..` wrote, when it went well.

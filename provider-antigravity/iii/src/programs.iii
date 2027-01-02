@@ -17,6 +17,8 @@ enum AgyProgram {
   NoProgram "no_program" { bin: String } says "agy binary not found (${bin})"
   /// It is there and does not start: `why` is `EACCES` or what else the system says.
   NotUsable { bin: String, why: String } says "agy binary not usable: ${why} (${bin})"
+  /// The worker that ran it is gone, for now: another takes its place, and may run it again.
+  CutOff "cut_off" says "the worker that runs the Antigravity CLI stopped before it was done"
   /// It was ended, because it took too long.
   TookTooLong { ms: Int } says "it took longer than ${ms / 1000} seconds"
   CanNotRun "can_not_run" says "${NO_SHELL}"
@@ -29,6 +31,7 @@ fn passed(env_: Map<String, String>): Map<String, String> = env_.filter((name, _
 fn not_run(code: String, message: String, bin: String): AgyProgram = code ?> {
   "function_not_found" | "FUNCTION_NOT_FOUND" | "PROGRAM_NO_SHELL" => CanNotRun
   "PROGRAM_NOT_FOUND" => NoProgram { bin }
+  "invocation_stopped" => CutOff
   _ => NotUsable { bin, why: message }
 }
 /// Runs it to its end, without input, and ends it after this time.

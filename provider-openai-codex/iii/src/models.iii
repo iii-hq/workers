@@ -64,11 +64,24 @@ fn models_of(all: CatalogRow[]): Model[] {
 
 /// The list as the router has it from here.
 resource LastList = memory<Model[]>() aside
+/// Whether the last time there was nowhere to read a sign-in.
+resource NoStorage = memory<Bool>() aside
+/// The worker that keeps the sign-in can start after this one.
+engine::on-functions-changed ~> () => {
+  if NoStorage.get("") == Some(true) { list_again() }
+}
 /// The list of the default account. One at a time, so that a slow old list does not take the place of a new one. `anyway`: a
 /// router that was started again may not have the list although it is the same. None: nothing has changed.
 fn list_now(anyway: Bool): Offered? throws Refusal {
   using t = turn("models") then t.give()
-  const s = signed_in(None) ?> { Ok(s) => s, Err(Stuck { what, text }) => throw for_caller(what, text) }
+  const s = signed_in(None) ?> {
+    Ok(s) => s
+    Err(Stuck { what, text }) => {
+      NoStorage.set("", what == "storage_unavailable")
+      throw for_caller(what, text)
+    }
+  }
+  NoStorage.set("", false)
   const found = look({ provider: PROVIDER, route: "models?client_version=${COMPAT_VERSION}", own: own(s), headers: s.headers, renew: renewal(s) }) with { timeout: 70000 } ?> { Ok(f) => f, Err(e) => throw UpstreamUnavailable { why: e.message } }
   const models = found.list.then(l => l.get("models")).then(rows => rows.read<CatalogRow[]>()).map(models_of).or([])
   const as_before = found.outcome == Success && LastList.get("") == Some(models)

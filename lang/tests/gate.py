@@ -29,7 +29,7 @@ callers got. `m.inside = {"open(..)": False}` are C calls of its own code and wh
 texts that no bad actor may see; `m.before = f` runs once when all is ready; `m.then = f` after each change, and gives what
 is wrong (a program that was left behind, a session that never ended); `m.cuts`, why a change of it may refuse calls, and
 `m.cuts_rust`, why that to the Rust worker may."""
-import concurrent.futures, http.server, importlib.util, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, fcntl, http.server, importlib.util, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); repo = os.path.normpath(here + "/../.."); tools = here + "/gate"
 iii = shutil.which(os.environ.get("III", "iii")); iiic = shutil.which(os.environ.get("IIIC", "iiic")); rust_bin = os.environ.get("RUST_BIN", "")
 env = {k: v for k, v in os.environ.items() if not k.startswith("III") and not k.lower().endswith("_proxy") and not re.search("_(KEY|TOKEN|SECRET)$", k)} | {"III_TELEMETRY_ENABLED": "false"}
@@ -64,7 +64,9 @@ def built(worker):
     at = f"{repo}/{worker}/iii"; newest = max(os.path.getmtime(os.path.join(r, n)) for r, d, names in os.walk(at) if "/tests" not in r and "/build" not in r for n in names)
     program = f"{at}/build/{worker}"
     if not os.path.exists(program) or os.path.getmtime(program) < max(newest, os.path.getmtime(iiic)):
-        r = subprocess.run(["sh", "-c", "./build.sh" if os.path.exists(at + "/build.sh") else manifest(at, "scripts")["build"]], cwd=at, env=env | {"IIIC": iiic}, capture_output=True, text=True); assert r.returncode == 0, f"{worker} does not build: {r.stdout}{r.stderr}"
+        with open(f"{tempfile.gettempdir()}/gate-build-{worker}", "w") as turn: # another run of this script can build the same worker
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            r = subprocess.run(["sh", "-c", "./build.sh" if os.path.exists(at + "/build.sh") else manifest(at, "scripts")["build"]], cwd=at, env=env | {"IIIC": iiic}, capture_output=True, text=True); assert r.returncode == 0, f"{worker} does not build: {r.stdout}{r.stderr}"
     return program
 def inside(pid, calls):
     """Makes these C calls in the worker, as if its own code had turned on its user: whether each one went through."""
@@ -155,6 +157,10 @@ class Mesh:
             for w in order:
                 if w in mine: builds[w] = pool.submit(build, w)
             for f in builds.values(): f.result()
+    def opens(self, place):
+        """Whether the worker may get to the services of `m.service` there."""
+        own = self.settings.get(self.worker, {}); said = str(place.get("host") or own.get("environment", {}).get(place.get("env")) or ("config" in place and own.get("config_override")) or place.get("default"))
+        return said.split(":")[0] == "*" or self.host in said
     def after(self, w, order):
         """Adds `w` to `order`, after what it stands on."""
         if w in order or self.workers.get(w) != "iii": return
@@ -259,7 +265,7 @@ def held(worker, policy):
         check(f"{who} it is the same process still", pid() == p and m.one() is True, status())
         said = m.call("engine::identity::report"); check(f"{who} the user can read of it", any(worker in str(r) for r in said["refusals"]), said)
         # Its own code turns on its user. It gets to what its interface names, and to nothing else.
-        places = [x["place"] for x in m.interface.get("places", [])]; net = any(x.get("protocol") in ("tcp", "tls") and "listen" not in x for x in places); nobody = socket.create_server((m.host, 0)); NEW = 0o101
+        places = [x["place"] for x in m.interface.get("places", [])]; net = any(x.get("protocol") in ("tcp", "tls") and "listen" not in x and m.opens(x) for x in places); nobody = socket.create_server((m.host, 0)); NEW = 0o101
         def to(port): number = 42 if os.uname().machine == "x86_64" else 203; return f"syscall({number}, (int)socket(2, 1, 0), {{{', '.join(f'(char){b}' for b in [2, 0, port >> 8, port & 255, *map(int, m.host.split('.')), *[0] * 8])}}}, 16, 0)" # a `sockaddr_in`
         calls = {**{to(x): net for x in m.outside}, to(nobody.getsockname()[1]): False, 'open("/etc/passwd", 0)': False, f'open("{m.root}/worker-compose.yaml", 0)': False, f'open("{m.root}/evil", {NEW}, 0600)': False, f'open("{m.root}/{worker}/more", {NEW}, 0600)': False, 'open("/proc/self/environ", 0)': False, 'execve("/bin/sh", 0, 0)': False, 'ptrace(0, 0, 0, 0)': False, 'kill(1, 0)': False, 'socket(1, 1, 0)': False, 'socket(2, 3, 1)': False, f'open("{m.root}/{worker}/build/{worker}", 1)': False, **m.inside}
         got = dict(zip(calls, inside(p, calls))); check(f"{who} its code gets to nothing but what its interface names", got == calls, {k: v for k, v in got.items() if v != calls[k]})

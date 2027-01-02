@@ -66,17 +66,19 @@ fn declare(provider: Declaration, for_worker: String) {
   const token = said.get("registration_token").then(t => t.string()) ?> { Some(t) => t, None => throw BadAnswer { why: "it gave no registration token" } }
   Tokens.set(provider.id, token)
   // When this fails, the whole is done again, as the same provider.
-  if said.get("by_name") == Some(true) { call("state::delete", { scope: "provider-${provider.id}", key: "registration_token" }); return }
+  if said.get("by_name") == Some(true) { call("state::delete", { scope: scope_of(provider.id), key: "registration_token" }); return }
   // A router from before the names knows a provider only by its token.
-  call("state::set", { scope: "provider-${provider.id}", key: "registration_token", value: token })
+  call("state::set", { scope: scope_of(provider.id), key: "registration_token", value: token })
 }
 
 /// What shows the router that this is the same provider as before, by its name. They stay while `state` is away.
 resource Tokens = memory<String>() aside
+/// The one of its worker: some have a `_` where the worker has a `-`.
+fn scope_of(provider: String): String = "provider-${provider.replace("_", "-")}"
 fn token_of(provider: String): String? {
   const t = Tokens.get(provider)
   if t != None { return t }
-  const kept = call("state::get", { scope: "provider-${provider}", key: "registration_token" }) ?> { Ok(v) => v.string(), Err(_) => None }
+  const kept = call("state::get", { scope: scope_of(provider), key: "registration_token" }) ?> { Ok(v) => v.string(), Err(_) => None }
   kept ?> { Some(k) => { Tokens.set(provider, k) }, None => {} }
   return kept
 }

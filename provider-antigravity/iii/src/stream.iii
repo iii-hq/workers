@@ -140,8 +140,7 @@ fn ask_in(mut s: Session, run: Run, at: String, tools: Callable[], q: Question):
   using id = uuid() then end_program(id)
   const said = start_program(id, { bin: at, args, env: agy_env(), folder: q.folder.path }) ?> {
     Ok(said) => said
-    // Nobody can answer before this is put right, so it is no moment's trouble.
-    Err(e) => { return Failed_ { message: setup_error(e, host()), kind: Permanent } }
+    Err(e) => { return Failed_ { message: setup_error(e, host()), kind: not_started(e) } }
   }
   let last: Json? = None
   let why: NoReply? = None
