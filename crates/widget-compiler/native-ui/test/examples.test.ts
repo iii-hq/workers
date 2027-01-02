@@ -125,3 +125,37 @@ test('sale: a shop that is new has no best day, and no step where people leave',
     host.dispose()
   }
 })
+
+/** What was pushed to it, as the broker says it. */
+const pushed = (data: unknown, at_ms = 1_000) => ({ at_ms, data, state: 'running', progress: { done: 1, all: 40 } })
+
+test('progress: nothing yet, then what the script of the work pushed', async () => {
+  const answers: Record<string, unknown> = { 'widget::data': null }
+  await shown('progress', answers)
+  expect(drawn()).toContain('The first round isn’t over yet')
+  await host.emitObserved('widget::feed', { event: pushed({ p95: [231, 208] }) } as never)
+  expect(drawn()).toMatch(/208.*231/)
+  expect(host.errors).toEqual([])
+})
+
+test('decisions: what the agent pushed, and a row more', async () => {
+  const first = { what: 'One page', why: 'Two lost a fifth of the people' }
+  await shown('decisions', { 'widget::data': pushed({ decided: [first], open: ['Who pays for returns'] }) })
+  expect(drawn()).toContain('Two lost a fifth of the people')
+  expect(drawn()).toContain('Who pays for returns')
+  const more = { what: 'Returns are free', why: 'It is what people ask first' }
+  await host.emitObserved('widget::feed', { event: pushed({ decided: [first, more], open: [] }, 2_000) } as never)
+  expect(drawn()).toMatch(/One page.*Returns are free/)
+  expect(drawn()).not.toContain('Still open')
+  expect(host.errors).toEqual([])
+})
+
+test('discount: what the person set is said in words, and is there again', async () => {
+  await shown('discount', {})
+  await host.slide({ type: 'Slider' }, [25])
+  expect(drawn()).toMatch(/\$6\.75.*25.*sells at .*\$33\.75/)
+  await host.select({ type: 'Segmented' }, 2)
+  expect(Object.fromEntries(host.storage)).toEqual({ off: 25, lamp: 'Floor' })
+  expect(calls).toBe(0)
+  expect(host.errors).toEqual([])
+})

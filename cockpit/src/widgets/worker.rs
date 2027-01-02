@@ -7,11 +7,14 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
+use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
-use crate::widgets::broker::{Asked, At, Broker, No, Opened, codes as why, no, pass_gone, seen};
+use crate::widgets::broker::{
+    Asked, At, Broker, DATA, No, Opened, codes as why, no, pass_gone, seen,
+};
 use crate::widgets::error::{Refusal, Res, bad, codes, not_found, refuse};
 use crate::widgets::events::Changed;
 use crate::widgets::lines::{Line, Lines};
@@ -604,6 +607,10 @@ which takes no touch. Unless they asked for a page, write it again with `places:
             Ok(there) => there,
             Err(refused) => return Ok(refused.into()),
         };
+        if asked.function_id == DATA {
+            let last = || self.pushed(&widget.id).map(|pushed| json!(pushed.whole()));
+            return Ok(self.broker.data(&widget, at, &asked.pass, last).await);
+        }
         let function_id = asked.function_id.clone();
         let called = self.broker.call(&widget, at, asked).await;
         if called.code.as_deref() == Some(why::NOT_LISTED) {

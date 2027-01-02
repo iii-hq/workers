@@ -42,6 +42,10 @@ const READS_A_SECOND: f64 = 1.0;
 const TOGETHER: usize = 8;
 /// What one touch may change: a button does one thing, or a few.
 const CHANGES: usize = 8;
+/// What was pushed to a widget, as its script reads and observes it. It is no
+/// function of the engine: this worker has the answer. So no list of the widget's
+/// names it and no rule is asked, in the conversations of every harness.
+pub const DATA: &str = "widget::data";
 /// How long a touch is good for something new. The app says 5 s; its message
 /// takes some of it.
 const TOUCH: Duration = Duration::from_secs(10);
@@ -309,6 +313,26 @@ impl Broker {
         }
     }
 
+    /// [`DATA`], which `last` gives.
+    pub async fn data(
+        &self,
+        widget: &Widget,
+        at: At,
+        pass: &str,
+        last: impl FnOnce() -> Option<Value>,
+    ) -> Called {
+        let may = async {
+            seen(widget, at, DATA, false)?;
+            let running = self.read_begins(pass)?;
+            not_put_away(self.others.as_ref(), &widget.session_id, at, true).await?;
+            Ok(running)
+        };
+        match may.await {
+            Ok(_running) => Called::done(last().unwrap_or_default()),
+            Err(refused) => No::into(refused),
+        }
+    }
+
     async fn read(&self, pass: &str, at: At, made: &Made, spends: bool) -> Called {
         let _running = match self.read_begins(pass) {
             Ok(running) => running,
@@ -492,7 +516,7 @@ pub fn seen(widget: &Widget, at: At, function_id: &str, observe: bool) -> Result
         return Err(no(codes::NOT_KEPT, why));
     };
     let list = if observe { &saw.observes } else { &saw.calls };
-    match list.contains(function_id) {
+    match function_id == DATA || list.contains(function_id) {
         true => Ok(()),
         false => Err(no(
             codes::NOT_SEEN,

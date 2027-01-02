@@ -61,6 +61,7 @@ pub fn start(iii: &Arc<IIIClient>, folder: PathBuf, compiler: Compiler) -> Res<W
         deletions,
     ];
     tasks.spawn(end_old_feeds(worker.clone(), feeds.clone()));
+    tasks.spawn(feeds.clone().hear_of_pushes());
     let following = worker.clone();
     tasks.spawn(async move { following.follow_dashboard().await });
     tasks.spawn(sweep(worker.clone()));

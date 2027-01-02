@@ -96,6 +96,16 @@ pub struct Called {
 }
 
 impl Called {
+    pub fn done(value: Value) -> Self {
+        Self {
+            outcome: Outcome::Done,
+            value: Some(value),
+            code: None,
+            message: None,
+            ..Self::refused("", "")
+        }
+    }
+
     pub fn refused(code: &str, message: impl Into<String>) -> Self {
         Self {
             outcome: Outcome::Refused,

@@ -12,6 +12,8 @@ const TEXT = 'What is in “it”'
 /** What the app mounts a widget with, in a conversation. */
 const CALL = { fn: 'widget::call', input: {}, output: null, state: 'done' }
 const ANSWERS = {
+  // Nothing was pushed yet.
+  'widget::data': null,
   'photos::progress': { moved: 1240, total: 4900, paused: false },
   'photos::pause': { moved: 1250, total: 4900, paused: true },
   'orders::by-day': { days: ['Mon', 'Tue'], orders: [120, 980], best: [{ name: 'Mug', orders: 40 }] },
@@ -31,7 +33,9 @@ const ANSWERS = {
 const answer = ({ fn }) =>
   fn in ANSWERS ? { outcome: 'done', value: ANSWERS[fn] } : { outcome: 'refused', code: 'not_listed', message: 'no' }
 
-/** What a person does with each. */
+const pushed = (at_ms, data) => ({ event: { at_ms, state: 'running', progress: { done: at_ms, all: 40 }, data } })
+
+/** What a person does with each, or an agent. */
 const touches = {
   corner: async (host) => {
     for (let times = 0; times < 3; times++) await host.press('go')
@@ -51,6 +55,20 @@ const touches = {
     await host.mount('root', { place: 'page' })
     await host.select({ type: 'Chart', labels: ['Fri', 'Sat'] }, 1)
     await host.emitObserved('widget::feed', { event: { ...ANSWERS['shop::sale'], sold: 1950 } })
+  },
+  'decisions.tsx': async (host) => {
+    const first = { what: 'Returns within 30 days', why: 'Most come back in two weeks' }
+    const more = { what: 'A refund in two days', why: 'The bank takes one' }
+    await host.emitObserved('widget::feed', pushed(1, { decided: [first], open: ['Who pays for the parcel'] }))
+    await host.emitObserved('widget::feed', pushed(2, { decided: [first, more], open: [] }))
+  },
+  'discount.tsx': async (host) => {
+    await host.slide({ type: 'Slider' }, [25])
+    await host.select({ type: 'Segmented' }, 2)
+  },
+  'progress.tsx': async (host) => {
+    await host.emitObserved('widget::feed', pushed(1, { p95: [340] }))
+    await host.emitObserved('widget::feed', pushed(2, { p95: [340, 212] }))
   },
 }
 

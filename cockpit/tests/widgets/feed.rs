@@ -6,9 +6,10 @@ use std::time::Duration;
 use crate::support::mini::{Mini, observed};
 use crate::support::{Bench, TALK, bench, ids, source, writing};
 use cockpit::widgets::boot::{self, Widgets};
-use cockpit::widgets::broker::At;
+use cockpit::widgets::broker::{At, DATA};
 use cockpit::widgets::error::codes;
 use cockpit::widgets::feed;
+use cockpit::widgets::pushed::Push;
 use cockpit::widgets::worker::Writing;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use iii_widget_compiler::child::Compiler;
@@ -54,7 +55,9 @@ async fn observed_by_the_app(id: &str, more: Value, meanwhile: impl FnOnce(&Benc
 /// `meanwhile`: with the widget's id.
 async fn observed_at(at: At, id: &str, more: Value, meanwhile: impl FnOnce(&Bench, &str)) -> Drawn {
     let bench = bench();
-    let written = bench.worker.write(observing(&[id])).await;
+    // What is pushed to it is in no list.
+    let listed: &[&str] = if id == DATA { &[] } else { &[id] };
+    let written = bench.worker.write(observing(listed)).await;
     let widget_id = written
         .unwrap_or_else(|refusal| panic!("{refusal}"))
         .widget
@@ -64,7 +67,8 @@ async fn observed_at(at: At, id: &str, more: Value, meanwhile: impl FnOnce(&Benc
     let pass = opened.unwrap_or_else(|refusal| panic!("{refusal}")).pass;
     let mini = Mini::start().await;
     let iii = Arc::new(register_worker(&mini.url, InitOptions::default()));
-    feed::register(&iii, &bench.worker);
+    let (feeds, _) = feed::register(&iii, &bench.worker);
+    tokio::spawn(feeds.hear_of_pushes());
     let is_feed = |frame: &Value| frame["type"] == "registerfunction" && frame["id"] == feed::FEED;
     mini.wait("widget::feed", is_feed).await;
     let mut args = json!({ "pass": pass, "fn": id });
@@ -226,6 +230,64 @@ async fn a_page_on_the_dashboard_hears_on_as_its_conversation_is_archived() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     drawn.happens(json!("after"));
     assert_eq!(drawn.passed_on().await, [json!("before"), json!("after")]);
+}
+
+/// Pushes `line` to `widget_id`.
+async fn push(bench: &Bench, widget_id: &str, line: &str) {
+    let id = widget_id.to_string();
+    let slot = bench.worker.shelf(move |shelf| shelf.slot(&id)).await;
+    let push: Push = serde_json::from_value(json!({ "line": line, "data": [line] })).unwrap();
+    bench.worker.push(&slot.unwrap(), push).await.unwrap();
+}
+
+/// It is this worker's own: the harness isn't asked, which has no such function and
+/// knows nothing of a conversation of another harness.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widget_hears_what_is_pushed_to_it_and_to_no_other() {
+    let away = |bench: &Bench| bench.fake.say(|said| said.harness_away = true);
+    let drawn = observed_by_the_app(DATA, json!({}), away).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    let other = drawn.bench.worker.write(writing(&[])).await;
+    let other = other
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .widget
+        .id;
+    push(&drawn.bench, &other, "another's").await;
+    push(&drawn.bench, &drawn.widget_id, "mine").await;
+    let heard = drawn.passed_on().await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(
+        (&heard[0]["data"], &heard[0]["line"]),
+        (&json!(["mine"]), &json!("mine"))
+    );
+    assert!(heard[0]["at_ms"].is_i64());
+    let observed = drawn.mini.all(|frame| frame["type"] == "observe");
+    assert_eq!(observed, [Value::Null; 0]);
+
+    drawn.bench.fake.talk(false, true);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    push(&drawn.bench, &drawn.widget_id, "archived").await;
+    assert_eq!(drawn.refused().await, "archived");
+    assert_eq!(drawn.passed_on().await.len(), 1);
+}
+
+/// On the Dashboard nobody has to have seen it: it is nothing that the page does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_on_the_dashboard_hears_what_is_pushed_until_it_is_taken_off() {
+    let keep = |bench: &Bench, id: &str| {
+        bench.fake.keep("sale", id, &[], &[]);
+        bench.fake.talk(false, true);
+    };
+    let drawn = observed_at(At::Dashboard, DATA, json!({}), keep).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    push(&drawn.bench, &drawn.widget_id, "one").await;
+    assert_eq!(drawn.passed_on().await.len(), 1);
+    drawn.bench.fake.take_off("sale");
+    drawn.bench.worker.learn().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    push(&drawn.bench, &drawn.widget_id, "two").await;
+    assert_eq!(drawn.refused().await, "not_kept");
+    assert_eq!(drawn.passed_on().await.len(), 1);
 }
 
 /// Nobody touches it, and no event comes for longer than a pass that isn't used is
