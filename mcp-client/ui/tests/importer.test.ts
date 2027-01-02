@@ -43,6 +43,17 @@ const skipped = (file: string, name: string) => {
 const CLIENTS = readdirSync(FIXTURES).filter((file) => file !== 'codex.toml' && file !== 'native.json')
 
 describe('detection', () => {
+  it('keeps workers_only and skips entries with a non-boolean value', () => {
+    const read = (workers_only: unknown) =>
+      row(parseImport(JSON.stringify({ mcpServers: { x: { command: 'example', workers_only } } }), []), 'x')
+    for (const flag of [true, false]) {
+      const r = read(flag)
+      expect(r.ignored).toEqual([])
+      expect(finalEntry(r, {}).entry.workers_only).toBe(flag)
+    }
+    expect(read('true').skipReason).toBe('workers_only must be true or false')
+  })
+
   it.each<[string, string, string, string[]]>([
     ['claude-code.json', 'mcpServers', COMMON, ['api-server', 'weather', 'slack-team', 'asana', 'linear-server']],
     ['claude-desktop.json', 'mcpServers', COMMON, ['filesystem', 'github']],

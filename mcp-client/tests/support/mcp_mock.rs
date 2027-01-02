@@ -30,6 +30,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 #[derive(Default)]
 struct Settings {
+    replies: HashMap<String, Value>,
     tools: Option<Value>,
     instructions: Option<String>,
     /// Per tool name: the `result` or `error` member of the JSON-RPC answer.
@@ -72,6 +73,7 @@ impl Respond for Responder {
         } else if let Some(id) = body.get("id") {
             let tool = body["params"]["name"].as_str().unwrap_or("");
             let mut reply = match method {
+                _ if s.replies.contains_key(method) => s.replies[method].clone(),
                 "initialize" => {
                     let mut result = json!({
                         "protocolVersion": "2025-11-25",
@@ -157,6 +159,11 @@ impl McpMock {
 
     fn settings(&self) -> std::sync::MutexGuard<'_, Settings> {
         self.settings.lock().unwrap()
+    }
+
+    /// A result or error for a method with a custom listing or handshake.
+    pub fn reply(&self, method: &str, reply: Value) {
+        self.settings().replies.insert(method.into(), reply);
     }
 
     pub async fn tools(&self, tools: Value) {

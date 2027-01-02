@@ -47,6 +47,7 @@ fn the_servers_list_schema_names_every_field_the_page_reads() {
         // ServerView
         "name",
         "manual",
+        "workers_only",
         "transport",
         "target",
         "auth",

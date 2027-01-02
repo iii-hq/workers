@@ -34,6 +34,12 @@ const LITERAL = 'abc999'
 const HIDDEN = '<hidden: store it as a secret>'
 
 describe('draftFromEntry and entryFromDraft', () => {
+  it('keeps workers_only in the form and the portable copy', () => {
+    const entry = { type: 'stdio', command: 'example', workers_only: true }
+    expect(rt('docs', entry)).toEqual(entry)
+    expect(servers(copyAsJson({ docs: entry })).docs).toEqual(entry)
+  })
+
   it.each(Object.keys(SPEC))('%s survives the round trip', (name) => {
     const { disabled: _, ...expected } = SPEC[name]
     expect(rt(name, SPEC[name])).toEqual(expected)

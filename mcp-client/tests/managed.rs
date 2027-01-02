@@ -72,6 +72,7 @@ async fn only_exact_entries_from_their_owner_can_be_saved() {
         json!({"auth":{"type":"bearer"}}),
         json!({"url":"https://other.example.com/mcp"}),
         json!({"command":"other"}),
+        json!({"workers_only":true}),
     ] {
         let mut request = put(BOOK);
         request

@@ -95,6 +95,7 @@ const CONSUMED = new Set([
   'bearer_token_env_var',
   'env_vars',
   'disabled',
+  'workers_only',
   'oauthClientId',
 ])
 const OAUTH_KEYS = new Set(['enabled', 'clientId', 'client_id', 'clientSecret', 'client_secret', 'scopes'])
@@ -311,6 +312,7 @@ function detect(root: unknown): Found | ImportResult {
 }
 
 function skipReason(value: Json, gemini: boolean): string | undefined {
+  if ('workers_only' in value && typeof value.workers_only !== 'boolean') return 'workers_only must be true or false'
   if (value.type === 'sse') return 'SSE is not supported'
   if (value.type === 'ws') return 'WebSocket is not supported'
   if (value.type === 'sdk') return 'In-process SDK servers cannot be imported'
@@ -514,6 +516,7 @@ function build(e: Json, server: string, inputs: Map<string, Json>, registry: boo
   if (cwd !== undefined) entry.cwd = cwd
   if (auth) entry.auth = auth
   if (e.disabled === true) entry.disabled = true
+  if (typeof e.workers_only === 'boolean') entry.workers_only = e.workers_only
   return { entry, secrets, needs, notes, ignored: ignoredOf(e, inputs, !page && bearer !== undefined) }
 }
 

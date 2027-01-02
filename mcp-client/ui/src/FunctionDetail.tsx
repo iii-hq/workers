@@ -13,8 +13,8 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { serverAccess } from './access'
 import { coded } from './AgentAccessView'
+import { serverAccess } from './access'
 import type { Api } from './api'
 import { type FunctionRow, functionName, inputsText } from './presentation'
 import { ResourcePicker } from './ResourcePicker'
@@ -83,6 +83,7 @@ export function FunctionDetail({
   // server changed is read again then. A reply to an earlier request is dropped.
   useEffect(() => {
     const mine = ++seq.current
+    if (server.workers_only) return
     api.functionInfo(functionId).then(
       (info) => {
         if (mine === seq.current) setContract({ functionId, info, error: null })
@@ -96,6 +97,19 @@ export function FunctionDetail({
       },
     )
   }, [api, functionId, server, attempt])
+
+  if (server.workers_only) {
+    return (
+      <div className="mcp-ui-detail">
+        <div className="mcp-ui-detail-head">
+          <h2 className="mcp-ui-detail-name">{functionName(server.name, functionId)}</h2>
+          <p className="mcp-ui-detail-desc">
+            This server is for workers only, so the page has no input fields to show.
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   // What is held for another function never shows, not even for the first frame after a switch.
   const held = contract?.functionId === functionId ? contract : null
