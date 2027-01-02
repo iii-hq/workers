@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
 import { providerInstanceEntry } from './lib/instances'
 import type { ProviderOptionDescriptor } from './lib/types'
+import { loadOpenedParts } from './opened-parts'
 import {
   ProviderModelPicker,
   type ProviderModelPickerProps,
@@ -89,6 +90,8 @@ const onLevels = () =>
   document.activeElement?.closest('[data-effort-levels]') != null
 const TRIGGER = '[data-model-picker-trigger]'
 
+// Its own test is `opened-parts.test.tsx`.
+beforeAll(loadOpenedParts)
 beforeEach(() => {
   vi.clearAllMocks()
   host = document.body.appendChild(document.createElement('div'))

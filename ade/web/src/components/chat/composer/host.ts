@@ -33,7 +33,10 @@
  *   ACP agent's own options stay open and apply from the next message.
  */
 import type { ReactNode } from 'react'
-import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
+import type {
+  DraftAttachmentChange,
+  DraftPlaces,
+} from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { FileMentionRef } from '@/lib/file-mention-token'
@@ -99,7 +102,7 @@ export interface ComposerDraftHost {
   initialAttachments?: Attachment[]
   /** What the host learned about chips since: server ids, bytes, thumbnails. */
   syncedAttachments?: Attachment[]
-  onTextChange: (text: string) => void
+  onTextChange: (text: string, places?: DraftPlaces) => void
   onAttachmentsChange: (
     attachments: Attachment[],
     change: DraftAttachmentChange,
@@ -208,7 +211,7 @@ export interface ComposerSendHost {
   dropHeld: number
   /** A held send is off, and its text still in the editor: say so. */
   onHeldDropped: (why: HeldDropReason) => void
-  /** A send held for later counts as using the chat now. */
+  /** The person sent, and `holdSubmit` holds it: `submit` comes later. */
   onHeld?: () => void
   /**
    * Where inserts that send themselves wait beside a draft. The host's, so

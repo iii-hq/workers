@@ -6,11 +6,11 @@
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
 import { Button } from '@/components/shadcn/button'
-import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import type { ProviderInstanceEntry } from './lib/instances'
 import type { ProviderInstanceId } from './lib/types'
 import { ComboboxEmpty } from './ui/combobox'
+import { useChosenLook } from './use-chosen-look'
 
 export function ModelPickerProviderNotices({
   setupEntries,

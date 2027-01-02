@@ -1,9 +1,9 @@
 import type { CSSProperties } from 'react'
 import { LiveRegion } from '@/components/ui/LiveRegion'
-import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import type { ModelPickerContentProps } from './lib/picker-props'
 import { Combobox } from './ui/combobox'
+import { useChosenLook } from './use-chosen-look'
 import { usePicker } from './use-picker'
 
 /** The picker without its popup: one inside, drawn by the look one chose. */

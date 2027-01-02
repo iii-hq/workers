@@ -1,6 +1,7 @@
 /** For tests: how one sets an option in a look, by what is on the page. */
 import type { PickerLookId } from '@/lib/model-picker-look'
 import { LOOKS } from '.'
+import { DRAWN } from './drawn'
 
 export const EVERY: PickerLookId[] = LOOKS.map(({ id }) => id)
 
@@ -47,6 +48,7 @@ const ROWS = {
 }
 
 export function handOf(look: PickerLookId, find: Find) {
+  const offered = LOOKS.find(({ id }) => id === look)
   const hand = HANDS[`./${look}/hand.ts`]?.hand
   if (!hand) throw new Error(`${look} has no hand`)
   const there = (element: Element | null | undefined, what: string) => {
@@ -62,7 +64,7 @@ export function handOf(look: PickerLookId, find: Find) {
   const nameOf = (level: HTMLElement) =>
     level.dataset.effortLevel ?? level.textContent ?? ''
   return {
-    list: LOOKS.find(({ id }) => id === look)?.look.list,
+    list: offered && DRAWN[offered.id].list,
     rows: hand.rows ?? ROWS,
     hasNoMenus: hand.hasNoMenus === true,
     none: hand.none ?? 'No effort levels',

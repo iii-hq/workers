@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { loadOpenedParts } from './model-picker/opened-parts'
 
 const provider = (id: string, display_name: string) => ({
   id,
@@ -86,6 +87,8 @@ const click = async (selector: string) => {
 }
 const MODEL = '[aria-labelledby="chat-settings-model"] button'
 
+// Its own test is `opened-parts.test.tsx`.
+beforeAll(loadOpenedParts)
 beforeEach(async () => {
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)

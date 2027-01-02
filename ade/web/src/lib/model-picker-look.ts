@@ -1,6 +1,5 @@
 import { createContext, use, useSyncExternalStore } from 'react'
 import { LOOKS } from '@/components/chat/model-picker/looks'
-import type { OfferedLook } from '@/components/chat/model-picker/looks/look'
 import { useMediaQuery } from '@/hooks/use-media-query'
 
 /**
@@ -99,13 +98,13 @@ export function usePickerLook(): PickerLookId {
 /** As far as the console's sheets go (`BottomSheet`). */
 const PHONE_QUERY = '(max-width: 767px)'
 
-/** The chosen look itself, for whoever draws a part of the picker. */
-export function useChosenLook(): OfferedLook {
+/** The chosen look as far as it is known before the picker opens. */
+export function useLookFrame() {
   const isPhone = useMediaQuery(PHONE_QUERY)
   const chosen = usePickerLook()
-  const look = LOOKS.find(({ id }) => id === chosen) ?? LOOKS[0]
-  if (!look) throw new Error('the model picker has no look')
-  return isPhone && look.look.phone
-    ? { ...look, look: { ...look.look, ...look.look.phone } }
-    : look
+  const offered = LOOKS.find(({ id }) => id === chosen) ?? LOOKS[0]
+  if (!offered) throw new Error('the model picker has no look')
+  const { id, sheetOnPhone } = offered
+  /** The title of the sheet it opens as; a window at its button without. */
+  return { id, isPhone, sheet: isPhone ? sheetOnPhone : undefined }
 }

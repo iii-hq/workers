@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import {
   resetChatSettingsForTests,
@@ -16,6 +16,7 @@ import {
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
 import { saveNewChatNoProject } from '@/lib/storage'
+import { loadOpenedParts } from './model-picker/opened-parts'
 import { NewChatDialog } from './NewChatDialog'
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), settings: vi.fn() }))
@@ -142,6 +143,8 @@ async function create() {
 }
 const TRIGGER = '[data-model-picker-trigger]'
 
+// Its own test is `opened-parts.test.tsx`.
+beforeAll(loadOpenedParts)
 beforeEach(() => {
   localStorage.clear()
   onCreate.mockReset()

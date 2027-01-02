@@ -1,5 +1,5 @@
-import { useChosenLook } from '@/lib/model-picker-look'
 import type { TraitsSelectionInput } from './traits'
+import { useChosenLook } from './use-chosen-look'
 
 /** The strip under all columns, in a look that has one. */
 export function ComposerPickerFooter(props: {

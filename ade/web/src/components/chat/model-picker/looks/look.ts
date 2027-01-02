@@ -107,18 +107,20 @@ export interface PickerLook {
   Manage: ComponentType<ManageProps> | null
   /** A strip under all columns. */
   Footer: ComponentType<{ traits: TraitsSelectionInput }> | null
-  /** Its title when it opens as a sheet from below, not as a window at its button. */
-  sheet?: string
   /** What is different on a phone. */
   phone?: Partial<Omit<PickerLook, 'phone'>>
 }
 
-/** What a folder in `looks/` gives the console, and all it has to give. */
+/**
+ * What is known of a look before the picker is first opened: its `offer.ts`.
+ * The look itself is its `index.tsx`, which loads with the open picker.
+ */
 export interface OfferedLook {
   id: string
   title: string
   description: string
   /** A few strokes for choosing it; they take the colour of the text. */
   Preview: ComponentType
-  look: PickerLook
+  /** Its title when it opens as a sheet from below on a phone, not as a window at its button. */
+  sheetOnPhone?: string
 }

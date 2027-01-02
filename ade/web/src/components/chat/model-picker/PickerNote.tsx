@@ -1,7 +1,7 @@
 import { Lock } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
+import { useChosenLook } from './use-chosen-look'
 
 /**
  * Under the list, so that one that comes or goes moves no row: why nothing can

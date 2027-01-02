@@ -4,7 +4,7 @@
  * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
  */
-import { type ChangeEvent, useRef, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
@@ -93,6 +93,23 @@ function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   const next = new Set(set)
   if (!next.delete(value)) next.add(value)
   return next
+}
+
+/** Whether somebody last pressed a key, and not the screen or a mouse. */
+function useLastInputWasKey() {
+  const wasKey = useRef(false)
+  useEffect(() => {
+    const note = (event: Event) => {
+      wasKey.current = event.type === 'keydown'
+    }
+    window.addEventListener('keydown', note, true)
+    window.addEventListener('pointerdown', note, true)
+    return () => {
+      window.removeEventListener('keydown', note, true)
+      window.removeEventListener('pointerdown', note, true)
+    }
+  }, [])
+  return wasKey
 }
 
 /** The chat's own model, then what other chats ran on. */
@@ -235,6 +252,7 @@ export function usePicker(
       ),
   )
 
+  const byKey = useLastInputWasKey()
   const focusSearchInput = () =>
     searchInputRef.current?.focus({ preventScroll: true })
   const handleSelectInstance = (next: PickerTab) => {
@@ -246,7 +264,9 @@ export function usePicker(
     setUsedLast(usedLastKeys(props))
     highlightedRef.current = null
     // Focusing the search on touch raises the on-screen keyboard on every tap.
-    if (window.matchMedia?.('(pointer: coarse)').matches) return
+    // Somebody who came here by a key has a keyboard, and goes on in the list.
+    if (!byKey.current && window.matchMedia?.('(pointer: coarse)').matches)
+      return
     window.requestAnimationFrame(focusSearchInput)
   }
 

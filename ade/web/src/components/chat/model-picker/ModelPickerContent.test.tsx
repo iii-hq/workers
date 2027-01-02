@@ -456,6 +456,42 @@ describe.each(EVERY)('in the look %s', (drawn) => {
   })
 })
 
+describe.each(EVERY)('on a touch screen, in the look %s', (drawn) => {
+  beforeEach(() => {
+    look = drawn
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('coarse'),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+  })
+  afterEach(() => vi.stubGlobal('matchMedia', undefined))
+  const codex = () =>
+    get('[data-model-picker-sidebar] button[aria-label^="Codex"]')
+  /** As the browser does: the event first, then the click it stands for. */
+  const choose = (event: Event) =>
+    act(async () => {
+      codex().focus()
+      codex().dispatchEvent(event)
+      codex().click()
+      await new Promise((done) => requestAnimationFrame(() => done(null)))
+    })
+
+  it('goes on in the list after a tab chosen by a key, not after a tap', async () => {
+    await open()
+    await choose(new Event('pointerdown', { bubbles: true }))
+    expect(document.activeElement).toBe(codex())
+    await choose(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(document.activeElement).toBe(search())
+    await press('ArrowDown')
+    await press('Enter')
+    expect(onPick).toHaveBeenCalledWith(
+      'acp-codex',
+      expect.stringContaining('codex::'),
+    )
+  })
+})
+
 describe('on a phone, in a look that has a list by provider', () => {
   beforeEach(() => {
     look = 'classic'

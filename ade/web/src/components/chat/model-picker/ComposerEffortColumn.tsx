@@ -6,7 +6,6 @@
  */
 import { type KeyboardEvent, use } from 'react'
 import { levelNote } from '@/lib/level-notes'
-import { useChosenLook } from '@/lib/model-picker-look'
 import { cn } from '@/lib/utils'
 import { DockedPickerContext } from './docked-context'
 import { levelBars } from './EffortGlyph'
@@ -20,6 +19,7 @@ import {
   traitsSelection,
   ULTRATHINK_IN_BODY_NOTE,
 } from './traits'
+import { useChosenLook } from './use-chosen-look'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
