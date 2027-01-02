@@ -265,7 +265,7 @@ An http entry authenticates in one of four ways.
   "auth": {"type": "oauth", "scopes": ["read", "write"]}}}
 ```
 
-**Signing in.** Start the sign-in on the MCP client page, or call `mcp-client::login::start` and open its `authorize_url` in a browser:
+**Signing in.** Start the sign-in on the MCP client page, or in the chat, where a call that failed for want of one shows Sign in and Turn off. Or call `mcp-client::login::start` and open its `authorize_url` in a browser:
 
 ```bash
 iii call mcp-client::login::start --json '{"server": "linear-me"}'

@@ -7,6 +7,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { McpServersPage } from './src/McpServersPage'
+import { registerSignInCalls } from './src/SignInCall'
 
 export default function setup(host: Host) {
   host.pages.register({
@@ -14,4 +15,5 @@ export default function setup(host: Host) {
     title: 'MCP client',
     render: (props) => <McpServersPage host={host} {...props} />,
   })
+  return registerSignInCalls(host)
 }
