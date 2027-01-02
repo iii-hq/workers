@@ -209,6 +209,8 @@ struct Turn {
     /// The bare id in the separate gateway process. Its replies must never
     /// replace the model list or defaults of the person's ordinary profile.
     profile_model: Option<String>,
+    /// The person's stricter choice, kept through the final check before the prompt.
+    stricter: Option<&'static str>,
     row: SessionRow,
     mapper: Mapper,
     writer: TranscriptWriter,
@@ -323,6 +325,7 @@ pub(crate) async fn run(
     let profile_model = manager.profile_model(&entry, req.model.as_deref());
     let mut turn = Turn {
         profile_model,
+        stricter: None,
         options_before,
         option_notices: Vec::new(),
         turn_idle: tokio::sync::OnceCell::new(),
@@ -1993,7 +1996,12 @@ impl Turn {
                     Some(OptionValue::Text(value)) => Some(value.as_str()),
                     _ => self.entry.mode.as_deref(),
                 };
-                if chosen.is_some_and(|choice| choice != ask.mode) {
+                self.stricter = ask
+                    .stricter
+                    .iter()
+                    .copied()
+                    .find(|&mode| chosen == Some(mode));
+                if self.stricter.is_none() && chosen.is_some_and(|choice| choice != ask.mode) {
                     return Err(Failure::Other(format!(
                         "{} needs its “{}” mode in a chat on Manual or Auto. Reset the mode or pick “{}”.",
                         self.entry.name, ask.mode, ask.mode

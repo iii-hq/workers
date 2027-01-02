@@ -41,6 +41,14 @@ async fn send(s: &Started, turn: &str, chat: &str) -> Value {
     s.completed("chat", turn).await
 }
 
+fn settings(s: &Started) -> Vec<Value> {
+    s.log()
+        .iter()
+        .filter(|f| f["method"] == "session/set_config_option")
+        .map(|f| f["params"]["value"].clone())
+        .collect()
+}
+
 fn prompts(s: &Started) -> usize {
     s.methods()
         .iter()
@@ -105,12 +113,7 @@ async fn a_terminal_change_cannot_leave_the_next_message_in_another_mode() {
         let end = send(&s, "next", "auto").await;
         assert_eq!(end["status"], "failed", "{end}");
         assert_eq!(prompts(&s), 1);
-        let writes: Vec<_> = s
-            .log()
-            .iter()
-            .filter(|f| f["method"] == "session/set_config_option")
-            .map(|f| f["params"]["value"].clone())
-            .collect();
+        let writes = settings(&s);
         assert_eq!(writes, [mode, mode]);
         s.manager.shutdown().await;
     }
@@ -173,10 +176,9 @@ async fn a_reported_mode_change_is_replaced_before_the_next_prompt() {
 #[tokio::test]
 async fn the_view_shows_the_required_mode_and_a_conflicting_pick_stops_the_message() {
     for (program, mode) in [("qwen", "default"), ("vibe-acp", "ask")] {
-        let initial = script(
-            options(program, "other"),
-            json!({"result":options(program, mode)}),
-        );
+        let mut open = options(program, "plan");
+        open["configOptions"][1]["options"][1]["value"] = json!("plan");
+        let initial = script(open.clone(), json!({"result":open}));
         let (_dir, s) = agent(program, initial).await;
         s.host.answer(
             GATE,
@@ -195,7 +197,7 @@ async fn the_view_shows_the_required_mode_and_a_conflicting_pick_stops_the_messa
         s.host
             .invoke(
                 "acp-fake::harness::options::set",
-                json!({"session_id":"chat","model":ASTRA,"id":"mode","value":"other"}),
+                json!({"session_id":"chat","model":ASTRA,"id":"mode","value":"plan"}),
             )
             .await
             .unwrap();
@@ -207,18 +209,19 @@ async fn the_view_shows_the_required_mode_and_a_conflicting_pick_stops_the_messa
     }
 }
 
+fn cline(mode: &str, on: bool) -> Value {
+    json!({"sessionId":"one","configOptions":[
+        {"id":"mode","category":"mode","type":"select","currentValue":mode,
+         "options":[{"value":"act","name":"Act"},{"value":"plan","name":"Plan"}]},
+        {"id":"auto_approve","type":"boolean","currentValue":on}
+    ]})
+}
+
 #[tokio::test]
 async fn cline_must_still_have_auto_approve_off_after_setting_act() {
-    let cline = |on: bool| {
-        json!({"sessionId":"one","configOptions":[
-            {"id":"mode","category":"mode","type":"select","currentValue":"act",
-             "options":[{"value":"act","name":"Act"},{"value":"plan","name":"Plan"}]},
-            {"id":"auto_approve","type":"boolean","currentValue":on}
-        ]})
-    };
     for on in [true, false] {
-        let changes = json!([{"result":cline(false)},{"result":cline(on)}]);
-        let (_dir, s) = agent("cline", script(cline(true), changes)).await;
+        let changes = json!([{"result":cline("act", false)},{"result":cline("act", on)}]);
+        let (_dir, s) = agent("cline", script(cline("act", true), changes)).await;
         s.host.answer(
             GATE,
             json!({"settings":{"mode":"manual"},"source":"stored"}),
@@ -246,12 +249,7 @@ async fn cline_must_still_have_auto_approve_off_after_setting_act() {
                 .iter()
                 .any(|frame| frame["args"] == json!(["--acp", "--auto-approve", "false"]))
         );
-        let writes: Vec<_> = s
-            .log()
-            .iter()
-            .filter(|f| f["method"] == "session/set_config_option")
-            .map(|f| f["params"]["value"].clone())
-            .collect();
+        let writes = settings(&s);
         assert_eq!(writes, [json!(false), json!("act")]);
         s.manager.shutdown().await;
     }
@@ -270,4 +268,36 @@ async fn a_gateway_pick_still_needs_permission_requests_to_follow_the_chat() {
     assert!(end["reason"].as_str().unwrap().contains("follow the chat"));
     assert_eq!(prompts(&s), 0);
     s.manager.shutdown().await;
+}
+
+// An automatic mode change must neither select Plan nor silently replace a person's pick.
+#[tokio::test]
+async fn a_picked_cline_plan_must_be_confirmed_before_the_prompt() {
+    for chat in ["manual", "auto"] {
+        let act = cline("act", false);
+        let plan = cline("plan", false);
+        let replies = json!([{"result":act},{"result":plan},{"result":plan},{"result":act}]);
+        let (_dir, s) = agent("cline", script(act, replies)).await;
+        s.host
+            .answer(GATE, json!({"settings":{"mode":chat},"source":"stored"}));
+        s.host
+            .invoke(
+                "acp-fake::harness::options::set",
+                json!({"session_id":"chat","id":"mode","value":"plan"}),
+            )
+            .await
+            .unwrap();
+        for (turn, status) in [("first", "completed"), ("lost", "failed")] {
+            s.turn("chat", turn, json!({})).await.unwrap();
+            let end = s.completed("chat", turn).await;
+            assert_eq!(end["status"], status, "{end}");
+        }
+        assert_eq!(prompts(&s), 1);
+        let writes = settings(&s);
+        assert_eq!(
+            writes,
+            [json!(false), json!("plan"), json!(false), json!("plan")]
+        );
+        s.manager.shutdown().await;
+    }
 }

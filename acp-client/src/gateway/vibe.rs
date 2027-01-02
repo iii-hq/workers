@@ -9,6 +9,7 @@ use super::{Model, Speaks, WORD, files};
 pub(super) static PROFILE: Kind = Kind {
     access: Access::Confirm(Asking {
         mode: "ask",
+        stricter: &[],
         args: &[],
         variable: Some("VIBE_DEFAULT_APPROVAL_POLICY"),
         disable: None,

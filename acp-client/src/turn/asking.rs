@@ -9,7 +9,9 @@ impl Turn {
     }
 
     pub(super) fn asking_now(&self) -> Option<Asking> {
-        self.asking().filter(|_| self.row.asks_from_start)
+        let mut ask = self.asking().filter(|_| self.row.asks_from_start)?;
+        ask.mode = self.stricter.unwrap_or(ask.mode);
+        Some(ask)
     }
 
     fn unconfirmed(&self, mode: &str) -> Failure {

@@ -9,6 +9,7 @@ use super::{Model, Speaks, WORD, files};
 pub(super) static PROFILE: Kind = Kind {
     access: Access::Confirm(Asking {
         mode: "default",
+        stricter: &[],
         args: &["--approval-mode", "default"],
         variable: None,
         disable: None,

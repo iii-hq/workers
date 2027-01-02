@@ -30,6 +30,8 @@ type Prepare = fn(&Path, &Env, &str, &[Model]) -> Result<Vec<Model>, String>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Asking {
     pub(crate) mode: &'static str,
+    /// Alternatives at least as strict, only when the person picked one.
+    pub(crate) stricter: &'static [&'static str],
     pub(crate) args: &'static [&'static str],
     pub(crate) variable: Option<&'static str>,
     pub(crate) disable: Option<&'static str>,

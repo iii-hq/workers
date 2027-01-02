@@ -10,6 +10,7 @@ use super::{Model, Speaks, WORD, files};
 pub(super) static PROFILE: Kind = Kind {
     access: Access::Confirm(Asking {
         mode: "act",
+        stricter: &["plan"],
         args: &["--auto-approve", "false"],
         variable: None,
         disable: Some("auto_approve"),
