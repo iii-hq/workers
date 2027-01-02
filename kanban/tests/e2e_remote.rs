@@ -742,6 +742,9 @@ async fn an_invite_link_joins_under_a_name_and_opens_the_board_again() {
         names.contains(&json!("tech-lead")) && !names.contains(&json!("")),
         "{names:?}"
     );
+
+    ana.stop().await;
+    server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
