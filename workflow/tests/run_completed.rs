@@ -10,7 +10,8 @@
 //! `III_E2E_REQUIRE=1` makes a missing or unreachable engine a failure.
 //!
 //! What depends on the state worker's own replies runs against the real one too:
-//! `III_STATE_BIN`, or this repository's own debug build. Without it that test skips.
+//! `III_STATE_BIN`, or this repository's own debug build, with the same rule when
+//! there is none.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -1916,11 +1917,13 @@ impl Drop for StateWorker {
 
 /// `None`: there is no state worker to test with here.
 fn real_state(engine: &Engine) -> Option<StateWorker> {
-    let named = std::env::var_os("III_STATE_BIN").map(PathBuf::from);
     let built = concat!(env!("CARGO_MANIFEST_DIR"), "/../state/target/debug/state");
-    let bin = named.clone().unwrap_or_else(|| built.into());
+    let bin: PathBuf = std::env::var_os("III_STATE_BIN").map_or_else(|| built.into(), Into::into);
     if !bin.is_file() {
-        assert!(named.is_none(), "III_STATE_BIN names no file: {bin:?}");
+        assert!(
+            !e2e_required(),
+            "e2e requires a state worker (III_STATE_BIN)"
+        );
         eprintln!("skipped: no state worker (III_STATE_BIN)");
         return None;
     }

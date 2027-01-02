@@ -491,9 +491,10 @@ jobs:
         run: cargo test --locked
 
       # cron: its saved schedules against an engine and a State that the tests
-      # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron, cockpit)
-        if: matrix.worker == 'cron' || matrix.worker == 'cockpit'
+      # kill themselves. workflow: its events and lists on an engine, one of
+      # them with State's own replies. Without both the suite above skips them.
+      - name: Install pinned iii engine and build State (cron, cockpit, workflow)
+        if: matrix.worker == 'cron' || matrix.worker == 'cockpit' || matrix.worker == 'workflow'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -518,6 +519,12 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
+
+      - name: Runs and their events end to end (workflow)
+        if: matrix.worker == 'workflow'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test run_completed
 
       # tailscale: a new key's value handed to the real `secrets` worker over a
       # real engine. Without both the suite above skips it.
