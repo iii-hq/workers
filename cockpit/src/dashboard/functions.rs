@@ -29,6 +29,7 @@ use crate::dashboard::served::{Names, Served};
 use crate::dashboard::words::line;
 use crate::dashboard::{deeds, ideas};
 use crate::open::Opened;
+use crate::sidebar::keeper::SideBar;
 
 pub const GET_FN: &str = "cockpit::dashboard::get";
 pub const LOOK_FN: &str = "cockpit::dashboard::look";
@@ -295,6 +296,7 @@ pub struct Home {
     pub callers: Callers,
     pub chats: Chats,
     pub contexts: Contexts,
+    pub sidebar: Arc<SideBar>,
     pub opened: Opened,
 }
 
@@ -307,6 +309,7 @@ impl Home {
             callers: Callers::new(bus.clone()),
             chats: Chats::new(bus.clone()),
             contexts: Contexts::new(bus.clone()),
+            sidebar: SideBar::new(bus.clone()),
             opened: Opened::default(),
             gate: Gate::default(),
             bus,
@@ -556,8 +559,10 @@ impl Home {
     async fn here(&self, request: HereRequest) -> Result<HereAnswer, Refusal> {
         let instead = "To see who is looking at the Dashboard call cockpit::dashboard::look, and to open a view there cockpit::dashboard::show";
         self.person(HERE_FN, instead).await?;
+        let device = itself(request.device)?;
+        self.callers.runs_on(device.clone().into()).await;
         let said = Said {
-            device: itself(request.device)?,
+            device,
             view: request.view,
             visible: request.visible,
             touched: request.touched.unwrap_or_default(),

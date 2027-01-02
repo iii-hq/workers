@@ -33,6 +33,13 @@ rules:
   - cockpit::dashboard::apply
   - cockpit::dashboard::undo
   - cockpit::dashboard::show
+  # The side bar, the same: a device alone brings its own, and the worker keeps
+  # an agent from taking the Chat or the Dashboard off. Its on-changed has no
+  # rule, as above.
+  - '!cockpit::sidebar::import'
+  - cockpit::sidebar::get
+  - cockpit::sidebar::apply
+  - cockpit::sidebar::undo
   # The same under the ids of before, when the worker was `home`.
   - '!home::state::*'
   - '!home::import'

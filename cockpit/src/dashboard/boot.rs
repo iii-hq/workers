@@ -1,7 +1,8 @@
-//! Boot sequence: five tasks. One takes over from an older `home`, which
-//! registers the functions; the others are the keeper of the board, the reader
-//! of the widgets there are, the observer of the engine's functions, which
-//! tells these three when to look again, and the observer of deleted chats.
+//! Boot sequence: six tasks. One takes over from an older `home`, which
+//! registers the functions; the others are the keeper of the board, the one of
+//! the side bar, the reader of the widgets there are, the observer of the
+//! engine's functions, which tells these four when to look again, and the
+//! observer of deleted chats.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use tokio::task::JoinSet;
 use crate::dashboard::bus::EngineBus;
 use crate::dashboard::functions::Home;
 use crate::dashboard::takeover::{Ids, Takeover};
-use crate::open;
+use crate::{open, sidebar};
 
 /// Called by the engine when a worker brings functions or takes them with it.
 /// (`engine::on-workers-changed` is called for each `iii call` too.)
@@ -83,7 +84,7 @@ impl BootHandle {
     }
 }
 
-/// What the engine's news wakes, besides the keeper.
+/// What the engine's news wakes, besides the two keepers.
 #[derive(Default)]
 pub struct Wakes {
     catalog: Arc<Notify>,
@@ -99,6 +100,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let takeover = Takeover::new(iii.clone(), home.clone(), bus, ids.clone());
     let mut always = register_internal(&iii, &home, &wakes);
     always.extend(open::register(&iii, &home));
+    always.extend(sidebar::register(&iii, &home));
 
     let mut tasks = JoinSet::new();
     tasks.spawn(takeover.tend(wakes.takeover));
@@ -107,6 +109,8 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
         here.gate.opened().await;
         here.keeper.tend().await;
     });
+    let bar = home.sidebar.clone();
+    tasks.spawn(async move { bar.tend().await });
     let catalog = home.catalog.clone();
     tasks.spawn(async move {
         loop {
@@ -149,6 +153,7 @@ fn register_engine_change(iii: &IIIClient, home: &Arc<Home>, wakes: &Wakes) -> F
         ON_ENGINE_CHANGE_FN,
         RegisterFunction::new(move |_change: EngineChange| {
             home.keeper.look_again();
+            home.sidebar.look_again();
             catalog.notify_one();
             takeover.notify_one();
             Ok::<_, Error>(Heard { ok: true })

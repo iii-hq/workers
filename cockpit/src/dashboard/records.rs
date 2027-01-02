@@ -28,6 +28,12 @@ const UNREADABLE: Key<'static> = ("cockpit_board", "unreadable");
 pub const CHAT: Key<'static> = ("cockpit_chat", "chat");
 /// What the person chose for the widgets beside a conversation.
 pub const CONTEXT: Key<'static> = ("cockpit_context", "choices");
+/// The app's side bar: its items, what was taken off, and its last changes.
+pub const SIDEBAR: Key<'static> = ("cockpit_sidebar", "list");
+/// Where one goes that cannot be read.
+pub const SIDEBAR_UNREADABLE: Key<'static> = ("cockpit_sidebar", "unreadable");
+/// The revision of it that observers heard of last.
+pub const SIDEBAR_TOLD: Key<'static> = ("cockpit_sidebar", "told");
 /// That what was kept under the name of before is here.
 pub const MOVED: Key<'static> = ("cockpit_board", "moved");
 /// What each change was, in as many places as changes are kept. Apart from
@@ -123,7 +129,7 @@ impl Swap {
 /// Every scope of ours: State serves what is claimed and nothing else.
 fn scopes() -> Vec<String> {
     let changes = (0..CHANGE_SCOPES).map(scope);
-    let own = [BOARD.0, CHAT.0, CONTEXT.0].map(str::to_string);
+    let own = [BOARD.0, CHAT.0, CONTEXT.0, SIDEBAR.0].map(str::to_string);
     own.into_iter().chain(changes).collect()
 }
 

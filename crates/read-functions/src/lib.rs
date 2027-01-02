@@ -27,6 +27,7 @@ use serde_json::Value;
 pub const READ: &[&str] = &[
     "cockpit::dashboard::get",
     "home::get",
+    "cockpit::sidebar::get",
     // The engine, its workers and what they can do.
     "engine::functions::list",
     "engine::functions::info",

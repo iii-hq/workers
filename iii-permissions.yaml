@@ -937,6 +937,11 @@ rules:
   - cockpit::dashboard::apply
   - cockpit::dashboard::undo
   - cockpit::dashboard::show
+  # The side bar of the iii app, the same: a device alone brings its own.
+  - '!cockpit::sidebar::import'
+  - cockpit::sidebar::get
+  - cockpit::sidebar::apply
+  - cockpit::sidebar::undo
   # home: the same under its ids of before, for the apps and the workers that
   # don't know the new ones. A rule here that refuses holds for both.
   - '!home::state::*'

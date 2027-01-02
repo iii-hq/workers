@@ -300,8 +300,10 @@ fn what(address: &Address) -> String {
 async fn here(home: Arc<Home>, request: HereRequest) -> Result<HereAnswer, Refusal> {
     home.person(HERE_FN, "To have something opened there call cockpit::open")
         .await?;
+    let device = itself(request.device)?;
+    home.callers.runs_on(device.clone().into()).await;
     let said = SaidByApp {
-        device: itself(request.device)?,
+        device,
         opens: request
             .opens
             .iter()

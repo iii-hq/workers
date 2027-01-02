@@ -2,11 +2,12 @@
 
 What people and agents arrange in the [iii app](https://github.com/iii-hq/app), kept on the engine and the same on every
 phone, tablet and computer that opens it. A change on one device is on the others at once; one made offline joins when
-the device is back. It has three parts:
+the device is back. It has four parts:
 
 - **The Dashboard**: its views ("Today", "Release 2.4") and the widgets in each. Agents take part: they read it in
   words, build a view for what you asked, and point at a widget while they speak of it. Every change says who made it,
   and any of the last 200 can be undone.
+- **The side bar**: [which places and workers stand on it](#the-side-bar), in which order.
 - **The Context**: what shows [beside a conversation](#the-context-of-a-conversation).
 - **Widgets that agents write**: small screens in a conversation, which you can keep on the Dashboard. They are off
   until you [turn them on](#configuration), and have a [document of their
@@ -114,6 +115,38 @@ They come from its native UI for the iii app
 ([`@iii-dev/native-ui`](https://github.com/iii-hq/workers/tree/main/packages/native-ui)); `cockpit::dashboard::widgets`
 finds them as soon as the worker connects, by the words of their title and blurb: write the blurb with the words
 somebody would look for.
+
+## The side bar
+
+One list for an engine, which every device draws: the places of the app (`chat`, `dashboard`, `ide`, `tmux`, `storage`,
+`agents`, `workers`) and the pages of workers (`worker:<ns>`, where `<ns>` is the prefix of the worker's functions).
+`cockpit::sidebar::get` answers `{ rev, items: [{ item, by? }] }`. `items` is null until a device has brought the bar it
+has (`cockpit::sidebar::import`), which an iii app that knows this list does by itself when it connects. An older one
+keeps a bar of its own on each device.
+
+```bash
+iii call cockpit::sidebar::apply --json '{ "note": "For the release", "ops": [
+  { "op": "add", "item": "kanban", "before": "storage" },
+  { "op": "move", "item": "tmux", "before": null },
+  { "op": "remove", "item": "cron" } ] }'
+iii call cockpit::sidebar::undo
+```
+
+An item may be written as people call it, a worker's name or its prefix: the answer has its key. All ops of a call are
+done together or not at all, and one `cockpit::sidebar::undo` takes them back: the change whose `change.id` you give,
+else the last of your own chat or device. Any of the last 50 can be undone, and what somebody changed since stays as they
+left it.
+
+- There is room for 40 items. The Chat never leaves the bar, and only the person takes the Dashboard off
+  (`COCKPIT_STAYS`).
+- An agent adds only a worker that is on the engine and has a page in the iii app (`COCKPIT_UNKNOWN_WORKER`,
+  `COCKPIT_NO_PAGE`). One whose worker goes away keeps its place.
+- What was taken off stays off: nothing that comes by itself puts it back, which is what another device brings with
+  `cockpit::sidebar::import` and an `apply` with `from: "get-started"`. Both pass over it and say so in `skipped`. Any
+  other `add` puts it back.
+- `cockpit::sidebar::on-changed` tells of a change with the whole list after it and who made it. Show the `items` of the
+  highest `rev` and count on no more: an event may be missing, so `rev` may jump, and the last one may come again with
+  the same `rev`. After a connection that was lost, read `cockpit::sidebar::get`.
 
 ## The Context of a conversation
 

@@ -32,16 +32,22 @@ const REFUSED: [&str; 14] = [
     "cockpit::state::compare-and-set",
 ];
 /// Those that have no id of before, and whether an agent calls them freely.
-const OF_NOW: [(&str, bool); 3] = [
+const OF_NOW: [(&str, bool); 7] = [
     ("cockpit::open", true),
     ("cockpit::here", false),
     ("cockpit::on-open", false),
+    ("cockpit::sidebar::get", true),
+    ("cockpit::sidebar::apply", true),
+    ("cockpit::sidebar::undo", true),
+    ("cockpit::sidebar::import", false),
 ];
 /// A deny would keep agents from observing them.
 const NO_RULE: [&str; 2] = [
     "cockpit::dashboard::on-changed",
     "cockpit::dashboard::on-show",
 ];
+/// The same, of those that have no id of before.
+const NO_RULE_OF_NOW: [&str; 1] = ["cockpit::sidebar::on-changed"];
 
 fn rules(file: &str) -> Vec<&str> {
     let (_, rules) = file.split_once("\nrules:\n").expect("a list of rules");
@@ -72,7 +78,7 @@ fn both_files_let_agents_arrange_the_dashboard_and_speak_for_no_device() {
         for id in REFUSED.into_iter().chain(["cockpit::on-config-change"]) {
             assert_eq!(verdict(&rules, id), Some(false), "{id}");
         }
-        for id in NO_RULE {
+        for id in NO_RULE.into_iter().chain(NO_RULE_OF_NOW) {
             assert_eq!(verdict(&rules, id), None, "{id}");
         }
         for (id, free) in OF_NOW {
@@ -104,7 +110,7 @@ async fn no_function_is_forgotten() {
             true => iii_renamed_functions::other_name(&id).expect("its other name"),
             false => id,
         };
-        let of_now = OF_NOW.iter().map(|(id, _)| id);
+        let of_now = OF_NOW.iter().map(|(id, _)| id).chain(&NO_RULE_OF_NOW);
         let mut decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE).chain(of_now);
         assert!(decided.any(|known| *known == id), "{id}");
     }
