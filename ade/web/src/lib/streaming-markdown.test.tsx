@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -32,6 +32,11 @@ const REPLIES: Record<string, string> = {
   'windows line ends': 'One.\r\n\r\n- a\r\n- b\r\n\r\nTwo.\r\n\r\nThree.',
 }
 
+/** Ids are numbered by where an element stands in what is rendered, and the two
+ *  are not rendered as one tree. */
+const html = (nodes: ReactNode) =>
+  renderToStaticMarkup(nodes).replace(/_R_\w*?_/g, '')
+
 const keys = (nodes: unknown) =>
   (nodes as Array<{ key?: string } | string>).map((node) =>
     typeof node === 'string' ? node : node.key,
@@ -44,9 +49,7 @@ describe('createStreamingMarkdown', () => {
       for (let end = step; end < text.length + step; end += step) {
         const prefix = text.slice(0, end)
         const nodes = read(prefix)
-        expect(renderToStaticMarkup(nodes), prefix).toBe(
-          renderToStaticMarkup(markdownTree(prefix, false)),
-        )
+        expect(html(nodes), prefix).toBe(html(markdownTree(prefix, false)))
         expect(keys(nodes), prefix).toEqual(
           keys(parseMarkdownBlocks(prefix).nodes),
         )

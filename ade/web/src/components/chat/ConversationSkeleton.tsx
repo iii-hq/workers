@@ -4,23 +4,33 @@ import { cn } from '@/lib/utils'
 /**
  * A conversation while its history loads, drawn as the shape it is about to
  * take — a user bubble on the right, the assistant's reply as lines of prose
- * and a call card, then the next exchange — in the transcript's own 720px
- * column, so nothing jumps when the real messages land. The words are for
+ * and a call card, then the next exchange — in the transcript's own
+ * column and padding, so nothing jumps when the real messages land. The words are for
  * assistive tech only; sighted readers see the shimmer.
  */
-export function ConversationSkeleton({ className }: { className?: string }) {
+export function ConversationSkeleton({
+  sideChat = false,
+  className,
+}: {
+  /** A chat beside another one: its narrower sides. */
+  sideChat?: boolean
+  className?: string
+}) {
   return (
     <div
       aria-busy="true"
       className={cn(
-        'mx-auto flex w-full max-w-180 flex-col gap-y-8 px-4 pt-6',
+        'w-full px-3 pt-6',
+        sideChat ? '@2xl:px-4' : '@2xl:px-12',
         className,
       )}
     >
       <span className="sr-only">Loading conversation…</span>
-      <Exchange question="w-[46%]" lines={['w-full', 'w-[92%]', 'w-[64%]']} />
-      <Exchange question="w-[34%]" lines={['w-[96%]', 'w-[78%]']} card />
-      <Exchange question="w-[52%]" lines={['w-full', 'w-[58%]']} />
+      <div className="mx-auto flex max-w-(--chat-column) flex-col gap-y-4">
+        <Exchange question="w-[46%]" lines={['w-full', 'w-[92%]', 'w-[64%]']} />
+        <Exchange question="w-[34%]" lines={['w-[96%]', 'w-[78%]']} card />
+        <Exchange question="w-[52%]" lines={['w-full', 'w-[58%]']} />
+      </div>
     </div>
   )
 }

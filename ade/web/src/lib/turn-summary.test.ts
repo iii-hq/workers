@@ -6,6 +6,7 @@ import {
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
+  lastReplies,
   turnDurationMs,
 } from './turn-summary'
 
@@ -254,5 +255,144 @@ describe('assistantHeaderIds', () => {
     ])
     // a5 is a new turn on the same model: no header repeated.
     expect([...ids]).toEqual(['a1', 'a3', 'a6'])
+  })
+})
+
+describe('lastReplies', () => {
+  const says = (id: string, content = 'words') =>
+    ({ id, role: 'assistant', content, createdAt: 1 }) as Message
+  const asks = (id: string, more = {}) =>
+    ({ id, role: 'user', content: 'ask', createdAt: 1, ...more }) as Message
+  const does = (id: string) =>
+    ({ id, role: 'function-call', functionId: 'f', createdAt: 1 }) as Message
+  const lines = (messages: Message[], working = false) =>
+    [...lastReplies(messages, working)].map(
+      ([id, calls]) => `${id}: ${calls.map((c) => c.id).join(' ')}`,
+    )
+
+  it('is the last one of each turn, with every call of it', () => {
+    expect(
+      lines([
+        asks('a'),
+        does('c1'),
+        says('note'),
+        does('c2'),
+        says('answer'),
+        asks('b'),
+        says('second'),
+        does('c3'),
+      ]),
+    ).toEqual(['answer: c1 c2', 'second: c3'])
+  })
+
+  it('has none for the turn the agent is at', () => {
+    const chat = [asks('a'), says('answer'), asks('b'), says('note'), does('c')]
+    expect(lines(chat, true)).toEqual(['answer: '])
+    expect(lines(chat.slice(0, 3), true)).toEqual(['answer: '])
+  })
+
+  it('goes on under a message sent into the turn', () => {
+    const chat = [
+      asks('a'),
+      says('e_t1_1_assistant:0'),
+      asks('b'),
+      does('c1'),
+      says('e_t1_2_assistant:0'),
+      asks('c'),
+      says('e_t2_1_assistant:0'),
+      asks('d'),
+      does('e_t2_2_assistant:0'),
+    ]
+    expect(lines(chat)).toEqual([
+      'e_t1_2_assistant:0: c1',
+      'e_t2_1_assistant:0: e_t2_2_assistant:0',
+    ])
+  })
+
+  it('takes a notice that sets off the agent for a new turn', () => {
+    const notice = {
+      id: 'e_idem_cc_wake_1',
+      role: 'system',
+      kind: 'notice',
+      content: 'The build is done.',
+      createdAt: 1,
+    } as Message
+    const chat = [asks('a'), does('c1'), says('cc_msg_1'), notice, does('c2')]
+    expect(lines([...chat, says('cc_msg_2')])).toEqual([
+      'cc_msg_1: c1',
+      'cc_msg_2: c2',
+    ])
+  })
+
+  it('gives no turn the files of another one', () => {
+    const over = (id: string) =>
+      ({ id, role: 'system', content: '', createdAt: 1 }) as Message
+    // Stopped without a word.
+    expect(
+      lines([asks('a'), does('c1'), over('x_stopped'), asks('b'), says('two')]),
+    ).toEqual(['two: '])
+    // Tried again, without a message.
+    expect(
+      lines([
+        asks('a'),
+        does('e_t1_1_assistant:1'),
+        says('e_t1_2_assistant:0'),
+        does('e_t2_1_assistant:1'),
+        says('e_t2_2_assistant:0'),
+      ]),
+    ).toEqual([
+      'e_t1_2_assistant:0: e_t1_1_assistant:1',
+      'e_t2_2_assistant:0: e_t2_1_assistant:1',
+    ])
+  })
+
+  it('has none under a note while the agent goes on after a message', () => {
+    const note = { ...says('e_t1_1_assistant:0'), stopReason: 'function_call' }
+    const chat = [asks('a'), note as Message, does('e_t1_1_assistant:1')]
+    expect(lines([...chat, asks('b')], true)).toEqual([])
+  })
+
+  it('keeps the one of a turn that failed or was stopped while it is tried again', () => {
+    const note = { ...says('note'), stopReason: 'function_call' } as Message
+    for (const end of [
+      { id: 'x', role: 'system', kind: 'turn-failure' },
+      { id: 'e_t1_stopped', role: 'system', kind: 'notice' },
+    ]) {
+      const chat = [asks('a'), note, does('c1'), end as Message]
+      expect(lines(chat, true)).toEqual(['note: c1'])
+      expect(lines([...chat, does('c2')], true)).toEqual(['note: c1'])
+      expect(lines([...chat, does('c2'), says('done')])).toEqual([
+        'note: c1',
+        'done: c2',
+      ])
+    }
+  })
+
+  it('has none under a reply that was sent back for its form', () => {
+    const sent = { ...says('sent'), stopReason: 'end' } as Message
+    const chat = [asks('a'), sent, asks('nudge', { validation: true })]
+    expect(lines(chat, true)).toEqual([])
+    expect(lines([...chat, does('c1')], true)).toEqual([])
+  })
+
+  it('keeps the one of a finished answer during `/compact`', () => {
+    const done = { ...says('e_t1_1_assistant:0'), stopReason: 'end' } as Message
+    const chat = [asks('a'), done]
+    expect(lines(chat, true)).toEqual([])
+    expect(lines([...chat, asks('c', { command: true })], true)).toEqual([
+      'e_t1_1_assistant:0: ',
+    ])
+  })
+
+  it('starts nothing at `/compact` or a reply sent back, nor at empty words', () => {
+    const chat = [
+      asks('a'),
+      says('one'),
+      asks('compact', { command: true }),
+      asks('form', { validation: true }),
+      says('two'),
+      says('calls only', ' '),
+    ]
+    expect(lines(chat)).toEqual(['two: '])
   })
 })

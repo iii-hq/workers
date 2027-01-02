@@ -67,7 +67,12 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
+  plugins: [
+    react({ compiler: true }),
+    tailwindcss(),
+    workerUiOverrides(),
+    notice(),
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -75,6 +80,18 @@ export default defineConfig({
     // The Traces package resolves its own node_modules; one React (and one
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // All that the first screen needs stays together. Otherwise each part
+          // that loads later cuts the code it shares with the first screen out
+          // of it, into more files and more bytes than it saves.
+          groups: [{ name: 'app', tags: ['$initial'] }],
+        },
+      },
+    },
   },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],

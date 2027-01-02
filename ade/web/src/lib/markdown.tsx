@@ -1,7 +1,18 @@
 import { PreviewCard } from '@base-ui/react/preview-card'
-import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
+import {
+  ChevronRight,
+  CircleAlert,
+  Flag,
+  Globe,
+  ImageIcon,
+  ImageOff,
+  Info,
+  Sparkles,
+  TriangleAlert,
+} from '@iii-workers/icons'
 import type { Element, Root, RootContent, Text } from 'hast'
 import {
+  Children,
   type ComponentPropsWithoutRef,
   createContext,
   isValidElement,
@@ -23,13 +34,25 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
+import { InlinePicture } from '@/components/chat/InlinePicture'
+import {
+  FileMentionPill,
+  PathMark,
+} from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
+import {
+  ContextChip,
+  ContextChipLabel,
+  FileName,
+  SharedNames,
+} from '@/components/chat/mentions/ContextChip'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { PlacedChip } from '@/components/chat/PlacedChips'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
+import { InlineFileMark } from '@/components/ui/InlineFileMark'
+import { Kbd } from '@/components/ui/Kbd'
 import {
   MermaidDiagram,
   MermaidStreamingContext,
@@ -51,16 +74,22 @@ import {
   OPEN,
   rehypeChipMarks,
 } from '@/lib/attachments/chip-marks'
+import { fenceTitle, LINES } from '@/lib/fence-title'
+import { sharedNames } from '@/lib/file-label'
 import {
   type FileMentionRef,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
 import { useOpenMessageFile } from '@/lib/file-navigation'
-import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
+import { treeRuns } from '@/lib/find-text'
+import { inlineCodeKind, inlineFileIcon } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
 } from '@/lib/markdown-file-link'
+import { fragmentTarget, rehypeHeadingIds } from '@/lib/markdown-fragments'
+import { type NoteKind, remarkNotes } from '@/lib/markdown-notes'
+import { rehypeTags } from '@/lib/markdown-tags'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { remotePictureHost } from '@/lib/remote-picture'
@@ -233,8 +262,7 @@ function splitMention(value: string): Array<Text | Element> {
   return out
 }
 
-const linkClassName =
-  'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
+const linkClassName = 'chat-prose-link'
 
 /**
  * Open a validated local reference and announce recoverable failures beside
@@ -251,7 +279,7 @@ function FileReferenceButton({
 }: {
   reference?: FileMentionRef | null
   problem?: string | null
-  look: 'link' | 'inline-file' | 'mention'
+  look: 'link' | 'inline-file' | 'mention' | 'code-head'
   className?: string
   children: ReactNode
   title: string
@@ -264,10 +292,12 @@ function FileReferenceButton({
       <Pressable
         className={cn(
           look === 'link' &&
-            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'chat-prose-link cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
+          look === 'code-head' &&
+            'min-w-0 cursor-pointer text-left hover:text-ink',
           look === 'mention' &&
-            'inline-flex cursor-pointer rounded-xs align-middle hover:bg-surface-hover focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'inline cursor-pointer rounded-xs focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           className,
         )}
         title={title}
@@ -325,7 +355,7 @@ function StorageLinkButton({
       <Pressable
         className={cn(
           look === 'link' &&
-            'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
+            'chat-prose-link cursor-pointer text-left break-words focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
           look === 'inline-file' && 'chat-inline-file-button',
           className,
         )}
@@ -399,6 +429,28 @@ function MarkdownLink({
   )
 }
 
+/** A footnote, its way back, or a heading: a place in this text, not a page. */
+function goToPlaceInText(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  const link = event.currentTarget
+  const target = fragmentTarget(link, link.getAttribute('href') ?? '')
+  if (!target) return
+  // The keyboard and a screen reader go on from there too.
+  if (target.tabIndex < 0) target.tabIndex = -1
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'center' })
+}
+
+/** Whether a link's words are its file's own name or path. */
+function namesFile(children: ReactNode, { path }: FileMentionRef): boolean {
+  const only =
+    Array.isArray(children) && children.length === 1 ? children[0] : children
+  if (typeof only !== 'string') return false
+  const name = only.replace(LINES, '').replace(/^\.?\//, '')
+  return name !== '' && `/${path}`.endsWith(`/${name}`)
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
 function LinkTarget({
@@ -406,9 +458,13 @@ function LinkTarget({
   className,
   children,
   title,
+  ...rest
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
-  const storage = href ? parseStorageLink(href) : null
+  // An empty address, or one the console doesn't open (`obsidian://…`, see
+  // `urlTransform`): as a link it would open this page a second time.
+  if (!href) return <span className={className}>{children}</span>
+  const storage = parseStorageLink(href)
   if (storage) {
     return (
       <StorageLinkButton link={storage} look="link" className={className}>
@@ -416,8 +472,8 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const ref = href ? parseMarkdownFileLink(href) : null
-  const problem = href ? markdownFileLinkError(href) : null
+  const ref = parseMarkdownFileLink(href)
+  const problem = markdownFileLinkError(href)
   if (openFile && (ref || problem)) {
     return (
       <FileReferenceButton
@@ -431,8 +487,28 @@ function LinkTarget({
             : (problem ?? '')
         }
       >
-        {children}
+        {ref && namesFile(children, ref) ? (
+          <ContextChip kind="file" dir="ltr">
+            <PathMark path={ref.path} />
+            <ContextChipLabel>{children}</ContextChipLabel>
+          </ContextChip>
+        ) : (
+          children
+        )}
       </FileReferenceButton>
+    )
+  }
+  if (href?.startsWith('#')) {
+    return (
+      <a
+        href={href}
+        className={cn(linkClassName, className)}
+        title={title}
+        {...rest}
+        onClick={goToPlaceInText}
+      >
+        {children}
+      </a>
     )
   }
   return (
@@ -443,34 +519,50 @@ function LinkTarget({
       target="_blank"
       rel="noopener noreferrer"
     >
+      {Children.toArray(children).some((part) => typeof part === 'string') ? (
+        <span aria-hidden className="chat-link-mark text-ink-faint">
+          <Globe className="size-4" />
+        </span>
+      ) : null}
       {children}
-      <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
+  )
+}
+
+const NOTES = {
+  note: { label: 'Note', Icon: Info, color: 'text-accent-ink' },
+  tip: { label: 'Tip', Icon: Sparkles, color: 'text-ok-strong' },
+  important: { label: 'Important', Icon: Flag, color: 'text-skill' },
+  warning: { label: 'Warning', Icon: TriangleAlert, color: 'text-warn-strong' },
+  caution: { label: 'Caution', Icon: CircleAlert, color: 'text-alert-strong' },
+}
+
+/** One of GitHub's notes: its name in colour, then its text as any other. */
+function Note({ kind, children }: { kind: NoteKind; children: ReactNode }) {
+  const { label, Icon, color } = NOTES[kind]
+  return (
+    <div role="note" data-markdown-note={kind} className="relative my-3 pl-4">
+      <span
+        aria-hidden
+        className={cn('absolute inset-y-0 left-0 w-0.5 bg-current', color)}
+      />
+      <p
+        data-markdown-note-title=""
+        className={cn(
+          'mb-1 flex items-center gap-1.5 text-sm font-medium',
+          color,
+        )}
+      >
+        <Icon aria-hidden className="size-4 shrink-0" />
+        {label}
+      </p>
+      {children}
+    </div>
   )
 }
 
 const INLINE_CODE_CLASS =
   'font-code text-xs rounded-md border border-border bg-paper-2 text-ink px-1 py-0.5'
-
-/** A file's language mark (Material, as the IDE tree draws it), 16px. */
-function InlineFileMark({ icon }: { icon: string }) {
-  const svg = inlineFileIconSvg(icon)
-  if (!svg) return null
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox={svg.viewBox}
-      // Intrinsic size: worker pages render this Markdown outside `.chat-prose`,
-      // where the sizing rule doesn't reach and the svg would fill the column.
-      width={16}
-      height={16}
-      className="chat-inline-file-mark inline-block size-4 shrink-0"
-      // Generated from the bundled Material set, never from message content.
-      // biome-ignore lint/security/noDangerouslySetInnerHtml: static, generated icon markup
-      dangerouslySetInnerHTML={{ __html: svg.body }}
-    />
-  )
-}
 
 /**
  * Inline code that is more than code: a bare web address becomes a link
@@ -517,28 +609,26 @@ function InlineCode({
         <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
           {children}
         </code>
-        <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
       </a>
     )
   }
   if (kind.kind === 'file') {
-    const code = (
-      <code
-        // Laid out here, not in `.chat-prose`: worker pages (skill reader,
-        // previews) render this outside chat, where preflight's block svg
-        // would drop the mark onto a line of its own and split the chip.
-        className={cn(
-          INLINE_CODE_CLASS,
-          'chat-inline-file inline-flex max-w-full items-center gap-1 align-[-3px] wrap-anywhere',
-          className,
-        )}
-        {...rest}
+    const ref = text ? parseMarkdownFileLink(text) : null
+    const chip = (
+      <ContextChip
+        kind="file"
+        className={className}
+        onDoubleClick={rest.onDoubleClick}
+        title={openFile && ref ? undefined : (text ?? undefined)}
       >
         <InlineFileMark icon={kind.icon} />
-        {children}
-      </code>
+        {text === null ? (
+          <ContextChipLabel>{children}</ContextChipLabel>
+        ) : (
+          <FileName path={text} />
+        )}
+      </ContextChip>
     )
-    const ref = text ? parseMarkdownFileLink(text) : null
     if (openFile && ref) {
       return (
         <FileReferenceButton
@@ -546,11 +636,11 @@ function InlineCode({
           look="inline-file"
           title={`open ${ref.path} in the IDE (current file on disk)`}
         >
-          {code}
+          {chip}
         </FileReferenceButton>
       )
     }
-    return code
+    return chip
   }
   return (
     <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
@@ -564,6 +654,67 @@ function InlineCode({
 function markAll(event: MouseEvent<HTMLElement>) {
   if (event.currentTarget.closest('a, button')) return
   document.getSelection()?.selectAllChildren(event.currentTarget)
+}
+
+/** The values above a skill or a prompt are for a program; drawn, they'd be a
+    line and a heading. */
+const withoutFrontmatter = (source: string) =>
+  source.replace(/^---\r?\n(?=[\w-]+[ \t]*:)[\s\S]*?\n---[ \t]*(?:\r?\n|$)/, '')
+
+/** A README, a prompt or a pull request's text that a reply hands over: its
+    source, and an eye that shows it as the finished text once the reply is
+    written. */
+function MarkdownFence({
+  source,
+  language,
+  title,
+}: {
+  source: string
+  language: string
+  title: string | null
+}) {
+  const streaming = useContext(MermaidStreamingContext)
+  return (
+    <CodeBlock
+      code={source}
+      language={language}
+      file={title ? <FenceFile title={title} /> : undefined}
+      result={
+        streaming ? undefined : (
+          <Markdown>{withoutFrontmatter(source)}</Markdown>
+        )
+      }
+    />
+  )
+}
+
+/** The file a code block is from, over the code: a click opens it. */
+function FenceFile({ title }: { title: string }) {
+  const openFile = useOpenMessageFile()
+  const icon = inlineFileIcon(title.replace(LINES, ''))
+  const ref = parseMarkdownFileLink(title)
+  // Too long for the head: the folders are cut, not the file's own name.
+  const base = title.slice(title.lastIndexOf('/') + 1)
+  const folders = title.slice(0, title.length - base.length)
+  const name = (
+    <>
+      {icon ? <InlineFileMark icon={icon} /> : null}
+      <span className="flex min-w-0">
+        <span className="truncate">{folders}</span>
+        <span className="shrink-0">{base}</span>
+      </span>
+    </>
+  )
+  if (!openFile || !ref) return <span title={title}>{name}</span>
+  return (
+    <FileReferenceButton
+      reference={ref}
+      look="code-head"
+      title={`open ${title} in the IDE (current file on disk)`}
+    >
+      {name}
+    </FileReferenceButton>
+  )
 }
 
 /** Make transcript file mentions actionable without turning folder pills into file opens. */
@@ -641,14 +792,14 @@ function MarkdownImage({
   const host = src ? remotePictureHost(src) : null
   if (src && host !== null && asked === src) {
     return (
-      <img
-        className="chat-prose-image"
+      <InlinePicture
+        key={src}
         src={src}
         alt={alt}
         title={title}
         tabIndex={-1}
         ref={takeFocus}
-        onError={() => {
+        onBroken={() => {
           setAsked(undefined)
           setRefused(src)
         }}
@@ -657,13 +808,13 @@ function MarkdownImage({
   }
   if (src && host === null && isFetchableImage(src) && !failed) {
     return (
-      <img
-        className="chat-prose-image"
+      <InlinePicture
+        key={src}
         src={src}
         alt={alt}
         title={title}
         loading="lazy"
-        onError={() => setFailed(true)}
+        onBroken={() => setFailed(true)}
       />
     )
   }
@@ -702,6 +853,7 @@ function MarkdownImage({
         className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
         aria-label={`Show picture: ${alt || name}, ${from}`}
         ref={refused === src ? takeFocus : undefined}
+        data-find-skip=""
         onClick={(event) => {
           // Through the portal it would reach the link this picture is in.
           event.stopPropagation()
@@ -837,15 +989,19 @@ const components: Components = {
   li: ({ className, ...rest }) => (
     <li className={cn('my-1', className)} {...rest} />
   ),
-  blockquote: ({ className, ...rest }) => (
-    <blockquote
-      className={cn(
-        'chat-prose-quote border-l-2 border-edge pl-4 my-3 text-ink-faint',
-        className,
-      )}
-      {...rest}
-    />
-  ),
+  blockquote: ({ className, node: _, ...rest }) => {
+    const kind = (rest as { 'data-note'?: NoteKind })['data-note']
+    if (kind) return <Note kind={kind}>{rest.children}</Note>
+    return (
+      <blockquote
+        className={cn(
+          'chat-prose-quote border-s-2 border-edge ps-4 my-3',
+          className,
+        )}
+        {...rest}
+      />
+    )
+  },
   hr: ({ className, ...rest }) => (
     <hr
       className={cn('my-6 border-0 border-t border-edge', className)}
@@ -865,6 +1021,25 @@ const components: Components = {
   ),
   em: ({ className, ...rest }) => (
     <em className={cn('italic text-ink', className)} {...rest} />
+  ),
+  b: ({ children }) => <b className="font-semibold text-ink">{children}</b>,
+  mark: ({ children }) => (
+    <mark className="rounded-xs bg-find px-0.5 text-find-ink">{children}</mark>
+  ),
+  kbd: ({ children }) => <Kbd className="select-text">{children}</Kbd>,
+  details: ({ open, children }) => (
+    <details open={open} className="iii-details my-3 text-sm text-ink">
+      {children}
+    </details>
+  ),
+  summary: ({ children }) => (
+    <summary className="flex w-fit items-center gap-1.5 rounded-xs font-medium">
+      <ChevronRight
+        aria-hidden
+        className="iii-chev size-4 shrink-0 text-ink-faint"
+      />
+      <span>{children}</span>
+    </summary>
   ),
   code: ({ className, children, ...rest }) => {
     /* react-markdown v9+: inline vs block is distinguished by parent (pre) -
@@ -912,7 +1087,21 @@ const components: Components = {
       if (language === 'mermaid') {
         return <MermaidDiagram source={source} />
       }
-      return <CodeBlock code={source} language={language || undefined} />
+      const title = fenceTitle(
+        (codeChild.data as { meta?: unknown } | undefined)?.meta,
+      )
+      if (language === 'md' || language === 'markdown') {
+        return (
+          <MarkdownFence source={source} language={language} title={title} />
+        )
+      }
+      return (
+        <CodeBlock
+          code={source}
+          language={language || undefined}
+          file={title ? <FenceFile title={title} /> : undefined}
+        />
+      )
     }
     return (
       <pre
@@ -937,7 +1126,11 @@ const components: Components = {
       const name = data['data-mention-name']
       const id = data['data-mention-id']
       if (typeof name === 'string' && typeof id === 'string') {
-        return <WorkerMentionPill name={name} id={id} openOnClick />
+        return (
+          <span className="contents" data-find-skip="">
+            <WorkerMentionPill name={name} id={id} openOnClick />
+          </span>
+        )
       }
     }
     if (
@@ -951,14 +1144,18 @@ const components: Components = {
           : Array.isArray(children) && typeof children[0] === 'string'
             ? children[0]
             : ''
-      if (classes.includes('fn-mention')) {
-        return <FunctionMentionPill functionId={payload} />
-      }
-      if (classes.includes('skill-mention')) {
-        return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
-      }
       const ref = parseFileMentionInner(payload)
-      return <MarkdownFileMention path={ref.path} range={ref.range} />
+      return (
+        <span className="contents" data-find-skip="">
+          {classes.includes('fn-mention') ? (
+            <FunctionMentionPill functionId={payload} />
+          ) : classes.includes('skill-mention') ? (
+            <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
+          ) : (
+            <MarkdownFileMention path={ref.path} range={ref.range} />
+          )}
+        </span>
+      )
     }
     return (
       <span className={className} {...rest}>
@@ -1068,8 +1265,13 @@ function remarkListValues() {
   }
 }
 
-const remarkPlugins = [remarkGfm, remarkListValues]
-const rehypePlugins = [rehypeChipMarks, rehypeFnMention]
+const remarkPlugins = [remarkGfm, remarkListValues, remarkNotes]
+const rehypePlugins = [
+  rehypeTags,
+  rehypeHeadingIds,
+  rehypeChipMarks,
+  rehypeFnMention,
+]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1105,6 +1307,24 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     }
   }
   return tree
+}
+
+/** A message's text as it is read, for `find-text`, without drawing it. */
+export function markdownRuns(source: string): string[] {
+  let runs: string[] = []
+  renderMarkdownTree({
+    children: source,
+    urlTransform,
+    remarkPlugins,
+    rehypePlugins: [
+      ...rehypePlugins,
+      () => (tree: Root) => {
+        runs = treeRuns(tree)
+      },
+    ],
+    components,
+  })
+  return runs
 }
 
 interface MarkdownNode {
@@ -1177,9 +1397,14 @@ export const Markdown = memo(function Markdown({
     () => (streaming ? readStream(children) : markdownTree(children, true)),
     [children, streaming, readStream],
   )
+  const shared = useMemo(() => sharedNames(children), [children])
   return (
     <MermaidStreamingContext.Provider value={streaming}>
-      <div className={cn('text-ink', className)}>{tree}</div>
+      <SharedNames.Provider value={shared}>
+        <div data-markdown="" className={cn('text-ink', className)}>
+          {tree}
+        </div>
+      </SharedNames.Provider>
     </MermaidStreamingContext.Provider>
   )
 })

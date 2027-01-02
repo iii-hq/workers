@@ -232,6 +232,53 @@ Feature: lazy transcript readers — open a long session a page at a time
     Then the response field "messages" has length 2
     And the response field "messages.0.entry_id" is "e_007"
 
+  # Prevents: "find in this chat" missing what the reader has not loaded, or
+  # finding it on a branch the chat has left.
+  Scenario: find returns the messages before an anchor that can hold a text
+    Given a user message "count the boxes" appended to "s_001"
+    And a function-call run of 2 calls named "a" appended to "s_001"
+    And a final assistant message "Twelve **box**es are dry" appended to "s_001"
+    And a user message "and the shelves" appended to "s_001"
+    And a final assistant message "no boxes there" appended to "s_001"
+    When I call "session::find" with:
+      """
+      { "session_id": "s_001", "query": "BOXES" }
+      """
+    Then the call succeeds
+    And the response field "messages" has length 3
+    And the response field "messages.0.entry_id" is "e_001"
+    And the response field "messages.0.message.role" is "user"
+    And the response field "messages.1.message.content.0.text" is "Twelve **box**es are dry"
+    And the response field "messages.1.elided" is true
+    And the response field "has_more" is false
+    When I call "session::find" with:
+      """
+      { "session_id": "s_001", "query": "boxes", "before_entry_id": "e_008", "limit": 1 }
+      """
+    Then the response field "messages" has length 1
+    And the response field "messages.0.entry_id" is "e_006"
+    And the response field "oldest_entry_id" is "e_006"
+    And the response field "has_more" is true
+    When I call "session::set-active-leaf" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_007" }
+      """
+    And I call "session::find" with:
+      """
+      { "session_id": "s_001", "query": "there" }
+      """
+    Then the response field "messages" has length 0
+    When I call "session::find" with:
+      """
+      { "session_id": "s_001", "query": "boxes", "before_entry_id": "e_008" }
+      """
+    Then the call fails with code "session/invalid_cursor"
+    When I call "session::find" with:
+      """
+      { "session_id": "s_404", "query": "boxes" }
+      """
+    Then the call fails with code "session/not_found"
+
   # Prevents: a stale anchor (the leaf moved under the reader) being paged
   # from silently, instead of the reload signal `session::messages` gives.
   Scenario: anchors off the active path are rejected as stale cursors

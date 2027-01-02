@@ -1,8 +1,11 @@
-import { Check, Copy } from '@iii-workers/icons'
-import { useState } from 'react'
+import { Check, Copy, Eye, WrapText } from '@iii-workers/icons'
+import { type ReactNode, useState } from 'react'
+import { InlineFileMark } from '@/components/ui/InlineFileMark'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { languageIcon } from '@/lib/inline-code-kind'
 import { CodeHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
+import { IconButton } from './IconButton'
 import './code-block.css'
 
 /** Fences whose lines are commands a reader will paste into a terminal. */
@@ -54,42 +57,94 @@ interface CodeBlockProps {
   code: string
   /** The fence's language id as written, lower-cased; undefined for a bare fence. */
   language?: string
+  /** Which file the code is from, instead of the language's name. */
+  file?: ReactNode
+  /** What the code looks like when it is done: an eye in the head shows it. */
+  result?: ReactNode
   className?: string
 }
 
+/** The language's own symbol, as on its files; its name where it has none. */
+function Language({ name }: { name: string }) {
+  const icon = languageIcon(name)
+  if (!icon) return <span>{name}</span>
+  return (
+    <span title={name}>
+      <InlineFileMark icon={icon} />
+      <span className="sr-only">{name}</span>
+    </span>
+  )
+}
+
 /**
- * A fenced code block as a card: a 36px header naming the language with a
- * copy affordance at its trailing edge, and the highlighted source beneath
- * on the editor code surface. Shell fences prefix each command line with a
+ * A fenced code block: a header that names the language and stays in view for
+ * as long as the code is, with a switch for the line wrap and a copy button,
+ * and the highlighted source beneath. Long lines wrap until the reader says
+ * otherwise; a wrap is never in what is copied. Shell fences prefix each command line with a
  * `$` prompt drawn as a pseudo-element, so the reader can tell commands
  * from output while selection and the copy button only ever carry the
  * source itself.
  */
-export function CodeBlock({ code, language, className }: CodeBlockProps) {
+export function CodeBlock({
+  code,
+  language,
+  file,
+  result,
+  className,
+}: CodeBlockProps) {
   const shell = isShellLanguage(language)
   const prismLanguage = language
     ? (LANGUAGE_ALIASES[language] ?? language)
     : 'text'
   const prompts = shell ? shellPromptLines(code) : undefined
+  const [wrapped, setWrapped] = useState(true)
+  const [looking, setLooking] = useState(false)
+  const showResult = looking && result !== undefined
   return (
     <div
       className={cn('chat-code-block code-theme-editor', className)}
       data-code-block=""
       data-language={language ?? undefined}
       data-shell={shell || undefined}
+      data-wrapped={wrapped || undefined}
     >
-      <div className="chat-code-block__head">
+      <div className="chat-code-block__head" data-find-skip="">
         <span className="chat-code-block__lang">
-          {language ?? (shell ? 'shell' : '')}
+          {file ?? (language ? <Language name={language} /> : '')}
         </span>
+        {result === undefined ? null : (
+          <IconButton
+            label="Show as finished text"
+            size="xs"
+            aria-pressed={showResult}
+            onClick={() => setLooking((value) => !value)}
+          >
+            <Eye className="size-4" />
+          </IconButton>
+        )}
+        {showResult ? null : (
+          <IconButton
+            label="Wrap lines"
+            size="xs"
+            aria-pressed={wrapped}
+            onClick={() => setWrapped((value) => !value)}
+          >
+            <WrapText className="size-4" />
+          </IconButton>
+        )}
         <CodeCopyButton code={code} />
       </div>
-      <CodeHighlight
-        code={code}
-        language={prismLanguage}
-        className="chat-code-block__pre"
-        linePrompt={prompts ? (_line, index) => prompts[index] : undefined}
-      />
+      {showResult ? (
+        <div className="chat-code-block__result">{result}</div>
+      ) : (
+        <CodeHighlight
+          code={code}
+          language={prismLanguage}
+          className="chat-code-block__pre"
+          wrap={wrapped}
+          linePrompt={prompts ? (_line, index) => prompts[index] : undefined}
+        />
+      )}
     </div>
   )
 }
@@ -109,21 +164,19 @@ function CodeCopyButton({ code }: { code: string }) {
     })
   }
   return (
-    <button
-      type="button"
+    <IconButton
+      label={copied ? 'Copied' : 'Copy code'}
+      size="xs"
       onClick={copy}
-      className="chat-code-block__copy"
-      data-copied={copied || undefined}
-      aria-label={copied ? 'Copied' : 'Copy code'}
-      title={copied ? 'Copied' : 'Copy'}
     >
-      <span className="chat-code-block__copy-icons" aria-hidden="true">
+      <span
+        className="chat-code-block__copy-icons"
+        data-copied={copied || undefined}
+        aria-hidden="true"
+      >
         <Copy className="size-4" data-icon="copy" />
         <Check className="size-4 text-ok" data-icon="check" />
       </span>
-      <span className="chat-code-block__copy-label">
-        {copied ? 'Copied' : 'Copy'}
-      </span>
-    </button>
+    </IconButton>
   )
 }

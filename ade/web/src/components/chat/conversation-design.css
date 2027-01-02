@@ -27,9 +27,21 @@
   font-family: var(--font-code);
 }
 
+/* The room above the first message. What sticks to the top of the list while
+   it scrolls (a code block's header) has to count it out. */
+.conversation-transcript {
+  --chat-list-top: 1.25rem;
+}
+
+@container (min-width: 42rem) {
+  .conversation-transcript {
+    --chat-list-top: 1.5rem;
+  }
+}
+
 .chat-message-stack {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--chat-column);
 }
 
 .chat-message {
@@ -85,10 +97,30 @@
 }
 
 .chat-user-bubble {
-  padding: 10px 16px;
-  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm)
-    var(--radius-xl);
+  padding: 0.75rem;
+  border-radius: 1rem;
   background: var(--color-surface);
+}
+
+/* Two messages in a row are one thought: they sit close together, and the
+   corners between them say so. */
+.chat-live-row[data-after-own] .chat-user-bubble {
+  border-top-right-radius: 0.375rem;
+}
+
+.chat-live-row[data-before-own] .chat-user-bubble {
+  border-bottom-right-radius: 0.375rem;
+}
+
+/* A long message shows its first lines (`FoldedText`). */
+.chat-user-fold[data-folded] {
+  max-height: 11rem;
+  overflow: hidden;
+  mask-image: linear-gradient(
+    to bottom,
+    black calc(100% - 1.75rem),
+    transparent
+  );
 }
 
 /* The bubble forms out of the composer (composer-handoff): it starts over
@@ -109,24 +141,6 @@
     transform 520ms cubic-bezier(0.45, 0, 0.1, 1),
     background-color 300ms ease-out 180ms,
     box-shadow 300ms ease-out 180ms;
-}
-
-/* The bubble's padding is the whole inset: the prose's paragraph margins
-   would otherwise stack on it and float a one-line message in a tall
-   pill. A bubble reads at the tighter 1.5 leading of a speech bubble,
-   not the 1.7 of a long reply. */
-.chat-user-bubble :is(p, ul, ol, pre, blockquote):first-child {
-  margin-block-start: 0;
-}
-
-.chat-user-bubble :is(p, ul, ol, pre, blockquote):last-child {
-  margin-block-end: 0;
-}
-
-/* The bubble is itself `.chat-prose`: the compound selector outranks the
-   shared `.chat-prose :is(p, ul, ol)` 1.7 leading declared below. */
-.chat-user-bubble.chat-prose :is(p, ul, ol) {
-  line-height: 1.5;
 }
 
 /* Dark: the bubble is a wash on the canvas, a fill shape like the light
@@ -207,75 +221,60 @@
 
 /* ── the prose ────────────────────────────────────────────────────── */
 
-.chat-prose :is(p, ul, ol) {
+.chat-prose {
   font-family: var(--font-inter);
-  line-height: 1.7;
-  letter-spacing: -0.006em;
+  font-size: 0.875rem;
+  line-height: 1.625;
 }
 
-/* Conversation type reads at 15px. Narrow panes (and phones) step back up
-   to the 16px floor below, alongside the other narrow-container rules. */
+/* Sizes in rem: they follow the text size a person sets in the browser. */
 .chat-prose :is(p, ul, ol) {
-  font-size: 15px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
 }
 
-.chat-prose p {
-  margin-block: 12px;
+.chat-prose :is(p, ul, ol, .chat-prose-quote) {
+  margin-block: 0.65rem;
 }
 
 .chat-prose :is(h1, h2, h3, h4) {
+  margin: 1.25rem 0 0.5rem;
   font-family: var(--font-inter);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.3;
+  letter-spacing: normal;
   color: var(--color-ink);
   text-wrap: balance;
 }
 
 .chat-prose .chat-prose-h1 {
-  margin: 28px 0 10px;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: -0.02em;
+  font-size: 1.25rem;
 }
 
 .chat-prose .chat-prose-h2 {
-  margin: 26px 0 8px;
-  font-size: 17px;
-  line-height: 1.35;
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: -0.012em;
+  font-size: 1.125rem;
 }
 
 .chat-prose .chat-prose-h3 {
-  margin: 22px 0 6px;
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: var(--font-weight-semibold);
+  font-size: 1rem;
 }
 
 .chat-prose .chat-prose-h4 {
-  margin: 18px 0 6px;
-  font-size: 14px;
-  line-height: 1.4;
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-ink-faint);
-}
-
-.chat-prose :is(h1, h2, h3, h4):first-child {
-  margin-top: 0;
+  font-size: 0.875rem;
 }
 
 .chat-prose :is(ul, ol) {
-  margin-block: 10px;
-  padding-left: 22px;
+  padding-left: 1.25rem;
 }
 
 .chat-prose li {
-  margin-block: 5px;
-  padding-left: 2px;
+  margin-block: 0;
 }
 
-.chat-prose li > :is(ul, ol) {
-  margin-block: 4px;
+.chat-prose li + li {
+  margin-top: 0.25rem;
 }
 
 .chat-prose ul > li::marker {
@@ -291,91 +290,101 @@
   font-weight: var(--font-weight-semibold);
 }
 
-/* Inline code, the shadcn typography recipe: a muted fill and a small
-   corner, no border, in both themes. Medium, not shadcn's semibold: the
-   console's weights stop at medium for running text. */
+/* Lines under the rows and no frame: the first column starts where the text
+   does. */
+.chat-prose [data-slot="table-container"] {
+  margin-block: 0.65rem;
+  border: 0;
+  border-radius: 0;
+}
+
+.chat-prose [data-slot="table"] :is(th, td) > span {
+  max-width: 24rem;
+}
+
+.chat-prose [data-slot="table"] {
+  font-size: 0.875rem;
+  line-height: 1.625;
+}
+
+.chat-prose [data-slot="table"] :is(th, td) {
+  height: auto;
+  padding: 0.45rem 0.75rem;
+  vertical-align: top;
+}
+
+.chat-prose [data-slot="table"] :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.chat-prose [data-slot="table"] th {
+  padding-block: 0.55rem;
+  font-size: inherit;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
+}
+
+.chat-prose [data-slot="table"] tr {
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--color-edge) 60%, transparent);
+}
+
+.chat-prose [data-slot="table"] thead tr {
+  background: transparent;
+}
+
+/* The first and the last thing in a message bring no space of their own. Only
+   there: in a list item, a block or a list stands under the item's words. */
+.chat-prose [data-markdown] > :first-child {
+  margin-top: 0;
+}
+
+.chat-prose [data-markdown] > :last-child {
+  margin-bottom: 0;
+}
+
+/* Nor does what stands at that edge inside a list or a quote: its space would
+   come out through them. Above, only a paragraph: a list or a quote that is
+   its item's first element can still have the item's words over it. */
+.chat-prose [data-markdown]
+  :is(li, .chat-prose-quote)
+  > p:first-child:not([data-markdown] :not(:first-child) *) {
+  margin-top: 0;
+}
+
+.chat-prose
+  [data-markdown]
+  :is(li, .chat-prose-quote)
+  > :last-child:not([data-markdown] :not(:last-child) *) {
+  margin-bottom: 0;
+}
+
+/* Inline code: a tenth of the text's own colour behind it, on the page as in
+   the bubble. */
 .chat-prose :not(pre) > code {
-  padding: 0.2em 0.3rem;
-  border-radius: var(--radius-sm);
-  background: var(--muted);
+  padding: 0.1em 0.35em;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  box-decoration-break: clone;
+  background: color-mix(in srgb, currentColor 10%, transparent);
   font-family: var(--font-geist-mono);
-  font-size: 0.875em;
-  font-weight: var(--font-weight-medium);
+  font-size: 0.85em;
   overflow-wrap: anywhere;
 }
 
-.chat-prose .chat-prose-link {
-  color: var(--color-ink);
-  text-decoration-color: color-mix(in srgb, var(--color-ink) 35%, transparent);
-  text-decoration-thickness: 1px;
-  transition: text-decoration-color 160ms ease-out;
-}
-
-@media (hover: hover) {
-  .chat-prose .chat-prose-link:hover {
-    text-decoration-color: var(--color-ink);
-  }
-}
-
-/* Inline code that is a web address: a link opening in a new tab. The pill
-   stays a pill (no underline); the ↗ after it says it is a link. */
-.chat-prose .chat-inline-code-link {
-  color: inherit;
-  text-decoration: none;
-}
 .chat-prose .chat-inline-code-link:focus-visible {
   outline: 2px solid var(--color-rule-focus);
   outline-offset: 2px;
 }
+
 @media (hover: hover) {
-  .chat-prose .chat-inline-code-link:hover {
-    text-decoration-color: var(--color-ink);
-  }
-  /* The chip already rests on a fill, so hover takes the next step. */
-  .chat-prose .chat-inline-code-link:hover code,
-  .chat-prose .chat-inline-file-button:hover code {
-    background: var(--color-surface-active);
+  .chat-prose .chat-inline-code-link:hover code {
+    background: color-mix(in srgb, currentColor 18%, transparent);
   }
 }
 
-/* The ↗ after a web link: it leaves the app (a new tab). Quiet until the
-   link is hovered, and never underlined with the text. */
-.chat-prose .chat-link-arrow {
-  display: inline-block;
-  margin-left: 2px;
-  vertical-align: -3px;
-  color: var(--color-ink-faint);
-  transition:
-    color 160ms ease-out,
-    translate 160ms ease-out;
-}
-@media (hover: hover) {
-  .chat-prose a:hover > .chat-link-arrow {
-    color: var(--color-ink);
-    translate: 1px -1px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .chat-prose .chat-link-arrow {
-    transition: none;
-  }
-}
-
-/* Inline code that is a file name: its language mark leads it, the way the
-   IDE tree shows it; it opens the file when the chat has an IDE. */
-.chat-prose .chat-inline-file {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  vertical-align: -3px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.chat-prose .chat-inline-file-mark {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
+/* A file name in a sentence is a chip (`ContextChip`); it opens the file when
+   the chat has an IDE. */
 .chat-prose .chat-inline-file-button {
   display: inline;
   padding: 0;
@@ -392,23 +401,39 @@
 }
 
 .chat-prose .chat-prose-quote {
-  margin: 14px 0;
-  padding: 2px 0 2px 14px;
-  border-left: 2px solid color-mix(in srgb, var(--color-ink) 22%, transparent);
+  margin: 0.65rem 0;
+  padding-block: 0;
+  padding-inline: 0.8rem 0;
+  border-inline-start: 2px solid
+    color-mix(in srgb, currentColor 35%, transparent);
+  color: inherit;
   font-style: normal;
 }
 
 .chat-prose hr {
-  margin: 22px 0;
+  margin: 1.25rem 0;
   border-top-color: var(--color-edge);
 }
 
 .chat-prose .chat-prose-image {
   display: block;
   max-width: 100%;
-  margin: 12px 0;
+  margin: 0.65rem 0;
   border-radius: var(--radius-lg);
   box-shadow: inset 0 0 0 1px var(--color-edge);
+}
+
+/* Not loaded before: the room it is given until it is, and keeps when it
+   arrives in front of a reader. Never drawn larger than it is. */
+.chat-prose .chat-prose-image[data-room="kept"] {
+  width: 480px;
+  aspect-ratio: 16 / 9;
+  object-fit: scale-down;
+  object-position: left top;
+}
+
+.chat-prose .chat-prose-image[data-room="kept"]:not([data-arrived]) {
+  background: var(--color-surface);
 }
 
 /* An image the page cannot show inline is a file chip; the picture, when
@@ -478,36 +503,6 @@
   color: var(--color-ink-faint);
 }
 
-/* Tables sit in a rounded hairline frame with a tinted header row. */
-.chat-prose .iii-ui-table-viewport {
-  margin: 14px 0;
-  border-radius: var(--radius-lg);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
-}
-
-.chat-prose .iii-ui-table {
-  font-family: var(--font-inter);
-  font-size: 14px;
-  line-height: 20px;
-}
-
-.chat-prose .iii-ui-table .iii-ui-table__head,
-.chat-prose .iii-ui-table .iii-ui-table__cell {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--color-edge);
-}
-
-.chat-prose .iii-ui-table .iii-ui-table__head {
-  background: var(--color-surface);
-  font-size: 12px;
-  font-weight: var(--font-weight-medium);
-  color: var(--color-ink-faint);
-}
-
-.chat-prose .iii-ui-table tr:last-child .iii-ui-table__cell {
-  border-bottom: 0;
-}
-
 /* ── reply actions ────────────────────────────────────────────────── */
 
 .chat-message-action {
@@ -521,14 +516,6 @@
   .chat-message-action:hover {
     background: var(--color-surface-hover);
   }
-}
-
-.chat-message-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-top: -2px;
-  color: var(--color-ink-faint);
 }
 
 /* A reply closes with its facts and its tools on one always-visible line:
@@ -585,7 +572,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 2px;
+  /* Its buttons are higher than what is seen of them. */
+  margin-top: -6px;
 }
 
 .chat-reply-meta {
@@ -671,6 +659,11 @@
 
 /* ── the live thought ─────────────────────────────────────────────── */
 
+/* Only while it is open: closed, the space would stay under the line. */
+.chat-thought__fold[data-open] > .chat-thought__body {
+  margin-top: 8px;
+}
+
 .chat-thought__summary {
   font-family: var(--font-inter);
   font-size: 13px;
@@ -686,7 +679,7 @@
 }
 
 .chat-thought__body {
-  margin: 8px 0 0 7px;
+  margin-left: 7px;
   padding-left: 14px;
   border-left: 1px solid var(--color-edge);
   font-family: var(--font-inter);
@@ -975,14 +968,6 @@
     max-width: 94%;
   }
 
-  .chat-user-bubble {
-    padding: 9px 14px;
-  }
-
-  .chat-prose :is(p, ul, ol) {
-    font-size: 16px;
-  }
-
   .chat-tool-group__list {
     padding-inline: 4px;
   }
@@ -990,7 +975,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .chat-message-action,
-  .chat-message-actions,
   .chat-user-copy,
   .composer-shell .composer-card {
     transition: none;

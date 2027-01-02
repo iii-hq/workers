@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (37 `session::*` functions: lifecycle,
+The full function surface (38 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -301,6 +301,21 @@ when it has `side_chat_of`, else absent. A message match adds `match_count`,
 how many of the session's messages hold every query word as a whole word or
 a word's start (typo matches are not counted), and the snippet's
 `created_at` (ms).
+
+`session::find` looks inside one chat, for a reader that has loaded only its
+end: `{ session_id, query, before_entry_id?, limit? }` answers `{ messages:
+TailItem[], has_more, oldest_entry_id? }`, the user and assistant messages
+of the active path that can hold the query, oldest first. A page is the
+newest 200 of them (`limit`, at most 1000) or 512 KiB of text;
+`oldest_entry_id` as the next `before_entry_id` gives the page before. A
+message passes when its text holds every word of the query, upper and lower
+case alike and with Markdown marks left out. It is a candidate, not a hit:
+only the reader knows what it draws of an entry, so it counts and marks the
+places itself. The entries have the shape of `session::messages-tail` with
+only their text (`elided`, no image data). A name that is drawn from an id
+(`@session(id="…")`) is not in the text and is not found. While a chat is
+being written every call reads it again, so wait for a pause in the typing
+before you ask.
 
 `origin` (for example `{"memory_bank": "notes"}`) narrows the search to
 the messages a stamp covers, before ranking and `limit`: an assistant
@@ -583,7 +598,8 @@ heap, with the same speed.
 user and assistant messages, compressed. Past the cap the texts of the
 sessions that changed longest ago are dropped. Their lists of words stay, so a
 search reads only those of them again that hold every word it looks for; whole
-sessions are dropped last. A lowered cap applies on the next search. On a
+sessions are dropped last. `session::find` reads its one chat again if its text
+was dropped. A lowered cap applies on the next search. On a
 1,263-session data dir (111 MB of text) warm searches of every session took
 1.1-1.7 s at 64 MB, where all of it fits, and 6.6 s at 44 MB. The first search
 after a start reads the transcripts, four at a time.

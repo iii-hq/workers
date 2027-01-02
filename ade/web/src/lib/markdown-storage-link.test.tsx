@@ -157,9 +157,9 @@ describe('iii://storage references in a reply', () => {
     const anchors = [...container.querySelectorAll('a')]
     expect(anchors.map((a) => a.getAttribute('href'))).toEqual([
       'https://example.com/a',
-      '',
-      '',
     ])
+    expect(container.textContent).toContain('ticket')
+    expect(container.textContent).toContain('bad')
     expect(
       [...container.querySelectorAll('code')].map((c) => c.textContent),
     ).toEqual(['iii://storage/b/a file.txt', 'see iii://storage/b/k.txt'])

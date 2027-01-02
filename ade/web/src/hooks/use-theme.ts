@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { changeColorsAtOnce } from '@/lib/at-once'
 
 /** The theme a surface renders in: what `html[data-theme]` says. */
 export type Theme = 'light' | 'dark'
@@ -48,9 +49,11 @@ export function readThemePreference(): ThemePreference {
 export function applyDocumentTheme(theme: Theme): void {
   const root = document.documentElement
   const color = THEME_COLORS[theme]
-  root.dataset.theme = theme
-  root.style.colorScheme = theme
-  root.style.backgroundColor = color
+  changeColorsAtOnce(() => {
+    root.dataset.theme = theme
+    root.style.colorScheme = theme
+    root.style.backgroundColor = color
+  })
   document
     .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     ?.setAttribute('content', CHROME_COLORS[theme])
@@ -100,10 +103,10 @@ export function useTheme(): [Theme, (next: Theme) => void] {
     return () => observer.disconnect()
   }, [])
 
-  const setTheme = useCallback((next: Theme) => {
+  const setTheme = (next: Theme) => {
     applyThemePreference(next)
     setThemeState(next)
-  }, [])
+  }
   return [theme, setTheme]
 }
 
@@ -129,9 +132,9 @@ export function useThemePreference(): [
     return () => media.removeEventListener('change', follow)
   }, [preference])
 
-  const setPreference = useCallback((next: ThemePreference) => {
+  const setPreference = (next: ThemePreference) => {
     applyThemePreference(next)
     setPreferenceState(next)
-  }, [])
+  }
   return [preference, setPreference]
 }

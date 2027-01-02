@@ -37,6 +37,7 @@ use crate::functions::create::{CreateRequest, CreateResponse};
 use crate::functions::delete::{DeleteRequest, DeleteResponse};
 use crate::functions::delete_attachment::{DeleteAttachmentRequest, DeleteAttachmentResponse};
 use crate::functions::ensure::{EnsureRequest, EnsureResponse};
+use crate::functions::find::{self as find_fn, FindRequest, FindResponse};
 use crate::functions::fork::{ForkRequest, ForkResponse};
 use crate::functions::get::{GetRequest, GetResponse};
 use crate::functions::get_attachment::{
@@ -532,7 +533,17 @@ impl SessionService {
         // time, answered in the order they were asked for.
         let docs: Vec<_> = metas
             .iter()
-            .map(|meta| self.search_doc(meta, &query, origin.is_some(), cache_cap))
+            .map(|&meta| {
+                let (query, scoped) = (&query, origin.is_some());
+                let needs_texts = move |doc: &SearchDoc| {
+                    if scoped {
+                        text_search::needs_texts(query, "", doc)
+                    } else {
+                        text_search::session_needs_texts(query, meta, doc)
+                    }
+                };
+                self.search_doc(meta, needs_texts, cache_cap)
+            })
             .collect();
         let mut docs = futures_util::stream::iter(docs).buffered(SEARCH_READS);
         for meta in metas {
@@ -609,17 +620,82 @@ impl SessionService {
         })
     }
 
+    /// `session::find`: the messages of one chat that can hold a text, a
+    /// page at a time from the newest backwards. Reads the text
+    /// `session::search` keeps, so the transcript is read again only once
+    /// the chat has changed.
+    pub async fn find(&self, req: FindRequest) -> Result<FindResponse, SessionError> {
+        let query =
+            text_search::FindQuery::parse(&req.query).map_err(SessionError::InvalidRequest)?;
+        let meta = self.meta_or_not_found(&req.session_id).await?;
+        let nothing = FindResponse {
+            messages: Vec::new(),
+            has_more: false,
+            oldest_entry_id: None,
+        };
+        let Some(query) = query else {
+            return Ok(nothing);
+        };
+        // The leaf first: a message appended in between is then only one more
+        // summary, not a leaf the summaries don't have.
+        let Some(leaf) = self.store.get_active_leaf(&req.session_id).await? else {
+            return Ok(nothing);
+        };
+        let summaries = self.store.list_entry_summaries(&req.session_id).await?;
+        if summaries.is_empty() {
+            return Ok(nothing);
+        }
+        let by_id: HashMap<&str, &EntrySummary> = summaries.iter().map(|e| (&*e.id, e)).collect();
+        let mut path: Vec<&str> = active_path(&by_id, &leaf)?
+            .into_iter()
+            .map(|entry| &*entry.id)
+            .collect();
+        if let Some(before) = &req.before_entry_id {
+            let at = path.iter().position(|id| id == before).ok_or_else(|| {
+                SessionError::InvalidCursor(format!(
+                    "before_entry_id {before} is not on the active path"
+                ))
+            })?;
+            path.truncate(at);
+        }
+        let cache_cap = self.config.read().await.search_cache_bytes();
+        let (doc, built) = self.search_doc(&meta, |_| true, cache_cap).await?;
+        let limit = req
+            .limit
+            .unwrap_or(find_fn::DEFAULT_LIMIT)
+            .clamp(1, find_fn::MAX_LIMIT);
+        let (page, has_more) =
+            text_search::find_page(&query, &doc, &path, limit, find_fn::MAX_PAGE_BYTES);
+        let ids: Vec<String> = page.into_iter().map(str::to_string).collect();
+        // One deleted since the text was read is left out; the page before
+        // still begins where this one ends.
+        let messages = self
+            .store
+            .get_entries(&req.session_id, &ids)
+            .await?
+            .iter()
+            .map(|entry| tail_item(entry, true, true))
+            .collect();
+        if built {
+            crate::memory::release_free_memory();
+        }
+        Ok(FindResponse {
+            messages,
+            has_more,
+            oldest_entry_id: ids.into_iter().next(),
+        })
+    }
+
     /// The searchable text of one session, rebuilt only when the session
-    /// changed since it was last read, or when `query` needs what the cache
-    /// dropped of it; `true` with it when it was built now. Building reads the
+    /// changed since it was last read, or when the caller needs the texts the
+    /// cache dropped of it; `true` with it when it was built now. Building reads the
     /// user and assistant messages, a chunk at a time (as the store reads
     /// best; see `SessionStore::entry_read_chunk_bytes`), so it never holds a
     /// whole large session's bodies at once.
     async fn search_doc(
         &self,
         meta: &SessionMeta,
-        query: &text_search::Query,
-        scoped: bool,
+        needs_texts: impl Fn(&SearchDoc) -> bool,
         cache_cap: u64,
     ) -> Result<(SearchDoc, bool), SessionError> {
         let stamp = (meta.updated_at, meta.message_count);
@@ -631,13 +707,6 @@ impl SessionService {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&meta.session_id, stamp, generation);
-        let needs_texts = |doc: &SearchDoc| {
-            if scoped {
-                text_search::needs_texts(query, "", doc)
-            } else {
-                text_search::session_needs_texts(query, meta, doc)
-            }
-        };
         if let Some(doc) = cached
             && (doc.has_texts() || !needs_texts(&doc))
         {

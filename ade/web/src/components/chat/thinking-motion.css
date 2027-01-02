@@ -110,6 +110,7 @@
 .chat-thought__fold > .chat-thought__body {
   min-height: 0;
   overflow: hidden;
+  transition: margin-top 340ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .chat-thought__viewport {
@@ -272,6 +273,7 @@
   .chat-thought[data-state="streaming"],
   .chat-thought__viewport,
   .chat-thought__fold,
+  .chat-thought__fold > .chat-thought__body,
   .chat-thought__label-layer,
   .chat-thought__summary .iii-chev,
   .chat-model-waiting__label[data-motion="entering"],

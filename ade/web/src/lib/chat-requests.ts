@@ -19,6 +19,60 @@ export function onChatShownRequest(listener: ChatShownListener): () => void {
   }
 }
 
+/** A message of a chat, and what to look for in it. */
+export interface ChatHit {
+  entryId: string
+  words: string
+  /** One word of them, should they not stand together on the page. */
+  word: string
+}
+
+type FindListener = () => void
+
+const findListeners = new Set<FindListener>()
+let pendingFind: (ChatHit & { conversationId: string; until: number }) | null =
+  null
+/** A chat that takes longer to show was left again. */
+const FIND_WAITS_MS = 15_000
+
+/**
+ * Asks the chat to open its search at a message. The request waits for that
+ * chat to be on screen; opening any chat without one (`null`) drops it.
+ */
+export function requestFindInChat(
+  conversationId: string,
+  hit: ChatHit | null,
+): void {
+  pendingFind = hit && {
+    ...hit,
+    conversationId,
+    until: Date.now() + FIND_WAITS_MS,
+  }
+  if (hit) for (const listener of findListeners) listener()
+}
+
+export function hasFindRequest(conversationId: string): boolean {
+  return (
+    pendingFind?.conversationId === conversationId &&
+    Date.now() < pendingFind.until
+  )
+}
+
+/** The request for this chat, once. */
+export function takeFindRequest(conversationId: string): ChatHit | null {
+  if (!pendingFind || !hasFindRequest(conversationId)) return null
+  const { entryId, words, word } = pendingFind
+  pendingFind = null
+  return { entryId, words, word }
+}
+
+export function onFindRequest(listener: FindListener): () => void {
+  findListeners.add(listener)
+  return () => {
+    findListeners.delete(listener)
+  }
+}
+
 /**
  * Outside requests to open one of the chat pane's dialogs — the New chat
  * and Add project shortcuts, dispatched from the app shell. The latest

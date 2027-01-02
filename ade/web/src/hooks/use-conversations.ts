@@ -4365,7 +4365,7 @@ export function useConversations(
       // up empty ones, and put the caret in it.
       const pending = draft
         ? undefined
-        : blankDraft(conversations, activeId, isWritten)
+        : blankDraft(conversationsRef.current, activeId, isWritten)
       // Leaving a chat whose send never got to go (a setup wizard example)
       // voids that send: it stays as a draft and never goes by itself later.
       if (!draft && activeId) claimDraftSend(activeId)
@@ -4380,7 +4380,7 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, isWritten],
+    [activeId, preferredModel, isWritten],
   )
 
   const discardDraft = useCallback(

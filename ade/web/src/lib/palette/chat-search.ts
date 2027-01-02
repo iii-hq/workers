@@ -8,6 +8,7 @@
  * the title-only row and lands in recents like any chat.
  */
 
+import type { ChatHit } from '@/lib/chat-requests'
 import { formatRelative } from '@/lib/relative-age'
 import type { SessionSearchHit, TextRange } from '@/lib/sessions/api'
 import type { MatchRange, PaletteEntry } from './sources'
@@ -58,6 +59,34 @@ function reason(hit: SessionSearchHit): PaletteEntry['snippet'] {
   return text ? { text, ranges: [] } : undefined
 }
 
+/**
+ * What to look for in the message a snippet is from: its marked words as they
+ * stand there, since the search forgives typos and word ends and finding in a
+ * chat doesn't. `words` are the longest that stand side by side; the snippet
+ * joins lines the page doesn't, so `word` is one of them alone.
+ */
+export function markedWords(
+  text: string,
+  ranges: readonly TextRange[],
+): { words: string; word: string } | null {
+  let words = ''
+  let word = ''
+  let from = 0
+  let end = -1
+  for (const [start, stop] of ranges) {
+    if (end < 0 || text.slice(end, start).trim() !== '') {
+      from = start
+    }
+    end = stop
+    if (end - from > words.length) {
+      words = text.slice(from, end)
+      const parts = words.split(/\s+/)
+      word = parts.reduce((a, b) => (b.length > a.length ? b : a))
+    }
+  }
+  return words ? { words, word } : null
+}
+
 export interface SearchableChat {
   id: string
   title: string
@@ -74,13 +103,19 @@ export interface SearchableChat {
 export function chatSearchEntries(
   hits: readonly SessionSearchHit[],
   chats: ReadonlyMap<string, SearchableChat>,
-  open: (id: string) => void,
+  open: (id: string, at: ChatHit | null) => void,
 ): PaletteEntry[] {
   const rows: PaletteEntry[] = []
   for (const hit of hits) {
     const chat = chats.get(hit.session_id)
     if (!chat) continue
     const title = chat.title || 'untitled chat'
+    const marked =
+      hit.snippet && markedWords(hit.snippet.text, hit.snippet.ranges)
+    const at =
+      hit.snippet && marked
+        ? { entryId: hit.snippet.entry_id, ...marked }
+        : null
     rows.push({
       id: `chat:${chat.id}`,
       kind: 'chat',
@@ -91,7 +126,7 @@ export function chatSearchEntries(
       // ranges only fit the title they were measured on.
       titleRanges: title === hit.title ? hit.title_ranges : undefined,
       snippet: reason(hit),
-      run: () => open(chat.id),
+      run: () => open(chat.id, at),
     })
   }
   return rows

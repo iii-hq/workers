@@ -195,4 +195,31 @@ describe('waiting question cards out of view', () => {
     await wait(50)
     expect(reported?.target).toBe('fc_ask1')
   })
+
+  it('in a chat that fits its pane, the jump goes on following', async () => {
+    layout(100)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    const view = (focusMessageId: string | null) =>
+      act(() =>
+        root.render(
+          <MessageList
+            messages={[ask, reply]}
+            awaitingQuestionIds={['fc_ask']}
+            focusMessageId={focusMessageId}
+            onQuestionsOffscreen={(offscreen, jumps) => {
+              reported = { ...offscreen, jumps }
+            }}
+          />,
+        ),
+      )
+    await view(null)
+    await wait(300)
+    await view('a1')
+    const tail = () =>
+      container.querySelector<HTMLElement>('[data-message-list]')?.dataset
+        .tailScroll
+    expect(tail()).toBe('paused')
+    await act(() => reported?.jumps.jumpTo('fc_ask'))
+    expect(tail()).toBe('following')
+  })
 })

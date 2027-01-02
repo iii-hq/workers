@@ -1,7 +1,7 @@
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Activity,
-  ArrowDown,
+  ChevronDown,
   ChevronRight,
   LoaderCircle,
   Square,
@@ -38,6 +38,7 @@ function plural(n: number, word: string): string {
 
 /** One event: its time in the reader's clock, then the line. */
 export function MonitorEventRow({ event }: { event: MonitorEvent }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   return (
     <li
@@ -261,7 +262,7 @@ function MonitorCardEvents({ events }: { events: readonly MonitorEvent[] }) {
       {fresh > 0 ? (
         <JumpPill
           className={cn('absolute right-2 bottom-1.5')}
-          icon={<ArrowDown aria-hidden="true" className="size-4" />}
+          icon={<ChevronDown aria-hidden="true" />}
           data-monitor-new={fresh}
           onClick={() => setFollowing(true)}
         >

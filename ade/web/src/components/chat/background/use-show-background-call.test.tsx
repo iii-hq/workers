@@ -39,13 +39,14 @@ const text = (id: string): Message =>
 let container: HTMLDivElement
 let root: Root
 let show: ShowInTranscript
+let drop: () => void
 
 /**
  * A conversation whose history is paged: `pages[0]` is loaded, each
  * `loadOlder` puts the next page in front, like `loadOlderMessages`. While
  * `broken` is set, a read fails as `loadOlderMessages` fails (the error in
  * the history, the promise resolved, the window where it was), or with
- * `stall` resolves and moves nothing.
+ * `stall` resolves and moves nothing. A read waits for `gate`, if there is one.
  */
 function Paged({
   pages,
@@ -53,18 +54,20 @@ function Paged({
   openConversation,
   loadOlderSpy,
   broken,
+  gate,
 }: {
   pages: Message[][]
   focus: ShowBackgroundCallDeps['focus']
   openConversation?: ShowBackgroundCallDeps['openConversation']
   loadOlderSpy?: () => void
   broken?: { current: 'error' | 'stall' | null }
+  gate?: Promise<void>
 }) {
   const [loaded, setLoaded] = useState(1)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
   const messages = pages.slice(0, loaded).reverse().flat()
-  show = useShowBackgroundCall({
+  ;({ show, drop } = useShowBackgroundCall({
     sessionId: 's_root',
     messages,
     hasMore: loaded < pages.length,
@@ -74,7 +77,7 @@ function Paged({
       loadOlderSpy?.()
       setLoading(true)
       setError(undefined)
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      await (gate ?? new Promise((resolve) => setTimeout(resolve, 0)))
       const fault = broken?.current ?? null
       if (fault === 'error') setError('The read timed out.')
       else if (fault === null) setLoaded((n) => n + 1)
@@ -82,7 +85,7 @@ function Paged({
     },
     openConversation,
     focus,
-  })
+  }))
   return null
 }
 
@@ -129,6 +132,32 @@ describe('useShowBackgroundCall', () => {
     expect(await find(shell)).toBe('shown')
     expect(focus).toHaveBeenCalledWith('fc_dev')
     expect(loadOlderSpy).not.toHaveBeenCalled()
+  })
+
+  it('is dropped while it still looks: it lands nowhere', async () => {
+    const focus = vi.fn()
+    const pages = [[text('a2')], [text('a1')], [callRow('fc_dev', 'toolu_dev')]]
+    let arrive = () => {}
+    const gate = new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+    await act(() =>
+      root.render(<Paged pages={pages} focus={focus} gate={gate} />),
+    )
+    let result: string | undefined
+    await act(async () => {
+      void show(shell).then((found) => (result = found))
+    })
+    await act(async () => drop())
+    // The page it was waiting for still comes.
+    await act(async () => arrive())
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    expect(result).toBe('dropped')
+    expect(focus).not.toHaveBeenCalled()
   })
 
   it('reads older pages until the call is there, then lands on it', async () => {

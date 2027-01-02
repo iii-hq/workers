@@ -64,6 +64,7 @@ export function TraceListRow({
   isLive,
   tabIndex,
 }: TraceListRowProps) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const resolved = resolveRowLabel(trace, label)
   const canHide = !!onHideFunction && !!trace.functionId

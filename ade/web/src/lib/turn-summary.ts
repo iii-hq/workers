@@ -1,6 +1,10 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { turnStartedAt } from '@/lib/turn-starts'
-import type { FunctionCallMessage, Message } from '@/types/chat'
+import type {
+  AssistantMessage,
+  FunctionCallMessage,
+  Message,
+} from '@/types/chat'
 
 /**
  * What a reply's footer says about the turn behind it: how long it took,
@@ -184,7 +188,10 @@ export function turnDurationMs(
   assistantId: string,
   startedAt: (turnId: string) => number | undefined = turnStartedAt,
 ): number | null {
-  const index = messages.findIndex((m) => m.id === assistantId)
+  // From the end, where the rows on screen mostly are: each of them asks again
+  // on every word of a reply.
+  let index = messages.length - 1
+  while (index >= 0 && messages[index].id !== assistantId) index--
   if (index < 0) return null
   const reply = messages[index]
   const since = (start: number) => {
@@ -271,4 +278,91 @@ export function assistantHeaderIds(
     author = next
   }
   return ids
+}
+
+/** What set off an agent that is at rest and was written down for it: by the
+ *  sender's key, the queue, or without a name (`e_idem_…`, `e_q_…`). */
+const isSentNotice = (m: Message) =>
+  m.role === 'system' &&
+  m.kind === 'notice' &&
+  /^e_(?:idem_|q_|[0-9a-f]{32}$)/.test(m.id)
+
+/** A message that begins something new, or lands in what is running. */
+const mayStartTurn = (m: Message) =>
+  (m.role === 'user' && !m.command && !m.validation) || isSentNotice(m)
+
+const isTurnEnd = (m: Message) =>
+  m.role === 'system' &&
+  (m.kind === 'turn-failure' || m.id.endsWith('_stopped'))
+
+const saysSomething = (m: Message): m is AssistantMessage =>
+  m.role === 'assistant' &&
+  (m.content.trim() !== '' || Boolean(m.pictures?.length))
+
+/**
+ * The last reply of every turn, with all the calls of its turn: only there
+ * stands the line with the time, the copy and the changed files (as in T3
+ * Code). Replies and calls of iii's own harness name their turn; for others a
+ * message begins one. The turn the agent is at has no line yet.
+ */
+export function lastReplies(
+  messages: readonly Message[],
+  working: boolean,
+): Map<string, FunctionCallMessage[]> {
+  const found = new Map<string, FunctionCallMessage[]>()
+  let turn: string | null = null
+  let last: AssistantMessage | null = null
+  let calls: FunctionCallMessage[] = []
+  // Of a turn that has no name, since a message that may have begun it.
+  let fresh: FunctionCallMessage[] | null = null
+  // What came after the last reply: work of its turn, or something else.
+  let goesOn = false
+  let isBehind = false
+  const close = () => {
+    if (last) found.set(last.id, calls)
+    last = null
+    calls = []
+    goesOn = isBehind = false
+  }
+  for (const message of messages) {
+    if (message.role === 'function-call' || saysSomething(message)) {
+      const name = harnessTurnOf(message.id)
+      const isNew = name && turn ? name !== turn : fresh !== null
+      if (message.role === 'function-call') {
+        if (name) {
+          if (isNew) close()
+          else if (fresh) calls.push(...fresh)
+          fresh = null
+        }
+        ;(fresh ?? calls).push(message)
+        if (!fresh) {
+          goesOn = true
+          isBehind = false
+        }
+      } else {
+        const own = fresh
+        if (isNew) close()
+        if (own) calls.push(...own)
+        fresh = null
+        last = message
+        goesOn = isBehind = false
+      }
+      if (name || !fresh) turn = name
+      continue
+    }
+    if (mayStartTurn(message)) fresh ??= []
+    else if (isTurnEnd(message)) {
+      // It is over, whatever comes next. Of one without a word nothing stays.
+      close()
+      if (fresh) fresh = []
+    }
+    // A reply sent back for its form is no end: the turn goes on.
+    const isNudge = message.role === 'user' && message.validation
+    if (!isNudge && (message.role === 'user' || message.role === 'system'))
+      isBehind = true
+  }
+  const reply = last as AssistantMessage | null
+  const isDone = isBehind && !goesOn && reply?.stopReason !== 'function_call'
+  if (reply && (!working || isDone)) found.set(reply.id, calls)
+  return found
 }
