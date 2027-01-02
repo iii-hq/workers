@@ -81,6 +81,9 @@
   `now` and `ends_at`, written out in UTC, so an agent that had to work the end out sees
   whether it is the one the user asked for. `harness::unobserve` takes `observer_id` too,
   the name `harness::observe` answers with.
+- **`harness::observe` refuses a field it doesn't know** and says where it belongs. An end
+  beside `lifecycle` was dropped without a word: the observer never ended, and the agent
+  told the user it did.
 - **An observer can collect.** With `collect: true` on `harness::observe`, and by
   itself with a `rule`, a repeating observer that notifies delivers its first
   event at once and what comes right after it together, `{ collected, events }`;

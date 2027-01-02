@@ -3549,6 +3549,8 @@ The request:
 `now` and `ends_at` are written out in UTC (`2027-01-01T08:16:00Z`), so an agent
 that had to work the end out sees whether it is the one the user asked for, and
 can say it. An observer without an end has no `ends_at`.
+A field it doesn't know is refused, with the place where it belongs: an end beside
+`lifecycle` used to be dropped without a word, and the observer never ended.
 
 **A rule.** "Every time the build fails, look why" is an observer with
 `once: false`, the user's sentence as `rule.text` and an end in

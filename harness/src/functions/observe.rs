@@ -145,6 +145,11 @@ pub struct ObserveRequest {
     /// When the observer stops delivering; top-level `once` is the shorthand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleRequest>,
+    /// What no field above took. Refused ([`refuse_unknown`]): a dropped end is one the
+    /// caller tells the user about.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    unknown: std::collections::BTreeMap<String, Value>,
 }
 
 /// A rule the user asked for. An object, so that it can say more
@@ -1041,7 +1046,8 @@ fn standing_binding_advisory(req: &ObserveRequest, once: bool) -> Option<String>
         }
         return Some(
             "note: this observer NOTIFIES and is STANDING (`once: false`) — every future matching \
-             event notifies this session with a new paid turn until unobserved. Bound it with \
+             event notifies this session with a new paid turn until unobserved. It has NO END: \
+             don't tell the user that it stops by itself. Bound it with \
              lifecycle { max_fires | expires_in_ms } or unobserve it in your teardown so it \
              cannot notify you forever."
                 .to_string(),
@@ -1278,6 +1284,37 @@ async fn mark_of(
     Ok((!elsewhere).then_some(at_most))
 }
 
+/// Other names for an observer's end that callers have used.
+const ENDS: [&str; 6] = [
+    "deadline",
+    "ends_at",
+    "expires_at",
+    "expires_in",
+    "expires_in_ms",
+    "until",
+];
+
+/// Refuse a field nobody reads, and say where it belongs. The engine adds its own with a
+/// `_`, and `description` only names the call.
+fn refuse_unknown(unknown: &std::collections::BTreeMap<String, Value>) -> Result<(), HarnessError> {
+    let mut names = unknown.keys().map(String::as_str);
+    let Some(name) = names.find(|name| !name.starts_with('_') && *name != "description") else {
+        return Ok(());
+    };
+    let belongs = if ENDS.contains(&name) {
+        "The observer's end belongs in `lifecycle`, as milliseconds from now: `\"lifecycle\": { \
+         \"expires_in_ms\": 3600000 }`."
+    } else if name == "max_fires" {
+        "It belongs in `lifecycle`: `\"lifecycle\": { \"max_fires\": 3 }`."
+    } else {
+        "It takes function_id, namespace, args, filters, label, action, rule, collect, once, \
+         target, conditions and lifecycle."
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "{OBSERVE_ID} has no field `{name}`, so nothing is observed. {belongs}"
+    )))
+}
+
 /// Build the durable binding an observe describes, create ONE observer aimed
 /// at the delivery hop, and hand the id back. Both shapes — notify, mechanical
 /// call — produce the same record; only the target differs.
@@ -1288,6 +1325,7 @@ async fn handle(
     caller: Option<CallerModel<'_>>,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
+    refuse_unknown(&req.unknown)?;
     validate_object("args", &req.args)?;
     validate_object("filters", &req.filters)?;
     // The one harness hook point an agent MAY observe: a post-turn validator
@@ -3333,6 +3371,52 @@ pub(crate) mod tests {
             "function_id": STATE_ON_CHANGED_FN,
             "lifecycle": { "once": false },
         }))));
+    }
+
+    /// Prevents: an end in the wrong place that is dropped without a word, so that the
+    /// observer never ends while the agent tells the user it does.
+    #[test]
+    fn a_field_nobody_reads_is_refused_and_told_where_it_belongs() {
+        let refused = |field: &str, value: Value| {
+            let mut call = json!({ "function_id": "email::on-new-mail", "once": false });
+            call[field] = value;
+            let agents = refuse_unknown(&req(call.clone()).unknown);
+            call["session_id"] = json!("s");
+            let direct: DirectObserveRequest = serde_json::from_value(call).unwrap();
+            assert_eq!(direct.session_id.as_deref(), Some("s"));
+            let direct = refuse_unknown(&direct.observe.unknown);
+            assert_eq!(agents.is_err(), direct.is_err(), "{field}");
+            agents.err().map(|e| e.to_string())
+        };
+        for end in ENDS {
+            let why = refused(end, json!(319_284_000)).unwrap();
+            assert!(why.contains(&format!("no field `{end}`")), "{why}");
+            assert!(
+                why.contains("nothing is observed")
+                    && why.contains(r#""lifecycle": { "expires_in_ms""#),
+                "{why}"
+            );
+        }
+        let fires = refused("max_fires", json!(3)).unwrap();
+        assert!(fires.contains(r#""lifecycle": { "max_fires""#), "{fires}");
+        let other = refused("filter", json!({})).unwrap();
+        assert!(
+            other.contains("no field `filter`") && other.contains("filters"),
+            "{other}"
+        );
+        // The engine's own, and what only names the call.
+        for free in ["_caller_worker_id", "description"] {
+            assert_eq!(refused(free, json!("x")), None, "{free}");
+        }
+        // Each field it has is read, and none of them lands there.
+        let all = req(json!({
+            "function_id": "email::on-new-mail", "namespace": "n", "args": {}, "filters": {},
+            "label": "l", "action": "a", "rule": { "text": "t" }, "collect": true, "once": false,
+            "target": { "function_id": "state::set" }, "conditions": [],
+            "lifecycle": { "expires_in_ms": 60_000 },
+        }));
+        assert!(all.unknown.is_empty(), "{:?}", all.unknown);
+        assert_eq!(all.lifecycle.unwrap().expires_in_ms, Some(60_000));
     }
 
     /// Prevents: an agent that worked an end out wrong and tells the user it is exact.
