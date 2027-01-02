@@ -183,6 +183,34 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(sectionLabels(view)).toContain('Links')
   })
 
+  it('says how many checks run where the engine counted them', async () => {
+    const pr = (number: number, check_counts?: unknown) => ({
+      repo: 'acme/web',
+      number,
+      url: `https://github.com/acme/web/pull/${number}`,
+      state: 'open',
+      checks: 'pending',
+      check_counts,
+      entry_id: 'e-1',
+      source: 'created',
+    })
+    const view = await render(chat(), {
+      items: parseContextItems({
+        session_id: 'main',
+        message_count: 1,
+        generated_at_ms: 1,
+        pull_requests: [
+          pr(1, { total: 22, passed: 13, failed: 0, running: 9 }),
+          pr(2),
+        ],
+      }),
+    })
+    const text = view.textContent ?? ''
+    expect(text).toContain('9 of 22 running')
+    // An older harness only says the word.
+    expect(text).toContain('checks running')
+  })
+
   it('draws a pull request the engine could not read (no github worker) without a state', async () => {
     const view = await render(chat(), {
       items: parseContextItems({

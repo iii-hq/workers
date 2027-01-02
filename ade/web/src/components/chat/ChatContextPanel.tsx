@@ -737,7 +737,7 @@ export function ChatContextPanel({
                   : pr.checks === 'pending'
                     ? 'pending'
                     : null,
-            counts: null,
+            counts: pr.check_counts ?? null,
             additions: null,
             deletions: null,
             autoMerge: false,

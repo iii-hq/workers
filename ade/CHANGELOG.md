@@ -124,6 +124,8 @@
   first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- A pull request the console can't read with `gh` says how many of its checks run, failed or passed
+  too, from the engine's own reading. An older `harness` only gives the word.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
   `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
   chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left

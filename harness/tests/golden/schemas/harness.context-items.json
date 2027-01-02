@@ -79,6 +79,39 @@
         ],
         "type": "object"
       },
+      "CheckCounts": {
+        "description": "`total` is `passed` + `failed` + `running`. A check that is skipped, neutral or out of date (`STALE`) is in none of them.",
+        "properties": {
+          "failed": {
+            "description": "Cancelled and timed out ones too.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "passed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "running": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "passed",
+          "running",
+          "total"
+        ],
+        "type": "object"
+      },
       "FileBy": {
         "description": "A subagent that touched a file.",
         "properties": {
@@ -285,6 +318,17 @@
       },
       "PullRequestItem": {
         "properties": {
+          "check_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/CheckCounts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of its checks run, passed and failed; absent without checks."
+          },
           "checks": {
             "description": "`passing`, `failing` or `pending`; absent without checks.",
             "type": [
