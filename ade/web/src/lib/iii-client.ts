@@ -35,6 +35,7 @@ import {
   redactEngineUrl,
   type SavedEngine,
 } from '@/lib/engines'
+import { fetchRuntime, type RuntimeAnswer } from '@/lib/runtime-info'
 
 export type { IIIConnectionState }
 
@@ -565,13 +566,9 @@ function resolveWsUrl(): string {
  */
 async function resolveNamespace(): Promise<string | undefined> {
   if (typeof window === 'undefined' || !window.location) return undefined
-  const url = new URL('./runtime', window.location.href)
-  let response: Response
+  let response: RuntimeAnswer
   try {
-    response = await fetch(url, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
-    })
+    response = await fetchRuntime()
   } catch (cause) {
     throw new Error(
       'Runtime namespace request failed; refusing to connect to default',
@@ -583,12 +580,7 @@ async function resolveNamespace(): Promise<string | undefined> {
       `Runtime namespace request failed with HTTP ${response.status}; refusing to connect to default`,
     )
   }
-  const value = (await response.json()) as {
-    namespace?: unknown
-    engine_url?: unknown
-    compose_namespace?: unknown
-    compose_file?: unknown
-  }
+  const { value } = response
   // Older ADE workers do not report the engine; the indicator then names
   // the proxy it reached instead.
   _runtimeEngineUrl =

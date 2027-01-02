@@ -14,7 +14,8 @@
  * which precaches the new shell and deletes the older releases' caches.
  * Only content-hashed `assets/` are served cache-first; `icons/` and the
  * manifest keep fixed names across releases, so they are revalidated and
- * the cached copy only answers when the network fails.
+ * the cached copy only answers when the network fails. They are kept once
+ * something asks for them, not fetched ahead on everybody's first visit.
  */
 
 const scopeUrl = new URL(self.registration.scope)
@@ -41,10 +42,6 @@ function isFixedNameAsset(path) {
   return path.startsWith('icons/') || path === 'manifest.webmanifest'
 }
 
-function isStaticAsset(path) {
-  return isHashedAsset(path) || isFixedNameAsset(path)
-}
-
 function storeCopy(event, request, response) {
   if (!response.ok) return
   const copy = response.clone()
@@ -60,41 +57,14 @@ async function cacheApplicationShell() {
   }
 
   const html = await response.clone().text()
-  const staticUrls = Array.from(
+  const assets = Array.from(
     html.matchAll(/\b(?:href|src)=["']([^"']+)["']/g),
     ([, value]) => new URL(value, shellUrl),
-  ).filter((url) => {
-    const path = relativePath(url)
-    return path !== null && isStaticAsset(path)
-  })
-
-  const hrefs = new Set(staticUrls.map((url) => url.href))
-  const manifestUrl = staticUrls.find(
-    (url) => relativePath(url) === 'manifest.webmanifest',
-  )
-  if (manifestUrl) {
-    // Installed apps show icons only the manifest names; refresh those too.
-    const manifest = await fetch(manifestUrl.href, { cache: 'no-cache' })
-    const { icons = [] } = manifest.ok
-      ? await manifest.json().catch(() => ({}))
-      : {}
-    for (const { src } of icons) {
-      const url = new URL(src, manifestUrl)
-      const path = relativePath(url)
-      if (path !== null && isStaticAsset(path)) hrefs.add(url.href)
-    }
-  }
+  ).filter((url) => isHashedAsset(relativePath(url) ?? ''))
 
   const cache = await caches.open(cacheName)
   await cache.put(shellUrl, response)
-  await cache.addAll(
-    Array.from(hrefs, (href) =>
-      isHashedAsset(relativePath(new URL(href)))
-        ? href
-        : // Skips an HTTP-cache copy an older release marked immutable.
-          new Request(href, { cache: 'no-cache' }),
-    ),
-  )
+  await cache.addAll(Array.from(new Set(assets.map((url) => url.href))))
 }
 
 self.addEventListener('install', (event) => {

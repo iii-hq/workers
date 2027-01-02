@@ -25,6 +25,7 @@ import {
   takeArriving,
 } from '@/lib/engines'
 import { getIiiClient } from '@/lib/iii-client'
+import { fetchRuntime } from '@/lib/runtime-info'
 import { getWorkerPagesOff } from '@/lib/ui-slots'
 import { AddEngineDialog } from './AddEngineDialog'
 import { EngineList, useEngineChoices } from './EngineList'
@@ -45,13 +46,10 @@ let homeAddress: Promise<string | undefined> | null = null
  */
 function fetchHomeAddress(): Promise<string | undefined> {
   if (!homeAddress) {
-    homeAddress = fetch(new URL('./runtime', window.location.href), {
-      cache: 'no-store',
-    })
-      .then((r) => (r.ok ? r.json() : {}))
-      .then((v: { engine_url?: unknown }) =>
-        typeof v.engine_url === 'string' && v.engine_url
-          ? v.engine_url
+    homeAddress = fetchRuntime()
+      .then(({ value }) =>
+        typeof value.engine_url === 'string' && value.engine_url
+          ? value.engine_url
           : undefined,
       )
       .catch(() => {

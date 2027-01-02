@@ -10,9 +10,6 @@ const source = readFileSync(
 const scope = 'http://ade.test/'
 const prefix = 'iii-console-shell---'
 const current = `${prefix}release-2`
-const manifestJson = JSON.stringify({
-  icons: [{ src: './icons/icon.svg' }, { src: './icons/iii-192.png' }],
-})
 const shellHtml =
   '<link rel="manifest" href="./manifest.webmanifest" />' +
   '<link rel="icon" href="./icons/icon.svg" />' +
@@ -143,27 +140,18 @@ describe('service worker', () => {
     expect(worker.fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('precaches fixed-name files past the HTTP cache on install', async () => {
-    const worker = loadWorker(async (input) => {
-      const url = keyOf(input)
-      if (url === scope) return ok(shellHtml, scope)
-      return ok(url.endsWith('.webmanifest') ? manifestJson : 'file')
-    })
+  it('fetches the shell and its hashed files on install, and no icon', async () => {
+    const worker = loadWorker(async (input) =>
+      keyOf(input) === scope ? ok(shellHtml, scope) : ok('file'),
+    )
 
     await worker.dispatch('install')
 
-    const modes = new Map(
-      worker.fetch.mock.calls.map(([input, init]) => [
-        keyOf(input),
-        typeof input === 'string' ? init?.cache : input.cache,
-      ]),
+    const files = [scope, `${scope}assets/index-abc.js`]
+    expect(worker.fetch.mock.calls.map(([input]) => keyOf(input))).toEqual(
+      files,
     )
-    expect(modes.get(`${scope}icons/icon.svg`)).toBe('no-cache')
-    expect(modes.get(`${scope}manifest.webmanifest`)).toBe('no-cache')
-    // Named only by the manifest, yet what an installed app shows.
-    expect(modes.get(`${scope}icons/iii-192.png`)).toBe('no-cache')
-    expect(modes.get(`${scope}assets/index-abc.js`)).toBeUndefined()
-    expect([...(worker.stores.get(current)?.keys() ?? [])]).toHaveLength(5)
+    expect([...(worker.stores.get(current)?.keys() ?? [])]).toEqual(files)
   })
 
   it('drops older release caches on activate and keeps its own', async () => {
