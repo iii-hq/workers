@@ -38,6 +38,7 @@ fn ask(relay: &Relay, path: &str) -> reqwest::RequestBuilder {
 #[tokio::test]
 async fn the_gateway_gets_the_key_where_the_agent_put_its_word() {
     for (path, name, before, after) in [
+        ("/chat/completions", "authorization", "Bearer ", "Bearer "),
         ("/v1/responses", "authorization", "Bearer ", "Bearer "),
         ("/v1/messages?beta=true", "x-api-key", "", ""),
     ] {
@@ -63,6 +64,11 @@ async fn the_gateway_gets_the_key_where_the_agent_put_its_word() {
         assert!(said.headers().get("set-cookie").is_none());
         assert_eq!(said.text().await.unwrap(), "no");
         let asked = served.await.unwrap();
+        let path = if path == "/chat/completions" {
+            "/v1/chat/completions"
+        } else {
+            path
+        };
         assert!(asked.starts_with(&format!("POST {path} ")), "{asked}");
         assert!(
             asked.contains(&format!("{name}: {after}the-real-key\r\n")),

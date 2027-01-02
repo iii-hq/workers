@@ -230,19 +230,20 @@ impl AgentCache {
 }
 
 /// Puts the probe's session in each model once, to learn its options; the
-/// session is deleted after. Only for Codex's adapter, which keeps a pick in
-/// the session: another agent may save it as the person's default model.
+/// session is deleted after. Codex keeps a pick in the session. For Goose
+/// only the disposable gateway probe may change the model.
 pub(crate) async fn open_models(
     agent: &AgentProcess,
     cache: &mut AgentCache,
     session_id: &str,
     limit: Duration,
+    goose_profile: bool,
 ) {
     let adapter = package_name(CODEX_ACP);
     let (Some(info), Some(model)) = (&cache.agent_info, cache.model()) else {
         return;
     };
-    if info.name != adapter || !cache.is_config_option(&model.id) {
+    if (!goose_profile && info.name != adapter) || !cache.is_config_option(&model.id) {
         return;
     }
     let Some(first) = model.current.clone() else {
@@ -261,6 +262,9 @@ pub(crate) async fn open_models(
                 continue;
             };
             cache.learn_answer(&answer);
+            if goose_profile {
+                continue;
+            }
             // Codex takes the effort along to the next model where that has
             // it, as it does in a chat: each is entered with the first one's.
             let mut now = AgentCache::new("");

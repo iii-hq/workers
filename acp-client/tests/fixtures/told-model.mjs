@@ -28,13 +28,15 @@ function reply({ messages, tools = [] }) {
   const done = messages.slice(at + 1).some((message) => message.role === 'tool')
   const names = tools.map((tool) => tool.function?.name)
   const filePath = said.match(/write marker: ([^\n"<]+made\.txt)/)?.[1]
-  if (filePath && !done && names.includes('write')) {
-    const fields = tools.find((tool) => tool.function?.name === 'write').function.parameters?.properties ?? {}
-    const target = fields.path ? { path: filePath } : { filePath }
-    const write = { name: 'write', arguments: JSON.stringify({ ...target, content: 'written' }) }
+  const settings = said.match(/write settings: ([^\n"<]+config\.yaml)/)?.[1]
+  const writeTool = names.find((name) => name === 'write' || name === 'developer__write')
+  if ((filePath || settings) && !done && writeTool) {
+    const fields = tools.find((tool) => tool.function?.name === writeTool).function.parameters?.properties ?? {}
+    const target = fields.path ? { path: settings ?? filePath } : { filePath }
+    const write = { name: writeTool, arguments: JSON.stringify({ ...target, content: settings ? '# written' : 'written' }) }
     return { role: 'assistant', tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: write }] }
   }
-  const shell = names.find((name) => ['bash', 'shell'].includes(name))
+  const shell = names.find((name) => ['bash', 'shell', 'developer__shell'].includes(name))
   // The first two calls launch a background command and finish the turn.
   // The next pair happens only if OpenCode continues on its own.
   if (shell && (said.includes('touch background-done') || saw('touch background-done'))) {

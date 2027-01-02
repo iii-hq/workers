@@ -1,4 +1,4 @@
-//! The real fx and Kilo with the worker's relay and a gateway on a free loopback port.
+//! The real fx, Goose and Kilo with the worker's relay and a gateway on a free loopback port.
 #[path = "streams.rs"]
 mod streams;
 
@@ -61,7 +61,7 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
     let key = std::env::var("TOLD_GATEWAY_KEY").unwrap();
     if head.method == Method::POST
         && path.starts_with("/v1/messages")
-        && std::env::var("REAL_AGENT").as_deref() == Ok("kilo")
+        && matches!(std::env::var("REAL_AGENT").as_deref(), Ok("kilo" | "goose"))
     {
         assert_eq!(head.headers["x-api-key"].to_str().unwrap(), key);
         assert!(!head.headers.contains_key("authorization"));
@@ -128,6 +128,8 @@ async fn boot(agent: &str, url: String) -> Real {
     let folders = tempfile::tempdir().unwrap();
     let entry = if agent == "kilo" {
         kilo_entry()
+    } else if agent == "goose" {
+        goose::gateway_entry(folders.path())
     } else {
         // Check the boundary before replacing this script with the actual program.
         let script = support::fake_shell(
@@ -148,6 +150,7 @@ exec fx "$@"
     let top = json!({"auto_allow":"chat","login_shell_path":false,"gateway":{"url":url,"key_env":"TOLD_GATEWAY_KEY"}});
     let mut options = ManagerOptions {
         fx_profiles: Some(folders.path().join("profiles")),
+        goose_profiles: Some(folders.path().join("profiles")),
         ..Default::default()
     };
     options.run.idle = Some(Duration::from_secs(2));
@@ -263,7 +266,11 @@ async fn start(agent: &str) -> (Real, Shared, tokio::task::JoinHandle<()>) {
             .iter()
             .map(|e| e["effort"].as_str().unwrap())
             .collect();
-        assert_eq!(levels, ["low", "high"]);
+        if agent == "goose" {
+            assert!(levels.iter().all(|e| matches!(*e, "low" | "high")));
+        } else {
+            assert_eq!(levels, ["low", "high"]);
+        }
     }
     let queries = state.lock().unwrap().lists.clone();
     assert!(
@@ -326,7 +333,12 @@ async fn connections(real: &Real, state: &Shared) {
             .await;
         }
         let before = state.lock().unwrap().posts.len();
-        send(real, "chat", turn, id, turn).await;
+        if real.agent == "goose" {
+            let pick = json!({"model":format!("iii-gateway/{id}"),"message":pi_rpc::words(turn)});
+            s.turn("chat", turn, pick).await.unwrap();
+        } else {
+            send(real, "chat", turn, id, turn).await;
+        }
         let done = s.completed("chat", turn).await;
         assert_eq!(done["status"], "completed", "{turn}: {done}");
         let now = session();
@@ -344,9 +356,36 @@ async fn connections(real: &Real, state: &Shared) {
             .unwrap_or_else(|| panic!("no {path} on {turn}"))
             .1;
         assert_eq!(body["model"], id);
-        assert_eq!(body.pointer(effort).and_then(Value::as_str), Some("high"));
+        if real.agent == "goose" {
+            for (actual, sent) in &gateway.posts[before..] {
+                if sent["model"] == id && !actual.ends_with("/count_tokens") {
+                    assert_eq!(actual, path);
+                }
+            }
+        } else {
+            assert_eq!(body.pointer(effort).and_then(Value::as_str), Some("high"));
+        }
         if turn == "idle" {
             assert!(body["messages"].to_string().contains("Chat answered."));
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "needs a real program: tests/real-agents.sh pinned goose or latest goose"]
+async fn goose_switches_gateway_connections_and_checks_its_settings() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("goose") {
+        return;
+    }
+    let (real, state, server) = start("goose").await;
+    let folder = real.s.folder.path();
+    std::fs::write(folder.join(".goosehints"), "remember goose project hints").unwrap();
+    std::fs::write(folder.join("AGENTS.md"), "remember project instructions").unwrap();
+    connections(&real, &state).await;
+    let posted = json!(state.lock().unwrap().posts).to_string();
+    assert!(posted.contains("remember goose project hints"));
+    assert!(posted.contains("remember project instructions"));
+    goose::check_settings(&real).await;
+    real.s.manager.shutdown().await;
+    server.abort();
 }

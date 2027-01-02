@@ -63,3 +63,56 @@ pub(super) async fn asks() {
     }
     s.manager.shutdown().await;
 }
+
+pub(super) fn gateway_entry(root: &Path) -> Value {
+    let mut entry = entry();
+    let env = &mut entry["env"];
+    env["GOOSE_PATH_ROOT"] = json!(root.join("own"));
+    env["GOOSE_PROVIDER"] = json!("openai");
+    env["GOOSE_MODEL"] = json!("m");
+    let port = std::env::var("TOLD_MODEL_PORT").unwrap();
+    env["OPENAI_HOST"] = json!(format!("http://127.0.0.1:{port}"));
+    entry
+}
+
+/// Compare the same write against two disposable profiles. On Manual and
+/// Auto decline it. On Full record what Goose itself lets the tool do.
+pub(super) async fn check_settings(real: &Real) {
+    let root = real.folders.path();
+    let providers = root.join("profiles/fake/config/custom_providers");
+    for name in ["chat", "responses", "messages"] {
+        let text =
+            std::fs::read_to_string(providers.join(format!("custom_iii_{name}.json"))).unwrap();
+        assert!(text.contains("III_GATEWAY_WORD"));
+        assert!(!text.contains(&std::env::var("TOLD_GATEWAY_KEY").unwrap()));
+        assert!(!text.contains("iii-"));
+    }
+    for mode in ["manual", "auto", "full"] {
+        real.on(mode);
+        let mut outcomes = Vec::new();
+        for (profile, model) in [("own", None), ("profiles/fake", Some("iii-gateway/chat"))] {
+            let path = root.join(profile).join("config/config.yaml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "# before").unwrap();
+            let words = format!("write settings: {}", path.display());
+            let session = format!("{mode}-{}", outcomes.len());
+            let cards = real
+                .say_with_model(
+                    (&session, "write"),
+                    real.s.folder.path(),
+                    &words,
+                    false,
+                    model,
+                )
+                .await;
+            let changed = std::fs::read_to_string(&path).unwrap().trim() == "# written";
+            if mode != "full" {
+                assert_eq!(cards.len(), 1, "{profile} {mode}");
+                assert!(!changed, "{profile} {mode}");
+            }
+            outcomes.push((cards.len(), changed));
+        }
+        assert_eq!(outcomes[0], outcomes[1], "{mode}");
+        println!("Goose {mode} settings write (cards, changed) {outcomes:?}");
+    }
+}

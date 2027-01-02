@@ -12,6 +12,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Goose follows Manual and Auto** with `approve` at the start of the
   process and in the session. A card allows one call. Tools you always
   allowed in Goose keep that permission.
+- **Goose can use your gateway's models** in a separate profile for each
+  agent. Changing gateway connections keeps the session.
 
 ### Changed
 

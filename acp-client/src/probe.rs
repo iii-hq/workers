@@ -165,16 +165,7 @@ async fn run(
             Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
         };
         let offered = route.offer(offer);
-        let outcome = talk(
-            &entry.key,
-            &agent,
-            &mut inbound,
-            timings,
-            cwd,
-            cache,
-            offered,
-        )
-        .await;
+        let outcome = talk(entry, &agent, &mut inbound, timings, &spec, cache, offered).await;
         if outcome.is_err() && route.is_no_app_server(&agent) {
             agent.stop(timings.stop_grace).await;
             match route.fall_back() {
@@ -237,14 +228,16 @@ pub(crate) async fn with_stderr(
 
 /// The ACP exchange; the caller owns starting and stopping the process.
 async fn talk(
-    key: &str,
+    entry: &AgentEntry,
     agent: &AgentProcess,
     inbound: &mut UnboundedReceiver<Inbound>,
     timings: &ProbeTimings,
-    cwd: &Path,
+    spec: &SpawnSpec<'_>,
     cache: &mut AgentCache,
     offer: Wire,
 ) -> Result<(), Failure> {
+    let key = &entry.key;
+    let cwd = spec.cwd;
     let params = wire::initialize_params(offer);
     let init = call(agent, "initialize", params, timings.initialize).await?;
     cache.absorb_initialize(&init);
@@ -304,7 +297,10 @@ async fn talk(
     }
 
     // What it says of these changes is not read: the answers have it all.
-    open_models(agent, cache, session_id, timings.close).await;
+    let goose_profile = crate::habits::Habits::of(entry).is_goose()
+        && spec.env.contains_key(crate::gateway::WORD)
+        && spec.env.get("GOOSE_PATH_ROOT") != entry.env.get("GOOSE_PATH_ROOT");
+    open_models(agent, cache, session_id, timings.close, goose_profile).await;
 
     // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {

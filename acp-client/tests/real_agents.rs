@@ -139,10 +139,24 @@ impl Real {
     /// Sends `words`, answers each card with `yes` or a no, and gives the
     /// questions there were.
     async fn say(&self, chat: (&str, &str), folder: &Path, words: &str, yes: bool) -> Vec<String> {
+        self.say_with_model(chat, folder, words, yes, None).await
+    }
+
+    async fn say_with_model(
+        &self,
+        chat: (&str, &str),
+        folder: &Path,
+        words: &str,
+        yes: bool,
+        model: Option<&str>,
+    ) -> Vec<String> {
         let (session, turn) = chat;
         let text = json!([{"type": "text", "text": words}]);
         let message = json!({"role": "user", "content": text, "timestamp": 0});
-        let extra = json!({"cwd": folder, "message": message});
+        let mut extra = json!({"cwd": folder, "message": message});
+        if let Some(model) = model {
+            extra["model"] = json!(model);
+        }
         let before = self.cards(session).len();
         self.s
             .turn_for(self.key(), session, turn, extra)
@@ -184,7 +198,10 @@ impl Real {
             let label = label.to_lowercase();
             match yes {
                 true => label.contains("allow") && !label.contains("always"),
-                false => label.contains("reject") || label.contains("deny"),
+                false => {
+                    !label.contains("always")
+                        && (label.contains("reject") || label.contains("deny"))
+                }
             }
         };
         let always = |l: &String| {

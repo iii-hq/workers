@@ -22,6 +22,7 @@ use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
+use crate::gateway::profile::Kind as Profile;
 use crate::host::{Host, state_get, state_set};
 use crate::options::{Records, follows_new_chats};
 use crate::probe::{ProbeTimings, probe};
@@ -106,6 +107,8 @@ pub struct ManagerOptions {
     pub uploads_cache: Option<PathBuf>,
     /// Parent of the fx gateway profiles. Tests give each worker its own.
     pub fx_profiles: Option<PathBuf>,
+    /// Parent of Goose's gateway profiles.
+    pub goose_profiles: Option<PathBuf>,
     pub sign_in: SignInTimings,
     /// Where Codex keeps the person's own command rules (`rules.rs`). The
     /// default names no folder, so a test never reads the person's.
@@ -124,8 +127,8 @@ struct Inner {
     settings: Settings,
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
-    // Only what a separate fx process actually listed, never the person's defaults.
-    fx_models: HashMap<String, Vec<crate::gateway::Model>>,
+    // Only what a separate gateway process actually listed, never the person's defaults.
+    profile_models: HashMap<String, Vec<crate::gateway::Model>>,
     shell: ShellRead,
     /// The file of each row the latest detection that returned found, by
     /// key: the one a recheck watches (`codex` for Codex through `npx`).
@@ -211,7 +214,7 @@ impl Manager {
             inner: Mutex::new(Inner {
                 settings: parse(&RawConfig(Map::new())),
                 caches: HashMap::new(),
-                fx_models: HashMap::new(),
+                profile_models: HashMap::new(),
                 shell: ShellRead::default(),
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
@@ -356,19 +359,19 @@ impl Manager {
                 .chain(fresh.iter().map(|e| &e.key))
             {
                 inner.caches.remove(key);
-                inner.fx_models.remove(key);
+                inner.profile_models.remove(key);
             }
             let level_changed = inner.settings.auto_allow != new.auto_allow;
             // Another program answers for these now. What the last one told
             // stands until the probe ends.
             let moved = inner.settings.gateway != new.gateway;
             if moved {
-                inner.fx_models.clear();
+                inner.profile_models.clear();
             }
             let switched = |entry: &AgentEntry| {
                 let direct = crate::builtin::app_server(self.options.builtins, entry);
                 // Its list of models is another one.
-                let takes = crate::habits::Habits::fx_acp(entry)
+                let takes = Profile::of(entry).is_some()
                     || crate::habits::Habits::opencode_acp(entry)
                     || crate::habits::Habits::kilo_acp(entry)
                     || matches!(direct, Some(crate::route::Direct::Pi(_)));
@@ -660,15 +663,19 @@ impl Manager {
             handed.tell_windows(&mut cache);
         }
         let gateway = self.gateway();
-        let mut fx_models = Vec::new();
-        if crate::habits::Habits::fx_acp(&entry)
-            && matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+        let mut profile_models = Vec::new();
+        if let Some(kind) = Profile::of(&entry)
+            // A Goose without a default provider can initialize but cannot
+            // open an ordinary session. Its gateway has its own provider.
+            && (matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+                || kind == Profile::Goose && cache.protocol_version.is_some())
             && let Some(offer) = self.offer(&entry, true).await
         {
-            fx_models = offer
-                .probe_fx(
+            profile_models = offer
+                .probe_profile(
+                    kind,
                     &entry,
-                    self.fx_home(&entry),
+                    self.profile_home(&entry, kind),
                     agent_path.as_deref(),
                     &self.options.probe,
                 )
@@ -683,8 +690,8 @@ impl Manager {
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
                 return false;
             }
-            if gateway == inner.settings.gateway && crate::habits::Habits::fx_acp(&entry) {
-                inner.fx_models.insert(key.to_string(), fx_models);
+            if gateway == inner.settings.gateway && Profile::of(&entry).is_some() {
+                inner.profile_models.insert(key.to_string(), profile_models);
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
@@ -860,11 +867,18 @@ impl Manager {
         }
         // The gateway can work while the person's usual connection needs
         // sign-in. Keep the latter's state for the sign-in page.
-        if let Some(models) = self.lock().fx_models.get(key).filter(|m| !m.is_empty()) {
-            if said["state"] == "sign_in" {
+        if let Some(models) = self
+            .lock()
+            .profile_models
+            .get(key)
+            .filter(|m| !m.is_empty())
+        {
+            if said["state"] == "sign_in" || said["state"] == "soon" {
                 said["state"] = json!("ready");
-                said["detail"] =
-                    json!("Only the gateway is ready. Sign in to use fx's own connection.");
+                said["detail"] = json!(format!(
+                    "Only the gateway is ready. Check {}'s own connection to use its other models.",
+                    entry.name
+                ));
             }
             said["capabilities"]["model"] = json!(true);
             if models.iter().any(|m| !m.efforts.is_empty()) {
@@ -906,8 +920,8 @@ impl Manager {
     pub async fn models(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let mut list = describe::models(&entry, cache.as_ref());
-        if let Some(models) = self.lock().fx_models.get(key) {
-            crate::gateway::fx::append(&mut list, &entry, models);
+        if let Some(models) = self.lock().profile_models.get(key) {
+            crate::gateway::profile::append(&mut list, &entry, models);
         }
         Ok(list)
     }
@@ -1106,22 +1120,22 @@ impl Manager {
         without
     }
 
-    pub(crate) fn fx_home(&self, entry: &AgentEntry) -> PathBuf {
+    pub(crate) fn profile_home(&self, entry: &AgentEntry, kind: Profile) -> PathBuf {
         // Entry keys have already passed check_agent (lowercase ids).
-        self.options
-            .fx_profiles
-            .clone()
-            .unwrap_or_else(|| iii_worker_paths::resolve_path("data/acp-client/fx"))
+        let (root, default) = match kind {
+            Profile::Fx => (&self.options.fx_profiles, "data/acp-client/fx"),
+            Profile::Goose => (&self.options.goose_profiles, "data/acp-client/goose"),
+        };
+        root.clone()
+            .unwrap_or_else(|| iii_worker_paths::resolve_path(default))
             .join(&entry.key)
     }
 
     /// An existing model of the person's takes precedence over a name we add.
-    pub(crate) fn fx_model(&self, entry: &AgentEntry, model: Option<&str>) -> Option<String> {
-        if !crate::habits::Habits::fx_acp(entry) {
-            return None;
-        }
+    pub(crate) fn profile_model(&self, entry: &AgentEntry, model: Option<&str>) -> Option<String> {
+        Profile::of(entry)?;
         let name = model?;
-        let id = crate::gateway::fx::picked(name)?;
+        let id = crate::gateway::profile::picked(name)?;
         let inner = self.lock();
         inner.settings.gateway.as_ref()?;
         let own = inner.caches.get(&entry.key).and_then(AgentCache::model);

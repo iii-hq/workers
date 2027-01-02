@@ -1,9 +1,11 @@
 #![cfg(all(feature = "test-fixtures", unix))]
-//! OpenCode 2, Kilo, fx and pi start with the models of a gateway of the person's, and
+//! OpenCode 2, Kilo, fx, Goose and pi start with the models of a gateway of the person's, and
 //! nothing else about them changes.
 
 #[path = "gateway/fx.rs"]
 mod fx;
+#[path = "gateway/goose.rs"]
+mod goose;
 #[path = "gateway/kilo.rs"]
 mod kilo;
 mod support;

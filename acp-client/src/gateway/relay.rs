@@ -233,7 +233,11 @@ async fn answer(state: &State, asked: Request<Incoming>) -> Response<Body> {
             "Only an agent the worker started may ask here.",
         );
     };
-    let path = asked.uri.path();
+    let path = match asked.uri.path() {
+        // Goose uses the versionless path to request Chat explicitly.
+        "/chat/completions" => "/v1/chat/completions",
+        path => path,
+    };
     if asked.method != Method::POST || !ASKS.contains(&path) {
         return refuse(StatusCode::NOT_FOUND, "Only a model can be asked here.");
     }

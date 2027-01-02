@@ -1,11 +1,12 @@
 //! The gateway's sessions outlive a process. Refresh its settings and instructions at each start.
 use std::fs;
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(all(test, unix))]
+use std::os::unix::fs::PermissionsExt;
 
+use super::super::files::{directory, replace};
 use super::Env;
 
 fn profile(env: &Env) -> Option<PathBuf> {
@@ -46,24 +47,7 @@ pub(super) fn read_file(env: &Env, name: &str, max: usize) -> Result<Option<Vec<
 }
 
 pub(super) fn write(home: &Path, env: &Env, settings: &str) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    builder.mode(0o700);
-    builder.create(home)?;
-    if !fs::symlink_metadata(home)?.is_dir() {
-        return Err(io::Error::other("fx needs its own gateway folder."));
-    }
-    if let Some(own) = profile(env)
-        && own.try_exists()?
-        && own.canonicalize()? == home.canonicalize()?
-    {
-        return Err(io::Error::other(
-            "fx's own profile is in the gateway folder.",
-        ));
-    }
-    #[cfg(unix)]
-    fs::set_permissions(home, fs::Permissions::from_mode(0o700))?;
+    directory(home, profile(env).as_deref())?;
     let instructions = read_file(env, "AGENTS.md", 1024 * 1024).map_err(io::Error::other)?;
     match instructions {
         Some(bytes) => replace(home, "AGENTS.md", &bytes)?,
@@ -73,18 +57,6 @@ pub(super) fn write(home: &Path, env: &Env, settings: &str) -> io::Result<()> {
         },
     }
     replace(home, "settings.json", settings.as_bytes())
-}
-
-fn replace(home: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    // A second chat can start while this one is still writing. Both processes
-    // read a whole file, and neither writes its relay word or its model pick.
-    let mut file = tempfile::NamedTempFile::new_in(home)?;
-    #[cfg(unix)]
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.persist(home.join(name)).map_err(|e| e.error)?;
-    Ok(())
 }
 
 #[cfg(all(test, unix))]

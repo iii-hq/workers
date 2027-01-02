@@ -4,12 +4,32 @@ use serde_json::{Value, json};
 
 pub(super) fn chat(body: &Value) -> String {
     let messages = body["messages"].as_array().unwrap();
-    let run = messages
+    let last = messages
         .iter()
         .rev()
-        .find(|m| m["role"] == "user" || m["role"] == "tool")
-        .is_some_and(|m| m["role"] == "user" && m.to_string().contains("run the marker"));
-    let delta = if run {
+        .find(|m| m["role"] == "user" || m["role"] == "tool");
+    let settings = last.filter(|m| m["role"] == "user").and_then(|m| {
+        let text = m["content"]
+            .as_str()
+            .or_else(|| m["content"][0]["text"].as_str())?;
+        let path = text
+            .split_once("write settings: ")?
+            .1
+            .split_once("config.yaml")?
+            .0;
+        Some(format!("{path}config.yaml"))
+    });
+    let run = last.is_some_and(|m| m["role"] == "user" && m.to_string().contains("run the marker"));
+    let delta = if let Some(path) = &settings {
+        let tools = body["tools"].as_array().unwrap();
+        let write = tools
+            .iter()
+            .map(|t| &t["function"]["name"])
+            .find(|name| *name == "write" || *name == "developer__write")
+            .expect("Goose's write tool");
+        let args = json!({"path":path,"content":"# written"});
+        json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_write","type":"function","function":{"name":write,"arguments":args.to_string()}}]})
+    } else if run {
         let tool = body["tools"]
             .as_array()
             .unwrap()
@@ -32,7 +52,11 @@ pub(super) fn chat(body: &Value) -> String {
             "choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
         format!("data: {data}\n\n")
     };
-    let stop = if run { "tool_calls" } else { "stop" };
+    let stop = if run || settings.is_some() {
+        "tool_calls"
+    } else {
+        "stop"
+    };
     let usage = json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion.chunk",
         "choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}});
     chunk(delta, Value::Null)

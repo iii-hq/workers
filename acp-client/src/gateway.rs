@@ -22,10 +22,13 @@ use tempfile::TempDir;
 
 use crate::cache::AgentCache;
 
+mod files;
 pub(crate) mod fx;
+mod goose;
 mod kilo;
 pub(crate) mod opencode;
 pub(crate) mod pi;
+pub(crate) mod profile;
 mod relay;
 
 use relay::{Pass, Relay};
@@ -121,8 +124,8 @@ pub(crate) struct Handed {
     _folder: Option<TempDir>,
     /// By the names the agent lists the models under.
     windows: Vec<(String, u64)>,
-    /// The connections this fx process read at startup, by bare model id.
-    pub(crate) fx_providers: BTreeMap<String, &'static str>,
+    /// The connections this profile read at startup, by bare model id.
+    pub(crate) profile_providers: BTreeMap<String, &'static str>,
 }
 
 impl Handed {
@@ -320,7 +323,7 @@ fn handed(pass: Pass, folder: Option<TempDir>, models: &[Model]) -> Handed {
         pass,
         _folder: folder,
         windows: models.iter().map(window).collect(),
-        fx_providers: BTreeMap::new(),
+        profile_providers: BTreeMap::new(),
     }
 }
 

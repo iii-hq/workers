@@ -202,9 +202,9 @@ struct Turn {
     turn_idle: tokio::sync::OnceCell<Duration>,
     entry: AgentEntry,
     req: TurnRequest,
-    /// The bare id in fx's separate gateway process. Its replies must never
+    /// The bare id in the separate gateway process. Its replies must never
     /// replace the model list or defaults of the person's ordinary profile.
-    fx_model: Option<String>,
+    profile_model: Option<String>,
     row: SessionRow,
     mapper: Mapper,
     writer: TranscriptWriter,
@@ -316,9 +316,9 @@ pub(crate) async fn run(
         manager.options.run.stream_batch,
     );
     let options_before = manager.chat_record(&req.session_id, &entry.key);
-    let fx_model = manager.fx_model(&entry, req.model.as_deref());
+    let profile_model = manager.profile_model(&entry, req.model.as_deref());
     let mut turn = Turn {
-        fx_model,
+        profile_model,
         options_before,
         option_notices: Vec::new(),
         turn_idle: tokio::sync::OnceCell::new(),
@@ -421,17 +421,22 @@ impl Turn {
     /// Only the ordinary profile speaks for the entry. A whole outcome
     /// replaces a probe already in flight, a later option update does not.
     async fn learn(&self, outcome: bool, f: impl FnOnce(&mut AgentCache) + Send) {
-        if self.fx_model.is_none() {
+        if self.profile_model.is_none() {
             self.manager
                 .write_cache(&self.entry.key, self.sign_ins, outcome, f)
                 .await;
         }
     }
 
+    fn fx_gateway(&self) -> bool {
+        self.profile_model.is_some() && Habits::fx_acp(&self.entry)
+    }
+
     fn launch(&self) -> String {
         let fingerprint = self.entry.fingerprint();
-        match &self.fx_model {
-            Some(_) => format!("fx-gateway:{fingerprint}"),
+        match &self.profile_model {
+            Some(_) if self.fx_gateway() => format!("fx-gateway:{fingerprint}"),
+            Some(_) => format!("goose-gateway:{fingerprint}"),
             None => fingerprint,
         }
     }
@@ -468,7 +473,7 @@ impl Turn {
         *slot = parked.and_then(|parked| parked.take(conv));
         let asks = self.asks_from_start().await;
         self.begun = self.begins_in().await;
-        if self.fx_model.is_some() {
+        if self.fx_gateway() {
             if !self.manager.fx_manual(&self.req.session_id).await
                 || self.begun.is_some_and(|b| b.mode != "ask")
                 || self
@@ -492,7 +497,7 @@ impl Turn {
             self.save().await;
         }
         self.reuse(slot, &cwd, asks).await;
-        if self.fx_model.is_some() && slot.is_some() {
+        if self.fx_gateway() && slot.is_some() {
             crate::gateway::fx::check_reuse(&self.entry)
                 .await
                 .map_err(Failure::Other)?;
@@ -556,14 +561,16 @@ impl Turn {
             }
             return Err(failure);
         }
-        let model = if let Some(id) = &self.fx_model {
-            if live.values.mode().and_then(|m| m.current).as_deref() != Some("ask") {
+        let model = if let Some(id) = &self.profile_model {
+            if self.fx_gateway()
+                && live.values.mode().and_then(|m| m.current).as_deref() != Some("ask")
+            {
                 return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
             }
-            let provider = Self::fx_provider(live, id)?;
-            if !crate::gateway::fx::selected(&live.values, provider, id) {
+            let provider = Self::profile_provider(live, id)?;
+            if !crate::gateway::profile::selected(&live.values, provider, id) {
                 return Err(Failure::Other(
-                    "fx did not select the requested gateway model.".into(),
+                    "The agent did not select the requested gateway model.".into(),
                 ));
             }
             self.req.model.clone()
@@ -750,7 +757,7 @@ impl Turn {
             left.key == self.entry.key
                 && left.fingerprint == self.launch()
                 && left.gateway.as_ref().is_none_or(|g| g.limit().is_none())
-                && self.fx_model.as_ref().is_none_or(|id| Self::fx_provider(left, id).is_ok())
+                && self.profile_model.as_ref().is_none_or(|id| Self::profile_provider(left, id).is_ok())
                 && left.builtin == self.entry.builtin
                 && left.app_server == self.manager.app_server_of(&self.entry)
                 && left.cwd == cwd
@@ -902,10 +909,17 @@ impl Turn {
         route.asks = env.contains_key(opencode::SETTINGS);
         let gateway = tokio::select! {
             gateway = async {
-                if let Some(id) = &self.fx_model {
+                if let Some(id) = &self.profile_model {
                     let offer = self.manager.offer(&self.entry, false).await
-                        .ok_or_else(|| Failure::Other("The gateway is unavailable to fx.".into()))?;
-                    return offer.to_fx(&mut env, self.manager.fx_home(&self.entry), id).await.map(Some).map_err(Failure::Other);
+                        .ok_or_else(|| Failure::Other("The gateway is unavailable.".into()))?;
+                    let kind = crate::gateway::profile::Kind::of(&self.entry).expect("a gateway profile");
+                    if kind == crate::gateway::profile::Kind::Goose && !env.contains_key("GOOSE_MODE")
+                        && let Some(cache) = self.manager.cache(&self.entry.key).await
+                        && let Some(mode) = cache.mode().and_then(|m| m.current)
+                    {
+                        env.insert("GOOSE_MODE".into(), mode);
+                    }
+                    return offer.to_profile(kind, &mut env, self.manager.profile_home(&self.entry, kind), id).await.map(Some).map_err(Failure::Other);
                 }
                 let path = agent_path.as_deref();
                 let gateway = self.manager.give_gateway(&self.entry, route, path, &mut env, false);
@@ -1177,13 +1191,13 @@ impl Turn {
             None => None,
             // Only a change between profiles loses access to the session.
             Some(_)
-                if self.fx_model.is_some() != self.row.fingerprint.starts_with("fx-gateway:") =>
+                if self.profile_model.is_some()
+                    != (self.row.fingerprint.starts_with("fx-gateway:")
+                        || self.row.fingerprint.starts_with("goose-gateway:")) =>
             {
                 self.no_resume(
-                    "fx starts a new session in another profile without the earlier messages."
-                        .into(),
-                    "fx starts a new session in another profile with the earlier messages as text."
-                        .into(),
+                    format!("{} starts a new session in another profile without the earlier messages.", self.entry.name),
+                    format!("{} starts a new session in another profile with the earlier messages as text.", self.entry.name),
                 );
                 None
             }
@@ -1512,7 +1526,10 @@ impl Turn {
     /// opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
-        let model = self.fx_model.clone().or_else(|| self.req.model.clone());
+        let model = self
+            .profile_model
+            .clone()
+            .or_else(|| self.req.model.clone());
         let habits = Habits::of(&self.entry);
         if habits.modes.mode_is_other {
             // Before the model: switching the agent sets that agent's own.
@@ -1557,8 +1574,18 @@ impl Turn {
             Some(picks) => self.take_picks(live, picks).await?,
             None => self.own_effort(live).await,
         };
-        self.apply_value(live, OptionKind::Effort, effort).await?;
+        let goose_profile = self.profile_model.is_some() && habits.is_goose();
+        self.apply_value(live, OptionKind::Effort, effort.clone())
+            .await?;
         self.apply_options(live, false).await?;
+        if goose_profile
+            && let Some(level) = effort
+            && live.values.effort().and_then(|e| e.current).as_ref() != Some(&level)
+        {
+            return Err(Failure::Other(
+                "Goose did not confirm the gateway effort.".into(),
+            ));
+        }
         if let Some(picks) = &list {
             let (name, key) = (&self.entry.name, &self.entry.key);
             let record = self.manager.chat_record(&self.req.session_id, key);
@@ -1568,12 +1595,12 @@ impl Turn {
         Ok(())
     }
 
-    fn fx_provider(live: &Live, id: &str) -> Result<&'static str, Failure> {
+    fn profile_provider(live: &Live, id: &str) -> Result<&'static str, Failure> {
         live.gateway
             .as_ref()
-            .and_then(|given| given.fx_providers.get(id))
+            .and_then(|given| given.profile_providers.get(id))
             .copied()
-            .ok_or_else(|| Failure::Other("fx was not given that gateway model.".into()))
+            .ok_or_else(|| Failure::Other("The agent was not given that gateway model.".into()))
     }
 
     /// Before the model: an agent that offers several providers can list
@@ -1585,8 +1612,8 @@ impl Turn {
         };
         // A gateway pick already names its connection. No stored preference
         // of the person's ordinary profile can choose another one.
-        let picked = if let Some(id) = &self.fx_model {
-            Some(OptionValue::Text(Self::fx_provider(live, id)?.into()))
+        let picked = if let Some(id) = &self.profile_model {
+            Some(OptionValue::Text(Self::profile_provider(live, id)?.into()))
         } else {
             let session_id = self.req.session_id.clone();
             self.manager.settle_options(&session_id).await;
@@ -1607,10 +1634,10 @@ impl Turn {
         };
         let set = self.set(live, "session/set_config_option", params, Some(&option.id));
         if !set.await? {
-            // A gateway connection needs confirmation from fx itself.
-            if self.fx_model.is_some() {
+            // A gateway connection needs confirmation from the agent itself.
+            if self.profile_model.is_some() {
                 return Err(Failure::Other(
-                    "fx did not confirm the gateway connection.".into(),
+                    "The agent did not confirm the gateway connection.".into(),
                 ));
             }
             live.values.set_option(&option.id, &value);
@@ -1775,6 +1802,11 @@ impl Turn {
             }
             listed => {
                 if !listed? {
+                    if self.profile_model.is_some() && Habits::of(&self.entry).is_goose() {
+                        return Err(Failure::Other(
+                            "Goose did not confirm the gateway model or effort.".into(),
+                        ));
+                    }
                     live.values.set_current(kind, &value);
                 }
             }
@@ -1904,7 +1936,7 @@ impl Turn {
                 ids.push(id);
             }
         }
-        if self.fx_model.is_some() {
+        if self.profile_model.is_some() {
             ids.retain(|id| id != model_options::PROVIDER);
         }
         ids.retain(|id| !mode_only || Some(id) == mode.as_ref());
@@ -2410,7 +2442,7 @@ impl Turn {
         };
         match checked {
             Ok(false) => {}
-            Ok(true) if self.fx_model.is_some() => {
+            Ok(true) if self.fx_gateway() => {
                 return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
             }
             Ok(true) => {
@@ -2998,7 +3030,7 @@ impl Turn {
                 live.values.absorb_update(&update);
                 let (session_id, key) = (&self.req.session_id, &self.entry.key);
                 let after = live.values.chat_options();
-                if self.fx_model.is_none() {
+                if self.profile_model.is_none() {
                     // First, so the windows are told the list the new value is in.
                     self.manager
                         .update_cache(key, self.sign_ins, |c| {
@@ -3120,7 +3152,7 @@ impl Turn {
                     let said = limits::say(manager.host().as_ref(), session_id, &params);
                     (AutoAllow::Off, said.await)
                 }
-                false if self.fx_model.is_some() => (AutoAllow::Off, None),
+                false if self.fx_gateway() => (AutoAllow::Off, None),
                 false => (manager.level_now(session_id, key).await, None),
             }
         };
@@ -3211,7 +3243,7 @@ impl Turn {
     /// True when the chat asks more by now than the mode the agent has, or than
     /// what it started with. The next turn puts that right.
     async fn asks_too_little(&self) -> bool {
-        if self.fx_model.is_some() {
+        if self.fx_gateway() {
             // The process already reported ask. Only Manual can use it.
             return !self.manager.fx_manual(&self.req.session_id).await;
         }
@@ -3331,7 +3363,7 @@ impl Turn {
     /// turn is told to stop, which it reads no event of meanwhile.
     async fn mode_waits(&self) -> bool {
         let waits = async {
-            if self.fx_model.is_some() {
+            if self.fx_gateway() {
                 return !self.manager.fx_manual(&self.req.session_id).await;
             }
             if self.asks_from_start().await != self.row.asks_from_start
@@ -3650,8 +3682,8 @@ impl Turn {
                 let kind = Some(ErrorKind::AuthRequired);
                 (End::Error(text.clone()), Failed, Some(text), kind)
             }
-            Err(Failure::SignIn) if self.fx_model.is_some() => {
-                let text = "fx could not sign in to the gateway.".to_string();
+            Err(Failure::SignIn) if self.profile_model.is_some() => {
+                let text = "The agent could not sign in to the gateway.".to_string();
                 (
                     End::Error(text.clone()),
                     Failed,
