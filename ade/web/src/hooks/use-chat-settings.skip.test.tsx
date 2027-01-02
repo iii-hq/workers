@@ -108,6 +108,42 @@ afterEach(() => {
   resetChatSettingsForTests()
 })
 
+describe('setCarryOn', () => {
+  const carrying = (on: boolean, autocompact = { mode: 'off' }) => ({
+    ...settings(false, autocompact),
+    limits: { carry_on: on },
+  })
+  beforeEach(() => act(() => seedChatSettingsForTests(carrying(false))))
+
+  it('lets only the latest change write', async () => {
+    act(() => {
+      void api.setCarryOn(true)
+      void api.setCarryOn(false)
+    })
+    await flush()
+    engine.sets[1]?.resolve({ settings: carrying(false) })
+    await flush()
+    engine.sets[0]?.resolve({ settings: carrying(true) })
+    await flush()
+    expect(api.carryOn).toBe(false)
+  })
+
+  it('rolls back only the switch', async () => {
+    act(() => {
+      void api.setCarryOn(true).catch(() => {})
+    })
+    expect(api.carryOn).toBe(true)
+    await flush()
+    act(() =>
+      engine.onChanged[0]?.({ settings: carrying(false, { mode: 'model' }) }),
+    )
+    act(() => engine.sets[0]?.reject(new Error('refused')))
+    await flush()
+    expect(api.carryOn).toBe(false)
+    expect(api.settings?.autocompact).toEqual({ mode: 'model' })
+  })
+})
+
 describe('setSkipPermissions (claude-code-skip-permissions §1)', () => {
   it('shows the change at once, then the harness answer', async () => {
     let done = false

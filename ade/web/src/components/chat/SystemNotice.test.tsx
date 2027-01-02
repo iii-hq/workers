@@ -1,6 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { LockedAccountContext } from '@/lib/limit-card'
+import {
+  LastFailureContext,
+  type LimitStands,
+  LockedAccountContext,
+} from '@/lib/limit-card'
 import { rememberProviderList } from '@/lib/models-catalog'
 import type { SystemMessage } from '@/types/chat'
 import { Message } from './Message'
@@ -388,6 +392,76 @@ describe('SystemNotice · a Claude Code usage limit', () => {
       'Switch accounts from the card above the composer, or wait for the reset.',
     )
   })
+
+  it('is no failure that needs anybody while its chat carries on by itself', () => {
+    expectCalm(inChat(limit.id, 'waits'), 'The chat carries on by itself')
+  })
+
+  it('asks for nothing any more once its limit is back, or behind the chat', () => {
+    expectCalm(inChat(limit.id, 'back'), 'The limit is back')
+    expectCalm(inChat(limit.id, 'past'), 'The chat has tried again since.')
+    // Answered since, or refused again: the later failure is the one that counts.
+    expectCalm(inChat(null, 'holds'), 'The chat has tried again since.')
+    expectCalm(
+      inChat('a later one', 'holds'),
+      'The chat has tried again since.',
+    )
+  })
+
+  it('asks for the person while its chat stands at it, and any other failure always does', () => {
+    expect(inChat(limit.id, 'holds')).toBe(html(limit))
+    const key: SystemMessage = {
+      ...limit,
+      failure: { summary: 'Invalid API key' },
+      technicalDetails: { code: 'router/provider_auth_expired' },
+    }
+    expect(inChat(null, 'holds', key)).toBe(html(key))
+  })
+
+  // Prevents: "Wait a minute, then try again" right above the line that says when the
+  // harness does.
+  it('asks for nothing where the harness tries again by itself', () => {
+    const away: SystemMessage = {
+      ...limit,
+      id: 'away',
+      content: 'The provider is down',
+      failure: { summary: 'The provider is down' },
+      technicalDetails: { code: 'router/provider_unavailable' },
+    }
+    const calm = inChat('away', 'tries', away)
+    expect(calm).toContain('iii tries again by itself.')
+    expect(calm).not.toContain('text-warn')
+    expect(calm).not.toContain('Temporary')
+    // An earlier one says what it always did.
+    expect(inChat('later', 'tries', away)).toBe(html(away))
+    expect(html(away)).toContain('Temporary')
+    // iii's own part was away: nobody has to fix that first.
+    const own: SystemMessage = {
+      ...away,
+      content: 'No queue',
+      failure: { summary: 'No queue', retryable: true },
+      technicalDetails: { code: 'harness.enqueue_failed' },
+    }
+    expect(html(own)).toContain('Safe to try again once')
+    expect(inChat('away', 'tries', own)).not.toContain('Safe to try again')
+  })
+
+  const inChat = (
+    id: string | null,
+    stands: LimitStands,
+    message: SystemMessage = limit,
+  ) =>
+    renderToStaticMarkup(
+      <LastFailureContext.Provider value={{ id, stands }}>
+        <SystemNotice message={message} />
+      </LastFailureContext.Provider>,
+    )
+  const expectCalm = (out: string, words: string) => {
+    expect(out).toContain(words)
+    expect(out).not.toContain('Action needed')
+    expect(out).not.toContain('Switch accounts')
+    expect(out).not.toContain('text-alert')
+  }
 
   const inLocked = (
     locked: 'side-chat' | 'sub-agent',

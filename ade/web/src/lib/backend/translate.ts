@@ -40,8 +40,15 @@ export function isTerminalSource(event: TurnSourceEvent): boolean {
   // A non-terminal completion (`terminal: false`) is a wiring turn of a
   // one-way run: the session is still observing and a later turn in the
   // same session carries the real outcome — keep streaming until it lands.
-  // Legacy events without the flag are terminal.
-  return event.kind === 'turn-completed' && event.event.terminal !== false
+  // Legacy events without the flag are terminal. So is a turn that failed at its
+  // usage limit, or because its provider is away, for this stream: nothing comes
+  // before the next try, and the chat shows that it waits (`useLimitWait`).
+  return (
+    event.kind === 'turn-completed' &&
+    (event.event.terminal !== false ||
+      event.event.waiting_for_limit != null ||
+      event.event.waiting_for_provider != null)
+  )
 }
 
 export function translateTurnSource(event: TurnSourceEvent): StreamEvent[] {

@@ -64,14 +64,16 @@ const SAFE = 12
 /** Top of the composer's whole stack: the layers that sit above the card
  * (the folder tray, the queued messages) belong to the input too, so the
  * menu hangs above them instead of covering them. */
-function stackTop(frame: HTMLElement): number {
+export function stackTop(frame: HTMLElement): number {
   let top = frame.getBoundingClientRect().top
   const shell = frame.closest('.composer-shell')
   if (!shell) return top
   top = Math.min(top, shell.getBoundingClientRect().top)
-  const queue = shell.previousElementSibling
-  if (queue?.classList.contains('composer-queue-layer'))
-    top = Math.min(top, queue.getBoundingClientRect().top)
+  let layer = shell.previousElementSibling
+  while (layer?.matches('.composer-banner, .composer-queue-layer')) {
+    top = Math.min(top, layer.getBoundingClientRect().top)
+    layer = layer.previousElementSibling
+  }
   return top
 }
 

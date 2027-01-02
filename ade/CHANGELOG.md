@@ -147,6 +147,13 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat at its usage limit says so on the message box, with what you can do.** "Usage limit reached. Carries
+  on at 23:00" with "Don't wait" and "Try now", or "Back at 23:00" with "Carry on at 23:00" where it
+  doesn't go on by itself. The card of the failure asks for nothing while the chat waits, once the
+  limit is back, or after the chat has tried again. For a Claude Code account the card above the
+  composer keeps to the other accounts, and the time stands in one place. "Carry on after a usage
+  limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
+  `harness::usage-limits::list`.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -154,6 +161,10 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A schedule's chat says that it waits for its provider.** Where the harness runs a message again by
+  itself because no answer came through, the chat's end says so and when, with "Don't wait" and
+  "Try now", and the failure's card asks for nothing. Where a new sign-in is needed it says that. Needs
+  a harness with `options.carry_on`, and a message sent with it.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

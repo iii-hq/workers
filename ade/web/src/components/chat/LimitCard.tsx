@@ -70,7 +70,8 @@ type Outcome = 'retried' | 'done'
  * in Work" (the account with the most room, when one has room), "Other…"
  * (the accounts with their use), and "Make Work the global" when the
  * conversation follows the global. Once the window has reset: "The limit
- * has reset" and "Try again" on the same account. A side chat or a
+ * has reset" and "Try again" on the same account. Where the end of the chat
+ * says both itself (`model.told`), only the accounts. A side chat or a
  * sub-agent keeps its account: only the title, the line, its hint and the X.
  *
  * A turn re-run keeps the buttons off until the card changes (the turn
@@ -116,9 +117,11 @@ export function LimitCard({
       ? locked
         ? lockedAccountRemoved(locked)
         : UNKNOWN_ACCOUNT_LINE
-      : model.reset
-        ? LIMIT_HAS_RESET
-        : limitResetLine(model.resetsAtMs, time)
+      : model.told
+        ? null
+        : model.reset
+          ? LIMIT_HAS_RESET
+          : limitResetLine(model.resetsAtMs, time)
   // A removed account's line already says why nothing can be chosen here.
   const hint = !locked
     ? LIMIT_HINT

@@ -304,6 +304,25 @@ describe('translateTurnSource — turn-completed', () => {
       isTerminalSource(completed({ status: 'completed', terminal: true })),
     ).toBe(true)
   })
+
+  it('ends the stream when the chat waits for its usage limit', () => {
+    const waiting_for_limit = { until_ms: 1, provider_named: true }
+    expect(
+      isTerminalSource(
+        completed({ status: 'failed', terminal: false, waiting_for_limit }),
+      ),
+    ).toBe(true)
+    const waiting_for_provider = { reason: 'provider_away', until_ms: 1 }
+    expect(
+      isTerminalSource(
+        completed({ status: 'failed', terminal: false, waiting_for_provider }),
+      ),
+    ).toBe(true)
+    // A failed turn that a queued message follows goes on.
+    expect(
+      isTerminalSource(completed({ status: 'failed', terminal: false })),
+    ).toBe(false)
+  })
 })
 
 describe('translateTurnSource — pre-content turn status', () => {

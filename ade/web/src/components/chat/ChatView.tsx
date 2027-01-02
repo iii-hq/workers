@@ -49,6 +49,8 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { useLimitWaitEntry } from '@/hooks/use-limit-wait-entry'
+import { useLimitWait } from '@/hooks/use-limit-waits'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -169,10 +171,10 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
-  LockedAccountContext,
   lastTurnFailure,
   limitCardModel,
   limitDismissed,
+  limitStands,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
 import { onDraftReplaced } from '@/lib/live-drafts'
@@ -316,6 +318,7 @@ import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import { LimitContexts } from './LimitContexts'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -361,6 +364,7 @@ import {
 } from './use-queued-edits'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
+import { LimitLine } from './waiting/limit-line'
 
 /**
  * Order the header's injected chips deterministically. The registry appends
@@ -1237,6 +1241,8 @@ export function ChatView({
     setStopRequested(false)
   }, [conversation.id])
   const streamingIndicator = (isStreaming || serverWorking) && !stopRequested
+  const waitRecord = useLimitWait(conversation.id, realBackend)
+  const limitWait = useLimitWaitEntry(waitRecord)
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
@@ -1971,8 +1977,23 @@ export function ChatView({
         resolved: accountResolution?.account ?? null,
         account: claudeAccounts.account,
         now: Date.now(),
+        record: waitRecord,
       })
     : null
+  // It carries on by itself: no failure, and no error. Another harness's turn ends a
+  // moment before the harness says when the next try is.
+  const goesOn =
+    limitWait?.waits ||
+    (waitRecord?.trying &&
+      waitRecord.reason === 'provider_away' &&
+      waitRecord.state === 'waiting')
+  const shownStatus = streamingIndicator
+    ? 'working'
+    : goesOn
+      ? 'waiting'
+      : conversation.status === 'error'
+        ? 'error'
+        : 'ready'
   const limitCard =
     limitModel && !readOnly && !limitDismissed(conversation.id, limitModel.key)
       ? limitModel
@@ -5174,30 +5195,26 @@ export function ChatView({
                       <div className="flex size-12 items-center justify-center max-sm:hidden sm:size-10 @5xl:self-stretch @5xl:size-auto @5xl:px-1 @max-[24rem]:w-4">
                         <StatusDot
                           tone={
-                            conversation.status === 'error'
+                            shownStatus === 'error'
                               ? 'alert'
-                              : streamingIndicator
+                              : shownStatus === 'working'
                                 ? 'accent'
-                                : 'ok'
+                                : shownStatus === 'waiting'
+                                  ? 'ghost'
+                                  : 'ok'
                           }
                           pulse={streamingIndicator}
                         />
                         <span role="status" className="sr-only">
-                          {streamingIndicator
-                            ? 'working'
-                            : conversation.status === 'error'
-                              ? 'error'
-                              : 'ready'}
+                          {shownStatus}
                         </span>
                       </div>
                     }
                   />
                   <TooltipContent side="bottom">
-                    {conversation.status === 'error'
-                      ? `error${conversation.statusReason ? ` — ${conversation.statusReason}` : ''}`
-                      : streamingIndicator
-                        ? 'working'
-                        : 'ready'}
+                    {shownStatus === 'error' && conversation.statusReason
+                      ? `error — ${conversation.statusReason}`
+                      : (limitWait?.waits && limitWait.line) || shownStatus}
                   </TooltipContent>
                 </Tooltip>
               </div>
@@ -5396,7 +5413,15 @@ export function ChatView({
             <AskInSideChatContext.Provider value={sideChatValue}>
               <SideChatQuotesContext.Provider value={sideQuotesValue}>
                 <SideChatRepliesContext.Provider value={sideRepliesValue}>
-                  <LockedAccountContext.Provider value={lockedAccount}>
+                  <LimitContexts
+                    account={lockedAccount}
+                    lastFailureId={lastFailure?.id ?? null}
+                    stands={
+                      chatCaps.limits
+                        ? limitStands(waitRecord, Date.now())
+                        : null
+                    }
+                  >
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
                         <MessageList
@@ -5406,7 +5431,10 @@ export function ChatView({
                               ? side.empty
                               : continuedEmpty
                                 ? continuedLine
-                                : undefined
+                                : // The bar on the message box says why nothing is here.
+                                  limitWait
+                                  ? null
+                                  : undefined
                           }
                           startedBy={startedByLine(
                             conversation.sessionMetadata,
@@ -5474,7 +5502,7 @@ export function ChatView({
                         />
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
-                  </LockedAccountContext.Provider>
+                  </LimitContexts>
                 </SideChatRepliesContext.Provider>
               </SideChatQuotesContext.Provider>
             </AskInSideChatContext.Provider>
@@ -5494,13 +5522,14 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {limitWait && <LimitLine limit={limitWait} readOnly />}
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
             </div>
           </footer>
         ) : (
-          <footer className={footerPad}>
+          <footer className={footerPad} tabIndex={-1}>
             {fileOpenError ? (
               <p
                 role="alert"
@@ -5674,6 +5703,9 @@ export function ChatView({
                   }
                 />
               ) : null}
+              {limitWait && (
+                <LimitLine key={conversation.id} limit={limitWait} />
+              )}
               <Composer
                 attachmentSessionId={conversation.id}
                 projectColor={composerProjectColor}

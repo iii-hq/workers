@@ -15,6 +15,7 @@
  * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
+ * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
@@ -64,6 +65,8 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
+  /** `harness::usage-limits::list`: chats wait at a usage limit and say so. */
+  limits: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
   tmuxAccounts: boolean
   /** `tmux::accounts::credential`: a tmux worker new enough for the Chat. */
@@ -127,6 +130,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   harnessRetry: 'harness::retry',
+  limits: 'harness::usage-limits::list',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
@@ -148,6 +152,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   harnessRetry: false,
+  limits: false,
   tmuxAccounts: false,
   tmuxCredential: false,
   claudeAccounts: false,
@@ -240,6 +245,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
+    limits: ids.has(CAPABILITY_FUNCTIONS.limits),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
     claudeAccounts:
