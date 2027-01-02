@@ -92,7 +92,9 @@ afterEach(() => {
 
 describe('the default permission mode', () => {
   const shown = () =>
-    host?.querySelector('[aria-label="Default permission mode"]')?.textContent
+    host?.querySelector(
+      '[aria-label="Default permission mode"] [data-slot="select-value"]',
+    )?.textContent
   const full = { hasGate: true, defaultMode: 'full', allowlist: [] }
   /** The gate goes away and is back; its next answer is `answer`. */
   const again = async (answer: () => Promise<unknown>) => {
