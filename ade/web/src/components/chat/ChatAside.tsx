@@ -38,6 +38,10 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import {
+  useConversationsWithWaiting,
+  useObserverWaiting,
+} from '@/hooks/use-observer-waiting'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import {
   AUTO_FIX_KEY,
@@ -369,6 +373,7 @@ export function ChatAside({
     [watchedForkId, watchConversation],
   )
 
+  const alreadySideChat = isSideChat(conversation)
   const ensureFork = useCallback(async (): Promise<string | null> => {
     if (forkRef.current) return forkRef.current.id
     if (forkIdRef.current) return forkIdRef.current
@@ -376,7 +381,7 @@ export function ChatAside({
     // A side chat of a side chat is never wanted, and a loop that forks the
     // fork would fill the session list: refuse outright.
     if (
-      isSideChat(conversation) ||
+      alreadySideChat ||
       (conversation.title ?? '').startsWith('Side chat · ')
     ) {
       setForkError('This is already a side chat. Ask in it directly.')
@@ -443,7 +448,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [alreadySideChat, conversation.id, conversation.title])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats
@@ -955,6 +960,14 @@ export function ChatAside({
     </IconButton>
   ) : null
 
+  const observerWaiting = useObserverWaiting(
+    ctx.backend,
+    visible && (engine ? phone || !sideOpen : tab === 'context'),
+  )
+  const relatedChats = useConversationsWithWaiting(
+    ctx.conversations,
+    observerWaiting,
+  )
   const contextPanel = (
     <ChatContextPanel
       sideChats={
@@ -976,13 +989,21 @@ export function ChatAside({
           : undefined
       }
       conversation={conversation}
-      conversations={ctx.conversations}
+      conversations={relatedChats}
+      observerWaiting={observerWaiting}
       connectionState={ctx.connectionState}
       observers={observers}
       observerEvents={observerEvents}
       observersListed={observersListed}
       onDisposeObserver={onDisposeObserver}
-      onOpenConversation={ctx.openConversationInPanel}
+      onOpenConversation={(id) => {
+        // The drawer would cover the chat it opens.
+        if (phone) onSheetOpenChange(false)
+        ctx.openConversationInPanel(id)
+      }}
+      onOpenedInMain={() => {
+        if (phone) onSheetOpenChange(false)
+      }}
       shellAvailable={ctx.shellAvailable}
       githubAvailable={ctx.githubAvailable}
       kanbanAvailable={ctx.kanbanAvailable}

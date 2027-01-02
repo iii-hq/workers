@@ -222,6 +222,11 @@
   with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
   for an agent whose own deadline ran out; an earlier harness keeps it as
   `other`.
+- **How long a sub-agent's last turn took.** `harness::context-items` lists `subagent_turns`: when
+  the last turn of each sub-agent started and ended, at any depth and in any harness. `started_at_ms`
+  and `ended_at_ms` of `subagents` stay the times of the session, which a rename moves.
+  It also lists nested helpers under `nested_subagents` and marks helpers at any depth that
+  need an answer with `awaiting_answer`.
 - **A conversation in another harness gets the name its agent gives it.**
   `harness::agent-named {session_id, title?, description?}`, internal, for
   the worker that runs the agent: the title replaces a client's provisional

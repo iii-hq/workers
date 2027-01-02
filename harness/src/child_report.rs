@@ -166,6 +166,12 @@ impl ChildTurn {
         }
     }
 
+    /// When it started, and when it ended if nothing continues it.
+    pub(crate) fn times(&self) -> (i64, Option<i64>) {
+        let ended_at = self.ended_at().filter(|_| self.ended_for_good());
+        (self.started_at(), ended_at)
+    }
+
     fn event(&self) -> Option<ChildEnded> {
         match self {
             ChildTurn::Iii(r) => ended(r, true),
@@ -1272,7 +1278,30 @@ pub(crate) async fn read_child(
         return Ok(iii.map(|r| ChildTurn::Iii(Box::new(r))));
     }
     let foreign = read_ext(deps, child).await?;
-    Ok(match (iii, foreign) {
+    Ok(pick_turn(iii, foreign, turn_id))
+}
+
+/// [`read_child`] for a view, which goes without an answer rather than wait
+/// for one: each record is read once, and an error is not tried again.
+pub(crate) async fn read_child_once(
+    deps: &Deps,
+    child: &str,
+) -> Result<Option<ChildTurn>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let (iii, foreign) = tokio::join!(
+        crate::state::get_turn_unhydrated(&deps.iii, child, timeout),
+        crate::functions::ext_turn::get_record(deps, child),
+    );
+    Ok(pick_turn(iii?, foreign?, None))
+}
+
+/// The turn numbered `turn_id` when given, else the newer one.
+fn pick_turn(
+    iii: Option<TurnRecord>,
+    foreign: Option<ExtTurnRecord>,
+    turn_id: Option<&str>,
+) -> Option<ChildTurn> {
+    match (iii, foreign) {
         (Some(iii), Some(foreign)) => {
             let foreign_wins = match turn_id {
                 Some(want) => foreign.turn_id == want,
@@ -1287,7 +1316,7 @@ pub(crate) async fn read_child(
         (Some(iii), None) => Some(ChildTurn::Iii(Box::new(iii))),
         (None, Some(foreign)) => Some(ChildTurn::Foreign(Box::new(foreign))),
         (None, None) => None,
-    })
+    }
 }
 
 /// A deleted child sends no completion when it was parked: release whoever waits on it.
@@ -1836,6 +1865,32 @@ pub(crate) mod tests {
             &t[t.len() - 300..]
         );
         assert!(t.chars().count() < 8_700);
+    }
+
+    #[test]
+    fn a_turn_that_goes_on_has_no_end() {
+        let mut r = finished(None, None, None);
+        (r.created_at, r.updated_at) = (40, 77);
+        let times = |r: &TurnRecord| ChildTurn::Iii(Box::new(r.clone())).times();
+        assert_eq!(times(&r), (40, Some(77)));
+        r.continues = true;
+        assert_eq!(times(&r), (40, None));
+        r.continues = false;
+        r.status = TurnStatus::Running;
+        assert_eq!(times(&r), (40, None));
+
+        let foreign = |status: &str, ended_at: Option<i64>| {
+            let record: ExtTurnRecord = serde_json::from_value(serde_json::json!({
+                "session_id": "s_c", "turn_id": "t_1", "harness": "claude-code",
+                "namespace": "claude-code", "name": "Claude Code",
+                "worker": "provider-claude-code",
+                "status": status, "started_at": 40, "ended_at": ended_at,
+            }))
+            .unwrap();
+            ChildTurn::Foreign(Box::new(record)).times()
+        };
+        assert_eq!(foreign("completed", Some(77)), (40, Some(77)));
+        assert_eq!(foreign("running", None), (40, None));
     }
 
     #[test]

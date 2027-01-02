@@ -316,6 +316,10 @@ import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
+import {
+  subagentTick,
+  useRelatedChatCount,
+} from './lineage/use-related-chat-count'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
@@ -517,6 +521,7 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
+const NO_CONVERSATIONS: readonly Conversation[] = []
 const NO_PROVIDERS: ProviderListEntry[] = []
 
 /**
@@ -825,10 +830,18 @@ export function ChatView({
   const sideTick = sideChatsHere
     .map((c) => `${c.id}:${c.updatedAt}:${c.status ?? ''}:${c.title}`)
     .join('|')
+  // The state of its sub-agents: a turn that began or ended has new times.
+  const agentTick = useMemo(
+    () =>
+      asideEnabled && listedConversations
+        ? subagentTick(listedConversations, conversation.id)
+        : '',
+    [asideEnabled, listedConversations, conversation.id],
+  )
   const contextItems = useContextItems(conversation.id, {
     enabled: asideEnabled && chatCaps.contextItems,
     visible: asideVisible,
-    messageTick: `${conversation.messages.length}|${sideTick}`,
+    messageTick: `${conversation.messages.length}|${sideTick}|${agentTick}`,
   })
   // Side chats from the engine (`harness::side-chat::*`), several per
   // conversation; without them the pane keeps its own one-fork side chat.
@@ -839,24 +852,30 @@ export function ChatView({
       new Set(dismissedPullRequests({ sessionMetadata: conversationMetadata })),
     [conversationMetadata],
   )
+  const relatedCount = useRelatedChatCount(
+    conversation,
+    listedConversations ?? NO_CONVERSATIONS,
+    contextItems.items,
+    engineSideChats,
+  )
   const gathered = contextItems.items
   const { sessionMetadata: linkMetadata } = linkHolder(
     conversation,
     conversationsCtx?.conversations ?? [],
   )
   const contextCount = useMemo(() => {
-    if (!gathered) return 0
+    if (!gathered) return relatedCount
     const pullRequests = gathered.pull_requests.filter(
       (pr) => !dismissedPrKeys.has(`${pr.repo}#${pr.number}`),
     )
     return (
-      contextItemCount(gathered, dismissedPrKeys) +
+      contextItemCount(gathered, relatedCount, dismissedPrKeys) +
       linkedExtra(linkedItems({ sessionMetadata: linkMetadata }), {
         pullRequests,
         links: gathered.links,
       })
     )
-  }, [gathered, dismissedPrKeys, linkMetadata])
+  }, [gathered, relatedCount, dismissedPrKeys, linkMetadata])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined

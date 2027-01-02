@@ -1915,7 +1915,10 @@ choice, kept by the `cockpit` worker.
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
-count), `pull_requests` (GitHub PR URLs in user and assistant text and in
+count), `subagent_turns` (the last turn of each subagent at any depth, in any
+harness: `{ session_id, started_at_ms, ended_at_ms? }`, without an end while it
+runs; the 200 most recently active, each record read once and all within 3 s:
+an agent whose record can't be read is left out), `pull_requests` (GitHub PR URLs in user and assistant text and in
 function results, `source: created` for `github::pr::create`; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
@@ -1928,7 +1931,11 @@ too, by the URL in its input or its title), the call's result as `entry_id`,
 and `session_id` when only a subagent fetched it; a URL both named and fetched
 is one `fetched` row), `attachments` and `images` (`direction: sent` in a user
 message, `received` otherwise; what another chat sent, a message with a `sender`,
-and files the agent wrote outside its working folder count as received), and `side_chats` (see [Side chats](#side-chats)). Links,
+and files the agent wrote outside its working folder count as received), and `side_chats` (see [Side chats](#side-chats)).
+`nested_subagents` lists up to 200 more helpers by recent activity with their
+`parent_session_id`, always keeping helpers marked `awaiting_answer` and their
+parents even over the limit. The search covers 1,000 helpers under each direct
+one, so a question further down can be missing. Links,
 attachments and images stop at 200 / 100 / 200 and `truncated` says so. The
 transcript is read in pages through `session::messages-range` and indexed in
 memory per session (the 256 most recent, within a size cap), so a later call

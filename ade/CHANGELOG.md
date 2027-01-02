@@ -113,6 +113,8 @@
   something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
   approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
   `harness::waiting::needs-person`.
+- **A chat's name is right again after a break in the connection.** Names on screen are read
+  again then, as a rename may have been missed.
 - **Chats have no description any more.** Conversation details no longer edits one, its recent ones
   or "Let the agent keep it up to date", and the command palette shows and searches a chat's name
   only. Names work as before, and a chat that has a description keeps it in the store, unread.
@@ -147,6 +149,19 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A chat's whole family in one list.** The Context panel's "Related chats" takes the place of
+  Sidechats and Agents: the parent on top, then forks (never shown before), sub-agents and side
+  chats, newest first, each with its own children under it. A fork's or a side chat's source counts
+  as its parent, and one that was deleted says so. Titles follow a rename. The Context tab counts
+  the same chats, nested ones too. On a phone one "Chats" chip shows them. Gone from the rows: a
+  side chat's message count (a screen reader still hears it), "10m ago", and the icon and colour an
+  agent picked for itself, which its chip above the composer keeps. Hid Agents but not Sidechats? The section shows again, once.
+- **Look at a related chat without opening it.** Hover or keyboard focus shows its title, model,
+  effort and speed, its state, its branch or folder if it is another one, and the last thing it
+  said, read only then. "Details" in the row's menu shows the same on a touch screen.
+- **How long a sub-agent took.** Its row and its card count while its turn runs and then show how
+  long that turn took. Needs a harness that sends the turn's times; without them the row says the
+  state.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -156,6 +171,14 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **Finished agents are folded.** In "Related chats" a finished sub-agent moves under "Previous
+  agents", with the failed ones counted. One with a chat still at work under it stays above. No row
+  moves while the pointer or the keyboard is in the list; a chat that arrives meanwhile waits
+  under "Show 1 new".
+- **One line adds up a chat's sub-agents.** With two or more, "Related chats" starts with
+  "5 helpers: 1 needs you, 3 at work, 1 done". It counts folded ones and those further down
+  too, and says how many are missing from the list. The header counts how many helpers need
+  you, how many are running and how many are done, even in chats this tab has never opened.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -163,6 +186,14 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **A sub-agent's row says which harness runs it.** The harness's logo carries the state as a dot.
+- **Open a related chat beside this one, or in its place.** A click opens a sub-agent or a side chat
+  beside this chat, the parent or a fork in the main chat; the card says which. ⌘ click (Ctrl
+  elsewhere), ⌘Enter or a middle click takes the other place, and the row's menu, also on a right
+  click, offers both.
+- **Stop a sub-agent from the list.** A sub-agent at work has a Stop button on its row and in its
+  menu, on a touch screen in the menu alone. It stops the agents under it too. One that finished in
+  the meantime is no error.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -217,6 +248,7 @@
 - **Importing a Claude Code session that was compacted brings all of it.** The preview, the number of
   messages and a plain import had only what came after the last compaction, and a session compacted
   at its very end was refused with "No supported Claude Code messages found".
+- **A side chat whose sub-agent still works says that it waits.**
 - **One broken line no longer hides a history from the import.** A Codex or Claude Code history with
   a line cut in the middle of a write was left out of the list and refused with "Invalid history at
   line N". The line is left out now, and the preview says so. The same goes for a Claude Code history

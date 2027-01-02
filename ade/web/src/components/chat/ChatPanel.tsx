@@ -18,10 +18,7 @@ import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useConversationsWithNeeds } from '@/hooks/use-needs-you'
-import {
-  useConversationsWithWaiting,
-  useObserverWaiting,
-} from '@/hooks/use-observer-waiting'
+import { useChatsWithObserverWaiting } from '@/hooks/use-observer-waiting'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -761,9 +758,8 @@ export function ChatPanel({
   const showList =
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
-  const observerWaiting = useObserverWaiting(backend, showList)
   const listedConversations = useConversationsWithNeeds(
-    useConversationsWithWaiting(conversations, observerWaiting),
+    useChatsWithObserverWaiting(conversations, backend, showList),
     backend,
     showList,
   )

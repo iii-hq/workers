@@ -388,6 +388,10 @@
       },
       "SubagentItem": {
         "properties": {
+          "awaiting_answer": {
+            "description": "The subagent asked a question the person has yet to answer.",
+            "type": "boolean"
+          },
           "descendants": {
             "description": "Sessions below this one (its own subagents and theirs).",
             "format": "uint64",
@@ -405,6 +409,27 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "forked_from": {
+            "description": "A fork inherits its source's spawn link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_session_id": {
+            "description": "Who started it, for nested subagents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "description": "A more specific state when the status alone would mislead: `stopped`, `queued` or `waiting`.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -429,6 +454,31 @@
           "started_at_ms",
           "status",
           "title"
+        ],
+        "type": "object"
+      },
+      "SubagentTurn": {
+        "description": "The last turn of a subagent at any depth: how long it works, or worked.",
+        "properties": {
+          "ended_at_ms": {
+            "description": "Absent while the turn runs, or while another continues it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "started_at_ms"
         ],
         "type": "object"
       },
@@ -500,6 +550,13 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "nested_subagents": {
+        "description": "Helpers below the direct ones, newest activity first. Up to 200, always keeping the questions found and their parents. At most 1,000 helpers under each direct one are looked through.",
+        "items": {
+          "$ref": "#/definitions/SubagentItem"
+        },
+        "type": "array"
+      },
       "pull_requests": {
         "items": {
           "$ref": "#/definitions/PullRequestItem"
@@ -512,6 +569,13 @@
       "side_chats": {
         "items": {
           "$ref": "#/definitions/SideChatItem"
+        },
+        "type": "array"
+      },
+      "subagent_turns": {
+        "description": "The last turn of each subagent, at any depth, of the 200 most recently active. One that never ran a turn, or whose record can't be read in time, is left out.",
+        "items": {
+          "$ref": "#/definitions/SubagentTurn"
         },
         "type": "array"
       },
@@ -535,6 +599,7 @@
       "pull_requests",
       "session_id",
       "side_chats",
+      "subagent_turns",
       "subagents",
       "truncated"
     ],

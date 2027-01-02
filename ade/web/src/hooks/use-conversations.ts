@@ -111,6 +111,7 @@ import {
   getMentionViewState,
   mentionDeleted,
   mentionRenamed,
+  refreshMentionViews,
 } from '@/lib/mentions/views'
 import { newSessionId } from '@/lib/session-id'
 import {
@@ -1400,6 +1401,7 @@ function conversationFromMeta(
     serverStatusUpdatedAt: meta.updated_at,
     subagentAppearance: decodeSubagentAppearance(md.subagent_display),
     hierarchyResolved: true,
+    forkedFrom: meta.forked_from,
     parentId:
       typeof md.parent_session_id === 'string'
         ? md.parent_session_id
@@ -2685,6 +2687,9 @@ export function useConversations(
    * what the sidebar hides; `archiveVersion` follows its `version`. */
   const archiveRef = useRef(emptyArchiveKnowledge())
   const [archiveVersion, setArchiveVersion] = useState(0)
+  const hadConnectionRef = useRef(false)
+  /** The connection was lost, and names were not read again since. */
+  const renamesMissedRef = useRef(false)
   /** The last id the reconnect pass read (`nextRevalidationBatch`). */
   const revalidatedAfterRef = useRef<string | null>(null)
   /** Deletes seen, counted, and the count at each deleted id: a read begun
@@ -3297,9 +3302,11 @@ export function useConversations(
         if (state !== 'connected') {
           // Invalidate reads from the old socket, even before reconnect.
           directoryRefreshGenerationRef.current += 1
+          renamesMissedRef.current = hadConnectionRef.current
           setConversations(withoutStatusSince)
           return
         }
+        hadConnectionRef.current = true
         setConversationsLoading(true)
         setConversationsError(null)
         // Read the directory before issuing exact lookups. This gives the two
@@ -3373,6 +3380,12 @@ export function useConversations(
               directoryRefreshGenerationRef.current !== refreshGeneration
             ) {
               return
+            }
+            // Now that session-manager answers, names are read again: a
+            // rename missed meanwhile is told to nobody twice.
+            if (renamesMissedRef.current) {
+              renamesMissedRef.current = false
+              refreshMentionViews()
             }
             // A remembered archive the page contradicts was undone while
             // offline: the root and its tree come back.

@@ -851,6 +851,8 @@ export interface Conversation {
    * Absent for root/orchestrator chats. Drives the sidebar tree grouping.
    */
   parentId?: string
+  /** The session `session::fork` copied this one from (`SessionMeta.forked_from`). */
+  forkedFrom?: string
   /** Parent function call that created this sub-agent session. */
   parentFunctionCallId?: string
   /** Spawn depth: 0 = root orchestrator (from `metadata.depth`). */
@@ -873,7 +875,7 @@ export interface Conversation {
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
-   * Joined onto the list by the chat panel; absent when none.
+   * Shared by the sidebar and Related chats. Absent when none.
    */
   waitingOn?: ObserverWaiting
   /** An unsent chat a page opened in a column with its own words: not the

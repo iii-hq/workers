@@ -203,6 +203,10 @@ pub struct SessionSummary {
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
+    pub status_reason: Option<String>,
+    #[serde(default)]
+    pub forked_from: Option<String>,
+    #[serde(default)]
     pub metadata: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     pub message_count: u64,
