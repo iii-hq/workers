@@ -843,6 +843,9 @@ async fn seed_child(
         // Composer args are the person's picks for their own chat: never
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -1719,6 +1722,9 @@ mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
+                news: false,
+                carry_on_at: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1742,6 +1748,7 @@ mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

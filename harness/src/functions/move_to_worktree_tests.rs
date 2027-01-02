@@ -107,7 +107,7 @@ async fn a_chat_gets_a_worktree_from_its_own_commit() {
     assert_eq!(moved.branch, "fix");
     assert!(!moved.after_this_turn);
     // The turn loop takes the chat along (`folder_of`).
-    assert!(yard.stack.calls("session::set-meta").is_empty());
+    assert!(yard.stack.calls("session::patch-meta").is_empty());
     assert!(moved.note.unwrap().contains("last commit"));
     assert_eq!((moved.left_behind.len(), moved.left_behind_count), (0, 0));
     let asked = json!({ "path": "/w/shop", "base": COMMIT, "from_remote": false,
@@ -263,6 +263,7 @@ async fn foreign(follows_folder: bool) -> Yard {
     {
         let mut data = yard.stack.data.lock().unwrap();
         data.harness = json!("acp-fake");
+        data.patch_meta = true;
         data.describe.insert(
             "acp-fake".into(),
             json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
@@ -289,9 +290,9 @@ async fn another_harnesss_chat_goes_there_with_its_next_message() {
     let yard = foreign(true).await;
     let moved = yard.asks(json!({})).await.unwrap();
     assert!(moved.after_this_turn);
-    let named = yard.stack.calls("session::set-meta").pop().unwrap();
+    let named = yard.stack.calls("session::patch-meta").pop().unwrap();
     let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
-    assert_eq!(named["metadata"]["fs_scope"], scope);
+    assert_eq!(named["set"]["fs_scope"], scope);
 
     // A message that waits since before the move goes there too, and so does
     // what comes after it.

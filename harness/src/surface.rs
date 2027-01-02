@@ -247,6 +247,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
         ),
+        spec::<crate::limit_wait::LimitsListRequest, crate::limit_wait::LimitsListResponse>(
+            crate::limit_wait::LIST_ID,
+        ),
+        spec::<crate::limit_wait::CheckRequest, crate::limit_wait::CheckResponse>(
+            crate::limit_wait::CHECK_ID,
+        ),
+        spec::<crate::limit_wait::CarryOnRequest, crate::limit_wait::LimitWait>(
+            crate::limit_wait::CARRY_ON_ID,
+        ),
+        spec::<crate::limit_wait::DontWaitRequest, Option<crate::limit_wait::LimitWait>>(
+            crate::limit_wait::DONT_WAIT_ID,
+        ),
         spec::<crate::accounts::AccountSplitRequest, Vec<crate::accounts::AccountSplit>>(
             crate::accounts::ACCOUNT_SPLIT_ID,
         ),
