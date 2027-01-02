@@ -19,7 +19,7 @@
         "type": "boolean"
       },
       "https_port": {
-        "description": "HTTPS port for the listener; defaults to the configured port. Funnel accepts 443, 8443, and 10000.",
+        "description": "HTTPS port for the listener; defaults to the configured port, and is required where that is 0. Funnel accepts 443, 8443, and 10000.",
         "format": "uint16",
         "minimum": 0.0,
         "type": [

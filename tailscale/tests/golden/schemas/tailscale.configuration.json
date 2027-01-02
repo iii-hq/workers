@@ -217,7 +217,7 @@
         "type": "string"
       },
       "default_https_port": {
-        "description": "HTTPS port used when a share request omits one.",
+        "description": "HTTPS port used when a share request omits one; 0: a request must name its port.",
         "format": "uint16",
         "minimum": 0.0,
         "type": "integer"

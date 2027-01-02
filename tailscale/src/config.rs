@@ -18,7 +18,8 @@ pub struct WorkerConfig {
     /// Local iii Console URL. Empty asks this project's ADE (`ade::status`) at share time.
     /// Only loopback HTTP(S) targets are accepted.
     pub console_url: String,
-    /// HTTPS port used when a share request does not provide one.
+    /// HTTPS port used when a share request does not provide one; 0: a request must name its port,
+    /// so nothing is published on a port by accident.
     pub default_https_port: u16,
     /// Permit public Tailscale Funnel shares. False keeps this worker tailnet-only.
     pub allow_funnel: bool,
@@ -193,9 +194,6 @@ impl WorkerConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.tailscale_binary.trim().is_empty() {
             return Err("tailscale_binary must not be empty".to_string());
-        }
-        if self.default_https_port == 0 {
-            return Err("default_https_port must be between 1 and 65535".to_string());
         }
         if self.command_timeout_ms == 0 {
             return Err("command_timeout_ms must be greater than zero".to_string());

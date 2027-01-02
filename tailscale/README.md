@@ -72,7 +72,7 @@ Settings live in the `configuration` worker under the id `tailscale`; edit them 
 ```yaml
 tailscale_binary: tailscale          # CLI name or absolute path
 console_url: ""                      # loopback Console root that tailscale::share publishes; empty asks this project's ADE
-default_https_port: 443              # port used when a publish request omits one
+default_https_port: 443              # port used when a publish request omits one; 0: the request must name it
 allow_funnel: false                  # operator lock for public Funnel routes
 command_timeout_ms: 20000            # per CLI invocation
 node_guard: null                     # what the worker may change on this node; null guards nothing

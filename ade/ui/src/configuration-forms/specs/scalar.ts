@@ -678,7 +678,10 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           text('tailscale_binary', 'Tailscale executable'),
           text('console_url', 'ADE URL', "Empty uses this project's ADE. Otherwise a loopback HTTP(S) URL."),
-          number('default_https_port', 'Default HTTPS port', undefined, { min: 1, max: 65535 }),
+          number('default_https_port', 'Default HTTPS port', 'Zero means a share request must name its port.', {
+            min: 0,
+            max: 65535,
+          }),
           number('command_timeout_ms', 'Command timeout (ms)', undefined, { min: 1 }),
         ],
       },

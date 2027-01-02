@@ -1040,6 +1040,13 @@ test('legacy computer and tailscale envelopes migrate without losing unrelated v
   }
 })
 
+test('the tailscale form takes 0 for a worker without a default port', async () => {
+  const manifest = await loadManifest()
+  const { sections } = manifest.workerConfigurationSpecs.get('tailscale')
+  const port = sections.flatMap((section) => section.fields).find((field) => field.path[0] === 'default_https_port')
+  assert.deepEqual([port.min, port.max], [0, 65535])
+})
+
 test('computer and tailscale declarative specs opt into their legacy envelopes', async () => {
   const manifest = await loadManifest()
   assert.equal(manifest.workerConfigurationSpecs.get('computer').legacyWrapper, 'computer')

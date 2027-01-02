@@ -167,7 +167,7 @@ pub struct StatusOutput {
 pub struct ConfigurationOutput {
     /// Local Console URL the Console share routes proxy to; empty asks this project's ADE (`ade::status`) at share time.
     pub console_url: String,
-    /// HTTPS port used when a share request omits one.
+    /// HTTPS port used when a share request omits one; 0: a request must name its port.
     pub default_https_port: u16,
     /// Whether public Funnel shares are permitted by the operator.
     pub allow_funnel: bool,
