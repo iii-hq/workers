@@ -39,7 +39,8 @@ fn stop() {
 fn mesh_url(): String = env("III_URL").or("ws://127.0.0.1:49134").replace_match(r"//[^/?#@]*@", m => "//")
 /// Nothing is registered before it is known who decides what clients may do.
 fn checked_mode(): Mode throws Unfit {
-  const d = mode_for(ask("rbac-proxy::session", nothing(), within: 10000), without_rbac()?, mesh_url())?
+  const limits = limits_in(ask("engine::fx::check", nothing(), within: 10000))
+  const d = mode_for(ask("rbac-proxy::session", nothing(), within: 10000), without_rbac()?, mesh_url(), limits)?
   d.warning ?> { Some(w) => log.warn(w), None => {} }
   d.note ?> { Some(n) => log.info(n), None => {} }
   log.info("rbac check passed")

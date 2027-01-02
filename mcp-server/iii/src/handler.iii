@@ -132,6 +132,10 @@ test "what a request gets" {
   expect handle_http("DELETE", { "Mcp-Session-Id": sid }, null).status == 200
   expect handle_http("DELETE", { "Mcp-Session-Id": sid }, null).status == 404
   expect handle_http("DELETE", null, null).status == 400
+  expect test_why(None, "iii_status", {}).contains(WITHOUT_RBAC)
+  Guarded.set("", Limited { limits: "read: all" })
+  expect instructions().starts_with("NOTE: ") && instructions().contains("goes beyond: read: all. Start by") && !instructions().contains(WITHOUT_RBAC)
+  expect test_why(None, "iii_status", {}).contains("goes beyond: read: all.")
   InForce.set("", Settings { ..DEFAULTS, interface_only: true })
   expect handle_http("POST", null, one).status == 503
 }
