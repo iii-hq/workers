@@ -1,0 +1,13 @@
+iii: v1
+name: branch
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [branch, agents, review, undo]
+description: Branches of the live system. A call in a branch sees what is live, changes only copies, and becomes real when somebody merges it.
+scripts:
+  build: iiic build .
+  start: ./build/branch
+dependencies:
+  state: "latest"
+  queue: "latest"
