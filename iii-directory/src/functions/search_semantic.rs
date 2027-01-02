@@ -169,15 +169,15 @@ struct Inner {
     /// the bundle) or, for anything but a verification mismatch (I/O, ORT
     /// init, a failed task, all of which may clear), [`LOAD_RETRY`] passes.
     failed_load: Mutex<Option<(BundleStamp, Option<Instant>, String)>>,
-    /// Vectors of ad-hoc documents by their searchable text
-    /// ([`SemanticSearch::rank_documents`]). The observer and skill lanes
-    /// rank the same documents on every search.
+    /// Vectors by searchable text ([`document_vectors`]). The observer and
+    /// skill lanes rank the same documents on every search, and a worker
+    /// that reconnects brings the same functions back to the catalog.
     /// ponytail: cleared whole past [`DOCUMENT_CACHE_MAX`]; an LRU if the
     /// corpus outgrows it.
     document_vectors: Mutex<HashMap<String, Vec<f32>>>,
 }
 
-/// Ad-hoc document vectors kept between searches (384 floats each).
+/// Document vectors kept between searches and rebuilds (384 floats each).
 const DOCUMENT_CACHE_MAX: usize = 4_096;
 
 struct DenseIndex {
@@ -259,24 +259,18 @@ impl SemanticSearch {
             let corpus = canonical_tools(&tools);
             let function_ids: Vec<String> = corpus.iter().map(|tool| tool.name.clone()).collect();
             let documents: Vec<String> = corpus.iter().map(searchable_text).collect();
-            let searchable_texts = documents.clone();
-            let encode_model = model.clone();
-            let encoded =
-                tokio::task::spawn_blocking(move || encode_model.encode(&documents, ENCODE_CHUNK))
-                    .await;
-            let vectors = match encoded {
-                Ok(Ok(vectors))
-                    if validate_vectors(&vectors, function_ids.len(), MINILM_DIMENSIONS)
-                        .is_ok() =>
-                {
-                    vectors
-                }
-                Ok(Ok(_)) => {
-                    tracing::warn!("semantic catalog vectors failed validation");
-                    return;
-                }
+            let encode_inner = inner.clone();
+            let encoded = tokio::task::spawn_blocking(move || {
+                let vectors = document_vectors(&encode_inner, &documents, |missing| {
+                    model.encode(missing, ENCODE_CHUNK)
+                })?;
+                Ok::<_, SemanticUnavailable>((documents, vectors))
+            })
+            .await;
+            let (searchable_texts, vectors) = match encoded {
+                Ok(Ok(encoded)) => encoded,
                 Ok(Err(error)) => {
-                    tracing::warn!(%error, "semantic catalog encoding panicked");
+                    tracing::warn!(%error, "semantic catalog encoding failed");
                     return;
                 }
                 Err(error) => {
@@ -461,51 +455,19 @@ impl SemanticSearch {
         let corpus = canonical_tools(documents);
         let ids: Vec<String> = corpus.iter().map(|tool| tool.name.clone()).collect();
         let texts: Vec<String> = corpus.iter().map(searchable_text).collect();
-        // Encoding every observer document again took ~1.5 s per search, even
-        // for an exact function id; only texts not seen before are encoded.
-        let cached: Vec<Option<Vec<f32>>> = {
-            let cache = self
-                .inner
-                .document_vectors
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            texts.iter().map(|text| cache.get(text).cloned()).collect()
-        };
-        let missing: Vec<String> = texts
-            .iter()
-            .zip(&cached)
-            .filter(|(_, vector)| vector.is_none())
-            .map(|(text, _)| text.clone())
-            .collect();
         let queries = queries.to_vec();
-        let (query_count, missing_count) = (queries.len(), missing.len());
-        let dimensions = MINILM_DIMENSIONS;
-        let (query_vectors, encoded, missing) = tokio::task::spawn_blocking(move || {
-            let documents = if missing.is_empty() {
-                Vec::new()
-            } else {
-                model.encode(&missing, ENCODE_CHUNK)?
-            };
+        let query_count = queries.len();
+        let inner = self.inner.clone();
+        let (query_vectors, document_vectors) = tokio::task::spawn_blocking(move || {
+            let documents = document_vectors(&inner, &texts, |missing| {
+                model.encode(missing, ENCODE_CHUNK)
+            })?;
             let queries = model.encode(&queries, ENCODE_CHUNK)?;
-            Ok::<_, SemanticUnavailable>((queries, documents, missing))
+            Ok::<_, SemanticUnavailable>((queries, documents))
         })
         .await
         .map_err(|error| unavailable(format!("document rank task failed: {error}")))??;
-        validate_vectors(&query_vectors, query_count, dimensions)?;
-        validate_vectors(&encoded, missing_count, dimensions)?;
-        let document_vectors = {
-            let mut cache = self
-                .inner
-                .document_vectors
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            fill_document_vectors(
-                &mut cache,
-                cached,
-                &texts,
-                missing.into_iter().zip(encoded).collect(),
-            )
-        };
+        validate_vectors(&query_vectors, query_count, MINILM_DIMENSIONS)?;
         query_vectors
             .iter()
             .map(|query| {
@@ -763,6 +725,60 @@ fn publish_if_desired(inner: &Inner, fingerprint: &str, index: DenseIndex) -> bo
 fn catch_encoding<T>(encode: impl FnOnce() -> T) -> Result<T, SemanticUnavailable> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(encode))
         .map_err(|_| unavailable("encoding panicked"))
+}
+
+/// One vector per text, in order, running `encode` only over the texts that
+/// neither the cache nor the active index (which outlives a cleared cache)
+/// has a vector for. Encoding every document again cost ~1.5 s per search
+/// and ~60 CPU-seconds per worker reconnect.
+fn document_vectors(
+    inner: &Inner,
+    texts: &[String],
+    encode: impl FnOnce(&[String]) -> Result<Vec<Vec<f32>>, SemanticUnavailable>,
+) -> Result<Vec<Vec<f32>>, SemanticUnavailable> {
+    let active = inner.active.read().expect("semantic index").clone();
+    let indexed: HashMap<&str, &Vec<f32>> = active
+        .iter()
+        .flat_map(|index| {
+            index
+                .searchable_texts
+                .iter()
+                .map(String::as_str)
+                .zip(&index.vectors)
+        })
+        .collect();
+    let cache = || {
+        inner
+            .document_vectors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    let cached: Vec<Option<Vec<f32>>> = {
+        let cache = cache();
+        texts
+            .iter()
+            .map(|text| {
+                cache
+                    .get(text)
+                    .or_else(|| indexed.get(text.as_str()).copied())
+                    .cloned()
+            })
+            .collect()
+    };
+    let missing: Vec<String> = texts
+        .iter()
+        .zip(&cached)
+        .filter(|(_, vector)| vector.is_none())
+        .map(|(text, _)| text.clone())
+        .collect();
+    let encoded = encode(&missing)?;
+    validate_vectors(&encoded, missing.len(), MINILM_DIMENSIONS)?;
+    Ok(fill_document_vectors(
+        &mut cache(),
+        cached,
+        texts,
+        missing.into_iter().zip(encoded).collect(),
+    ))
 }
 
 /// `texts`' vectors in order: the `cached` ones read before encoding, the
@@ -1383,6 +1399,49 @@ mod tests {
     }
 
     #[test]
+    fn a_rebuild_encodes_only_texts_without_a_vector() {
+        let encode = |text: &String| {
+            let mut vector = vec![0.0; MINILM_DIMENSIONS];
+            for (i, byte) in text.bytes().enumerate() {
+                vector[i] = f32::from(byte);
+            }
+            vector
+        };
+        // A rebuild's encode-and-publish: the texts it encoded, after
+        // comparing its vectors with a full encode's.
+        let rebuild = |semantic: &SemanticSearch, texts: &[String]| {
+            let mut encoded = Vec::new();
+            let vectors = document_vectors(&semantic.inner, texts, |missing| {
+                encoded = missing.to_vec();
+                Ok(missing.iter().map(encode).collect())
+            })
+            .unwrap();
+            assert_eq!(vectors, texts.iter().map(encode).collect::<Vec<_>>());
+            semantic.set_desired_for_test("catalog");
+            assert!(semantic.publish_for_test("catalog", texts.to_vec(), vectors));
+            encoded
+        };
+        let semantic = SemanticSearch::default();
+        let all: Vec<String> = (0..10).map(|i| format!("worker::fn{i}")).collect();
+        assert_eq!(rebuild(&semantic, &all), all, "a first build encodes all");
+        assert!(rebuild(&semantic, &all[3..]).is_empty(), "three left");
+        assert!(rebuild(&semantic, &all).is_empty(), "and came back");
+        let mut changed = all.clone();
+        changed[4] = "worker::fn4 reworded".into();
+        assert_eq!(rebuild(&semantic, &changed), [changed[4].clone()]);
+
+        // The ad-hoc lanes may clear the cache, and a catalog may outgrow it:
+        // the functions of the current index still keep their vectors.
+        semantic.inner.document_vectors.lock().unwrap().clear();
+        assert!(rebuild(&semantic, &changed).is_empty());
+
+        // Vectors that fail validation are not kept.
+        let bad = ["bad".to_string()];
+        assert!(document_vectors(&semantic.inner, &bad, |_| Ok(vec![vec![1.0]])).is_err());
+        assert_eq!(rebuild(&semantic, &bad), bad);
+    }
+
+    #[test]
     fn cosine_rank_is_ordered_thresholded_stable_and_rejects_stale_data() {
         let ids = ["b::same", "a::best", "c::low"];
         let vectors: [Vec<f32>; 3] = [vec![1.0, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]];
@@ -1692,5 +1751,32 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(chunked, whole);
+
+        // A catalog that grows from a part ends with a full build's vectors.
+        let index = |semantic: &SemanticSearch| semantic.inner.active.read().unwrap().clone();
+        let grown = SemanticSearch::new(semantic.inner.model_dir.clone());
+        for part in [&tools[1..3], &tools[..]] {
+            grown.rebuild(Arc::new(part.to_vec()));
+            let fingerprint = tool_fingerprint(part);
+            tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                while grown.active_fingerprint_for_test().as_ref() != Some(&fingerprint) {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("MiniLM catalog preparation timed out");
+        }
+        let (full, grown) = (index(&semantic).unwrap(), index(&grown).unwrap());
+        assert_eq!(grown.function_ids, full.function_ids);
+        assert_eq!(grown.searchable_texts, full.searchable_texts);
+        // ONNX rounds a text's vector differently by the batch it shares.
+        let drift = grown
+            .vectors
+            .iter()
+            .flatten()
+            .zip(full.vectors.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(drift < 1e-6, "{drift}");
     }
 }
