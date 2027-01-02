@@ -1920,7 +1920,13 @@ impl Turn {
                 )));
             };
             let asks = |value: &OptionValue| matches!(value, OptionValue::Text(mode) if self.asks_in().contains(&mode.as_str()));
-            if !record.values.get(id).is_some_and(asks) {
+            // The loosest of them counts only as the person's own pick: the last
+            // turn can have left it, in a chat that was on another mode then.
+            let loosest = OptionValue::Text(self.asks_in()[0].to_string());
+            let stays = |value: &OptionValue| {
+                asks(value) && (*value != loosest || record.picks.contains(id))
+            };
+            if !record.values.get(id).is_some_and(stays) {
                 // On Manual the strictest of them, as in a chat without limits.
                 let chat = self.manager.deciding_mode(&session_id).await;
                 let manual = self.row.asks_edits && chat == Some(ChatMode::Manual);
@@ -1930,7 +1936,7 @@ impl Turn {
                 let first = option
                     .and_then(|o| modes.given(ChatMode::Manual, o, None))
                     .filter(|mode| manual && asks(mode))
-                    .unwrap_or_else(|| OptionValue::Text(self.asks_in()[0].to_string()));
+                    .unwrap_or(loosest);
                 record.values.insert(id.clone(), first);
             }
             record.picks.insert(id.clone());

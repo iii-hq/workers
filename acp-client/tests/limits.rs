@@ -494,7 +494,13 @@ async fn limits_hold_in_a_chat_on_full() {
 // Prevents: limits that loosen what a chat on Manual asks about.
 #[tokio::test]
 async fn limits_on_manual_ask_before_a_file_change_too() {
-    for (chat, mode) in [("manual", "read-only"), ("auto", "workspace-write")] {
+    // What the last turn left is no pick of the person's.
+    for (chat, mode, left) in [
+        ("manual", "read-only", None),
+        ("manual", "read-only", Some(json!([]))),
+        ("manual", "workspace-write", Some(json!(["mode"]))),
+        ("auto", "workspace-write", None),
+    ] {
         let mut script = json!({"answers": {
             "session/new": {"result": listed("agent", &MODES)},
             "session/set_config_option": {"result": listed(mode, &MODES)},
@@ -505,9 +511,13 @@ async fn limits_on_manual_ask_before_a_file_change_too() {
         lab.s.manager.apply_config(follows).await;
         let settings = json!({"settings": {"mode": chat}, "source": "stored"});
         lab.s.host.answer("approval::get-settings", settings);
+        if let Some(picks) = &left {
+            let record = json!({"session_id": "s1", "agent": "held", "rev": 1, "values": {"mode": "workspace-write"}, "picks": picks, "waiting": []});
+            lab.s.host.set_state_value(SCOPE, "s1", record);
+        }
         lab.turn("t1", true).await;
-        assert_eq!(lab.ends("t1").await, "completed", "{chat}");
-        assert_eq!(lab.modes(), [mode], "{chat}");
+        assert_eq!(lab.ends("t1").await, "completed", "{chat}, {left:?}");
+        assert_eq!(lab.modes(), [mode], "{chat}, {left:?}");
     }
 }
 
