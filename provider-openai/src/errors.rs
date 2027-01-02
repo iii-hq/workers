@@ -81,6 +81,9 @@ fn classify_openai_value(v: &Value, status: Option<u16>) -> Option<ErrorKind> {
             return Some(ErrorKind::Permanent);
         }
         "invalid_api_key" | "account_deactivated" => return Some(ErrorKind::AuthExpired),
+        // A failed response names only a code, no type. The same request
+        // would be refused again, and a recording sent once more for it.
+        "invalid_prompt" | "audio_too_large" => return Some(ErrorKind::Permanent),
         _ => {}
     }
     match err_type {
@@ -162,6 +165,11 @@ mod tests {
         let body = r#"{"error":{"message":"You have no credits remaining.","type":"insufficient_quota","code":"credit_balance_exhausted"}}"#;
         assert_eq!(classify(Some(429), body), ErrorKind::Permanent);
         assert_eq!(classify(None, body), ErrorKind::Permanent);
+
+        for code in ["invalid_prompt", "audio_too_large"] {
+            let body = format!(r#"{{"error":{{"message":"no","code":"{code}"}}}}"#);
+            assert_eq!(classify(None, &body), ErrorKind::Permanent, "{code}");
+        }
 
         let body = r#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
         assert_eq!(classify(Some(401), body), ErrorKind::AuthExpired);

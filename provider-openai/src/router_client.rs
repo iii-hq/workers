@@ -23,6 +23,20 @@ pub async fn resolve(
     .await
 }
 
+/// [`resolve`] with the addresses the operator lists as relays, never cached.
+pub async fn resolve_with_relays(
+    iii: &IIIClient,
+    token: Option<&str>,
+) -> Result<(ProviderResolveResponse, Vec<String>), Error> {
+    scaffold::resolve_with_relays(
+        iii,
+        PROVIDER_ID,
+        token,
+        Some(crate::register::CREDENTIAL_ENV_VAR),
+    )
+    .await
+}
+
 /// `router::models::reconcile` — replace this provider's catalog slice.
 pub async fn reconcile(
     iii: &IIIClient,

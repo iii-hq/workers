@@ -125,5 +125,10 @@ pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
         InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
         InputMapping::new("responses", InputKind::Text, InputTransport::Inline),
         InputMapping::new("responses", InputKind::Image, InputTransport::Inline),
+        InputMapping::new("responses", InputKind::Audio, InputTransport::Inline),
     ]
 };
+
+/// The media blocks the token counter accepts: none. The router sends it
+/// none, and the local estimate it falls back to could not count a recording.
+pub const COUNT_INPUTS: &[llm_router::types::inputs::InputMapping] = &[];

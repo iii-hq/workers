@@ -108,3 +108,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<InstallStatus, InstallStatus>(INSTALL_ON_CHANGED_ID, INSTALL_ON_CHANGED_DESC),
     ]
 }
+
+/// Inputs published by the stream function for Messages.
+/// The tests in `wire/messages.rs` hold this list to the wire mapping.
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[
+        InputMapping::new("messages", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("messages", InputKind::Image, InputTransport::Inline),
+    ]
+};

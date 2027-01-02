@@ -566,4 +566,17 @@ mod tests {
         );
         assert!(wire.is_empty(), "thinking-only assistant omitted: {wire:?}");
     }
+
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        use llm_router::types::inputs::InputKind;
+
+        // The mapper sends both images, although only text is declared.
+        let inputs = crate::surface::INPUTS;
+        assert!(inputs.iter().all(|m| m.kind == InputKind::Text));
+        let unproven = &[InputKind::Image];
+        let wire = serde_json::Value::Array(to_wire_messages(&probe::messages(), ""));
+        probe::assert_matches("chat_completions", inputs, &wire, unproven);
+    }
 }

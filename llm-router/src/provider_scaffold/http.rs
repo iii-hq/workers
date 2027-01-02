@@ -21,6 +21,54 @@ pub fn is_loopback(url: &Url) -> bool {
     }
 }
 
+/// Whether `relay_urls` names `api_url`: the same address as a whole, scheme,
+/// host, port, path and query, slashes at the end aside. An entry that does not
+/// parse names nothing here; [`relay_problem`] finds it. For what may be sent
+/// to a relay; whether an endpoint is local is [`reaches_relay`]'s question.
+pub fn is_relay(api_url: &str, relay_urls: &[String]) -> bool {
+    let read = |url: &str| {
+        let mut url = Url::parse(url.trim()).ok()?;
+        let path = url.path().trim_end_matches('/').to_string();
+        url.set_path(&path);
+        Some(url)
+    };
+    read(api_url).is_some_and(|url| {
+        relay_urls
+            .iter()
+            .any(|relay| read(relay).as_ref() == Some(&url))
+    })
+}
+
+/// Whether `api_url` is on this machine and at the port of an entry of
+/// `relay_urls` that is too: the same gateway, however either names this
+/// machine and whatever the path.
+pub fn reaches_relay(api_url: &str, relay_urls: &[String]) -> bool {
+    let port_here = |url: &str| {
+        Url::parse(url.trim())
+            .ok()
+            .filter(is_loopback)?
+            .port_or_known_default()
+    };
+    port_here(api_url).is_some_and(|port| {
+        relay_urls
+            .iter()
+            .any(|relay| port_here(relay) == Some(port))
+    })
+}
+
+/// What is wrong with the first entry of `relay_urls` that is not an http or
+/// https address. It may have been meant for any address, so with one in the
+/// list no loopback endpoint counts as local. Says the entry's place, not its
+/// text, which could hold a key.
+pub fn relay_problem(relay_urls: &[String]) -> Option<String> {
+    let place = relay_urls.iter().position(|url| {
+        !Url::parse(url.trim()).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    })? + 1;
+    Some(format!(
+        "entry {place} of relay_urls is not an address; relay_urls is a list of whole addresses, such as [\"http://127.0.0.1:8080/v1/responses\"]"
+    ))
+}
+
 /// Refuses a `local_only` call whose endpoint is not on this machine. Call it
 /// with the url the request is about to go to: the router checked the one in
 /// its configuration, which an edit can have replaced since.
@@ -32,6 +80,29 @@ pub fn require_local(local_only: bool, api_url: &str) -> Result<(), String> {
         "provider/not_local: the call is local_only and this provider's endpoint is not on this machine"
             .into(),
     )
+}
+
+/// [`require_local`], and refuses a loopback address that [`reaches_relay`] as
+/// well: it passes the request on to the vendor. Any may while the list has a
+/// [`relay_problem`]. The list must come from the same resolve as `api_url`.
+pub fn require_local_beyond_relays(
+    local_only: bool,
+    api_url: &str,
+    relay_urls: &[String],
+) -> Result<(), String> {
+    require_local(local_only, api_url)?;
+    if !local_only {
+        return Ok(());
+    }
+    if reaches_relay(api_url, relay_urls) {
+        return Err("provider/not_local: the call is local_only and this provider's endpoint passes requests on to the vendor".into());
+    }
+    match relay_problem(relay_urls) {
+        Some(problem) => Err(format!(
+            "provider/not_local: the call is local_only and {problem}"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Refuses every `local_only` call: for a provider that always uses an account
@@ -95,6 +166,92 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn a_relay_is_the_whole_address() {
+        let listed = [
+            "not a url".to_string(),
+            " http://127.0.0.1:8317/v1/responses/ ".into(),
+        ];
+        assert!(is_relay("http://127.0.0.1:8317/v1/responses", &listed));
+        for other in [
+            "http://127.0.0.1/v1/responses",
+            "http://localhost:8317/v1/responses",
+            "http://key@127.0.0.1:8317/v1/responses",
+            "http://127.0.0.1:8317/v1/responses?a=b",
+            "http://127.0.0.1:8317/v1",
+            "not a url",
+            "",
+        ] {
+            assert!(!is_relay(other, &listed), "{other}");
+        }
+        let relay = "http://127.0.0.1:8317/v1/responses";
+        assert!(!is_relay(relay, &[]));
+        assert!(require_local_beyond_relays(true, relay, &listed).is_err());
+        assert!(require_local_beyond_relays(false, relay, &listed).is_ok());
+        assert!(require_local_beyond_relays(true, relay, &[]).is_ok());
+        assert!(require_local_beyond_relays(true, "https://api.openai.com", &[]).is_err());
+    }
+
+    #[test]
+    fn no_address_at_a_relays_port_is_local() {
+        let listed = ["http://127.0.0.1:8317/v1/responses".to_string()];
+        for same in [
+            "http://127.0.0.1:8317/v1/responses",
+            "http://127.0.0.1:8317/v1/chat/completions",
+            "http://localhost:8317/v1/responses",
+            "http://[::1]:8317/v1/responses",
+            "http://0.0.0.0:8317",
+            "https://127.0.0.1:8317/v1/responses",
+        ] {
+            assert!(reaches_relay(same, &listed), "{same}");
+            let error = require_local_beyond_relays(true, same, &listed).unwrap_err();
+            assert!(error.contains("passes requests on"), "{same}: {error}");
+            assert!(require_local_beyond_relays(false, same, &listed).is_ok());
+        }
+        for other in ["http://127.0.0.1:8080/v1/responses", "http://127.0.0.1/v1"] {
+            assert!(!reaches_relay(other, &listed), "{other}");
+            assert!(require_local_beyond_relays(true, other, &listed).is_ok());
+        }
+        for (endpoint, relay, same) in [
+            ("http://127.0.0.1/v1", "http://localhost:80/v1", true),
+            ("http://localhost:80/v1", "http://127.0.0.1", true),
+            ("https://localhost/v1", "http://127.0.0.1:443", true),
+            ("http://localhost/v1", "https://localhost/v1", false),
+            ("http://127.0.0.1:8317", "http://192.0.2.1:8317", false),
+            ("http://192.0.2.1:8317", "http://127.0.0.1:8317", false),
+        ] {
+            assert_eq!(
+                reaches_relay(endpoint, &[relay.into()]),
+                same,
+                "{endpoint} {relay}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relay_entry_that_is_no_address_leaves_no_endpoint_local() {
+        let here = "http://127.0.0.1:8317/v1/responses";
+        let other = "https://gateway.example.com/v1/responses";
+        assert_eq!(relay_problem(&[]), None);
+        assert_eq!(relay_problem(&[other.into(), format!(" {here} ")]), None);
+        for wrong in [
+            "127.0.0.1:8317/v1/responses",
+            "localhost:8317/v1/responses",
+            "//127.0.0.1:8317/v1/responses",
+            "ws://127.0.0.1:1/v1/responses",
+            "http://",
+            "sk-key",
+            "",
+        ] {
+            let listed = [other.to_string(), wrong.into()];
+            let error = require_local_beyond_relays(true, here, &listed).unwrap_err();
+            assert!(error.starts_with("provider/not_local"), "{wrong}: {error}");
+            assert!(error.contains("entry 2 of relay_urls"), "{wrong}: {error}");
+            assert!(!error.contains("sk-key"), "{error}");
+            assert!(require_local_beyond_relays(false, here, &listed).is_ok());
+        }
+    }
 
     /// Answers one request with `reply` and returns what it received.
     async fn serve_once(reply: String) -> (String, tokio::task::JoinHandle<String>) {

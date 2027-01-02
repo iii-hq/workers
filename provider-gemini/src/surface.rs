@@ -66,3 +66,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),
     ]
 }
+
+/// Inputs published by the stream function for Interactions.
+/// The tests in `wire/messages.rs` hold this list to the wire mapping.
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[
+        InputMapping::new("interactions", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("interactions", InputKind::Image, InputTransport::Inline),
+    ]
+};

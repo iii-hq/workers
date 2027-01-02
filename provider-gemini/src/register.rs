@@ -165,10 +165,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
             invalid_request_from_serde,
-            &[],
+            surface::INPUTS,
         )
         .description(surface::STREAM_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+            json!({ "internal": true }),
+            surface::INPUTS,
+        )),
     );
     iii.register_function(
         surface::ABORT_ID,

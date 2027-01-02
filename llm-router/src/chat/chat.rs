@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 
 use crate::types::errors::{RouterCode, RouterError};
 use crate::types::events::{AssistantMessageEvent, ErrorKind, StopReason};
+use crate::types::inputs::InputMapping;
 use crate::types::model::SpeechModality;
 use crate::types::router::{ChatResponse, ErrorShape, PromptCacheIntent, PromptSection};
 use iii_helpers::observability::opentelemetry::trace::FutureExt as _;
@@ -27,6 +28,7 @@ use crate::channels::create_router_channel;
 use crate::config::state::{ConfigCell, snapshot};
 use crate::embed::require_local;
 use crate::events::RouterEvents;
+use crate::provider_scaffold::inputs;
 use crate::registry::resolve::{provider_locality, unresolved_reference};
 use crate::registry::store::RegistryStore;
 use crate::routing::{DecideInput, decide};
@@ -267,6 +269,77 @@ fn reported_usage(
         .usage
         .as_ref()
         .filter(|usage| **usage != crate::types::events::Usage::default())
+}
+
+/// Whether the media in `call` may go to `provider` now: the catalog entry
+/// documents it for the model, and the build serving the stream function
+/// declares it on the same route. Anything unknown is a refusal, so nothing
+/// is sent to find out. A worker replaced between this answer and the call is
+/// caught by its own guard (`typed_async_with_inputs`), or, in a build older
+/// than the guard, by not knowing the block. A function nobody serves is
+/// refused here too, and its provider's availability is left to the next call
+/// that reaches for it.
+async fn check_media(
+    iii: &IIIClient,
+    call: &ChatCall,
+    provider: &str,
+    model_meta: Option<&crate::types::model::Model>,
+) -> Result<(), (RouterCode, String)> {
+    let declared = serving_inputs(iii, &format!("provider::{provider}::stream"))
+        .await
+        .map_err(|reason| {
+            tracing::warn!(provider, %reason, "media check could not read the provider's inputs");
+            (
+                RouterCode::ProviderUnavailable,
+                format!(
+                    "Whether provider \"{provider}\" takes this request's media could not be checked, so it was not sent. Try again."
+                ),
+            )
+        })?;
+    let usable = inputs::usable(model_meta, declared.as_deref());
+    match inputs::undeclared_media(&call.messages, &usable) {
+        None => Ok(()),
+        Some(refusal) => Err((
+            RouterCode::InvalidRequest,
+            format!(
+                "Model \"{}\" on provider \"{provider}\" cannot take this request: {refusal}.",
+                call.model
+            ),
+        )),
+    }
+}
+
+/// What the build the engine serves as `function_id` right now declares
+/// (`provider_scaffold::inputs::declared`). `Err` when the engine gives no
+/// readable answer for it, a function that is not registered included.
+async fn serving_inputs(
+    iii: &IIIClient,
+    function_id: &str,
+) -> Result<Option<Vec<InputMapping>>, String> {
+    let answer = iii
+        .call(CallRequest {
+            function_id: "engine::functions::info".into(),
+            // A bare lookup may answer for another namespace; the provider
+            // call goes to this worker's own.
+            payload: json!({
+                "function_ids": [function_id],
+                "namespace": iii.namespace().unwrap_or_else(|| "default".into()),
+            }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    let entry = answer["functions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["function_id"] == function_id)
+        .ok_or("no entry for the function")?;
+    match entry.get("error") {
+        Some(error) => Err(format!("the engine answered {error}")),
+        None => Ok(inputs::declared(entry.get("metadata"))),
+    }
 }
 
 fn pre_stream_error_kind(code: RouterCode) -> ErrorKind {
@@ -586,12 +659,11 @@ impl ChatPipeline {
                 format!("The chat history is invalid: {problem}."),
             ));
         }
-        // No serving mapping for audio, video or document blocks is agreed
-        // yet, so none is sent to any provider: refused here, before routing,
-        // dispatch, retries or fallback can reach one.
-        if let Some(refusal) =
-            crate::provider_scaffold::inputs::undeclared_media(&call.messages, &[])
-        {
+        // No serving mapping for video or document blocks is agreed yet, so
+        // none is sent to any provider: refused here, before routing,
+        // dispatch, retries or fallback can reach one. Audio is checked
+        // against the model and the serving build before each attempt.
+        if let Some(refusal) = inputs::uncarried_media(&call.messages) {
             return Err(fail_pre_stream(
                 "",
                 RouterCode::InvalidRequest,
@@ -634,8 +706,11 @@ impl ChatPipeline {
         };
 
         if call.local_only
-            && let Err(error) =
-                require_local(&provider, provider_locality(&config, &record.declaration))
+            && let Err(error) = require_local(
+                &provider,
+                provider_locality(&config, &record.declaration),
+                config.relay_problem(&provider),
+            )
         {
             // The code goes beside the message here, not in front of it.
             let message = match error {
@@ -781,9 +856,31 @@ impl ChatPipeline {
         let max_attempts = 1 + settings
             .retry_max
             .min(call.retry_max.unwrap_or(settings.retry_max));
+        // Most calls hold no media and skip the per-attempt lookup.
+        let holds_media = inputs::undeclared_media(&call.messages, &[]).is_some();
         for attempt in 1..=max_attempts {
             if inflight.aborted.load(Ordering::SeqCst) {
                 break;
+            }
+            // Again on every attempt: the worker serving the provider's
+            // function can be replaced between two of them.
+            if holds_media
+                && let Err((code, message)) =
+                    check_media(&self.iii, call, provider, model_meta).await
+            {
+                if inflight.aborted.load(Ordering::SeqCst) {
+                    break;
+                }
+                return Err(fail_with_terminal(
+                    sink.as_ref(),
+                    last_partial.as_ref(),
+                    &call.model,
+                    provider,
+                    code,
+                    message,
+                    pre_stream_error_kind(code),
+                    last_usage,
+                ));
             }
             // Admission is synchronous and happens before even allocating the
             // provider channel. Saturation cannot grow a hidden waiter queue or

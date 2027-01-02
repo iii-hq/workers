@@ -3,7 +3,7 @@
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
 use crate::discovery::{make_refresh_models, refresh_models};
 use crate::errors::invalid_request_from_serde;
-use crate::stream_fn::make_stream;
+use crate::stream_fn::{Clients, make_stream};
 use crate::surface;
 use crate::{PROVIDER_ID, router_client, state};
 use iii_sdk::errors::Error;
@@ -33,7 +33,7 @@ pub fn declaration() -> ProviderDeclaration {
             max_tokens: Some(DEFAULT_MAX_TOKENS),
             extra: BTreeMap::new(),
         }),
-        config_schema: None, // the router's default {api_key, api_url, max_tokens}
+        config_schema: None, // the router's default {api_key, api_url, max_tokens, relay_urls}
         supports_model_listing: Some(true),
         supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
@@ -157,11 +157,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Streaming uses no total timeout (the router owns stream budgets), but
     // reads are silence-bounded: a stalled upstream otherwise pings the router
     // past its idle guard until the engine kills the call at stream_timeout.
-    let http = llm_router::provider_scaffold::http::client_builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(read_timeout())
-        .build()
-        .expect("reqwest client");
+    let client = || {
+        llm_router::provider_scaffold::http::client_builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(read_timeout())
+    };
+    let http = client().build().expect("reqwest client");
+    let stream_clients = Clients {
+        usual: http.clone(),
+        no_redirect: client()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest client"),
+    };
 
     // request_id → live upstream cancel, shared by stream (registers) and
     // abort (signals) — see llm_router::provider_scaffold::aborts.
@@ -170,7 +178,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     iii.register_function(
         surface::STREAM_ID,
         llm_router::provider_scaffold::registration::typed_async_with_inputs(
-            make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
+            make_stream(iii.clone(), stream_clients, cache.clone(), aborts.clone()),
             invalid_request_from_serde,
             invalid_request_from_serde,
             surface::INPUTS,
@@ -245,7 +253,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                 },
                 llm_router::provider_scaffold::registration::sdk_decode_error,
                 |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
-                surface::INPUTS,
+                surface::COUNT_INPUTS,
             )
             .response_format(llm_router::provider_scaffold::registration::schema_of::<
                 crate::count_tokens::CountTokensResponse,

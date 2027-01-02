@@ -250,6 +250,18 @@ pub fn to_wire_messages(messages: &[AgentMessage], system_prompt: &str) -> Vec<V
     out
 }
 
+/// An image or a recording as a Responses content part.
+fn responses_media_part(block: &ContentBlock) -> Option<Value> {
+    match block {
+        ContentBlock::Image { mime, data, .. } => Some(json!({
+            "type": "input_image",
+            "image_url": format!("data:{mime};base64,{data}")
+        })),
+        ContentBlock::Audio { mime, data } => crate::audio::responses_part(mime, data),
+        _ => None,
+    }
+}
+
 fn responses_user_content_parts(content: &[ContentBlock]) -> Vec<Value> {
     let mut parts = Vec::new();
     let text = content
@@ -263,14 +275,7 @@ fn responses_user_content_parts(content: &[ContentBlock]) -> Vec<Value> {
     if !text.is_empty() {
         parts.push(json!({ "type": "input_text", "text": text }));
     }
-    for block in content {
-        if let ContentBlock::Image { mime, data, .. } = block {
-            parts.push(json!({
-                "type": "input_image",
-                "image_url": format!("data:{mime};base64,{data}")
-            }));
-        }
-    }
+    parts.extend(content.iter().filter_map(responses_media_part));
     if parts.is_empty() {
         parts.push(json!({ "type": "input_text", "text": "" }));
     }
@@ -281,17 +286,23 @@ fn responses_function_call_output(call_id: &str, output: String) -> Value {
     json!({ "type": "function_call_output", "call_id": call_id, "output": output })
 }
 
-fn flush_responses_result_images(out: &mut Vec<Value>, buf: &mut Vec<(String, Vec<Value>)>) {
+fn flush_responses_result_media(out: &mut Vec<Value>, buf: &mut Vec<(String, Vec<Value>)>) {
     if buf.is_empty() {
         return;
     }
     let mut parts = Vec::new();
-    for (call_id, images) in buf.drain(..) {
+    for (call_id, media) in buf.drain(..) {
+        let holds = |kind: &str| media.iter().any(|part| part["type"] == kind);
+        let what = match (holds("input_image"), holds("input_audio")) {
+            (true, true) => "image and audio",
+            (false, true) => "audio",
+            _ => "image",
+        };
         parts.push(json!({
             "type": "input_text",
-            "text": format!("[image result of tool call {call_id}]")
+            "text": format!("[{what} result of tool call {call_id}]")
         }));
-        parts.extend(images);
+        parts.extend(media);
     }
     out.push(json!({ "role": "user", "content": parts }));
 }
@@ -359,19 +370,19 @@ pub fn to_responses_input(messages: &[AgentMessage], system_prompt: &str) -> Vec
             _ => None,
         })
         .collect();
-    let mut image_buf: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut media_buf: Vec<(String, Vec<Value>)> = Vec::new();
 
     for message in messages {
         match message {
             AgentMessage::User(user) => {
-                flush_responses_result_images(&mut out, &mut image_buf);
+                flush_responses_result_media(&mut out, &mut media_buf);
                 out.push(json!({
                     "role": "user",
                     "content": responses_user_content_parts(&user.content)
                 }));
             }
             AgentMessage::Assistant(assistant) => {
-                flush_responses_result_images(&mut out, &mut image_buf);
+                flush_responses_result_media(&mut out, &mut media_buf);
                 let text = assistant
                     .content
                     .iter()
@@ -418,27 +429,21 @@ pub fn to_responses_input(messages: &[AgentMessage], system_prompt: &str) -> Vec
                         format_function_result_content(result),
                     ),
                 );
-                let images: Vec<Value> = result
+                let media: Vec<Value> = result
                     .content
                     .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Image { mime, data, .. } => Some(json!({
-                            "type": "input_image",
-                            "image_url": format!("data:{mime};base64,{data}")
-                        })),
-                        _ => None,
-                    })
+                    .filter_map(responses_media_part)
                     .collect();
-                let existing = image_buf
+                let existing = media_buf
                     .iter()
                     .position(|(id, _)| id == &result.function_call_id);
                 match existing {
-                    Some(index) if images.is_empty() => {
-                        image_buf.remove(index);
+                    Some(index) if media.is_empty() => {
+                        media_buf.remove(index);
                     }
-                    Some(index) => image_buf[index].1 = images,
-                    None if !images.is_empty() => {
-                        image_buf.push((result.function_call_id.clone(), images));
+                    Some(index) => media_buf[index].1 = media,
+                    None if !media.is_empty() => {
+                        media_buf.push((result.function_call_id.clone(), media));
                     }
                     None => {}
                 }
@@ -446,7 +451,7 @@ pub fn to_responses_input(messages: &[AgentMessage], system_prompt: &str) -> Vec
             AgentMessage::Custom(_) => {}
         }
     }
-    flush_responses_result_images(&mut out, &mut image_buf);
+    flush_responses_result_media(&mut out, &mut media_buf);
     out
 }
 
@@ -844,6 +849,56 @@ mod tests {
         assert_eq!(wire[3]["type"], "function_call_output");
         assert_eq!(wire[3]["call_id"], "t1");
         assert_eq!(wire[3]["output"], "ok");
+    }
+
+    #[test]
+    fn responses_carry_audio_beside_text_and_hoist_it_from_results() {
+        let audio = |data: &str| ContentBlock::Audio {
+            mime: "audio/mpeg".into(),
+            data: data.into(),
+        };
+        let audio_result = AgentMessage::FunctionResult(FunctionResultMessage {
+            role: FunctionResultRoleTag::FunctionResult,
+            function_call_id: "t1".into(),
+            function_id: "shell::exec".into(),
+            content: vec![
+                ContentBlock::Text {
+                    text: "saved".into(),
+                },
+                audio("QUJD"),
+            ],
+            details: json!({}),
+            is_error: false,
+            timestamp: 3,
+        });
+        let wire = to_responses_input(
+            &[
+                user(vec![
+                    audio("QQ=="),
+                    ContentBlock::Text {
+                        text: "who speaks?".into(),
+                    },
+                ]),
+                assistant(vec![call("t1")]),
+                audio_result,
+            ],
+            "",
+        );
+        assert_eq!(
+            wire[0]["content"],
+            json!([
+                { "type": "input_text", "text": "who speaks?" },
+                { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,QQ==" },
+            ])
+        );
+        assert_eq!(wire[2]["output"], "saved");
+        assert_eq!(
+            wire[3],
+            json!({ "role": "user", "content": [
+                { "type": "input_text", "text": "[audio result of tool call t1]" },
+                { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,QUJD" },
+            ] })
+        );
     }
 
     /// What the stream function declares it maps is what each route's wire

@@ -142,7 +142,7 @@ async fn fetch_live_models(
 /// The refresh flow; returns the reconciled slice size.
 pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<usize, Error> {
     let token = state::load_token(iii).await;
-    let resolved = router_client::resolve(iii, token.as_deref()).await?;
+    let (resolved, relay_urls) = router_client::resolve_with_relays(iii, token.as_deref()).await?;
 
     let Some(credential) = resolved.credential else {
         // Key removed: prune the slice so the picker reflects removal
@@ -166,10 +166,17 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     match fetch_live_models(http, &url, credential_value).await {
         FetchOutcome::Ok(mut models) => {
             // Fast mode is an api.openai.com feature; a compatible gateway
-            // may reject `service_tier`, so its rows advertise no tiers.
-            if !crate::request::is_official_endpoint(api_url) {
-                for model in &mut models {
+            // may reject `service_tier`, so its rows advertise no tiers. The
+            // documented inputs are api.openai.com's as well, and those of an
+            // address that passes requests on to it.
+            let official = crate::request::is_official_endpoint(api_url);
+            let documented = official || crate::audio::is_taken_at(api_url, &relay_urls);
+            for model in &mut models {
+                if !official {
                     model.speeds = None;
+                }
+                if !documented {
+                    model.inputs = None;
                 }
             }
             let count = models.len();

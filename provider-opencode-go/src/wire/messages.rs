@@ -423,4 +423,11 @@ mod tests {
         assert_eq!(wire.len(), 2);
         assert_eq!(wire[1]["content"], "second");
     }
+
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::Value::Array(to_wire_messages(&probe::messages(), ""));
+        probe::assert_matches("chat_completions", crate::surface::INPUTS, &wire, &[]);
+    }
 }

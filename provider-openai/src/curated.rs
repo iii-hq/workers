@@ -6,7 +6,12 @@
 //! the legacy-generation denylist.
 use crate::PROVIDER_ID;
 use llm_router::chat::speed::FAST;
+use llm_router::types::inputs::{
+    EvidenceKind, InputEvidence, InputKind, InputLimits, InputTransport, RouteInputs, Support,
+    TransportSupport,
+};
 use llm_router::types::model::{Model, Pricing, SpeedTier};
+use std::collections::BTreeMap;
 
 fn price(input: f64, output: f64) -> Pricing {
     Pricing {
@@ -168,7 +173,7 @@ pub fn enrich(id: &str) -> Model {
             thinking_budgets: None,                 // effort enum, not token budgets
             pricing: pricing.filter(|_| healthcare_base.is_none()),
             speeds: speed_tiers(id),
-            inputs: None,
+            inputs: documented_inputs(id),
             speech: None,
         },
         None => {
@@ -196,6 +201,55 @@ pub fn enrich(id: &str) -> Model {
             }
         }
     }
+}
+
+/// Whether OpenAI documents audio input for this model.
+pub fn takes_audio(id: &str) -> bool {
+    base_id(id) == "gpt-6.3-astra"
+}
+
+/// The inputs beyond text and images that OpenAI documents for a model on
+/// api.openai.com, with the limits its audio guide states. The guide names
+/// GPT-6.3 Astra alone, so its healthcare configuration is left unknown.
+fn documented_inputs(id: &str) -> Option<BTreeMap<String, RouteInputs>> {
+    if !takes_audio(id) {
+        return None;
+    }
+    let audio = TransportSupport {
+        supported: Support::Yes,
+        limits: Some(InputLimits {
+            max_bytes: Some(crate::audio::MAX_DATA_URL_BYTES),
+            max_seconds: Some(20 * 60),
+            formats: crate::audio::TYPES
+                .iter()
+                .map(ToString::to_string)
+                .chain(["audio/pcm".to_string()])
+                .collect(),
+            conditions: vec![
+                "max_bytes counts the data URL, including its prefix and base64 encoding".into(),
+                "audio/pcm is mono, signed 16-bit little-endian, and needs its sample rate, 8,000 to 48,000 Hz".into(),
+            ],
+            ..InputLimits::default()
+        }),
+        evidence: vec![InputEvidence {
+            kind: EvidenceKind::VendorDoc,
+            reference: "https://developers.openai.com/api/docs/guides/audio-understanding".into(),
+            read_at: "2026-12-27".into(),
+        }],
+    };
+    let responses = RouteInputs {
+        request_limits: Some(InputLimits {
+            conditions: vec![
+                "64 MiB of decoded audio across all recordings, including audio from earlier turns and tool results".into(),
+            ],
+            ..InputLimits::default()
+        }),
+        kinds: BTreeMap::from([(
+            InputKind::Audio,
+            BTreeMap::from([(InputTransport::Inline, audio)]),
+        )]),
+    };
+    Some(BTreeMap::from([("responses".to_string(), responses)]))
 }
 
 /// Maximum input tokens, where a model page documents one below
@@ -461,6 +515,38 @@ mod tests {
         }
         for id in ["gpt-6.1-terra", "gpt-6-astra", "gpt-5.2-pro"] {
             assert_eq!(enrich(id).input_limit, None, "{id}");
+        }
+    }
+
+    #[test]
+    fn audio_is_documented_for_gpt_6_3_astra_on_responses_only() {
+        use llm_router::provider_scaffold::inputs::{documented, usable};
+        let audio = |model: &Model, route: &str| {
+            documented(model, route, InputKind::Audio, InputTransport::Inline)
+        };
+        for id in ["gpt-6.3-astra", "gpt-6.3-astra-2026-11-02"] {
+            let model = enrich(id);
+            assert_eq!(audio(&model, "responses"), Support::Yes, "{id}");
+            assert_eq!(audio(&model, "chat_completions"), Support::Unknown, "{id}");
+            // The router reads the entry back from JSON, leniently: it must
+            // survive that, and name the route this build declares.
+            let read: Model =
+                serde_json::from_value(serde_json::to_value(&model).unwrap()).unwrap();
+            assert_eq!(read.inputs, model.inputs, "{id}");
+            assert!(
+                usable(Some(&read), Some(crate::surface::INPUTS))
+                    .iter()
+                    .any(|m| m.kind == InputKind::Audio),
+                "{id}"
+            );
+        }
+        for id in [
+            "gpt-6.3-astra-healthcare",
+            "gpt-6.2-astra",
+            "gpt-5.6-sol",
+            "gpt-unlisted",
+        ] {
+            assert_eq!(enrich(id).inputs, None, "{id}");
         }
     }
 

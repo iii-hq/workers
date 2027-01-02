@@ -20,7 +20,7 @@ use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
-use llm_router::provider_scaffold::http::require_local;
+use llm_router::provider_scaffold::http::require_local_beyond_relays;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput};
@@ -59,9 +59,18 @@ fn resolve_prompt_cache_key(
         .or_else(|| session_id.and_then(derive_affinity_id))
 }
 
+/// The clients a stream call picks from.
+#[derive(Clone)]
+pub struct Clients {
+    pub usual: reqwest::Client,
+    /// For a request with audio: an answer that points to another address is
+    /// an error, so a recording goes to the address checked and no other.
+    pub no_redirect: reqwest::Client,
+}
+
 pub fn make_stream(
     iii: IIIClient,
-    http: reqwest::Client,
+    http: Clients,
     cache: ScaffoldCache,
     aborts: StreamAborts,
 ) -> impl Fn(ProviderStreamInput) -> BoxFuture<'static, Result<ProviderStreamOutput, Error>>
@@ -90,7 +99,7 @@ pub fn make_stream(
 
 async fn run_stream_call(
     iii: &IIIClient,
-    http: reqwest::Client,
+    http: Clients,
     cache: &ScaffoldCache,
     abort_reg: Option<&AbortGuard>,
     input: ProviderStreamInput,
@@ -104,15 +113,23 @@ async fn run_stream_call(
     // retrying stays the router's job. An upstream auth terminal still drops
     // the cache (end of this function).
     let token = cache.load_token(iii, state::STATE_SCOPE).await;
-    let resolved = match cache
-        .resolve(
-            iii,
-            crate::PROVIDER_ID,
-            token.as_deref(),
-            Some(crate::register::CREDENTIAL_ENV_VAR),
-        )
-        .await
-    {
+    // A request with audio, or one that must stay on this machine, asks the
+    // router itself: what `relay_urls` lists now decides where it may go.
+    let holds_audio = crate::audio::is_held(&input.messages);
+    let resolving = if holds_audio || input.local_only {
+        router_client::resolve_with_relays(iii, token.as_deref()).await
+    } else {
+        cache
+            .resolve(
+                iii,
+                crate::PROVIDER_ID,
+                token.as_deref(),
+                Some(crate::register::CREDENTIAL_ENV_VAR),
+            )
+            .await
+            .map(|resolved| (resolved, Vec::new()))
+    };
+    let (resolved, relay_urls) = match resolving {
         Ok(r) => r,
         Err(e) => {
             let _ = send_event(
@@ -136,7 +153,17 @@ async fn run_stream_call(
             return;
         }
     };
-    if let Err(refused) = require_local(input.local_only, &cfg.api_url) {
+    if let Err(refused) = require_local_beyond_relays(input.local_only, &cfg.api_url, &relay_urls) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
+
+    // The registration guard passes audio whatever the route; only here is
+    // the configured route known.
+    if let Some(refused) = crate::audio::refusal(&input.messages, &cfg, &relay_urls) {
         let _ = send_event(
             sink,
             &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
@@ -241,7 +268,11 @@ async fn run_stream_call(
         return;
     }
     let rx = spawn_upstream(
-        http,
+        if holds_audio {
+            http.no_redirect
+        } else {
+            http.usual
+        },
         UpstreamArgs {
             api_url: cfg.api_url.clone(),
             model,
@@ -250,6 +281,7 @@ async fn run_stream_call(
             warnings,
             fast,
             standard_fallback,
+            holds_audio,
         },
     );
     let kind = match abort_reg {

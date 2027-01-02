@@ -29,6 +29,25 @@ and costs nothing).
   uses Responses items and typed streaming events. An explicitly configured
   endpoint that does not end in `/responses` keeps the Chat Completions wire
   format for compatible gateways that have not migrated.
+- **Audio input:** an `audio` block in a user message, or directly in a
+  function result, goes to `gpt-6.3-astra` as an `input_audio` data URL, on
+  `api.openai.com`'s Responses endpoint only. It can be WAV, MP3, M4A, WebM
+  or Ogg, up to 50 MiB with prefix and base64. Anything else (another model,
+  a custom `api_url`, `audio/pcm`, which needs a sample rate) ends in a
+  permanent error before a request is sent. If `api_url` is a gateway that
+  passes requests on to OpenAI unchanged, list the same address under
+  `relay_urls` in this provider's settings, and it is sent audio too. The
+  list is empty by default, is read again for every request with audio, and
+  makes any address on this machine at a listed port `remote` for
+  `local_only` calls.
+  A redirect is not followed. When such a request fails, the error says what
+  went wrong in this provider's words, with OpenAI's error code when a refused
+  request names one, and none of its text, which could quote the recording.
+  The SDK copies function inputs into traces, recordings included, unless
+  `III_DISABLE_TRACE_PAYLOADS=1` is set for the router, this worker and the
+  caller. OpenAI also limits a recording to 20 minutes and a request to 64 MiB
+  of decoded audio, which it checks itself. `provider::openai::count_tokens`
+  takes no audio.
 - **Identity binding:** the router returns a `registration_token` on first
   registration; it is persisted in state (scope `provider-openai`,
   key `registration_token`) and presented on every later
