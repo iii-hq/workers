@@ -1,7 +1,8 @@
 // What PostgreSQL and MySQL have in common on the wire, and the one way to a server of either.
 
-/// The server of a connection, as the settings name it.
-resource Servers = tcp("*")
+/// The servers of the connections, as the settings name them. Who holds the worker to its limits says which ones those may be,
+/// as `db.example.com:5432, 10.0.0.7:3306`.
+resource Servers = tcp(env "DATABASE_HOSTS", "*")
 /// How a connection is: `good` ends with a fault of the network or a statement that was given up, and then nobody gets it again.
 /// `clean`: nothing of its last caller is left on it.
 type LinkState = { good: Bool, in_transaction: Bool, clean: Bool? }
