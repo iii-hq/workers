@@ -76,6 +76,16 @@ export default defineConfig({
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What every visit starts with stays one script and one stylesheet.
+        // Without this, code a late screen shares with the chat is cut into
+        // files of its own, and each new screen cuts it smaller.
+        codeSplitting: { groups: [{ name: 'app', tags: ['$initial'] }] },
+      },
+    },
+  },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined
