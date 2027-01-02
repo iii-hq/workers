@@ -7,7 +7,7 @@ What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo
 `needs-you::list`, `filesystem::info`, `grants`, `grant` and `revoke`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::call`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask`, `on-ask-settled`, `on-ask-relay` and `on-needs-you`. Options of `send` that belong to later parts are not read yet.
-60 of the 61 integration scenarios pass. INT-046 waits for side chats.
+All 61 integration scenarios pass.
 
 How it holds together:
 
