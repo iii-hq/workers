@@ -229,7 +229,8 @@ impl Worker {
                 let person = matches!(source, Source::Person);
                 let said = self.say_steer(id, &open, entry_id, content, person);
                 match said {
-                    Ok(false) => return, // Already reported lost.
+                    // Reported lost already, or stopped before it went out.
+                    Ok(false) => return self.stopped_before_read(id).await,
                     Ok(true) => self.make_room(id, &open),
                     Err(_) => {}
                 }
@@ -293,7 +294,11 @@ impl Worker {
         person: bool,
     ) -> Result<bool, crate::cli::link::connection::Failed> {
         open.say_from(None, text, person, || {
-            self.with(id, |s| s.steers.iter().any(|p| p.entry_id == entry_id)) == Some(true)
+            self.with(id, |s| {
+                // Behind a Stop it would run as the next prompt.
+                let goes_on = s.turn.as_ref().is_some_and(|turn| !turn.stopping);
+                goes_on && s.steers.iter().any(|p| p.entry_id == entry_id)
+            }) == Some(true)
         })
     }
 
@@ -401,6 +406,27 @@ impl Worker {
             self.notice(id, LOST).await;
         }
         lost
+    }
+
+    /// The person stopped the turn before Claude Code read these: they do not
+    /// run, and the Chat says so. Not one sent into the turn that runs by now.
+    pub(crate) async fn stopped_before_read(self: &Arc<Self>, id: &str) {
+        let lost: Vec<Steer> = self
+            .with(id, |s| {
+                let now = s.turn.as_ref().filter(|turn| !turn.stopping);
+                let now = now.map(|turn| turn.id.clone());
+                let (on, lost) = std::mem::take(&mut s.steers)
+                    .into_iter()
+                    .partition(|steer| now.as_ref() == Some(&steer.turn_id));
+                s.steers = on;
+                lost
+            })
+            .unwrap_or_default();
+        if !lost.is_empty() {
+            tracing::info!(session = %id, count = lost.len(), "messages sent into the stopped turn were not read, and do not run");
+            self.save_state();
+            self.notice(id, LOST).await;
+        }
     }
 
     /// After a restart, the messages on their way that were never typed

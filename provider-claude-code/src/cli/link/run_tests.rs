@@ -64,6 +64,8 @@ stop) touch "$root/stopped" ;;
       *deaf*) ;;
       *) answered ;;
       esac
+      for left in $steers; do printf '{"type":"command_lifecycle","state":"cancelled","command_uuid":"%s"}\n' "$left"; done
+      steers=
       printf '{"type":"user","uuid":"i-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
     *'"type":"control_response"'*)
@@ -74,6 +76,7 @@ stop) touch "$root/stopped" ;;
       # Read only once the command before it made room.
       case "$last$line" in *long*'"priority":"next"'*)
         steered=$(field uuid)
+        steers="$steers $steered"
         echo "$steered" > "$root/steered"
         continue ;;
       esac

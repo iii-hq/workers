@@ -234,3 +234,41 @@ async fn only_the_hooks_own_reason_shows_as_a_cancelled_call() {
     assert!(shown("other").get("details").is_none());
     w.stop();
 }
+
+// Prevents: Claude at work again right after a Stop, on what the person had sent
+// into the turn they stopped, or such a message gone without a word.
+#[tokio::test]
+async fn a_stop_runs_no_message_sent_into_the_turn_and_says_so_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (w, _) = running(&root, "long-batch").await;
+    let first = steer(&w, &root, Some(true)).await;
+    let second = json!({
+        "session_id":"c1", "turn_id":"t1", "user_entry_id":"e3", "person":true,
+        "message":{"role":"user","content":"Add spelt"}
+    });
+    assert_eq!(w.on_steer(second).await["accepted"], true);
+    let sent = || std::fs::read_to_string(root.join("steered")).unwrap_or_default();
+    until(|| sent().ends_with('\n') && sent().trim() != first).await;
+
+    let stop = json!({ "session_id":"c1", "turn_id":"t1" });
+    assert_eq!(w.on_cancel(stop).await["cancelling"], true);
+    assert_eq!(end_of(&w, "t1").await["status"], "cancelled");
+    let notices = || crate::cli::worker::tests_support::notices(&w);
+    until(|| !notices().is_empty()).await;
+    assert!(
+        w.with("c1", |s| s.steers.is_empty() && s.turn.is_none())
+            .unwrap()
+    );
+
+    send(&w, "t2", "bake").await;
+    assert_eq!(end_of(&w, "t2").await["status"], "completed");
+    let lines = written(&w, "bake").await;
+    assert!(
+        !lines.contains("Add rye") && !lines.contains("Add spelt"),
+        "{lines}"
+    );
+    assert_eq!(starts(&root).len(), 1);
+    assert_eq!(notices(), [crate::cli::steer::LOST]);
+    w.stop();
+}

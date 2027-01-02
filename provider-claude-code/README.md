@@ -830,6 +830,9 @@ off unless you set it.
   begun do not run: Claude is told why, and can make them again once it has read
   the message. Calls that run, a sub-agent's, those of a later reply and cards
   stay as they are, and so does whatever the gate decides about a call.
+- **Stop** also takes back the messages sent into the turn that Claude has not
+  read: none of them runs after it, and the conversation says that they have to
+  be sent again.
 - **Pictures in a message**, also one sent into a running turn, go to Claude
   with the text. The paths stay there too, for editing. PNG, JPEG, GIF and
   WebP, up to 2 MiB each and 3 MiB in all before base64, at most 20. Other

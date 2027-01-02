@@ -225,7 +225,7 @@ struct Sent {
     stop: Option<(String, Instant)>,
     /// It went out a second time already.
     again: bool,
-    /// The person stopped the turn it was sent for.
+    /// The person stopped the turn it was sent for, or into.
     stopped: bool,
 }
 
@@ -359,6 +359,11 @@ impl Course {
                     self.joined = turn.or(self.joined.take());
                 }
                 Step::Unread(uuid) => match self.sent.remove(&uuid) {
+                    Some(Sent {
+                        stopped: true,
+                        turn: None,
+                        ..
+                    }) => news.push(News::NotRead),
                     Some(sent) if sent.stopped => {
                         news.push(News::Ended(sent.turn, End::Stopped { by_person: true }));
                     }
@@ -402,6 +407,9 @@ pub enum News {
     /// Claude Code never read a message, sent twice: the one of this turn, or
     /// one sent into a turn.
     Lost(Option<String>),
+    /// The person stopped the turn before Claude read a message sent into it:
+    /// it does not run.
+    NotRead,
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -537,14 +545,14 @@ impl Open {
             .any(|own| own.as_deref() == Some(turn))
     }
 
-    /// Stops what runs, for the person. A message sent into it that Claude did
-    /// not read runs after it, as in the terminal.
+    /// Stops what runs, for the person, with the messages sent into it that
+    /// Claude did not read: none of them runs after it.
     /// What is sent from here on is not stopped, however late this is awaited.
     pub fn stop(&self) -> impl Future<Output = Result<Value, Failed>> + use<> {
         let mut course = self.course();
         course.turns.stop();
         for sent in course.sent.values_mut() {
-            sent.stopped = sent.turn.is_some();
+            sent.stopped = true;
         }
         let fields = Map::from_iter([("cancel_queued".to_string(), Value::Bool(true))]);
         self.link.ask("interrupt", fields, STOP)
@@ -553,7 +561,8 @@ impl Open {
     /// Whether what [`Open::stop`] was called for still runs, or waits.
     pub fn stopping(&self) -> bool {
         let course = self.course();
-        course.turns.stopping() || course.sent.values().any(|sent| sent.stopped)
+        let turns = |sent: &Sent| sent.stopped && sent.turn.is_some();
+        course.turns.stopping() || course.sent.values().any(turns)
     }
 
     /// The answer to a card ends the turn that asked, with no [`Open::stop`].
@@ -911,9 +920,10 @@ mod tests {
         drop(stop);
     }
 
-    // Prevents: a Stop before Claude began sending the stopped message again.
+    // Prevents: a Stop before Claude began sending the stopped message again, or
+    // Claude at work right after it on one sent into the turn.
     #[tokio::test]
-    async fn a_stopped_message_ends_its_turn_and_one_sent_into_it_goes_on() {
+    async fn a_stop_ends_the_turn_and_runs_no_message_sent_into_it() {
         let mut claude = Claude::new();
         claude.open.say(Some("t1"), "bake", || true).unwrap();
         let (first, ..) = claude.heard().await;
@@ -936,8 +946,10 @@ mod tests {
                 End::Stopped { by_person: true }
             )]
         );
-        assert!(claude.state(&steered, "cancelled").is_empty());
-        assert_eq!(claude.heard().await.1, "with rye");
+        assert_eq!(claude.state(&steered, "cancelled"), [News::NotRead]);
+        // The next one is the next that goes out.
+        claude.open.say(Some("t2"), "bake again", || true).unwrap();
+        assert_eq!(claude.heard().await.1, "bake again");
     }
 
     // Prevents: a composer that goes on showing the mode a card just changed.

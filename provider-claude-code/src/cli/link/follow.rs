@@ -131,6 +131,7 @@ impl Worker {
                     let gone = End::Failed(Failure::gone());
                     self.on_answered(id, &turn, gone).await;
                 }
+                News::NotRead => self.stopped_before_read(id).await,
                 News::Lost(None) => {
                     self.give_up_steers(id, "Claude Code did not take them")
                         .await;
