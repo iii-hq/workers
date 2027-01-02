@@ -2453,23 +2453,53 @@ async fn setup_and_the_doctor_only_name_a_provider_that_can_tidy() {
 }
 
 #[tokio::test]
-async fn only_the_routers_error_about_the_writing_settings_is_passed_on() {
+async fn an_invalid_writing_setting_is_named_and_its_value_is_not() {
+    const STORED: &str = "stored-value-71";
     let world = World::new(json!({})).await;
     chat_provider(&world, "remote");
-    let field = "the router's settings are invalid: writing.modell: unknown field";
-    for (code, message) in [("router/no_model", field), ("router/busy", BROUGHT)] {
+    let wrong = |it: &str| format!("the router's settings are invalid: {it}");
+    let quoted = format!("invalid type: string \"{STORED}\", expected usize");
+    for (code, message, says) in [
+        (
+            "router/no_model",
+            wrong(&format!("writing.max_chars: {quoted}")),
+            "llm-router's setting writing.max_chars is invalid",
+        ),
+        (
+            "router/no_model",
+            wrong(&format!(
+                "writing: unknown variant `{STORED}`: settings are invalid: writing.x: "
+            )),
+            "llm-router's setting writing is invalid",
+        ),
+        // Nothing that could be more than a setting's name.
+        (
+            "router/no_model",
+            wrong(&format!("writing.\"{STORED}\": {quoted}")),
+            "llm-router's settings for texts are invalid",
+        ),
+        (
+            "router/no_model",
+            wrong(&format!("{STORED}: {quoted}")),
+            "llm-router's settings for texts are invalid",
+        ),
+        (
+            "router/no_model",
+            STORED.into(),
+            "llm-router's settings for texts are invalid",
+        ),
+        ("router/busy", STORED.into(), "a model may be chosen"),
+    ] {
         let error = json!({ "code": code, "message": message });
         world.bus.answer("router::kinds", json!({ "fails": error }));
         let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
         assert_eq!(wrote["text"], BROUGHT);
         let why = wrote["cleanup_error"].as_str().unwrap();
-        if code == "router/no_model" {
-            assert_eq!(why, field);
-            assert_eq!(wrote["cleanup_problem"]["code"], "choose_model");
-        } else {
-            assert!(!why.contains(BROUGHT));
-            assert!(why.contains("no other one"));
-            assert!(wrote["cleanup_problem"].is_null());
+        assert!(why.starts_with(says), "{message}: {why}");
+        let problem = &wrote["cleanup_problem"]["code"];
+        match code {
+            "router/no_model" => assert_eq!(problem, "choose_model"),
+            _ => assert!(problem.is_null()),
         }
         let list = world.list().await;
         assert_eq!(list["listening"]["cleanup"]["says"], why);
@@ -2477,6 +2507,10 @@ async fn only_the_routers_error_about_the_writing_settings_is_passed_on() {
             .await
             .unwrap();
         assert_eq!(report.cleanup.problem.as_deref(), Some(why));
+        let report = serde_json::to_value(report).unwrap();
+        for shown in [&wrote, &list, &report] {
+            assert!(!shown.to_string().contains(STORED), "{message}: {shown}");
+        }
     }
     assert!(world.bus.asked("router::complete").is_empty());
 }

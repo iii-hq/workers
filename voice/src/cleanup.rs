@@ -789,9 +789,16 @@ pub(crate) async fn setting(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinne
         // A router that doesn't offer `router::kinds`: no model is chosen for all
         // texts to follow, so the clean-up stays on Voice's own.
         Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
-        // Only this error from router::kinds names the invalid setting.
+        // The message can quote what is stored: only the setting's name goes on.
         Err(Error::Remote { code, message, .. }) if code == "router/no_model" => {
-            Err(choose_model(message))
+            let setting = match invalid_setting(&message) {
+                Some(name) => format!("llm-router's setting {name} is invalid"),
+                None => "llm-router's settings for texts are invalid".into(),
+            };
+            Err(choose_model(format!(
+                "{setting}, so the text goes to no model. Correct it there, or choose a \
+                 model for the clean-up itself"
+            )))
         }
         // Late, or its settings can't be read: one may be chosen.
         Err(_) => Err(UNSAID.into()),
@@ -815,6 +822,15 @@ async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, Stri
         .await
         .map_err(|e| describe(&e))?;
     default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
+}
+
+/// `writing.max_chars` in "the router's settings are invalid: writing.max_chars: …".
+fn invalid_setting(message: &str) -> Option<&str> {
+    let (_, named) = message.split_once("settings are invalid: ")?;
+    let (name, _) = named.split_once(": ")?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let is_name = name == "writing" || name.starts_with("writing.");
+    (is_name && name.len() <= 80 && name.chars().all(plain)).then_some(name)
 }
 
 fn choose_model(why: impl Into<String>) -> String {

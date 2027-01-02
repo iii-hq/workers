@@ -30,7 +30,7 @@
   when the chosen provider is missing, is not configured or is unavailable,
   also for a model set in Voice itself.
 - **An invalid writing setting is named.** When `router::kinds` answers
-  `router/no_model`, Voice keeps its message so you can correct the field.
+  `router/no_model`, Voice says which setting to correct, without its value.
 - **A hint when the chosen model cannot tidy a dictation.** With the new
   `cleanup_problem` code `choose_model`, Voice gives you the words first,
   then says how to set the model. The hint appears once until a clean-up
