@@ -25,9 +25,10 @@ impl Directory for Engine {
         let Some(worker) = worker else {
             return Ok(None);
         };
-        let functions: Vec<Value> = self
-            .hosts
-            .iter()
+        let own = worker["hosts"].as_array().cloned();
+        let hosts = own.unwrap_or_else(|| self.hosts.iter().map(|id| json!(id)).collect());
+        let functions: Vec<Value> = hosts
+            .into_iter()
             .map(|id| json!({ "function_id": id }))
             .collect();
         Ok(Some(
@@ -241,4 +242,23 @@ async fn a_relay_with_a_screens_name_is_no_screen() {
     let copy = callers(workers, vec![]);
     copy.person(&call("w1", page)).await.unwrap();
     assert!(copy.person(&call("w2", page)).await.is_err());
+}
+
+#[tokio::test]
+async fn the_persons_terminal_is_looked_up_where_it_is_connected() {
+    // The same name twice, as from one process with two connections. The engine finds the default one first.
+    let twice = |name: &str| {
+        json!([
+            { "id": "w1", "name": name, "namespace": "default", "hosts": [] },
+            { "id": "w2", "name": name, "namespace": "elsewhere", "hosts": ["fp::pipe"] },
+        ])
+    };
+    for name in ["laptop:4711", "iii-cli:call"] {
+        let callers = callers(twice(name), vec![]);
+        assert_eq!(callers.person(&call("w1", name)).await.unwrap(), name);
+        let error = callers.person(&call("w2", name)).await.unwrap_err();
+        assert_eq!(error.code, codes::PERSON_ONLY, "{name}");
+        // One the engine has in no list is looked up by its name alone.
+        assert_eq!(callers.person(&call("gone", name)).await.unwrap(), name);
+    }
 }

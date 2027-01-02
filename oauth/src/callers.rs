@@ -226,7 +226,14 @@ impl Callers {
         }
         // Several connections may be `iii-cli:call`, and a phone is in no list: the engine says that it knows no such
         // name. When it says nothing, nobody is let in.
-        if let Some(holder) = self.holder(json!({ "name": name })).await? {
+        let mut asked = json!({ "name": name });
+        // Without a namespace the engine answers for the default one, where the same name may be another connection.
+        if let Some(id) = call.worker_id.as_ref().filter(|_| !screen)
+            && let Some(namespace) = self.named(id).await?.and_then(|own| own.namespace)
+        {
+            asked["namespace"] = json!(namespace);
+        }
+        if let Some(holder) = self.holder(asked).await? {
             let itself = call.worker_id.as_ref() == Some(&holder.id);
             let relay = itself && holder.functions.iter().any(|f| is_relays(f));
             // The terminal offers nothing. A program that does is a worker nobody gave a name.
