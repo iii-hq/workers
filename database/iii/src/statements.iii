@@ -175,7 +175,7 @@ fn pg_together(l: PgLink, statements: Statement[], isolation: Isolation?): Writt
     out = "".bytes()
     from = i + 1
   }
-  const end = pg_said(l, 0 - 1)
+  const end: DbError? = pg_said(l, 0 - 1) ?> { Ok(_) => None, Err(Failed { body }) => Some(Failed { body }) }
   for h in heard.indexed() {
     h.value.wrong ?> {
       Some(Failed { body }) => {
@@ -185,7 +185,7 @@ fn pg_together(l: PgLink, statements: Statement[], isolation: Isolation?): Writt
       None => {}
     }
   }
-  end ?> { Ok(_) => {}, Err(Failed { body }) => throw Failed { body } }
+  end ?> { Some(e) => throw e, None => {} }
   let written: Written[] = []
   for h in heard.indexed() { written.push(pg_written(statements[h.index].sql, pg_whole_of(l, h.value, 0 - 1))) }
   return Some(written)
