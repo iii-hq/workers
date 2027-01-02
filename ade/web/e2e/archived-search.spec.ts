@@ -1,8 +1,8 @@
 import { expect, openSession, test } from './harness-stack'
 
 /**
- * A chat in the archive is found in the palette by what was said in it, below
- * the chats that are not, and opens without leaving the archive.
+ * A chat in the archive stays out of the palette's results, which say how many
+ * match there. They show on request and open without leaving the archive.
  */
 test.use({ scenario: 'streamed-text' })
 
@@ -37,9 +37,18 @@ test('the palette finds a chat in the archive', async ({
   const palette = page.getByRole('dialog')
   await palette.getByRole('textbox').fill('lighthouse')
   const rows = palette.getByRole('button').filter({ hasText: 'lighthouse' })
-  await expect(rows).toHaveCount(2)
+  const archive = palette.getByRole('button', {
+    name: '1 more in archived chats',
+  })
+  await expect(archive).toBeVisible()
+  await expect(rows).toHaveCount(1)
   await expect(rows.nth(0)).toContainText('Harbour plan')
   await expect(rows.nth(0)).not.toContainText('Archived')
+  await page.screenshot({ path: testInfo.outputPath('left-out.png') })
+
+  await archive.click()
+  await expect(archive).toBeHidden()
+  await expect(rows).toHaveCount(2)
   await expect(rows.nth(1)).toContainText('Storm notes')
   await expect(rows.nth(1)).toContainText('Archived')
   await page.screenshot({ path: testInfo.outputPath('found.png') })
