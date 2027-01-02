@@ -480,6 +480,7 @@ fn default_variant_teaches_only_the_two_binding_shapes() {
     // The by-shape once defaults, the barrier condition (fan-in as data, not
     // doctrine), and the leaf default's escape hatch.
     assert!(out.contains("Notify me is once and Call a function is standing"));
+    assert!(out.contains("\"Every time X\": `once: false`, their sentence as `rule.text`, an end"));
     assert!(out.contains("state::barrier"));
     assert!(out.contains("orchestrator: true"));
     // The prompt must name no worker the agent is meant to DISCOVER. `fp::*`

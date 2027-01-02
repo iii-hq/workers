@@ -529,7 +529,7 @@ async fn notify(
         ..Marks::default()
     };
     let text = AgentMessage::user_text(format!("[notification] {text}"));
-    match super::inject_once(deps, to, text, &entry_id, marks).await {
+    match super::inject_once(deps, to, text, &entry_id, marks, Default::default()).await {
         Ok(sent) => Ok(Some(sent.turn_id)),
         Err(error) => {
             let said = error.to_string();

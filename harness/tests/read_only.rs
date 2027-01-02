@@ -226,6 +226,7 @@ async fn imported_session_start_requires_explicit_runtime_options() {
         AgentMessage::user_text("must not inject"),
         Some("notification-entry"),
         None,
+        harness::types::turn::Held::default(),
     )
     .await
     {

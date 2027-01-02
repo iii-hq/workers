@@ -14,12 +14,14 @@
 //! surviving binding's observer from this store. So does a harness away past
 //! the engine's grace period, once it is back ([`crate::observers`]).
 
+pub mod brake;
 pub mod compose;
 pub mod expiry;
 pub mod filters;
 pub mod gc;
 pub mod migrate;
 mod store;
+pub mod turn_ends;
 
 pub use store::{
     AttachOutcome, BindingStore, ClaimOutcome, MAX_BINDINGS_PER_SESSION, ReserveOutcome,
@@ -36,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
-use crate::types::turn::{FunctionPolicy, TurnRecord};
+use crate::types::turn::{AtMost, FunctionPolicy, TurnRecord};
 
 /// Added to a binding's remaining lifetime when it becomes the observer's
 /// `expires_in` backstop: the harness's own deadline timer retires the
@@ -450,6 +452,14 @@ pub struct Binding {
     /// claimed observer against its session's turns, see [`parks_turn`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<i64>,
+    /// What a standing rule has counted against itself. Absent on every other
+    /// binding, and on a rule that never fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake: Option<brake::Brake>,
+    /// What the turns it wakes may do without asking: that of the turn it was
+    /// made in. See [`Self::limits_to`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_most: Option<AtMost>,
     pub created_at: i64,
 }
 
@@ -463,6 +473,49 @@ impl Binding {
             .and_then(|key| key.get("action"))
             .and_then(Value::as_str)
             .filter(|action| !action.trim().is_empty())
+    }
+
+    /// What the user asked for, as the agent passed it when it observed. Kept
+    /// in the canonical request like [`Self::event_action`].
+    pub fn rule(&self) -> Option<&str> {
+        self.dedup_key
+            .as_ref()
+            .and_then(|key| key.get("rule")?.get("text"))
+            .and_then(Value::as_str)
+            .filter(|rule| !rule.trim().is_empty())
+    }
+
+    /// Whether it collects what comes too fast ([`brake`]): an observer that
+    /// notifies again and again and either asked for it or carries a rule. A
+    /// call target costs no turn, and a clock ticks as often as it was told to.
+    pub fn has_brake(&self) -> bool {
+        let clock = self.source.as_ref().is_some_and(|source| {
+            matches!(
+                source.function_id.as_str(),
+                "cron::on-tick" | crate::timer::ON_TIMER_FN
+            )
+        });
+        let collect = self.dedup_key.as_ref().and_then(|key| key.get("collect"));
+        (self.rule().is_some() || collect == Some(&Value::Bool(true)))
+            && !clock
+            && !self.lifecycle.once
+            && self.target.function_id == crate::functions::SEND_ID
+    }
+
+    /// What the turns this binding wakes may do without asking. A rule's
+    /// turns ask.
+    pub fn limits_to(&self) -> Option<AtMost> {
+        AtMost::stricter(self.at_most, self.rule().map(|_| AtMost::Ask))
+    }
+
+    /// Whether the brake stopped it.
+    pub fn is_stopped(&self) -> bool {
+        self.brake.as_ref().is_some_and(|b| b.stopped.is_some())
+    }
+
+    /// What the agent settled for the rule when it observed.
+    pub fn rule_how(&self) -> Option<&str> {
+        self.dedup_key.as_ref()?.get("rule")?.get("how")?.as_str()
     }
 
     /// Whether the lifecycle is spent after `fires` deliveries.
@@ -563,6 +616,8 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
+            at_most: None,
             created_at: 0,
         }
     }

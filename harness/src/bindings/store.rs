@@ -353,6 +353,103 @@ impl BindingStore {
         )))
     }
 
+    /// Let `change` count in the binding's brake and store the result,
+    /// compare-and-set like [`Self::claim_fire`]: two events at once both
+    /// count. `None` when the binding is gone.
+    pub async fn update_brake<T>(
+        &self,
+        binding: &Binding,
+        change: impl Fn(&mut super::brake::Brake) -> T,
+    ) -> Result<Option<(T, Binding)>, HarnessError> {
+        self.update(binding, |next| change(next.brake.get_or_insert_default()))
+            .await
+    }
+
+    /// What `binding` collected goes out now, or why not. Nothing new does once
+    /// its last fire is taken; a batch on its way still arrives. `None` when
+    /// the binding is gone.
+    pub async fn release_collected(
+        &self,
+        binding: &Binding,
+        now: i64,
+        ending: bool,
+    ) -> Result<Option<(super::brake::Verdict, Binding)>, HarnessError> {
+        self.update(binding, |next| {
+            let spent = next.is_spent();
+            let brake = next.brake.get_or_insert_default();
+            match spent && brake.sending.is_none() {
+                true => super::brake::Verdict::Nothing,
+                false => brake.on_release(now, ending),
+            }
+        })
+        .await
+    }
+
+    /// Batch `number` of `binding` arrived at `now`: one fire, stored in one
+    /// write with that, so a batch is never told and not counted. True when
+    /// it was the last one. `None` when the binding is gone.
+    pub async fn batch_arrived(
+        &self,
+        binding: &Binding,
+        number: u64,
+        now: i64,
+        limits: super::brake::Limits,
+    ) -> Result<Option<(bool, Binding)>, HarnessError> {
+        let counted = self
+            .update(binding, |next| {
+                let brake = next.brake.get_or_insert_default();
+                let is_sent = brake.sending.as_ref().map(|batch| batch.number) == Some(number);
+                brake.sent(number, Some(now), limits);
+                // Its time ran out meanwhile: who ends it tells that.
+                if !is_sent || next.is_exhausted(now) {
+                    return false;
+                }
+                next.fires += 1;
+                next.claimed_at = Some(now);
+                next.retires_after_fire(next.fires)
+            })
+            .await?;
+        if counted.is_some() {
+            self.events
+                .emit_observers_changed(&binding.owner.session_id)
+                .await;
+        }
+        Ok(counted)
+    }
+
+    async fn update<T>(
+        &self,
+        binding: &Binding,
+        change: impl Fn(&mut Binding) -> T,
+    ) -> Result<Option<(T, Binding)>, HarnessError> {
+        const ATTEMPTS: usize = 8;
+        let mut expected = binding.clone();
+        for _ in 0..ATTEMPTS {
+            let mut next = expected.clone();
+            let answer = change(&mut next);
+            match state::cas_binding(&self.iii, Some(&expected), &next, self.timeout_ms).await? {
+                None => return Ok(Some((answer, next))),
+                Some(current) if current.is_null() => return Ok(None),
+                Some(current) => {
+                    let fresh = serde_json::from_value::<Binding>(current).map_err(|e| {
+                        HarnessError::State(format!(
+                            "binding {} is unreadable while its brake counts: {e}",
+                            binding.id
+                        ))
+                    })?;
+                    if retargeted(binding, &fresh) {
+                        return Ok(None);
+                    }
+                    expected = fresh;
+                }
+            }
+        }
+        Err(HarnessError::State(format!(
+            "the brake of binding {} lost {ATTEMPTS} writes in a row",
+            binding.id
+        )))
+    }
+
     async fn reserve_owner_slot(&self, binding: &Binding) -> Result<ReserveOutcome, HarnessError> {
         const ATTEMPTS: usize = 8;
         let owner = &binding.owner.session_id;
@@ -528,6 +625,8 @@ mod tests {
             dedup_key: dedup,
             fires: 0,
             claimed_at: None,
+            brake: None,
+            at_most: None,
             created_at: 0,
         }
     }

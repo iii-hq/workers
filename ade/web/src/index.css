@@ -1628,6 +1628,13 @@
   }
 }
 
+/* Every character in the order it is written, also beside right-to-left
+   letters. */
+@utility written-order {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
 @utility blink {
   animation: blink 1s steps(1) infinite;
 }

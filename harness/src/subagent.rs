@@ -27,7 +27,8 @@ use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
 use crate::types::turn::{
-    ExposeMode, FunctionPolicy, ParentLink, TurnOptions, TurnRecord, TurnStatus, fs_scope_metadata,
+    ExposeMode, FunctionPolicy, Held, ParentLink, TurnOptions, TurnRecord, TurnStatus,
+    fs_scope_metadata,
 };
 
 /// The ids of a freshly-seeded child turn.
@@ -760,9 +761,7 @@ async fn seed_child(
     let confine_to = match parent {
         Some(p)
             if (held || explicit_root.is_some() && parent_root.is_some())
-                && deps
-                    .filesystem_boundary("shell::exec", parent_record.map(|r| &r.options))
-                    .await
+                && deps.filesystem_boundary("shell::exec", parent_record).await
                     == crate::filesystem_scope::FilesystemBoundary::Workspace =>
         {
             let mut roots =
@@ -1145,6 +1144,7 @@ async fn seed_child(
                 inherits_prompt: false,
                 budget_ledger: None,
                 voice: None,
+                held: Held::by(parent_record),
             },
         )
     })
@@ -1694,6 +1694,10 @@ mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            opened_by: None,
+            last_from: None,
+            at_most: None,
+            asked_marked: false,
             asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),

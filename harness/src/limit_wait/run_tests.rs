@@ -1180,6 +1180,7 @@ async fn news_to(
         AgentMessage::user_text("[notification] the build is done"),
         Some(entry_id),
         Some(&json!({ "notification": true, "binding": "sub_1" })),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap()

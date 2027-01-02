@@ -379,7 +379,7 @@ pub(crate) fn gate(record: &mut TurnRecord, has_output_contract: bool) -> Result
 /// correct its call.
 pub(crate) async fn open(
     deps: &Deps,
-    record: &TurnRecord,
+    record: &mut TurnRecord,
     args: &Value,
     commands: bool,
 ) -> Result<ResultData, HarnessError> {
@@ -408,10 +408,9 @@ pub(crate) async fn open(
         }
         Err(failed) => return Err(failed.into()),
     };
-    crate::ask_store::accept_card(
+    crate::ask_store::accept_card_of(
         deps,
-        &record.session_id,
-        &record.turn_id,
+        record,
         &form.form_id,
         &question(&form),
         &CardObjects {
@@ -625,12 +624,15 @@ async fn tell(
         "notification": true,
         "private_form": { "form_id": outcome["form_id"], "state": outcome["state"] },
     });
+    let form_id = outcome["form_id"].as_str().unwrap_or_default();
+    let held = crate::ask_store::held_to(deps, session_id, form_id).await?;
     let sent = Box::pin(crate::functions::send::inject(
         deps,
         session_id,
         message,
         Some(entry_id),
         Some(&origin),
+        held,
     ))
     .await;
     match sent {

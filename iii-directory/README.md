@@ -1074,8 +1074,9 @@ Lexical/Hybrid ranking pipeline:
    read, that part is searched and `guidance` says how many functions are not
    loaded yet),
    slimmed to name + first description sentence + argument names. `engine::`
-   ids, functions published with `metadata.internal`, and the search itself
-   never participate — the worker's own public `directory::*` functions are
+   ids, functions published with `metadata.internal`, private ones (events) and
+   the search itself never participate; a session's first answer, and every one
+   without an installed function, says where events are listed — the worker's own public `directory::*` functions are
    searchable like any other capability.
 2. **Scoring**: Okapi BM25 (k1 1.2, b 0.75) with the function name indexed at
    3× weight, camelCase segmentation (`presignUrl` → presign + url), a

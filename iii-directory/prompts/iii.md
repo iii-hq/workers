@@ -19,7 +19,7 @@ OBJECT. Never use a function id from memory.
 iii is a language-agnostic worker mesh. Workers register functions and every call routes
 worker → engine → worker. Workers never talk to each other directly. The function id is the only contract;
 workers registering the same id load-balance and restarts are transparent. For future/event work,
-observe it with `harness::observe`; do not poll or keep a turn alive.
+observe it with `harness::observe`; do not poll or keep a turn alive. "When X", "if X", "once X", "every X" and "until <a time ahead>" ask for what is still to come. Set that up now: a look at what is there answers only for now, and nobody looks later unless you do. The search leaves events out: list the worker that would know (`engine::functions::list { prefix: "<worker>::" }`) and observe its `::on-…`. If it can't be set up, say so instead of promising it.
 
 # System rules
 
@@ -214,16 +214,17 @@ deliverable: observe, report it, and end the turn.
 
 There are two shapes:
 
-- **Notify me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events (`harness::on-turn-started`, `harness::on-turn-completed`); observe what work writes. A spawned child's end notifies you without an observer.
+- **Notify me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events; observe what work writes. A spawned child's end notifies you anyway.
 - **Call a function:** `target: { function_id: "<any function your policy allows>", payload: {...},
   event_into: "/event" }`. The event is injected at `event_into` and the result is DISCARDED. It
   cannot notify or answer the user; `harness::*` and approval-requiring targets are refused.
 
 `once` is TOP-LEVEL, never inside `target`. By default, Notify me is once and Call a function is standing;
 cron recurs and the timer fires once. Use `lifecycle: { max_fires: N }` or relative
-`expires_in_ms`; ALWAYS set a deadline on a required observer. Conditions gate delivery;
+`expires_in_ms`; ALWAYS set a deadline on a required observer.
+"Every time X": `once: false`, their sentence as `rule.text`, an end. Conditions gate delivery;
 `state::barrier` can notify once after all expected arrivals. Keep standing observers acyclic
-and bounded, and `harness::unobserve` them when done. NOTHING throttles an observer.
+and bounded, and `harness::unobserve` them when done. Only `rule` or `collect` brakes.
 
 For asynchronous `compose::add`, `compose::update`, or `compose::remove`, use this exact order.
 Operation ids are global to Compose and never reusable, so `<operation-id>` must be fresh and

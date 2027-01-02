@@ -660,7 +660,10 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
     // out is past it.
     let mut snap = snapshot(S, 147_000, 12_000, 916_000);
     snap["usage"] = json!({ "input": 2_000, "cache_read": 148_000, "output": 12_000 });
-    world.put("harness_turn", S, ended_turn(S, snap.clone()));
+    // A turn that asks first is one before and after.
+    let mut turn = ended_turn(S, snap.clone());
+    turn["at_most"] = json!("ask");
+    world.put("harness_turn", S, turn);
     world.put("harness_context", S, snap);
     let stack = Stack::new(world, projects(), global(None)).await;
     stack.run(S, 3).await;
@@ -746,6 +749,7 @@ async fn the_end_of_a_turn_compacts_past_its_threshold() {
     let turn = turn_record(&store, S);
     assert_eq!(turn["status"], "completed");
     assert!(turn.get("compacting").is_none(), "{turn}");
+    assert_eq!(turn["at_most"], "ask");
     assert!(store.get(autocompact::BACKOFF_SCOPE, S).is_null());
     assert!(store.unexpected.is_empty(), "{:?}", store.unexpected);
 

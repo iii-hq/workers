@@ -8,7 +8,7 @@ use crate::functions::send::{self, DeliveryChannel};
 use crate::side_chat::tests::{Again, Fake, MAIN, code, main_record};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{
-    CallCheckpoint, CallState, FunctionPolicy, TurnOptions, TurnRecord, TurnStatus,
+    AtMost, CallCheckpoint, CallState, FunctionPolicy, TurnOptions, TurnRecord, TurnStatus,
 };
 
 const LOOK: &str = "home::look";
@@ -523,6 +523,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 written_at: None,
                 voice: None,
                 keyed: false,
+                held: crate::types::turn::Held::default(),
             },
         )
         .await
@@ -2169,6 +2170,126 @@ async fn the_turns_own_list_asks_nothing() {
     // Another machine's is a function like any.
     let laptop = called_in(&fake.deps, &turn, todo, "laptop", items, true).await;
     assert!(denied(&laptop));
+}
+
+/// Prevents: "every time the build fails, look why" pushing or mailing by
+/// itself at night, because the chat has full access.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_rule_started_asks_whatever_the_conversation_may() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = Some(serde_json::from_value(from_chats()).unwrap());
+    assert!(runs(&called(&fake.deps, &turn, POST, json!({})).await));
+
+    turn.at_most = Some(AtMost::Ask);
+    for free in FREE {
+        assert!(runs(&called(&fake.deps, &turn, free, json!({})).await));
+    }
+    // "Always allow this here" does not count, and is not offered.
+    keep_always(&fake.deps, MAIN, POST).await.unwrap();
+    let card = asked(&fake, &mut turn, POST).await;
+    let permission = card.card.permission.clone().unwrap();
+    assert_eq!(permission["always"], "none");
+    choose(&fake.deps, &card, "Allow once").await.unwrap();
+    over(&fake).await;
+
+    // Nobody to ask: it does not run. Once the turn is over, it is as ever.
+    turn.status = TurnStatus::Running;
+    let outside = called_in(&fake.deps, &turn, POST, "default", json!({}), false).await;
+    assert!(denied(&outside));
+    turn.status = TurnStatus::Completed;
+    let outside = called_in(&fake.deps, &turn, POST, "default", json!({}), false).await;
+    assert!(runs(&outside));
+}
+
+/// Prevents: a rule's turn reading the whole disk unasked, where no approval
+/// gate holds the conversation to its folder or it has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_rule_started_reads_unasked_only_in_its_folder() {
+    use crate::filesystem_scope::FilesystemBoundary::{ConfiguredRoots, Workspace};
+    const READ: &str = "coder::read-file";
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = Some(serde_json::from_value(from_chats()).unwrap());
+    turn.options.metadata = Some(crate::types::turn::fs_scope_metadata("/w"));
+    let boundary = async |turn: &TurnRecord| fake.deps.filesystem_boundary(READ, Some(turn)).await;
+    assert_eq!(boundary(&turn).await, ConfiguredRoots, "no gate here");
+
+    turn.at_most = Some(AtMost::Ask);
+    assert_eq!(boundary(&turn).await, Workspace);
+    for free in FREE_IN_A_FOLDER {
+        assert!(runs(&called(&fake.deps, &turn, free, json!({})).await));
+    }
+    let elsewhere = called_in(&fake.deps, &turn, READ, "laptop", json!({}), true).await;
+    assert!(held(&elsewhere));
+
+    turn.options.metadata = None;
+    turn.step += 1;
+    for asks in FREE_IN_A_FOLDER {
+        assert!(!runs(&called(&fake.deps, &turn, asks, json!({})).await));
+    }
+}
+
+/// A gate's release does not say which answer it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_rule_started_takes_only_the_harnesss_card_for_a_yes() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = Some(serde_json::from_value(from_chats()).unwrap());
+    turn.at_most = Some(AtMost::Ask);
+    let released = async |by: &str, call: &str| {
+        let args = json!({});
+        release(&fake.deps, &turn, by, call, POST, "default", args, None).await
+    };
+    assert!(runs(&released(HOLDER, "fc_1").await));
+    assert!(runs(&released(consulted::HOLDER, "fc_2").await));
+    assert!(held(
+        &released(crate::hooks::APPROVAL_GATE_ID, "fc_3").await
+    ));
+    assert!(held(&released("test::hook", "fc_4").await));
+}
+
+/// Its conversation's own policy asks about nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_rule_started_takes_its_card_with_it_when_it_ends() {
+    let (fake, mut turn) = limited().await;
+    turn.options.functions = Some(serde_json::from_value(from_chats()).unwrap());
+    turn.at_most = Some(AtMost::Ask);
+    asked(&fake, &mut turn, POST).await;
+    withdraw_cards(&fake.deps, &turn).await;
+    let cards = ask_store::all(&fake.deps).await.unwrap();
+    assert_eq!(cards[0].state, AskState::Withdrawn);
+}
+
+/// Prevents: a rule's turn running what its conversation refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_rule_started_gets_nothing_on_top() {
+    let (fake, mut turn) = limited().await;
+    turn.at_most = Some(AtMost::Ask);
+    assert!(denied(
+        &called(&fake.deps, &turn, "home::import", json!({})).await
+    ));
+    turn.options.functions = Some(FunctionPolicy {
+        allow: vec!["home::*".into()],
+        ..FunctionPolicy::default()
+    });
+    assert!(denied(&called(&fake.deps, &turn, POST, json!({})).await));
+    assert!(held(&called(&fake.deps, &turn, LOOK, json!({})).await));
+}
+
+/// Its question comes after the refusals: what no queue may call is not asked
+/// about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_a_rule_started_asks_before_it_queues() {
+    let (fake, mut turn) = limited().await;
+    let functions = json!({ "allow": ["*"], "deny": [REFUND] });
+    turn.options.functions = Some(serde_json::from_value(functions).unwrap());
+    turn.at_most = Some(AtMost::Ask);
+    for (function, asks) in [(REFUND, false), ("harness::spawn", false), (SHIP, true)] {
+        for (queue, args) in queued_ways(function, json!({ "id": 1 })) {
+            turn.step += 1;
+            let outcome = called(&fake.deps, &turn, queue, args.clone()).await;
+            let is = [held(&outcome), denied(&outcome)];
+            assert_eq!(is, [asks, !asks], "{queue} {args}: {outcome:?}");
+        }
+    }
 }
 
 /// A call inside another says nothing of the conversation that makes it, so a

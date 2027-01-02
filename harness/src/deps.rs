@@ -68,6 +68,15 @@ pub struct Deps {
     /// ([`crate::bindings::expiry`]); the binding store cancels a binding's
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
+    /// When the collected events of a standing rule go out, by binding id; see
+    /// [`crate::bindings::brake`].
+    pub collect_timers: crate::timer::OneShots,
+    /// The rules whose collected events wait for the end of a turn; see
+    /// [`crate::bindings::turn_ends`].
+    pub turn_ends: crate::bindings::turn_ends::TurnEnds,
+    /// One writer of a rule's brake at a time, by binding id: a flood would
+    /// lose its compare-and-set again and again.
+    pub brake_locks: SessionLocks,
     pub ask_timers: crate::timer::OneShots,
     /// Coalesced signals for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
@@ -143,6 +152,9 @@ impl Deps {
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
+            collect_timers: crate::timer::OneShots::new(),
+            turn_ends: crate::bindings::turn_ends::TurnEnds::default(),
+            brake_locks: SessionLocks::new(),
             ask_timers: crate::timer::OneShots::new(),
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),
@@ -167,13 +179,14 @@ impl Deps {
 
     /// The boundary stamped on a scoped call to `function_id`: the configured
     /// [`WorkerConfig::filesystem_boundary`] over the hook-detected one. A turn
-    /// that asked to be held to its folder is, over both.
+    /// that asked to be held to its folder is, over both, and so is one that
+    /// asks first: what it reads unasked is in its folder.
     pub async fn filesystem_boundary(
         &self,
         function_id: &str,
-        turn: Option<&crate::types::turn::TurnOptions>,
+        turn: Option<&crate::types::turn::TurnRecord>,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        if turn.is_some_and(|options| options.keeps_to_folder()) {
+        if turn.is_some_and(|turn| turn.options.keeps_to_folder() || turn.asks_first().is_some()) {
             return crate::filesystem_scope::FilesystemBoundary::Workspace;
         }
         crate::filesystem_scope::effective_boundary(

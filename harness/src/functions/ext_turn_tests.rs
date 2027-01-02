@@ -2915,6 +2915,40 @@ async fn a_direct_observer_for_a_foreign_session_starts_a_turn_in_its_worker() {
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
+// Prevents: a program making an observer just after a turn that asks first, whose
+// turns then ask about nothing for as long as it lives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_observer_is_held_to_the_sessions_last_turn() {
+    use crate::types::turn::AtMost;
+    let asks = Some(AtMost::Ask);
+    for (last, elsewhere, held) in [(asks, false, asks), (None, false, None), (asks, true, None)] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        if elsewhere {
+            foreign_session(&stack);
+        }
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.status = TurnStatus::Completed;
+        turn.options.functions = WorkerConfig::default().default_functions;
+        turn.at_most = last;
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
+        let observed = crate::functions::observe::direct_observe(
+            &stack.deps,
+            direct_observe_req(json!({
+                "session_id": "s1", "function_id": "state::on-changed", "namespace": "default",
+                "filters": { "input.scope": { "$eq": "run" } }, "label": "notes", "once": false
+            })),
+        )
+        .await
+        .unwrap();
+        let bindings = stack.deps.bindings().await;
+        let binding = bindings.get(&observed.observer_id).await.unwrap().unwrap();
+        assert_eq!(binding.at_most, held, "elsewhere: {elsewhere}");
+    }
+}
+
 // Prevents: a notification that lands mid-turn and never runs, or runs as if a person
 // typed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2929,6 +2963,7 @@ async fn an_observer_notification_during_a_foreign_turn_runs_after_it() {
         AgentMessage::user_text("[notification] done"),
         Some("e_fire_1"),
         Some(&origin),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -3038,6 +3073,7 @@ async fn try_notice(
         AgentMessage::user_text("[notification] condition failed"),
         Some(entry_id),
         Some(&json!({ "notification": true, "binding": "sub_1" })),
+        crate::types::turn::Held::default(),
     )
     .await
 }

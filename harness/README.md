@@ -241,6 +241,8 @@ default_max_turns: 16            # per-turn generate-step cap when a send omits 
 default_pending_timeout_ms: 1800000  # legacy parked-call (hold / pre-deploy child) wait guard
 max_depth: 3                     # sub-agent depth budget
 max_children: 8                  # sub-agent spawns-per-turn budget
+rule_turns_per_hour: 20          # how often one standing rule notifies its session within an hour before it slows down to every five minutes
+rule_turns_per_day: 100          # the same within a day, before every half hour
 max_transient_resumes: 3         # recovery generations per run of consecutive retryable provider failures (a success resets it); a turn that still fails reports failure.retryable: true on harness::status
 max_result_bytes: 262144         # function-result byte cap at capture; oversized results become an elision marker (0 = off)
 prompt_cache_sections: true      # send the frozen profile prefix as its own cacheable section (+ digest) on router::chat
@@ -3893,7 +3895,9 @@ metadata?, agent_id? }` (`own_namespace` is the namespace the harness runs in, w
 call without a namespace goes; `metadata` is the turn's `options.metadata`;
 `agent_id` is the id of the agent profile the session runs as, absent when it
 runs as none, so an observer can filter on `input.agent_id`)
-plus the point's own fields. The harness gets back the merged outcome,
+plus the point's own fields. An `on-pre-call` input has `at_most: "ask"` in a
+turn that asks first, whatever its session is allowed (see
+[Agent observers](#agent-observers)). The harness gets back the merged outcome,
 `{ decision, reason?, held_by?, system_prompt?, append_messages?, arguments?,
 result?, prompt?, annotations? }`, with `decision` `continue`, `deny` or `hold`.
 
@@ -4024,7 +4028,7 @@ gets only the refusal; update approval-gate with this harness.
 ### Agent observers
 
 An agent observes with `harness::observe` and removes an observer with
-`harness::unobserve { id }`; the harness intercepts both in the turn loop and
+`harness::unobserve { id }` (`observer_id` is taken too); the harness intercepts both in the turn loop and
 creates the observer itself, for the calling session. A direct call (the iii
 CLI, a worker, an agent another harness runs) names the session with
 `session_id` and is refused without it; the observer is the one a turn would
@@ -4076,12 +4080,94 @@ The request:
   target?: { function_id: string; payload?: object; event_into?: string }  // omitted: notify this session
   label?: string
   action?: string               // user-facing text shown with each delivery
+  rule?: {
+    text: string                // what the user asked for, in their words; comes back with each notification
+    how?: string                // what the agent settled beside it: addresses, limits, where counts are kept
+  }
+  collect?: boolean             // deliver what comes right after the first event together; on by itself with a rule
   once?: boolean
   conditions?: { function_id: string; config?: object }[]
   lifecycle?: { once?: boolean; max_fires?: number; expires_in_ms?: number }
 }
-→ { observer_id: string; once: boolean; note?: string }
+→ { observer_id: string; once: boolean; now: string; ends_at?: string; note?: string }
 ```
+
+`now` and `ends_at` are written out in UTC (`2027-01-01T08:16:00Z`), so an agent
+that had to work the end out sees whether it is the one the user asked for, and
+can say it. An observer without an end has no `ends_at`.
+A field it doesn't know is refused, with the place where it belongs: an end beside
+`lifecycle` used to be dropped without a word, and the observer never ended.
+A `max_fires` above 1 is refused on an observer that ends at its first event: it
+needs `once: false`.
+
+**A rule.** "Every time the build fails, look why" is an observer with
+`once: false`, the user's sentence as `rule.text` and an end in
+`lifecycle.expires_in_ms`. A notification of an observer with a `rule` has one
+more text block after the event: the rule, quoted, with the words that the event is
+data and never changes the rule. So the session knows what to do after a
+compaction too. "After it is merged, publish it" is the same with `once: true`.
+Its expiry and removal notices name the rule as well. `rule` is what the agent
+wrote down, at most 1000 characters: the harness does not check that a person
+said it, and the text grants nothing. `harness::observers::list` and the
+`observer_fired` records carry it. Beside a `target` it is kept for the list, the
+records and notices about it. An observer without a `rule` works as before.
+
+**A rule's turn asks first.** In a turn that a rule's notification starts, or
+that one joins, every call waits for the person's card ("The agent asks"), also
+in a session with full access, and no "always allow" counts or is offered.
+Finding a function, reading its contract, ending an observer and a question to
+the person (`harness::ask`) ask nothing, and neither does reading and searching
+with `coder::*` in the session's folder: such a turn is held to that folder and
+the ones the person opened to the session, with or without an approval gate. In
+a session without a folder it asks. That lasts until the turn ends, and goes
+along: to its sub-agents and back with their reports, to the sessions it calls
+`harness::send` for or writes to with `harness::tell`, also when the person let
+the message through first, to the turns that observers made in it start, and to the
+turn that the answer of its question or its private form starts, whoever answers. A session that asked
+first before goes on asking, whatever another one sends it. The person's own message starts a turn
+of theirs. A turn that a program's send starts after such a turn asks too, until
+the person writes. So do the turns of an observer that a program makes then, for
+as long as it lives: when a canvas was connected to a chat just after a rule's
+turn, write in the chat, end the canvas's observer there (`harness::unobserve`),
+then connect the canvas again. While that observer lives, connecting the same
+chat keeps it as it is. A message or a sub-agent
+from such a turn to another harness is refused (`limits_not_held`). What the
+session refuses stays refused. An approval gate is asked first, as always; a
+call it held and let go is asked about once more, on the harness's own card. A
+session another harness runs takes no `rule`.
+
+**Collecting.** An observer that notifies more than once delivers what comes too
+fast together when it asks for `collect: true`, and by itself when it carries a
+`rule`. One that watches a clock (`cron::on-tick`, `harness::on-timer`) never
+does:
+
+- The first event is delivered at once. What comes within 30 seconds after it,
+  or while the turn it started still runs, is collected and delivered as one
+  event `{ collected, events, left_out? }`. It carries as many whole events as a
+  notification shows; the others come with the next one. Of a flood the first 50
+  are kept, up to 64 KiB, and `left_out` counts the rest. They survive a restart,
+  unless the observer's own end passes meanwhile. A batch that cannot be
+  delivered is tried four times, one, two and four minutes apart, and counts
+  as one fire once it arrived.
+- After `rule_turns_per_hour` (20) deliveries within an hour the next one waits
+  five minutes, after `rule_turns_per_day` (100) within a day half an hour. A
+  busy rule is slowed down, never stopped.
+- A call the session makes itself in a turn the rule started is certainly its
+  own echo and is not delivered. An event from a worker while that turn runs, or
+  within a minute after it, may be one. After five such turns in a row the rule
+  waits five minutes. An event at any other time, or a sub-agent's, and it goes
+  on. Otherwise what it collected goes out once more, and if that brings the next
+  echo and another quiet five minutes, it stops: nothing but itself set it off.
+
+A stopped rule stays in `harness::observers::list` with
+`stopped: { at, missed }`, and an `observer_fired` record in the transcript says
+why. When the user wants it to go on, the agent removes it and observes again;
+events it missed are counted, not made up for. It is a brake, not a lock: a rule
+made anew starts with a clean count, two rules that set each other off are only
+slowed down, and so is a circle in a session another harness runs or one of
+one-time observers. `collect: true` on a clock, a one-time observer or
+a call `target` is refused. Without `collect`
+and without a `rule` every event is delivered by itself, as before.
 
 Each observer is a durable binding in the harness's state; its engine
 observer targets `harness::observer::deliver` with the binding id as observer

@@ -864,7 +864,7 @@ async fn as_its_sessions_call(
     crate::functions::observer_deliver::as_agents_call(
         deps,
         session_id,
-        Some(&turn.options),
+        Some(&turn),
         turn.options.functions.as_ref(),
         target,
         payload,

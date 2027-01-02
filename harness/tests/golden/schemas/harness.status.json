@@ -247,6 +247,18 @@
         ],
         "type": "string"
       },
+      "AtMost": {
+        "description": "What a turn may do without asking. Set by the harness, never by a caller.",
+        "oneOf": [
+          {
+            "description": "It asks as in the mode `manual`, and \"always allow\" does not count. A value this harness does not know counts as this one.",
+            "enum": [
+              "ask"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ChildRef": {
         "properties": {
           "function_call_id": {
@@ -939,6 +951,17 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "at_most": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AtMost"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the turn that takes it in may do without asking: a send from a limited turn, or a notification that limits."
+          },
           "carry_on": {
             "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
             "type": "boolean"

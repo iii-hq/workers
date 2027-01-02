@@ -623,6 +623,7 @@ fn agent_message(from: &str, text: &str) -> Message {
         chat,
         turn_id: "t".into(),
         verified: false,
+        at_most: None,
     };
     written(&from, text, None)
 }
@@ -753,7 +754,15 @@ async fn what_no_turn_began_to_read_is_given_again_and_once() {
         .unwrap();
     let say = async || {
         let text = AgentMessage::user_text("The person declined".to_string());
-        inject_once(&stack.deps, "api", text, "e_msg_1_told", Marks::default()).await
+        inject_once(
+            &stack.deps,
+            "api",
+            text,
+            "e_msg_1_told",
+            Marks::default(),
+            HeldTo::default(),
+        )
+        .await
     };
     // Beside it, the chat says that the turn failed.
     let said = || {
@@ -1151,4 +1160,58 @@ async fn peers_finds_no_chat_by_a_private_value() {
         "by its id"
     );
     assert_eq!(list(json!({ "search": "docs site" })).await, []);
+}
+
+// Prevents: a turn that a rule started, which asks before each call, and has another chat do
+// the work without asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_turn_that_asks_first_writes_is_read_in_one_that_asks_too() {
+    let stack = stack().await;
+    stack.data.lock().unwrap().sessions.insert(
+        "own".into(),
+        json!({ "session_id": "own", "title": "Notes", "harness": III, "metadata": {} }),
+    );
+    let at_most = async || {
+        let turn = crate::state::get_turn(&stack.deps.iii, "own", 1_000).await;
+        turn.unwrap().unwrap().at_most
+    };
+    for asks in [None, Some(AtMost::Ask)] {
+        let mut last = crate::types::turn::tests::record();
+        last.session_id = "own".into();
+        last.turn_id = "t_own".into();
+        last.status = crate::types::turn::TurnStatus::Completed;
+        crate::state::put_turn(&stack.deps.iii, &last, 1_000)
+            .await
+            .unwrap();
+        let mut message = agent_message("shop", "Please tidy the notes.");
+        message.at_most = asks;
+        // As it is kept while the person is asked.
+        let message: Message = serde_json::from_value(json!(message)).unwrap();
+        deliver(&stack.deps, "own", &message, "person", None)
+            .await
+            .unwrap();
+        assert_eq!(at_most().await, asks);
+    }
+    // A chat of another harness can't be held to that.
+    let mut message = agent_message("shop", "Please tidy the notes.");
+    message.at_most = Some(AtMost::Ask);
+    let refused = deliver(&stack.deps, "api", &message, "direct", None).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    // Nor is the person asked first about what comes to nothing.
+    let chat = |id: &str| Chat {
+        session_id: id.into(),
+        harness: "cc-steer".into(),
+        ..Chat::default()
+    };
+    let from = Caller {
+        chat: chat("shop"),
+        turn_id: "t".into(),
+        verified: true,
+        at_most: Some(AtMost::Ask),
+    };
+    let refused = route(&stack.deps, &from, &chat("docs"), message).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    assert!(cards(&stack).await.is_empty());
 }

@@ -334,6 +334,29 @@ export interface ContextUsageReport {
   autocompact?: SnapshotAutocompact | null
 }
 
+/** A call the harness holds until the person answers its card, as the card
+ *  tells it: what the harness asks about, never what the transcript says. */
+export interface HeldCall {
+  sessionId: string
+  questionId: string
+  /** The card's question: an answer names it. */
+  header: string
+  functionId: string
+  /** What the harness asks, with the machine when it is another one. */
+  what: string
+  /** The arguments as text, as the harness has them. */
+  input: string
+  /** The arguments are not whole: nobody can approve what they can't read. */
+  truncated: boolean
+  /** The labels of the card's choices; an answer is one of them. */
+  allow: string
+  deny: string
+  /** Absent when every such call asks. */
+  always?: string
+}
+
+export type HeldCallDecision = 'allow' | 'always' | 'deny'
+
 export interface ChatBackend {
   /** stable identifier used by the playground for telemetry / labels */
   readonly id: string
@@ -477,6 +500,15 @@ export interface ChatBackend {
    * events rung during an outage are gone. Returns an unsubscribe.
    */
   onAskChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * The calls of the session that wait for the person on a card of the
+   * harness's own, by function call id: an open entry of `harness::ask::list`
+   * that asks about a call (a conversation's limits, `functions.ask`). A call
+   * the approval gate holds is not among them.
+   */
+  heldCalls?(sessionId: string): Promise<ReadonlyMap<string, HeldCall>>
+  /** Answer such a card (`harness::ask::answer`) with one of its choices. */
+  answerHeldCall?(call: HeldCall, choice: string): Promise<void>
   /**
    * Clear a stale question card (`harness::ask::dismiss`): the harness
    * closes the ask entry as dismissed and delivers nothing, so the agent is

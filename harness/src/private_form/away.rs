@@ -365,6 +365,7 @@ async fn tell(deps: &Deps, outage: Outage) {
             AgentMessage::user_text(message.clone()),
             Some(&format!("e_secrets_missed_{at}_{session_id}")),
             Some(&json!({ "notification": true, "missed_events": { "from": from, "to": to } })),
+            crate::types::turn::Held::default(),
         ))
         .await;
         if let Err(error) = sent {

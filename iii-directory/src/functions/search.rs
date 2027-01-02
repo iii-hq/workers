@@ -387,7 +387,7 @@ normal discovery.";
 const SEARCH_GUIDANCE_REPEAT: &str = "Same rules as the search guidance earlier in this \
 session: choose the smallest candidate set from `workers`, fetch their contracts in ONE \
 engine::functions::info call before first use, and search again only for unmet external \
-capabilities.";
+capabilities. Events are never listed here.";
 
 const SEARCH_REFINE_GUIDANCE: &str = "No functions matched these capabilities. When the need is to BUILD something no function \
 covers — authoring a worker, registering a new engine function, running custom code — the \
@@ -413,6 +413,23 @@ engine function — read the shipped how-to instead: directory::skills::list, th
 directory::skills::get { id: \"<id>\" }. Do not search for intrinsic reasoning, \
 summarization, planning, or formatting. Always write every `capabilities` entry in English, \
 even when the user writes in another language; preserve proper names, URLs, and function IDs.";
+
+/// An event source is private, so the corpus has none, and the agent would take
+/// the event for impossible. With every answer that lists no installed function,
+/// and with a session's first one that does: what it lists may be unrelated.
+const SEARCH_EVENTS_NOTE: &str = "Events are never listed here, so this does NOT mean that \
+something cannot be observed. To hear when something happens, first find the worker it would come \
+from: call engine::workers::list, which also names the ones this search did not offer. Then list \
+its functions with engine::functions::list { prefix: \"<worker>::\" } and observe its `::on-…` \
+function.";
+
+fn nothing_installed(installable: bool) -> String {
+    let guidance = match installable {
+        true => SEARCH_INSTALL_GUIDANCE,
+        false => SEARCH_REFINE_GUIDANCE,
+    };
+    format!("{SEARCH_EVENTS_NOTE} {guidance}")
+}
 
 const SEARCH_SKILLS_NOTE: &str = "The `skills` entries are installed how-to documents whose \
 content matches the requested capabilities: before acting on such a capability, read the \
@@ -1655,12 +1672,11 @@ Search again without `namespace` to search every namespace."
                     format!("{filtered} {SEARCH_INSTALL_NOTE}")
                 }
             }
-            _ if installable.is_empty() => SEARCH_REFINE_GUIDANCE.to_string(),
-            _ => SEARCH_INSTALL_GUIDANCE.to_string(),
+            _ => nothing_installed(!installable.is_empty()),
         }
     } else {
         let mut guidance = if first_send("guidance") {
-            SEARCH_GUIDANCE.to_string()
+            format!("{SEARCH_GUIDANCE} {SEARCH_EVENTS_NOTE}")
         } else {
             SEARCH_GUIDANCE_REPEAT.to_string()
         };
@@ -3268,6 +3284,7 @@ mod tests {
         let loaded = search().await;
         assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
         assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+        assert!(loaded.guidance.contains(SEARCH_EVENTS_NOTE));
     }
 
     /// The rounds of the process are the ones [`refresh_catalog`] uses.
@@ -4868,6 +4885,20 @@ mod tests {
         assert_eq!(section[0].name, "email");
         assert_eq!(section[0].functions.len(), 2);
         assert_eq!(section[1].name, "telegram-bot");
+    }
+
+    /// Prevents: an agent that takes an event for impossible because the search,
+    /// which has no events, found none.
+    #[test]
+    fn an_answer_without_a_function_says_where_events_are() {
+        for (installable, rest) in [
+            (false, "No functions matched"),
+            (true, "No INSTALLED function matched"),
+        ] {
+            let guidance = nothing_installed(installable);
+            assert!(guidance.contains("engine::functions::list { prefix:"));
+            assert!(guidance.contains(rest), "{guidance}");
+        }
     }
 
     #[test]

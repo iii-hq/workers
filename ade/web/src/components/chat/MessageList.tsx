@@ -59,6 +59,7 @@ import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
+import type { HeldCall, HeldCallDecision } from '@/lib/backend/types'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
   assistantCopyText,
@@ -171,6 +172,11 @@ interface MessageListProps {
     decision: 'allow' | 'deny',
     namespace?: string,
     pendingAt?: number,
+  ) => Promise<void>
+  /** Answers the card of a call the harness holds itself. */
+  onAnswerHeldCall?: (
+    call: HeldCall,
+    decision: HeldCallDecision,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
@@ -563,6 +569,7 @@ export function MessageList({
   startedBy,
   onResolveApproval,
   onAlwaysAllow,
+  onAnswerHeldCall,
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   onConfigureProvider,
@@ -1747,6 +1754,7 @@ export function MessageList({
             onShowObservers={onShowObservers}
             onResolveApproval={onResolveApproval}
             onAlwaysAllow={onAlwaysAllow}
+            onAnswerHeldCall={onAnswerHeldCall}
             onResolveFilesystemAccess={onResolveFilesystemAccess}
             onManageFilesystemAccess={onManageFilesystemAccess}
             workingDir={workingDir}
@@ -1847,6 +1855,7 @@ export function MessageList({
           defaultOpenCalls={defaultOpenCalls}
           onResolveApproval={onResolveApproval}
           onAlwaysAllow={onAlwaysAllow}
+          onAnswerHeldCall={onAnswerHeldCall}
           onResolveFilesystemAccess={onResolveFilesystemAccess}
           onManageFilesystemAccess={onManageFilesystemAccess}
           workingDir={workingDir}
@@ -2081,6 +2090,7 @@ interface FunctionCallGroupProps {
   defaultOpenCalls?: boolean
   onResolveApproval?: MessageListProps['onResolveApproval']
   onAlwaysAllow?: MessageListProps['onAlwaysAllow']
+  onAnswerHeldCall?: MessageListProps['onAnswerHeldCall']
   onResolveFilesystemAccess?: MessageListProps['onResolveFilesystemAccess']
   onManageFilesystemAccess?: MessageListProps['onManageFilesystemAccess']
   workingDir?: string | null
@@ -2187,6 +2197,7 @@ function FunctionCallGroup({
   defaultOpenCalls,
   onResolveApproval,
   onAlwaysAllow,
+  onAnswerHeldCall,
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   workingDir,
@@ -2429,6 +2440,7 @@ function FunctionCallGroup({
           }
           onResolveApproval={onResolveApproval}
           onAlwaysAllow={onAlwaysAllow}
+          onAnswerHeldCall={onAnswerHeldCall}
           onResolveFilesystemAccess={onResolveFilesystemAccess}
           onManageFilesystemAccess={onManageFilesystemAccess}
           workingDir={workingDir}

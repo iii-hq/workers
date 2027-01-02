@@ -160,6 +160,34 @@
   person knows: `unheld: true`, which its turns carry too. A worker may say why it
   holds nobody to one now (`limits_detail` of its description, in
   `harness::harnesses::list` and in the refusal).
+- **A rule's turn asks first.** A turn started by an observer with a `rule` asks
+  before each call but a plain read, whatever its session is allowed, and so do
+  its sub-agents, the observers it makes and the turn an answer to its question
+  starts.
+- **`harness::observe` says what time it is and when the observer ends.** Its answer has
+  `now` and `ends_at`, written out in UTC, so an agent that had to work the end out sees
+  whether it is the one the user asked for. `harness::unobserve` takes `observer_id` too,
+  the name `harness::observe` answers with.
+- **`harness::observe` refuses a field it doesn't know** and says where it belongs. An end
+  beside `lifecycle` was dropped without a word: the observer never ended, and the agent
+  told the user it did. A `max_fires` above 1 on an observer that ends at its first event
+  is refused too.
+- **The default prompt says what "when", "every" and "until" ask for:** something still to
+  come, to be set up now, and how to find the event.
+- **An observer can collect.** With `collect: true` on `harness::observe`, and by
+  itself with a `rule`, a repeating observer that notifies delivers its first
+  event at once and what comes right after it together, `{ collected, events }`;
+  past `rule_turns_per_hour` (20) and `rule_turns_per_day` (100) it slows down.
+  One that only sets itself off stops: `harness::observers::list` has
+  `stopped { at, missed }`, and the transcript says why. Other observers are
+  delivered as before.
+- **A standing rule keeps the user's own words.** `harness::observe` takes
+  `rule: { text }`, the sentence the user asked for ("every time the build
+  fails, look why"). Each notification of that observer ends with it, so a session still
+  knows what to do after a compaction, and `harness::observers::list` and the
+  `observer_fired` records show it. The prompt and the function's description
+  say how "every time" is set up: `once: false`, the rule and an end. An
+  observer without a `rule` works and reads as before.
 - **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
   `options.voice.returnable` gives words said aloud back in every conversation when
   something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call

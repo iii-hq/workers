@@ -15,6 +15,7 @@
 //! for a function `ask_each` names, nor for one that is denied. A sub-agent
 //! starts without it.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use iii_sdk::IIIClient;
@@ -32,7 +33,7 @@ use crate::functions::send::is_compact_command;
 use crate::hooks::runner::PreCallOutcome;
 use crate::policy::CompiledPolicy;
 use crate::side_chat::consult::judge as consulted;
-use crate::types::turn::{FunctionPolicy, TurnRecord};
+use crate::types::turn::{AtMost, FunctionPolicy, TurnRecord};
 use judged::{Asks, By, Called, Judged, Made, judged};
 
 pub(crate) use judged::{FILES_ONLY, also_calls, in_another_stack, starts_elsewhere};
@@ -629,12 +630,63 @@ pub async fn release(
             )
             .await
     };
-    let asked = if [HOLDER, consulted::HOLDER, crate::hooks::APPROVAL_GATE_ID].contains(&held_by) {
+    // Only a card of the harness's own says which call the person allowed. A
+    // turn that asks first takes no other for a yes.
+    let by_gate = held_by == crate::hooks::APPROVAL_GATE_ID && record.asks_first().is_none();
+    let asked = if by_gate || [HOLDER, consulted::HOLDER].contains(&held_by) {
         Asked::Allowed
     } else {
         Asked::NotYet
     };
     judge(deps, record, call_id, function_id, namespace, hooked, asked).await
+}
+
+/// What a turn that asks first calls without asking: it finds a function,
+/// reads what it takes and ends what it observes.
+const FREE: [&str; 6] = [
+    "directory::search_functions",
+    "directory::skills::get",
+    "engine::functions::info",
+    "engine::functions::list",
+    "harness::observers::list",
+    "harness::unobserve",
+];
+
+/// The same in the session's folder, which such a turn is held to
+/// ([`Deps::filesystem_boundary`]). Without a folder they reach whatever the
+/// worker does, and ask.
+const FREE_IN_A_FOLDER: [&str; 4] = [
+    "coder::list-folder",
+    "coder::read-file",
+    "coder::search",
+    "coder::tree",
+];
+
+fn is_free(record: &TurnRecord, function_id: &str, namespace: &str) -> bool {
+    let in_folder = record.options.filesystem_root().is_some();
+    call_card::is_here(function_id, namespace)
+        && (FREE.contains(&function_id) || in_folder && FREE_IN_A_FOLDER.contains(&function_id))
+}
+
+/// The policy these limits judge a call of this turn by; `None`: nothing asks
+/// here. A turn that asks first ([`TurnRecord::asks_first`]) is asked about
+/// everything its session may call, but for what [`is_free`].
+fn in_force<'a>(
+    record: &'a TurnRecord,
+    function_id: &str,
+    namespace: &str,
+) -> Option<Cow<'a, FunctionPolicy>> {
+    let policy = record.options.functions.as_ref()?;
+    match record.asks_first() {
+        Some(AtMost::Ask) if !is_free(record, function_id, namespace) => {
+            let mut asks = policy.clone();
+            let mut asked = std::mem::take(&mut asks.allow);
+            asked.extend(asks.ask.take().unwrap_or_default());
+            asks.ask = Some(asked);
+            Some(Cow::Owned(asks))
+        }
+        _ => policy.asks().then_some(Cow::Borrowed(policy)),
+    }
 }
 
 /// What the limits of a conversation say of a call that no turn holds
@@ -701,13 +753,13 @@ async fn judge(
     let PreCallOutcome::Continue { arguments, .. } = &hooked else {
         return hooked;
     };
-    let policy = CompiledPolicy::from(record.options.functions.as_ref());
     // As the hooks left it, and by what the conversation allows by now.
     let session_id = &record.session_id;
+    let allowed = CompiledPolicy::from(record.options.functions.as_ref());
     if let Err(reason) = inner_calls(
         deps,
         session_id,
-        Some(&policy),
+        Some(&allowed),
         function_id,
         Some(namespace),
         arguments,
@@ -716,10 +768,10 @@ async fn judge(
     {
         return PreCallOutcome::Deny(reason);
     }
-    let functions = record.options.functions.as_ref();
-    if !functions.is_some_and(FunctionPolicy::asks) {
+    let Some(policy) = in_force(record, function_id, namespace) else {
         return hooked;
-    }
+    };
+    let policy = CompiledPolicy::from(Some(policy.as_ref()));
     // A tool of the turn, which reaches nothing but it.
     if function_id == crate::todo::TODO_ID
         && call_card::is_here(function_id, namespace)
@@ -733,7 +785,9 @@ async fn judge(
         payload: arguments,
     };
     let mut ruled = judged(&policy, call, &[], false);
-    if matches!(ruled, Judged::Asks(_)) && asked != Asked::Allowed {
+    // "Always allow this here" is not for a turn that asks first.
+    let free = record.asks_first().is_none();
+    if matches!(ruled, Judged::Asks(_)) && asked != Asked::Allowed && free {
         match always(deps, &record.session_id).await {
             Ok(always) => ruled = judged(&policy, call, &always, false),
             Err(error) => {
@@ -765,7 +819,7 @@ async fn judge(
             call_id,
             question_id: call_card::question_id("lm_", record, call_id),
             card,
-            always: (!asks.each).then(|| always_here(&named)),
+            always: (!asks.each && free).then(|| always_here(&named)),
             asker: "The agent asks",
             on_deny: "The agent goes on without it",
             deliver_to: DELIVER_TO,
@@ -831,7 +885,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
 pub(crate) async fn withdraw_cards(deps: &Deps, record: &TurnRecord) {
     consulted::withdraw_cards(deps, &record.session_id, &record.turn_id).await;
     let functions = record.options.functions.as_ref();
-    if functions.is_some_and(|policy| policy.asks()) {
+    if record.at_most.is_some() || functions.is_some_and(|policy| policy.asks()) {
         call_card::withdraw(deps, &record.session_id, &record.turn_id, DELIVER_TO).await;
     }
 }

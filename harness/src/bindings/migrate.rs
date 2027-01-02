@@ -535,6 +535,7 @@ async fn notify_retired(deps: &Deps, binding: &Binding, watched: &str, why: &str
         crate::types::message::AgentMessage::user_text(notice),
         Some(&format!("e_untranslated_{}", binding.id)),
         Some(&json!({ "notification": true, "binding": binding.id })),
+        crate::types::turn::Held::To(binding.limits_to()),
     )
     .await
     {

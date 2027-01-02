@@ -159,9 +159,14 @@ impl AgentMessage {
 
     /// A user text message (the `harness::send` string-sugar form).
     pub fn user_text(text: impl Into<String>) -> Self {
+        Self::user_texts([text])
+    }
+
+    /// One block for each text.
+    pub fn user_texts(texts: impl IntoIterator<Item = impl Into<String>>) -> Self {
         AgentMessage::User(UserMessage {
             role: UserRoleTag::User,
-            content: vec![ContentBlock::text(text)],
+            content: texts.into_iter().map(ContentBlock::text).collect(),
             timestamp: Self::now_ms(),
         })
     }

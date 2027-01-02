@@ -52,6 +52,7 @@ import {
   toSkillOptions,
   toSystemPromptOptions,
 } from './harness-send'
+import { type HeldCardsReply, heldCallOf } from './held-calls'
 import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
 import {
   disposeSessionObserver,
@@ -80,6 +81,7 @@ import type {
   CompactResult,
   ContextUsageReport,
   HarnessSwitchResult,
+  HeldCall,
   QueuedMessagePreview,
   StreamEvent,
 } from './types'
@@ -970,6 +972,41 @@ async function realAskStates(
   return states
 }
 
+async function realHeldCalls(
+  sessionId: string,
+): Promise<ReadonlyMap<string, HeldCall>> {
+  const client = await getIiiClient()
+  const held = new Map<string, HeldCall>()
+  let cursor: string | undefined
+  do {
+    const reply = await client.call<HeldCardsReply>('harness::ask::list', {
+      session_id: sessionId,
+      state: 'open',
+      limit: 200,
+      ...(cursor ? { cursor } : {}),
+    })
+    for (const entry of reply?.entries ?? []) {
+      const call = heldCallOf(entry)
+      if (call) held.set(call.id, call.held)
+    }
+    cursor = reply?.cursor || undefined
+  } while (cursor)
+  return held
+}
+
+async function realAnswerHeldCall(
+  call: HeldCall,
+  choice: string,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call('harness::ask::answer', {
+    session_id: call.sessionId,
+    question_id: call.questionId,
+    answers: [{ header: call.header, choice }],
+    by: { channel: 'chat' },
+  })
+}
+
 async function realDismissAsk(
   sessionId: string,
   questionId: string,
@@ -1305,6 +1342,8 @@ export const realBackend: ChatBackend = {
   onNeedsYouChanged: realOnNeedsYouChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
+  heldCalls: realHeldCalls,
+  answerHeldCall: realAnswerHeldCall,
   dismissAsk: realDismissAsk,
   settleAsk: realSettleAsk,
   disposeObserver: realDisposeObserver,

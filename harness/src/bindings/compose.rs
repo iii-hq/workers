@@ -334,6 +334,8 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
+            at_most: None,
             created_at: 0,
         }
     }

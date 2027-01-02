@@ -85,9 +85,7 @@ pub(crate) async fn outside_scope(
     Ok(OutsideScope {
         root: record.options.filesystem_root().map(str::to_string),
         grants: crate::filesystem_grants::roots(&deps.iii, session_id, timeout).await?,
-        boundary: deps
-            .filesystem_boundary(function_id, Some(&record.options))
-            .await,
+        boundary: deps.filesystem_boundary(function_id, Some(record)).await,
     })
 }
 
@@ -145,7 +143,7 @@ pub async fn handle(
         .and_then(|rec| rec.options.filesystem_root())
         .map(str::to_string);
     let filesystem_boundary = deps
-        .filesystem_boundary(&req.call.function_id, record.as_ref().map(|r| &r.options))
+        .filesystem_boundary(&req.call.function_id, record.as_ref())
         .await;
     let mut arguments = crate::filesystem_scope::inject(
         &req.call.function_id,
