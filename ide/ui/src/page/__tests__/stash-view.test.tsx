@@ -2,7 +2,7 @@ import type { ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ContextMenuItem } from '../ContextMenu'
 import { gitStashApply, gitStashBranch, gitStashClear } from '../git-actions'
-import { type GitStash, stashFileSource } from '../git-log'
+import { type GitStash, gitStashList, stashFileSource } from '../git-log'
 import { StashView } from '../StashView'
 import { refuseUnderAgents } from '../working-chats'
 import { mount } from './bare-hooks'
@@ -109,7 +109,7 @@ async function render() {
   const clear = () => find<Dialog>((p) => p.title === 'Clear all stashes?')
   const unstash = () => find<Dialog>((p) => p.confirmLabel === 'Unstash')
   const box = (label: string) => find<Box>((p) => p.label === label)
-  return { view, host, onOpenDiff, choose, clear, unstash, box }
+  return { view, props, host, onOpenDiff, choose, clear, unstash, box }
 }
 
 // Calls are counted per test, whatever order the tests run in.
@@ -128,7 +128,19 @@ describe("a stash's menu", () => {
     clear().onConfirm()
     await settle()
     expect(clear().open).toBe(false)
-    expect(gitStashClear).toHaveBeenCalledWith(host, '/repo')
+    expect(gitStashClear).toHaveBeenCalledWith(host, '/repo', ['s0', 's1'])
+  })
+
+  it('clears what it asked about, also when the list grew while it asked', async () => {
+    const { view, props, host, choose, clear } = await render()
+    choose('Clear')
+    const added = { ref: 'stash@{0}', sha: 's2', time: 0, branch: 'agent', message: 'the agent’s' }
+    vi.mocked(gitStashList).mockResolvedValueOnce([added, ...stashes])
+    view.rerender({ ...props, refreshEpoch: 1 })
+    await settle()
+    clear().onConfirm()
+    await settle()
+    expect(gitStashClear).toHaveBeenCalledWith(host, '/repo', ['s0', 's1'])
   })
 
   it('unstashes here with the boxes ticked, or onto a new branch, each time from fresh boxes', async () => {
@@ -138,7 +150,7 @@ describe("a stash's menu", () => {
     box('Reinstate index').onChange({ currentTarget: { checked: true } })
     unstash().onConfirm('')
     await settle()
-    expect(gitStashApply).toHaveBeenCalledWith(host, '/repo', 'stash@{0}', false, true)
+    expect(gitStashApply).toHaveBeenCalledWith(host, '/repo', 's0', false, true)
 
     choose('Unstash')
     expect(box('Pop stash').checked).toBe(false)
@@ -147,7 +159,7 @@ describe("a stash's menu", () => {
     unstash().onConfirm('feat/x')
     await settle()
     expect(refuseUnderAgents).toHaveBeenCalledWith(host, '/repo')
-    expect(gitStashBranch).toHaveBeenCalledWith(host, '/repo', 'feat/x', 'stash@{0}')
+    expect(gitStashBranch).toHaveBeenCalledWith(host, '/repo', 'feat/x', 's0')
     expect(gitStashApply).not.toHaveBeenCalled()
   })
 

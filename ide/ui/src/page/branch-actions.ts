@@ -10,7 +10,9 @@
    through `shell::exec` in argv form. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { git, gitStashPush, run } from './git-actions'
+import { errorMessage } from '@iii-dev/console-ui/format'
+import { git, gitStashApply, gitStashDrop, gitStashPush, run } from './git-actions'
+import { gitStashList } from './git-log'
 
 /** A rebase, a merge or a pull can take a while on a big branch. */
 const LONG_MS = 120_000
@@ -102,34 +104,53 @@ export class RemoteDiverged extends Error {
     drop them (force). */
 export type CheckoutMode = 'plain' | 'smart' | 'force'
 
-const stashTip = async (host: Host, cwd: string) =>
-  (await git(host, cwd, ['--no-optional-locks', 'rev-parse', '-q', '--verify', 'refs/stash'])).stdout.trim()
-
 /** `git switch <args>` in place, local changes treated as `mode` says; what
     to add to the note (a stash that could not come back cleanly). */
 async function switchIn(host: Host, cwd: string, args: string[], mode: CheckoutMode): Promise<string> {
-  let stashed = false
-  if (mode === 'smart') {
-    const before = await stashTip(host, cwd)
-    await gitStashPush(host, cwd, { message: `smart checkout: ${args[args.length - 1]}`, includeUntracked: true })
-    stashed = (await stashTip(host, cwd)) !== before
+  // Every worktree adds to the same stashes, maybe one in this very moment: the
+  // mark finds this one again. Not its whole message, whose spaces git changes.
+  const mark = `(${Math.floor(Math.random() * 0x1000000)
+    .toString(16)
+    .padStart(6, '0')})`
+  const message = `smart checkout: ${args[args.length - 1]} ${mark}`
+  let stashed: string | null = null
+  if (mode === 'smart' && (await gitStashPush(host, cwd, { message, includeUntracked: true }))) {
+    const all = await gitStashList(host, cwd).catch(() => [])
+    stashed = all.find((stash) => stash.message.endsWith(mark))?.sha ?? null
+    if (stashed === null) {
+      throw new Error(
+        `nothing was switched: your changes are in the stash “${message}”, which could not be found again`,
+      )
+    }
+  }
+  /** Brings the changes back; what to add to the note. */
+  const bringBack = async (sha: string, index: boolean, otherwise: string): Promise<string> => {
+    try {
+      await gitStashApply(host, cwd, sha, false, index)
+    } catch {
+      return otherwise
+    }
+    return gitStashDrop(host, cwd, sha).then(
+      () => '',
+      (error: unknown) => `; your changes are back, but the stash “${message}” was not dropped: ${errorMessage(error)}`,
+    )
   }
   const out = await git(host, cwd, ['switch', '--quiet', ...(mode === 'force' ? ['--force'] : []), ...args], LONG_MS)
   if (out.exit_code !== 0) {
     // Nothing moved: the changes go back where they were, or say where they wait.
     let kept = ''
-    if (stashed) {
-      const back = await git(host, cwd, ['stash', 'pop', '--index'])
-      if (back.exit_code !== 0) kept = '; your changes stay in the newest stash: pop it in Source control'
+    if (stashed !== null) {
+      kept = await bringBack(stashed, true, `; your changes stay in the stash “${message}”: pop it in Source control`)
     }
     const files = mode === 'plain' ? overwrittenFiles(`${out.stderr}\n${out.stdout}`) : null
     throw files === null ? new Error(`${reason(out, 'git switch')}${kept}`) : new CheckoutBlocked(files)
   }
-  if (!stashed) return ''
-  const back = await git(host, cwd, ['stash', 'pop'])
-  return back.exit_code === 0
-    ? ''
-    : '; your changes conflict with it: resolve them in Source control (they stay in the newest stash too)'
+  if (stashed === null) return ''
+  return bringBack(
+    stashed,
+    false,
+    `; your changes conflict with it: resolve them in Source control (they stay in the stash “${message}” too)`,
+  )
 }
 
 /** `git switch <branch>` in place. Git refuses a branch another worktree has

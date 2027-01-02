@@ -108,7 +108,7 @@ export function useSourceControl(
   refreshEpoch: number,
   active: boolean,
   onChanged: () => void,
-  page: { git: GitState | null; refresh: (options?: { quiet?: boolean; now?: boolean }) => Promise<unknown> },
+  page: { git: GitState | null; refresh: (options?: { quiet?: boolean; now?: boolean }) => Promise<GitState | null> },
 ): SourceControlState {
   const [phase, setPhase] = useState<SourceControlPhase>('idle')
   const [branch, setBranch] = useState<string | null>(null)
@@ -125,6 +125,8 @@ export function useSourceControl(
   const [refreshing, setRefreshing] = useState(false)
   // The last derive when Refresh was pressed: a later one answers it.
   const refreshedAfterRef = useRef(0)
+  /** How often Refresh was pressed. */
+  const pressesRef = useRef(0)
   /** Refresh was pressed, and its derive has not started. */
   const derivesNowRef = useRef(false)
   const { git: pageGit, refresh: refreshPage } = page
@@ -253,7 +255,11 @@ export function useSourceControl(
     setRefreshing(true)
     // The refresh bumps the epoch, so the view derives again even when the
     // page's status comes back unchanged.
-    void refreshPage({ now: true })
+    const press = ++pressesRef.current
+    void refreshPage({ now: true }).then((state) => {
+      // It failed. Where a newer read followed, the page says nothing of it.
+      if ((state === null || state.kind === 'error') && press === pressesRef.current) setRefreshing(false)
+    })
   }, [refreshPage])
 
   const perform = useCallback(

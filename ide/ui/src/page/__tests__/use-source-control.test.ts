@@ -99,6 +99,19 @@ describe('the commit panel', () => {
     await settle()
     expect(repo.runs).toEqual(['rev-parse --verify', 'diff --no-ext-diff'])
     expect(panel.result).toMatchObject({ phase: 'ready', refreshing: false })
+
+    // One that failed, and that a newer read overtook: no epoch follows it. It
+    // ends its own press only, not a later one.
+    const fails: (() => void)[] = []
+    refresh.mockImplementation(() => new Promise((resolve) => fails.push(() => resolve(null))))
+    panel.result.reload()
+    panel.result.reload()
+    fails[0]()
+    await settle()
+    expect(panel.result.refreshing).toBe(true)
+    fails[1]()
+    await settle()
+    expect(panel.result).toMatchObject({ phase: 'ready', refreshing: false })
     panel.unmount()
   })
 
