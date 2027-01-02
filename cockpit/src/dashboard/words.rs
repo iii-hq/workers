@@ -24,6 +24,11 @@ pub fn unquoted(text: &str, most: usize) -> String {
     line(text, most).replace('"', "’")
 }
 
+/// Whether whoever reads `text` sees all that it says.
+pub fn shows_all(text: &str) -> bool {
+    seen(text) == text
+}
+
 /// `text` without the characters that show nothing. The ones that join the
 /// letters of some scripts, and the parts of an emoji, stay where they do.
 fn seen(text: &str) -> String {

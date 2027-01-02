@@ -2,8 +2,9 @@ name: Router writing prompts
 run-name: Eval · router_writing_prompts · ${{ github.event_name }}
 
 # The titles and drafts of llm-router, written by a real model: 41 fixed cases,
-# three times each, with and without the editorial rules. The result is in the
-# run's summary. About 250 short calls to a small model.
+# three times each, with and without the editorial rules. Then 19 verdicts on a
+# goal, three times each. The result is in the run's summary. About 300 short
+# calls to a small model.
 
 on:
   schedule:

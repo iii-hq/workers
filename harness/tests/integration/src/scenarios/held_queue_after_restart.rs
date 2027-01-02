@@ -1,4 +1,4 @@
-//! INT-060: a message that waits behind a turn when the harness dies is held
+//! INT-103: a message that waits behind a turn when the harness dies is held
 //! by the next harness process. The turn goes on and ends without it, and only
 //! `harness::resume_queued` sends it.
 
@@ -12,7 +12,7 @@ use crate::evidence_data::message_text;
 use crate::fixtures::ScenarioFixture;
 
 pub(super) fn scenario() -> ScenarioFixture {
-    const ID: &str = "INT-060";
+    const ID: &str = "INT-103";
     const MESSAGE: &str = "Call the recorder once.";
     // Too short to name the chat's language: a send that does waits for the
     // step that is running, which is what serves it here.

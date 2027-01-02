@@ -53,6 +53,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::linked_items;
 use crate::titles::regenerate;
 
 pub const SEND_ID: &str = "harness::send";
@@ -441,6 +442,34 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         link_card::ID,
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINK_ID,
+        linked_items::LINK_DESC,
+        |d, r| async move { linked_items::link(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::UNLINK_ID,
+        linked_items::UNLINK_DESC,
+        |d, r| async move { linked_items::unlink(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINKS_ID,
+        linked_items::LINKS_DESC,
+        |d, r| async move { linked_items::links(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINKED_CHATS_ID,
+        linked_items::LINKED_CHATS_DESC,
+        |d, r| async move { linked_items::linked_chats(&d, r).await },
     );
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
@@ -1259,10 +1288,10 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::agent::extend` and
-    /// `harness::todo`, which the model must find. The sidechat functions
-    /// of phase 2 are control-plane too (D37), and so are phase 4's
-    /// `harness::retry` and `harness::metrics::account-split`.
+    /// `harness::link-card`) plus `harness::agent::extend`, `harness::todo` and
+    /// the links of a chat (`harness::link` and its kin), which the model must
+    /// find. The sidechat functions of phase 2 are control-plane too (D37), and
+    /// so are phase 4's `harness::retry` and `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;
@@ -1354,7 +1383,10 @@ mod tests {
                 "harness::ask",
                 "harness::ask::list",
                 "harness::ask::withdraw",
+                "harness::link",
                 "harness::link-card",
+                "harness::linked-chats",
+                "harness::links",
                 "harness::metrics",
                 "harness::observe",
                 "harness::observers::dispose",
@@ -1365,6 +1397,7 @@ mod tests {
                 "harness::status",
                 "harness::tell",
                 "harness::todo",
+                "harness::unlink",
                 "harness::unobserve",
             ]
         );
