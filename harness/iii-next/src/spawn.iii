@@ -105,7 +105,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   }
 
   const a = Arrival { id: "e_task_${uuid().replace("-", "")}", entry_id: "e_task_${uuid().replace("-", "")}", session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
-  const made = SessionInit { title: Some(name), metadata: Some(marks(parent_id, parent, shown)) }
+  const made = SessionInit { title: Some(name), metadata: Some(marks(parent_id, parent, shown, call_id)) }
   const as_child = Parentage {
     link: parent_id.map(p => { session_id: p, turn_id: parent.map(t => t.turn_id).or(""), function_call_id: call_id }),
     depth: parent.map(p => p.depth + 1).or(0), leaf: !o.orchestrator,
@@ -150,10 +150,10 @@ fn belongs(id: String, parent: String, in_turn: Bool): Bool throws SendError {
   if in_turn && owner != Some(parent) { throw InvalidRequest { why: "session `${id}` already exists and ${owner ?> { Some(o) => "belongs to parent `${o}`", None => "is nobody's child" }}; omit session_id to start a new child, or name one that you started" } }
   return true
 }
-fn marks(parent_id: String?, parent: Talk?, shown: Display): Json {
+fn marks(parent_id: String?, parent: Talk?, shown: Display, call_id: String): Json {
   const m: Json = {}
   const looks: Json = { name: shown.name }
-  return m.also("project_id", parent_id.then(p => about_of(p)).then(m => m.text_at("metadata.project_id"))).also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("subagent_display", Some(looks.also("icon", shown.icon).also("color", shown.color)).filter(_ => shown.name != ""))
+  return m.also("project_id", parent_id.then(p => about_of(p)).then(m => m.text_at("metadata.project_id"))).also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("function_call_id", parent.map(_ => call_id)).also("subagent_display", Some(looks.also("icon", shown.icon).also("color", shown.color)).filter(_ => shown.name != ""))
 }
 /// A child works within what its parent may do. It looks up the functions it is given, and does not lead others unless it was started for that.
 /// Its effort is that of the spawn, then of its profile, then of its parent.

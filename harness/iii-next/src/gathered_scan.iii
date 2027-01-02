@@ -1,0 +1,142 @@
+// What the messages of a conversation name: pages, pull requests, pictures and files. A message is read once, and a later call reads on.
+
+const PARTS_OF_URL = r"(?i)https?://[^\s<>\x22`]+"
+const TITLED_URL = r"(?i)\[(?P<title>[^\]\n]+)\]\((?P<url>https?://[^\s)]+)\)"
+const PULL_REQUEST = r"(?i)^https?://(?:www\.)?github\.com/(?P<owner>[\w.-]+)/(?P<name>[\w.-]+)/pull/(?P<number>\d+)"
+/// Conversations whose messages stay read.
+const MOST_SCANS = 256
+
+/// `fetched`: the page was read, and not only named.
+type FoundLink = { url: String, title: String?, fetched: Bool }
+type FoundPull = { repo: String, number: Int, created: Bool }
+/// A file that somebody attached, or that the agent wrote (it has a `path`).
+type FoundFile = { attachment_id: String?, name: String, mime: String, size: Int?, path: String?, sent: Bool }
+type FoundImage = { attachment_id: String?, mime: String, block_index: Int, sent: Bool }
+/// What a call did to one file. `change_id` names what the ide knows of it.
+type Touch = { path: String, action: String, from: String?, change_id: String?, size: Int? }
+/// What one message names.
+type Found = { entry_id: String, at: Int, links: FoundLink[] = [], pulls: FoundPull[] = [], files: FoundFile[] = [], images: FoundImage[] = [], touches: Touch[] = [] }
+/// A call whose result says later if it came to anything.
+type CallMade = { entry_id: String, function_id: String, url: String?, markdown: Bool = false, touches: Touch[] = [] }
+/// `key` says which state of the conversation this is, and is None while it can still change.
+type Scan = { key: String?, last: String?, used: Int = 0, found: Found[] = [], asked: Map<String, CallMade> }
+resource Scans = memory<Scan>() aside
+
+/// All that a conversation names, the oldest first. The last message is read again: it may have been still written.
+fn scan_of(c: Conversation): Found[] {
+  const key = if c.status == Some("working") { None } else { Some("${c.message_count}:${c.updated_at}") }
+  const old = Scans.get(c.session_id)
+  if key != None && old.then(o => o.key) == key { return old.map(o => o.found).or([]) }
+  // Another branch of the conversation does not hold that message, and then these are all that it has.
+  const start: Json = old.then(o => o.last) ?> { Some(id) => { { entry_id: id } }, None => null }
+  const rows = rows_from(c.session_id, start)
+  const same = old.filter(o => o.last != None && rows.first().map(r => r.entry_id) == o.last)
+  const scan = read_on(c.session_id, same.map(o => { ..o, found: o.found.filter(f => Some(f.entry_id) != o.last) }).or(Scan { asked: map() }), rows)
+  Scans.set(c.session_id, { ..scan, key, used: uptime() })
+  for id in Scans.keys().sorted_by(id => Scans.get(id).map(s => s.used).or(0)).take(max(Scans.keys().len() - MOST_SCANS, 0)) { Scans.delete(id) }
+  return scan.found
+}
+session::on-deleted ~> (gone: Gone) => { Scans.delete(gone.session_id) }
+fn read_on(session_id: String, old: Scan, rows: Row[]): Scan {
+  let s = old
+  for r in rows {
+    const m = r.message ?> { Some(m) => m, None => { continue } }
+    let asked = s.asked
+    for a in asked_in(r.entry_id, m) { asked.set(a.id, a.asked) }
+    // An agent behind ACP says only when a call is over what it was, in the message that made it.
+    const late = asked.get(m.text_at("function_call_id").or("")).filter(a => a.entry_id != r.entry_id && Some(a.function_id) != m.text_at("function_id") && m.text_at("function_id").or("").starts_with("agent::"))
+    late ?> { Some(a) => { for n in asked_in(a.entry_id, ask("session::get-message", { session_id, entry_id: a.entry_id }).get("entry").then(e => e.get("message")).or({})) { asked.set(n.id, n.asked) } }, None => {} }
+    const f = found_in_message(r.entry_id, m, m.text_at("function_call_id").then(id => asked.get(id)))
+    s = { ..s, last: Some(r.entry_id), asked, found: if f == (Found { entry_id: f.entry_id, at: f.at }) { s.found } else { s.found.concat([f]) } }
+  }
+  return s
+}
+
+fn asked_in(entry_id: String, m: Json): { id: String, asked: CallMade }[] =
+  m.items_at("content").filter(b => b.text_at("type") == Some("function_call")).map(b => {
+    const c = call_of(b.text_at("id").or(""), b.text_at("function_id").or(""), b.get("arguments").or({}))
+    const a = c.arguments
+    const url = if c.function_id == "web::fetch" { a.text_at("url") } else if c.function_id == "agent::fetch" { either(a.text_at("input.url"), a.text_at("title").then(t => urls_in(t).first())) } else { None }
+    return { id: c.id, asked: CallMade { entry_id, function_id: c.function_id, url, markdown: a.text_at("format") == Some("markdown"), touches: touches_asked(c.function_id, a) } }
+  })
+
+fn found_in_message(entry_id: String, m: Json, asked: CallMade?): Found {
+  const role = m.text_at("role").or("")
+  const content = m.items_at("content")
+  const sent = role == "user"
+  const texts = content.filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text").or(""))
+  const made = m.text_at("function_id") == Some("github::pr::create")
+  const named = texts.flat_map(t => links_in(t)).concat(if made { m.text_at("details.url").map(url => [FoundLink { url, fetched: false }]).or([]) } else { [] })
+  const pulls = named.map(l => pull_of(l.url)).compact().map(p => { ..p, created: made })
+  const images = content.indexed().filter(b => b.value.text_at("type") == Some("image")).map(b => FoundImage { attachment_id: b.value.text_at("attachment_id"), mime: b.value.text_at("mime").or(""), block_index: b.index, sent })
+  const attached = content.filter(b => b.text_at("type") == Some("file")).map(b => FoundFile { attachment_id: b.text_at("attachment_id"), name: b.text_at("name").or(""), mime: b.text_at("mime").or(""), size: b.int_at("size"), sent })
+  const base = Found { entry_id, at: m.int_at("timestamp").or(0), pulls, images, files: attached }
+  if role != "function_result" { return { ..base, links: named.filter(l => pull_of(l.url) == None) } }
+  const a = asked.filter(_ => m.bool_at("is_error") != Some(true)) ?> { Some(a) => a, None => { return base } }
+  const details = m.get("details").or({})
+  const touches = touches_done(a, details, texts.join("\n"))
+  const written = if is_write(a.function_id) { touches.map(t => FoundFile { name: t.path.split("/").last().or(t.path), mime: mime_of(t.path), size: t.size, path: Some(t.path), sent: false }) } else { [] }
+  return { ..base, touches, files: attached.concat(written), links: page_read(a, details) ?> { Some(l) => [l], None => [] } }
+}
+
+// ── pages
+
+fn urls_in(text: String): String[] = text.match_all(PARTS_OF_URL).map(m => m.text.replace_match(r"[).,;:!?'\x22\]]+$", _ => ""))
+/// A link in Markdown has a title.
+fn links_in(text: String): FoundLink[] {
+  const titles = text.match_all(TITLED_URL).map(m => FoundLink { url: m.url, title: Some(m.title), fetched: false })
+  return urls_in(text.replace_match(TITLED_URL, m => " ${m.url} ")).filter(u => host_of(u) != None).map(url => titles.find(t => t.url == url).or(FoundLink { url, fetched: false }))
+}
+fn host_of(url: String): String? = url.find_match(r"(?i)^https?://(?:[^/?#@]*@)?(?P<host>[^/?#]+)").map(m => m.host.lower())
+fn pull_of(url: String): FoundPull? = url.find_match(PULL_REQUEST).then(m => m.number.int().map(number => FoundPull { repo: "${m.owner}/${m.name}".lower(), number, created: false }))
+/// The page that a call fetched: where it ended, and its first heading.
+fn page_read(a: CallMade, details: Json): FoundLink? {
+  const url = a.url?
+  const status = details.int_at("status").or(200)
+  if a.function_id == "web::fetch" && (details.bool_at("ok") != Some(true) || status < 200 || status >= 400) { return None }
+  return Some({ url: details.text_at("final_url").or(url), title: if a.markdown { details.text_at("body").then(b => first_heading(b)) } else { None }, fetched: true })
+}
+fn first_heading(text: String): String? = text.find_match(r"(?m)^#{1,6}[ \t]+(?P<title>.*?)[ \t]*#*[ \t]*$").map(m => m.title).filter(t => t != "")
+
+// ── files
+
+const DOES = [
+  { id: "coder::read-file", action: "read" }, { id: "coder::create-file", action: "created" }, { id: "coder::update-file", action: "edited" }, { id: "coder::delete-file", action: "deleted" }, { id: "coder::move", action: "moved" },
+  { id: "shell::fs::write", action: "edited" }, { id: "fs::write", action: "edited" },
+  { id: "agent::read", action: "read" }, { id: "agent::edit", action: "edited" }, { id: "agent::delete", action: "deleted" }, { id: "agent::move", action: "moved" },
+]
+fn is_write(function_id: String): Bool = function_id == "shell::fs::write" || function_id == "fs::write"
+fn action_of(function_id: String): String? = DOES.find(d => d.id == function_id).map(d => d.action)
+/// What the arguments of a call say. Only looking if a file is there (`stat`) is no reading.
+fn touches_asked(function_id: String, a: Json): Touch[] {
+  const action = action_of(function_id) ?> { Some(x) => x, None => { return [] } }
+  if function_id.starts_with("agent::") {
+    const places = a.items_at("locations").map(l => l.text_at("path")).compact()
+    const input = ["path", "file_path", "filePath", "TargetFile", "AbsolutePath", "file"].map(k => a.text_at("input.${k}")).compact().take(1)
+    return if action == "moved" && places.len() > 1 { [Touch { path: places[places.len() - 1], action, from: Some(places[0]) }] } else { (if places.is_empty() { input } else { places }).map(path => Touch { path, action }) }
+  }
+  const list = a.items_at("paths").concat(a.items_at("files"))
+  return (if list.is_empty() { [a] } else { list }).filter(f => f.bool_at("stat") != Some(true)).map(f => either(f.string(), either(f.text_at("path"), f.text_at("to"))).map(path => Touch { path, action, from: f.text_at("from"), size: f.text_at("content").map(t => t.len()) })).compact()
+}
+/// What came of a call. Its result knows the whole path of each file, and which of them failed; one that was cut leaves the arguments.
+fn touches_done(a: CallMade, details: Json, text: String): Touch[] {
+  const action = action_of(a.function_id) ?> { Some(x) => x, None => { return [] } }
+  if a.function_id == "agent::edit" && a.touches.is_empty() { return text.match_all(r"(?m)^Edited (?P<path>/.+)$").map(m => Touch { path: m.path.trim(), action }) }
+  const rows = details.items_at("results").concat(if details.text_at("path") != None { [details] } else { [] })
+  if rows.is_empty() { return a.touches }
+  const done = rows.filter(r => r.bool_at("success") != Some(false) && (action != "read" || r.get("content") != None))
+  return done.map(r => either(r.text_at("path"), r.text_at("to")).map(path => Touch { path, action, from: r.text_at("from"), change_id: r.text_at("change_id") })).compact()
+}
+const MIMES = [
+  { end: "md", mime: "text/markdown" }, { end: "json", mime: "application/json" }, { end: "html", mime: "text/html" }, { end: "css", mime: "text/css" }, { end: "csv", mime: "text/csv" }, { end: "txt", mime: "text/plain" }, { end: "pdf", mime: "application/pdf" },
+  { end: "png", mime: "image/png" }, { end: "jpg", mime: "image/jpeg" }, { end: "jpeg", mime: "image/jpeg" }, { end: "gif", mime: "image/gif" }, { end: "svg", mime: "image/svg+xml" }, { end: "webp", mime: "image/webp" }, { end: "zip", mime: "application/zip" },
+]
+fn mime_of(path: String): String = MIMES.find(m => path.lower().ends_with(".${m.end}")).map(m => m.mime).or("application/octet-stream")
+
+test "addresses in a text" {
+  expect urls_in("(see https://a.example.com/b). \"https://a.example.com/q?x=1\";") == ["https://a.example.com/b", "https://a.example.com/q?x=1"]
+  expect host_of("https://user@Example.com:8080/x?y") == Some("example.com:8080") && host_of("ftp://x") == None
+  expect pull_of("https://github.com/O/r/pull/7/files") == Some({ repo: "o/r", number: 7, created: false }) && pull_of("https://github.com/o/r/issues/1") == None
+  expect links_in("[a](https://x.example.com)[b](https://y.example.com/z).").map(l => l.title.or("")) == ["a", "b"]
+  expect first_heading("text\n#hashtag\n### Real one ##\n# Later") == Some("Real one") && first_heading("no heading") == None
+}
