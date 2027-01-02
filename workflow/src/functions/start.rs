@@ -113,7 +113,7 @@ struct RequestWire {
     /// call from an agent turn, the `workflow::stamp-reply` hook fills it from
     /// the call's description.
     title: Option<String>,
-    /// An ended run (completed, failed or cancelled, kept 24 hours after it ends)
+    /// An ended run (completed, failed or cancelled, kept for a day or longer after it ends)
     /// to resume: a node it finished (`done`) settles with that result instead of
     /// running again when its id, task, reads, schema, model, provider, profile,
     /// system_prompt, functions, folder, effort, fanout, when and call are
@@ -2855,7 +2855,7 @@ fn reuse_source(
     def: Result<Option<WorkflowDef>, WorkflowError>,
 ) -> Result<(WorkflowRunRecord, WorkflowDef), WorkflowError> {
     let refuse = |why: String| Err(WorkflowError::InvalidDef(format!("from_run `{id}`{why}")));
-    let gone = ": no such run. A run is deleted 24 hours after it ends; start without \
+    let gone = ": no such run. A run is deleted a day or more after it ends; start without \
                 `from_run` to run every node";
     let run = match run {
         Ok(Some(run)) => run,

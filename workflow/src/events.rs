@@ -401,7 +401,7 @@ fn admit(run_id: &str, found: Option<bool>) -> Result<(), ObserveRejection> {
     if found == Some(false) {
         return Err(ObserveRejection::new(
             "UNKNOWN_RUN",
-            format!("no run {run_id}: unknown, or it ended more than 24 h ago and was collected"),
+            format!("no run {run_id}: unknown, or it ended and was collected since"),
         ));
     }
     Ok(())
