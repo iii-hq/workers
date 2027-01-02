@@ -1,0 +1,93 @@
+// The programs of this worker: browsers, `ffmpeg`, `curl` and the other steps of an install. The `programs` worker runs them.
+
+import { Said } from programs
+
+/// One of them, by a name that nobody can guess.
+type Launch = {
+  up: Bool,
+  pid: Int?,
+  /// What it wrote as its errors, as long as somebody wants to know.
+  words: String,
+  listened: Bool,
+  /// Why it did not start.
+  failed: String?,
+  /// `exit status: 1`
+  how: String?,
+}
+resource Launches = memory<Launch>() aside
+
+const MOST_WORDS = 65536
+const START_WITHIN = 40000
+
+fn new_launch(): String = uuid().replace("-", "")
+/// Starts it, and gives its number. `finish_program` or `end_program` has to follow.
+fn open_program(launch: String, program: String, args: String[], variables: Map<String, String>? = None, input: String? = None): Int? throws BrowserError {
+  Launches.set(launch, { up: false, pid: None, words: "", listened: true, failed: None, how: None })
+  follow_program(launch, program, args, variables.or(map()), input) with { wait: false }
+  const end = uptime() + START_WITHIN
+  while uptime() < end {
+    const l = Launches.get(launch) ?> { Some(l) => l, None => throw failed("failed to spawn ${program}: it was ended") }
+    l.failed ?> { Some(why) => { Launches.delete(launch); throw failed("failed to spawn ${program}: ${why}") }, None => {} }
+    if l.up { return l.pid }
+    const _more = wait_for("launch ${launch}", end - uptime())
+  }
+  end_program(launch)
+  throw failed("failed to spawn ${program}: it took too long")
+}
+fn follow_program(launch: String, program: String, args: String[], variables: Map<String, String>, input: String?) {
+  listen_to(launch, program, args, variables, input) ?> {
+    Ok(_) => {}
+    Err(e) => note_launch(launch, l => if l.up { { ..l, how: Some("unknown, as ${e.message}") } } else { { ..l, failed: Some(e.message) } })
+  }
+}
+/// Notes what it says, until it is over.
+fn listen_to(launch: String, program: String, args: String[], variables: Map<String, String>, input: String?) {
+  for s in programs::open({ name: launch, program, args, env: variables, input, error_lines: true, errors_kept: 0 }) {
+    s ?> {
+      Opened { pid } => note_launch(launch, l => { ..l, up: true, pid })
+      ErrorLine { text } => note_launch(launch, l => if l.listened && l.words.len() < MOST_WORDS { { ..l, words: "${l.words}${text}\n" } } else { l })
+      Ended { how } => note_launch(launch, l => { ..l, up: true, how: Some(how) })
+      _ => {}
+    }
+  }
+}
+fn note_launch(launch: String, change: (Launch) => Launch) {
+  Launches.get(launch) ?> { Some(l) => { Launches.set(launch, change(l)); bring("launch ${launch}", true) }, None => {} }
+}
+/// All that it wrote so far.
+fn heard_from(launch: String): String = Launches.get(launch).map(l => l.words).or("")
+fn runs_still(launch: String): Bool = Launches.get(launch).map(l => l.how == None).or(false)
+/// How it ended, when it did.
+fn ending_of(launch: String): String? = Launches.get(launch).then(l => l.how)
+/// It is up, and what it writes from now on is not kept.
+fn hush(launch: String) { note_launch(launch, l => { ..l, words: "", listened: false }) }
+fn await_exit(launch: String, within: Int) {
+  const end = uptime() + within
+  while runs_still(launch) && uptime() < end { const _more = wait_for("launch ${launch}", end - uptime()) }
+}
+/// Ends it, when it is not over yet, and forgets it.
+fn end_program(launch: String) {
+  if runs_still(launch) {
+    programs::stop({ name: launch }) ?> { Ok(_) => {}, Err(e) => log.debug("a program did not stop", { error: e.message }) }
+    await_exit(launch, 5000)
+  }
+  Launches.delete(launch)
+}
+/// Gives it `within` to end by itself. `how` is None when that was not enough.
+fn finish_program(launch: String, within: Int): { how: String?, words: String } {
+  await_exit(launch, within)
+  const end = { how: ending_of(launch), words: heard_from(launch).trim() }
+  end_program(launch)
+  return end
+}
+
+/// One short command with all that it says, or None when it did not run to its end.
+fn ran(program: String, args: String[], within: Int): { well: Bool, how: String, output: String, errors: String }? = programs::run({ program, args, timeout_ms: within }) ?> {
+  Ok(r) => if r.timed_out { None } else { Some({ well: r.well, how: r.how, output: r.output, errors: r.errors }) }
+  Err(e) => {
+    log.debug("a command did not run", { program, code: e.code, error: e.message })
+    None
+  }
+}
+/// What it says, and None when it fails.
+fn said_by(program: String, args: String[], within: Int = 10000): String? = ran(program, args, within).filter(r => r.well).map(r => r.output)

@@ -60,17 +60,8 @@ fn keep_build(dir: String, b: ProvidedBuild, archive: String, name: String) thro
 /// Runs a program to its end, with `input` for it, and gives what it wrote as its errors.
 fn told_program(program: String, args: String[], input: String?, within: Int): { how: String?, words: String } throws InstallError {
   const launch = new_launch()
-  const p = open_program(launch, program, args) ?> { Ok(p) => p, Err(e) => throw stopped("the install stopped: ${e.message}") }
-  input ?> {
-    Some(t) => call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: t.bytes().base64(), end: true }) ?> { Ok(_) => {}, Err(e) => log.debug("a program did not take its input", { code: e.code }) }
-    None => {}
-  }
-  await_exit(launch, within)
-  const how = Endings.get(launch)
-  const words = said(launch).trim()
-  if how == None { end_program(launch, p) } else { forget_launch(launch) }
-  Endings.delete(launch)
-  return { how, words }
+  open_program(launch, program, args, input: input) ?> { Ok(_) => {}, Err(e) => throw stopped("the install stopped: ${e.message}") }
+  return finish_program(launch, within)
 }
 
 // ── loading it

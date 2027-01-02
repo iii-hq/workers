@@ -3,7 +3,6 @@
 type Scraper = {
   line: String,
   launch: String,
-  program: Program?,
   profile: String?,
   gate: Listener?,
   /// Of a browser that somebody else started.
@@ -64,16 +63,16 @@ fn scraper_up(launch: String, plan: BrowserPlan, stealth: Bool, gate: Listener?)
   plan.cdp_url ?> {
     Some(url) => {
       open_line(line, url, own: false) ?> { Ok(_) => {}, Err(e) => throw failed("connecting cdp_url '${url}': ${e.message}") }
-      return { line, launch, program: None, profile: None, gate, context: None, stealth }
+      return { line, launch, profile: None, gate, context: None, stealth }
     }
     None => {}
   }
   const path = scrape_chromium()
   const folder = Scratch.at(scrape_folder(launch))
   folder.make_folder() ?> { Ok(_) => {}, Err(e) => throw failed("creating browser profile: ${e.message}") }
-  const up = start_chromium(launch, path, scrape_args(plan, stealth, folder.path, gate.map(g => "http://${g.address()}")))
-  open_line(line, up.url, own: true) ?> { Ok(_) => {}, Err(e) => { end_program(launch, up.program); throw failed("failed to launch Chromium: ${e.message}") } }
-  return { line, launch, program: Some(up.program), profile: Some(folder.path), gate, context: None, stealth }
+  const url = start_chromium(launch, path, scrape_args(plan, stealth, folder.path, gate.map(g => "http://${g.address()}")))
+  open_line(line, url, own: true) ?> { Ok(_) => {}, Err(e) => { end_program(launch); throw failed("failed to launch Chromium: ${e.message}") } }
+  return { line, launch, profile: Some(folder.path), gate, context: None, stealth }
 }
 fn ready_scraper(s: Scraper, plan: BrowserPlan): Scraper throws BrowserError {
   const top = Target { line: s.line, session: "" }
@@ -108,8 +107,7 @@ fn end_scraper(s: Scraper) {
   Scrapers.delete(s.line)
   s.context ?> { Some(c) => { cdp_try({ line: s.line, session: "" }, "Target.disposeBrowserContext", { browserContextId: c }, 5000) ?> { _ => {} } }, None => {} }
   drop_line(s.line)
-  s.program ?> { Some(p) => { if Endings.get(s.launch) == None { end_program(s.launch, p); await_exit(s.launch, 5000) } }, None => {} }
-  Endings.delete(s.launch)
+  end_program(s.launch)
   s.gate ?> { Some(g) => { g.close() }, None => {} }
   if s.profile != None { remove_folder(Scratch.at(scrape_folder(s.launch))) }
   for k in ScrapeSessions.keys() { if k.starts_with("${s.line} ") { ScrapeSessions.delete(k) } }

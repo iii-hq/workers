@@ -1,5 +1,5 @@
 // Gets a browser for a machine that has none, into the cache of this worker and nowhere else. `curl`, `unzip` and `tar`
-// do the work, as programs of the `shell` worker. Each job has its own names until the last step, which takes the place of
+// do the work, as programs. Each job has its own names until the last step, which takes the place of
 // what was there at once. So two workers with one cache never mix their files.
 
 enum Phase {
@@ -261,12 +261,12 @@ fn check_chrome(staging: String, program: String) throws InstallError {
   const exe = "${staging}/${program}"
   if said_by("test", ["-x", exe]) == None { throw stopped("the download did not contain a runnable Chromium at ${exe}") }
   const r = ran(exe, ["--version"], FIRST_START) ?> { Some(r) => r, None => throw stopped("the new Chromium did not answer `--version` within ${FIRST_START / 1000} s") }
-  if r.code == Some(0) && r.out.trim() != "" { return }
-  const missing = missing_libraries(r.err)
+  if r.well && r.output.trim() != "" { return }
+  const missing = missing_libraries(r.errors)
   const needs = said_by("cat", ["${staging}/${program.split("/")[0]}/deb.deps"])
-  const first = r.err.trim().split("\n")[0]
+  const first = r.errors.trim().split("\n")[0]
   const how = if missing.len() > 0 { "this machine is missing ${missing.join(", ")}" } else { "" }
-  const why = if how != "" { "the new Chromium does not start: ${how}" } else { "the new Chromium does not start (exit status: ${r.code.map(c => "${c}").or("none")})${if first == "" { "" } else { ": ${first}" }}" }
+  const why = if how != "" { "the new Chromium does not start: ${how}" } else { "the new Chromium does not start (${r.how})${if first == "" { "" } else { ": ${first}" }}" }
   throw Stopped { why, hint: library_hint(missing, needs.or("")) }
 }
 /// What the loader of Linux could not find.
@@ -280,37 +280,27 @@ fn library_hint(missing: String[], deps: String): String? {
   return Some("Chromium needs system libraries this machine does not have. On Debian/Ubuntu, install them with `sudo apt-get install -y ${all.join(" ")}` (or install `chromium` from your distribution instead), then try again.")
 }
 
-// ── steps of the shell worker
+// ── its steps
 
-type Answered = { code: Int?, out: String, err: String }
-/// One command with all that it says, or None when it did not run to its end.
-fn ran(command: String, args: String[], within: Int): Answered? {
-  const a: Json = call("shell::exec", { command, args, timeout_ms: within }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(_) => return None }
-  return Some({ code: a.get("exit_code").then(c => c.int()), out: words(a, "stdout"), err: words(a, "stderr") })
-}
 /// A program that can take minutes, and has to end well.
 fn do_step(program: String, args: String[], within: Int, what: String) throws InstallError {
   const launch = new_launch()
-  const p = open_program(launch, program, args) ?> { Ok(p) => p, Err(e) => throw stopped("${what}: ${e.message}") }
-  await_exit(launch, within)
-  end_step(launch, p, within, what)
+  open_program(launch, program, args) ?> { Ok(_) => {}, Err(e) => throw stopped("${what}: ${e.message}") }
+  end_step(launch, within, within, what)
 }
-fn end_step(launch: String, p: Program, within: Int, what: String) throws InstallError {
-  const how = Endings.get(launch)
-  const words = said(launch).trim()
-  if how == None { end_program(launch, p) } else { forget_launch(launch) }
-  Endings.delete(launch)
-  how ?> {
+fn end_step(launch: String, left: Int, within: Int, what: String) throws InstallError {
+  const end = finish_program(launch, left)
+  end.how ?> {
     Some("exit status: 0") => {}
-    Some(h) => throw stopped("${what}: ${if words == "" { h } else { words }}")
+    Some(h) => throw stopped("${what}: ${if end.words == "" { h } else { end.words }}")
     None => throw stopped("${what}: it took longer than ${within / 60000} min")
   }
 }
 const CURL = ["-fsSL", "-A", "iii-browser-worker", "--connect-timeout", "30", "--max-redirs", "10"]
 fn read_manifest(url: String): String throws InstallError {
   const r = ran("curl", CURL.concat(["--proto", "=http,https", "--max-time", "30", "--", url]), 35000) ?> { Some(r) => r, None => throw stopped("cannot reach Chrome for Testing (${url}): curl did not run") }
-  if r.code != Some(0) { throw stopped("cannot reach Chrome for Testing (${url}): ${r.err.trim()}") }
-  return r.out
+  if !r.well { throw stopped("cannot reach Chrome for Testing (${url}): ${r.errors.trim()}") }
+  return r.output
 }
 /// Loads a file, and stops when nothing comes for a minute. `of_job`: the job of Chromium tells how far it is.
 fn get_file(url: String, to: String, of_job: Bool, what: String) throws InstallError {
@@ -318,19 +308,19 @@ fn get_file(url: String, to: String, of_job: Bool, what: String) throws InstallE
   const own = CURL.concat(["--proto", schemes, "--proto-redir", schemes])
   const total = if of_job { size_of(url, own) } else { None }
   const launch = new_launch()
-  const p = open_program(launch, "curl", own.concat(["--speed-limit", "1", "--speed-time", "60", "-o", to, "--", url])) ?> { Ok(p) => p, Err(e) => throw stopped("${what} failed: ${e.message}") }
+  open_program(launch, "curl", own.concat(["--speed-limit", "1", "--speed-time", "60", "-o", to, "--", url])) ?> { Ok(_) => {}, Err(e) => throw stopped("${what} failed: ${e.message}") }
   const end = uptime() + DOWNLOAD_TIME
-  while Endings.get(launch) == None && uptime() < end {
+  while ending_of(launch) == None && uptime() < end {
     await_exit(launch, LOOK_EVERY)
     if of_job { note_bytes(file_size(to), total) }
   }
-  end_step(launch, p, DOWNLOAD_TIME, "${what} failed")
+  end_step(launch, 0, DOWNLOAD_TIME, "${what} failed")
   const size = file_size(to)
   total ?> { Some(t) if size != t => throw stopped("${what} incomplete: got ${size} of ${t} bytes"), _ => {} }
 }
 fn size_of(url: String, own: String[]): Int? {
   const head = ran("curl", own.concat(["-I", "--max-time", "30", "--", url]), 35000)?
-  return head.out.split("\n").reverse().find(l => l.lower().starts_with("content-length:")).then(l => l.after(":").trim().int()).filter(n => n > 0)
+  return head.output.split("\n").reverse().find(l => l.lower().starts_with("content-length:")).then(l => l.after(":").trim().int()).filter(n => n > 0)
 }
 fn file_size(path: String): Int = said_by("/bin/sh", ["-c", "wc -c < \"$1\"", "size", path]).then(s => s.trim().int()).or(0)
 /// Told when about one hundredth more is there, or a megabyte when nobody knows how much comes.
@@ -394,8 +384,8 @@ fn get_obscura(force: Bool): GotObscura throws InstallError {
   const exe = "${root}/obscura"
   if said_by("test", ["-x", exe]) == None { throw stopped("the Obscura archive did not contain a runnable binary at ${exe}") }
   const r = ran(exe, ["--version"], FIRST_START) ?> { Some(r) => r, None => throw stopped("the new Obscura did not answer `--version`") }
-  const version = r.out.trim().split("\n")[0]
-  if r.code != Some(0) || version == "" { throw stopped("the new Obscura does not start (exit status: ${r.code.map(c => "${c}").or("none")}): ${r.err.trim()}") }
+  const version = r.output.trim().split("\n")[0]
+  if !r.well || version == "" { throw stopped("the new Obscura does not start (${r.how}): ${r.errors.trim()}") }
   if said_by("/bin/sh", ["-c", embed("sh/put_in_place.sh"), "put", "${obscura_dir()}/${OBSCURA}", root], 60000) == None { throw stopped("cannot move Obscura into ${obscura_dir()}/${OBSCURA}") }
   log.info("obscura installed", { path, version })
   return { path, version, loaded: true }

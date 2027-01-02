@@ -145,7 +145,7 @@ fn thrown(e: Json): String {
   const said = e.get("exception").then(x => x.get("description")).then(d => d.string())
   return said.or(e.get("exception").then(x => x.get("value")).map(v => v.string().or(v.text())).or(words(e, "text")))
 }
-fn title_of(p: Page, within: Int = CDP_TIME): String? = ask_page(p.to, "document.title", within) ?> { Ok(v) => v.then(t => t.string()), Err(_) => None }
+fn title_of(p: Page, within: Int = CDP_TIME): String? = ask_page(p.to, "document.title", within) ?> { Ok(v) => v.then(t => t.string()).filter(t => t != ""), Err(_) => None }
 /// Where the page is, "" when it is gone.
 fn url_of(p: Page): String = Pages.get(p.id).map(q => q.url).or("")
 /// An object with more in it.
@@ -416,15 +416,12 @@ fn expire_later(id: String) {
 
 /// The connection to a browser is gone, and not because this worker closed it.
 fn lost_browser(line: String) {
-  const r = Shared.get(OWN).filter(r => r.line == line)
-  r ?> {
-    Some(r) => {
-      Shared.delete(OWN)
-      // The program can still be there, and hold the profile.
-      end_program(line.split(" ").last().or(""), r.program)
-      log.warn("browser connection lost; live tabs are asleep until used again")
-    }
-    None => {}
+  const was_shared = Shared.get(OWN).map(r => r.line == line).or(false)
+  // What the program leaves behind holds the profile for a moment, and the next one waits for that.
+  const t = if was_shared { free_turn("browser") } else { None }
+  if was_shared {
+    Shared.delete(OWN)
+    log.warn("browser connection lost; live tabs are asleep until used again")
   }
   for p in Pages.list().filter(p => p.to.line == line) {
     forget_page(p)
@@ -436,6 +433,8 @@ fn lost_browser(line: String) {
       on_session_stopped(p.id, "crashed", now())
     }
   }
+  if was_shared { end_program(line.split(" ").last().or("")) }
+  t ?> { Some(t) => { t.give() }, None => {} }
 }
 
 test "a full ring drops the oldest and counts them" {

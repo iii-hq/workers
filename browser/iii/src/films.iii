@@ -1,6 +1,6 @@
-// A recording: the pictures of the live view go into `ffmpeg`, a program of the `shell` worker, which writes the file.
+// A recording: the pictures of the live view go into `ffmpeg`, which writes the file.
 
-type Film = { launch: String, program: Program, path: String, started: Int }
+type Film = { launch: String, path: String, started: Int }
 /// What is being recorded, by tab.
 resource Films = memory<Film>() aside
 /// Pictures that wait for the encoder, and how many it took, by launch. Few wait: what does not fit is left out.
@@ -24,14 +24,14 @@ export fn start_recording as "recording::start"(
   if Films.get(session_id) != None { throw failed("session '${session_id}' is already recording; stop it first") }
   hold_cast(p) ?> { Ok(_) => {}, Err(e) => throw failed(e.message) }
   const launch = new_launch()
-  const program = open_program(launch, "ffmpeg", film_args(codec, path)) ?> {
-    Ok(x) => x
+  open_program(launch, "ffmpeg", film_args(codec, path)) ?> {
+    Ok(_) => {}
     Err(e) => {
       release_cast(p)
       throw failed("failed to launch ffmpeg (${e.message}); install ffmpeg and put it on PATH")
     }
   }
-  const f = Film { launch, program, path, started: now() }
+  const f = Film { launch, path, started: now() }
   Reels.set(launch, { waiting: [], written: 0, busy: false, closed: false })
   if !is_open(p) {
     const _n = finish_film(f)
@@ -77,21 +77,19 @@ fn feed(f: Film) {
     const r = Reels.get(f.launch) ?> { Some(r) => r, None => return }
     const next = r.waiting.first() ?> { Some(x) => x, None => { Reels.set(f.launch, { ..r, busy: false }); return } }
     Reels.set(f.launch, { ..r, waiting: r.waiting.skip(1) })
-    const took = write_to(f.program, next, false)
+    const took = write_to(f.launch, next, false)
     const q = Reels.get(f.launch) ?> { Some(q) => q, None => return }
     if !took { Reels.set(f.launch, { ..q, waiting: [], busy: false, closed: true }); return }
     Reels.set(f.launch, { ..q, written: q.written + 1 })
   }
 }
-fn write_to(p: Program, data: String, last: Bool): Bool = call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data, end: last }) with { timeout: 30000 } ?> { Ok(_) => true, Err(_) => false }
+fn write_to(launch: String, picture: String, last: Bool): Bool = programs::write({ name: launch, data: picture.from_base64(), last }) ?> { Ok(w) => w.taken, Err(_) => false }
 /// Lets the encoder end its file, for five seconds, and says how many pictures it took.
 fn finish_film(f: Film): Int {
   const end = uptime() + LAST_WORDS
   while Reels.get(f.launch).map(r => r.busy).or(false) && uptime() < end { sleep(20) }
-  const _told = write_to(f.program, "", true)
-  await_exit(f.launch, max(end - uptime(), 0))
-  if Endings.get(f.launch) == None { end_program(f.launch, f.program) } else { forget_launch(f.launch) }
-  Endings.delete(f.launch)
+  const _told = write_to(f.launch, "", true)
+  const _end = finish_program(f.launch, max(end - uptime(), 0))
   const n = Reels.get(f.launch).map(r => r.written).or(0)
   Reels.delete(f.launch)
   return n

@@ -199,59 +199,51 @@ fn drawn_sealed(launch: String, j: DrawJob): DrawnPage throws BrowserError {
   const found = find_any_chromium() ?> { Some(f) => f, None => throw failed(missing_chromium()) }
   const line = "sealed ${launch}"
   const cached = is_cache_copy(found.source)
-  const program = start_sealed(launch, line, found.path, cached && sandbox_blocked()) ?> {
-    Ok(p) => p
+  start_sealed(launch, line, found.path, cached && sandbox_blocked()) ?> {
+    Ok(_) => {}
     Err(e) => {
       if !cached || !e.message.contains("No usable sandbox") { throw failed("failed: ${e.message}") }
       NoSandbox.set("", true)
       log.warn("chromium has no usable sandbox here; relaunching without it")
-      start_sealed(launch, line, found.path, true) ?> { Ok(p) => p, Err(e) => throw failed("failed: ${e.message}") }
+      start_sealed(launch, line, found.path, true) ?> { Ok(_) => {}, Err(e) => throw failed("failed: ${e.message}") }
     }
   }
   using _l = line then {
     drop_line(line)
-    end_sealed(launch, program)
+    end_program(launch)
   }
   return page_drawn(launch, line, j)
 }
 /// Pages are drawn by Chromium whatever the tabs are in, so the program of another engine is not looked at.
 fn find_any_chromium(): Found? = if config.engine == Chromium { find_chromium() } else { runs(chromium_places(is_mac())) }
-fn start_sealed(launch: String, line: String, path: String, no_sandbox: Bool): Program throws BrowserError {
+fn start_sealed(launch: String, line: String, path: String, no_sandbox: Bool) throws BrowserError {
   const own = if no_sandbox { ["--no-sandbox"] } else { [] }
-  const p = open_program(launch, "/bin/sh", ["-c", embed("sh/sealed.sh"), "sealed", "run", path].concat(SEALED_ARGS).concat(own))
+  const _pid = open_program(launch, "/bin/sh", ["-c", embed("sh/sealed.sh"), "sealed", "run", path].concat(SEALED_ARGS).concat(own))
   const url = address_said(launch, START_SEALED) ?> {
     Ok(u) => u
     Err(e) => {
-      end_sealed(launch, p)
+      end_program(launch)
       throw failed(e.message)
     }
   }
   open_line(line, url, own: true) ?> {
     Ok(_) => {}
     Err(e) => {
-      end_sealed(launch, p)
+      end_program(launch)
       throw failed("Chromium didn't start: ${e.message}")
     }
   }
-  return p
 }
 fn address_said(launch: String, within: Int): String throws BrowserError {
   const end = uptime() + within
   while true {
-    const words = said(launch)
+    const words = heard_from(launch)
     words.find_match(r"listening on (?<url>ws\S+devtools/browser\S*)") ?> { Some(m) => return m.url, None => {} }
-    if Endings.get(launch) != None { throw failed("Chromium didn't start: it ended${if words.trim() == "" { "" } else { ": ${shortened(words.trim(), 2000)}" }}") }
+    if ending_of(launch) != None { throw failed("Chromium didn't start: it ended${if words.trim() == "" { "" } else { ": ${shortened(words.trim(), 2000)}" }}") }
     if uptime() >= end { throw failed("Chromium didn't start: it said nothing for ${within / 1000} s") }
     const _more = wait_for("launch ${launch}", end - uptime())
   }
 }
-/// Its folder and all of its processes go with it.
-fn end_sealed(launch: String, p: Program) {
-  if Endings.get(launch) == None { end_program(launch, p) } else { forget_launch(launch) }
-  await_exit(launch, 3000)
-  Endings.delete(launch)
-}
-
 // ── one page
 
 fn page_drawn(launch: String, line: String, j: DrawJob): DrawnPage throws BrowserError {
@@ -273,7 +265,7 @@ fn why_over(id: String, launch: String, why: String, end: Int, time: Int): Strin
   while uptime() < until {
     const over = Drawings.get(id).then(d => d.over)
     over ?> { Some(o) => return o, None => {} }
-    const how = Endings.get(launch).or("")
+    const how = ending_of(launch).or("")
     if how == "exit status: 97" { return "too_much_memory: the page took over ${PAGE_MOST / 1024} MiB" }
     if how == "exit status: 98" { return "too_much_memory: the machine has hardly any left" }
     sleep(50)

@@ -1,4 +1,4 @@
-// Which Chromium this machine has. What runs is a program of the `shell` worker, so that worker looks for it too.
+// Which Chromium this machine has. The `programs` worker runs it, so a program of that one looks for it too.
 
 /// Where the one that was found came from.
 enum Source {
@@ -24,18 +24,6 @@ const LINUX_LAYOUTS = ["chrome-linux64/chrome", "chrome-linux-arm64/chrome", "ch
 const MAC_LAYOUTS = ["chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"]
 const CURRENT_FILE = "current.json"
 
-/// What a short command says, and None when it fails.
-fn said_by(command: String, args: String[], within: Int = 10000): String? {
-  const a: Json = call("shell::exec", { command, args, timeout_ms: within }) with { timeout: within + 5000 } ?> {
-    Ok(v) => v
-    Err(e) => {
-      log.debug("a command did not run", { command, code: e.code, error: e.message })
-      return None
-    }
-  }
-  if a.get("exit_code") != Some(0) { return None }
-  return a.get("stdout").then(s => s.string())
-}
 fn is_mac(): Bool = said_by("uname", ["-s"]).map(s => s.trim()) == Some("Darwin")
 fn given_env(name: String): String? = (name ?> {
   "HOME" => env("HOME")

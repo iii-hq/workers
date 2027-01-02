@@ -45,7 +45,7 @@ fn tab_there(id: String, line: String, needle: String?, url: String?, read_only:
   const target = needle ?> { Some(n) => adopt(browser, n, id), None => new_tab_there(browser) }
   const owner = if needle == None { Opened } else { Adopted }
   Tabs.set(id, { ..new_tab(id), attached: true, read_only, url: url.or("about:blank") })
-  const there = Running { line, program: { program_id: "", access_key: "", pid: None }, engine: Chromium, headless: false, density: 1.0, user_agent: "" }
+  const there = Running { line, engine: Chromium, headless: false, density: 1.0, user_agent: "" }
   const p = enter(id, browser, target, owner, there) ?> {
     Ok(p) => p
     Err(e) => {

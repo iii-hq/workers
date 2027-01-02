@@ -74,7 +74,7 @@ class Mesh:
     def call(s, f, data):
         r = subprocess.run([iii, "call", "--engine", s.url, "--timeout-ms", "30000", f, "--json", json.dumps(data)], env=env, capture_output=True, text=True)
         try: return json.loads(r.stdout)
-        except ValueError: return {"said": r.stdout[-400:], "erred": re.sub(r'"stacktrace":"(\\.|[^"\\])*"', '"stacktrace":null', r.stderr)[-400:]}
+        except ValueError: return {"said": r.stdout[-400:], "erred": re.sub(r'"stacktrace":"(\\.|[^"\\])*"', '"stacktrace":null', r.stderr if r.stderr.startswith("Error: {") else r.stderr[-400:])}
     def end(s):
         for p in reversed(s.ps): p.terminate()
         for p in s.ps:

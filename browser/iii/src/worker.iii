@@ -100,7 +100,7 @@ export fn doctor(): {
     ok: found != None && !silent && active < most, engine: engine_name(config.engine),
     chromium_path: found.map(f => f.path), chromium_version: version, chromium_source: found.then(f => f.source),
     headless_default: config.headless, max_sessions: most, active_sessions: active, open_tabs: Tabs.len(), browser_running: Shared.get(OWN) != None,
-    data_dir: config.data_dir, allowed_schemes: config.allowed_schemes, configured_origin_policies: config.origin_policies.map(p => p.len()).or(0),
+    data_dir: Data.real() ?> { Ok(f) => f.path, Err(_) => config.data_dir }, allowed_schemes: config.allowed_schemes, configured_origin_policies: config.origin_policies.map(p => p.len()).or(0),
     default_origin_policy_set: config.default_origin_policy != None, allow_history_access: config.allow_history_access, allow_cookie_import: config.allow_cookie_import,
     attach_enabled: config.allow_attach, allowed_proxy_count: config.allowed_proxies.len(), recording_available: films, issues,
   }

@@ -6,7 +6,7 @@ Tabs that agents and people share, in one Chromium (or Lightpanda, or Obscura) t
 
 ## What differs
 
-- The browser runs as a program of the `shell` worker (`shell::program::open`), and `shell::exec` looks for it, so `shell` is a dependency. Paths count from the folder of `shell`.
+- The `programs` worker runs the browser and all other programs. Paths count from the folder of `ide`, which starts them.
 - The DevTools client is this worker's own. A navigation that is still loading gives way to the next one, as in a browser. The original held the next one back, for up to 30 seconds.
 - `evaluate` and `execute` answer with the text of what the script threw. The original gave a dump of the protocol's record, or only `Uncaught`.
 - After a navigation that became a download, the page is not loaded again.
@@ -15,13 +15,13 @@ Tabs that agents and people share, in one Chromium (or Lightpanda, or Obscura) t
 - `III_BROWSER_CDP_HOSTS` narrows which DevTools addresses this worker may connect to. Its own browser always has to be at 127.0.0.1.
 - `sessions::attach` and `tabs::list` take `http://` and `ws://` addresses only, not `https://` and `wss://`.
 - A tab that nobody watches gets no new frame after a navigation or a resize.
-- Recordings need `ffmpeg` where `shell` runs.
-- The installs run `curl`, `unzip` (`ditto` on a Mac) and `tar` through `shell`. They tell no progress while they unpack. Two workers that install at once do not wait for each other; each puts its own copy in place in one step. Windows is not supported.
+- Recordings need `ffmpeg` where `ide` runs.
+- The installs run `curl`, `unzip` (`ditto` on a Mac) and `tar`. They tell no progress while they unpack. Two workers that install at once do not wait for each other; each puts its own copy in place in one step. Windows is not supported.
 - `render-html` starts a new Chromium for each page, and talks to it over a port of this machine, not over a pipe. A script looks at its memory five times a second. The free memory is that of the whole machine or its root control group. Wrong arguments give `bad_request` in other words.
 - `kind` of `describe` and `format` of `to-markdown` take only the words in their schema. The refusal of another word reads differently, and the original read any other `kind` as `xpath`.
 - Patterns (`text_regex`, `find-by-regex`) are those of iii, not of Python: no look-around, back references, conditions, possessive parts or `\N{..}`, and other texts for a wrong one. The same holds for `regex`, `include_paths` and `exclude_paths`.
 - In `to-markdown`, a `plaintext` element is read once, not twice.
-- `chromium_provider`: the archive is loaded by `curl` and unpacked by a shell script of this worker. Two workers with one cache do not wait for each other. A variable that `shell` refuses (`HOME`, `PATH`) fails the launch of that build, and the browser's own Chromium starts.
+- `chromium_provider`: the archive is loaded by `curl` and unpacked by a shell script of this worker. Two workers with one cache do not wait for each other. A variable that `ide` refuses (`HOME`, `PATH`) fails the launch of that build, and the browser's own Chromium starts.
 
 Fetching and scraping:
 
@@ -43,6 +43,6 @@ Fetching and scraping:
 
 ## What was tried
 
-Against a local Chrome and a local web server: the functions for tabs, the screencast, the drawing of `render-html` and `render-pdf-page`, `fetch`, `map`, `crawl` over HTTP and in the browser, `dynamic-fetch`, `auto-fetch` and `screenshot-url`. Of the recorded answers for reading HTML, those that differ are in the lists above.
+`python3 tests/beside.py` asks the original and this worker the same, each with a Chromium of its own and on pages of a local server: tabs, history, reading, acting, scripts, cookies, pictures, styles, uploads, downloads, a recording, `render-html`, `fetch`, `dynamic-fetch`, `auto-fetch`, `map`, `crawl`, `screenshot-url`, a scraping session in a browser, a killed browser, and that no program is left at the end. The answers are the same but for the differences above. The screencast, `render-pdf-page` and the recorded answers for reading HTML were compared before.
 
-Not tried: anything that goes through `shell` (starting the browser, recordings, installs, the whole of `render-html`), `sh/keep_build.sh`, which installs the build of a provider and removes old ones, all of `chromium_provider` but the check of its answer, `adaptive` with a real database, an observer of `on-crawl-item`, scraping sessions in a browser, `cdp_url`, the solving of Cloudflare, `document::to-markdown`, `sessions::attach`, `run`, Lightpanda and Obscura.
+Not tried: the installs, `sh/keep_build.sh`, which installs the build of a provider and removes old ones, all of `chromium_provider` but the check of its answer, `adaptive` with a real database, an observer of `on-crawl-item`, `cdp_url`, the solving of Cloudflare, `document::to-markdown`, `sessions::attach`, `run`, Lightpanda and Obscura.

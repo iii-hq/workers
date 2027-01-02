@@ -111,7 +111,7 @@ export fn open(
   let word: Bytes? = if is_plain(a) { None } else { Some("".bytes()) }
   let is_open = is_plain(a)
   if is_open { yield opened }
-  input ?> { Some(text) => { put_in(p, text, true) ?> { Ok(_) => {}, Err(e) => log.debug("the program did not take its input", { error: e.message }) } }, None => {} }
+  input ?> { Some(text) => { put_in(p, text.bytes(), true) ?> { Ok(_) => {}, Err(e) => log.debug("the program did not take its input", { error: e.message }) } }, None => {} }
 
   const most = longest_line.or(1073741824)
   let next = 0
@@ -227,15 +227,17 @@ type Ran = {
   errors: String,
 }
 
-/// Puts a text into the input of a program. False when it is over, or takes none any more.
+/// Puts a text, or bytes, into the input of a program. False when it is over, or takes none any more.
 export fn write(
   name: String,
   text: String = "",
+  /// Bytes in place of a text.
+  data: Bytes?,
   /// Closes the input after it.
   last: Bool = false,
 ): { taken: Bool } execution { unobservable } {
   const p = Programs.get(name) ?> { Some(p) => p, None => { return { taken: false } } }
-  return put_in(p, text, last) ?> {
+  return put_in(p, data.or(text.bytes()), last) ?> {
     Ok(_) => { taken: true }
     Err(e) => {
       log.debug("a program did not take its input", { error: e.message })
@@ -276,8 +278,8 @@ fn forget_later(name: String) {
   Stopped.delete(name)
 }
 
-fn put_in(p: Running, text: String, last: Bool) {
-  call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: text.bytes().base64(), end: last }) with { timeout: WRITE_WITHIN }
+fn put_in(p: Running, data: Bytes, last: Bool) {
+  call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: data.base64(), end: last }) with { timeout: WRITE_WITHIN }
 }
 /// `script` would end without the last words of what runs in its terminal, so that is asked first.
 const END_IN_THERE = "kill -TERM \"-$1\" 2>/dev/null || exit 0; i=0; while [ $i -lt 30 ]; do i=$((i+1)); sleep .1; kill -0 \"-$1\" 2>/dev/null || exit 0; done; kill -KILL \"-$1\""

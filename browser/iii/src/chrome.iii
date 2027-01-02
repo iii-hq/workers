@@ -1,9 +1,7 @@
-// The one browser that all tabs share: starts it, connects to it, ends it. It is a program of the `shell` worker.
+// The one browser that all tabs share: starts it, connects to it, ends it. See `launches.iii` for how it runs.
 
-type Program = { program_id: String, access_key: String, pid: Int?, .. }
 type Running = {
   line: String,
-  program: Program,
   engine: Engine,
   headless: Bool,
   /// Frame pixels for each CSS pixel, fixed when it started.
@@ -13,14 +11,8 @@ type Running = {
 /// The browser, by `OWN`, while it runs.
 resource Shared = memory<Running>() aside
 const OWN = "own"
-/// What a program said since it started, until it is known to be up.
-resource Said = groups<Bytes>() aside
-/// Programs that ended, by the name of their launch.
-resource Endings = memory<String>() aside
-
 const START_TIME = 20000
 const SERVER_READY = 15000
-const MOST_SAID = 400
 
 const USUAL_ARGS = [
   "disable-background-networking", "enable-features=NetworkService,NetworkServiceInProcess", "disable-background-timer-throttling",
@@ -39,68 +31,31 @@ fn chromium_args(profile: String, headless: Bool, sandbox: Bool): String[] {
   return out
 }
 
-// ── its program
-
-fn program_function(launch: String): String = "browser::program::${launch}"
-/// Takes what the program of one launch writes.
-fn heard_program(launch: String, sequence: Int, stream: String?, data: String?, exit_code: Int?, signal: Json?, ..) execution { unobservable } {
-  if stream == None {
-    const how = exit_code.map(c => "exit status: ${c}").or("signal: ${signal.map(s => s.text()).or("unknown")}")
-    Endings.set(launch, how)
-    withdraw(program_function(launch)) ?> { _ => bring("launch ${launch}", true) }
-    return
-  }
-  if stream != Some("stderr") || Said.keys(launch).len() >= MOST_SAID { return }
-  Said.set(launch, "${1000000 + sequence}", data.or("").from_base64().or("".bytes()))
-  bring("launch ${launch}", true)
-}
-/// All that it wrote so far, in order.
-fn said(launch: String): String = Said.keys(launch).sorted().flat_map(k => Said.get(launch, k) ?> { Some(b) => [b], None => [] }).fold("".bytes(), (a, b) => a.concat(b)).text().or("")
-
-fn open_program(launch: String, program: String, args: String[], variables: Map<String, String>? = None): Program throws BrowserError {
-  offer(heard_program, program_function(launch), given: { launch }, about: "Internal: takes what the browser of this worker writes.", metadata: { internal: true, trace_hidden: true })
-  const a: Json = call("shell::program::open", { program, args, env: variables, output_function_id: program_function(launch) }) with { timeout: 30000 } ?> {
-    Ok(v) => v
-    Err(e) => {
-      const gone = withdraw(program_function(launch))
-      throw failed("failed to spawn ${program}: ${e.message}${if gone { "" } else { " (its output function was gone)" }}")
-    }
-  }
-  return a.read<Program>() ?> { Some(p) => p, None => throw failed("failed to spawn ${program}: shell::program::open gave no program") }
-}
-fn end_program(launch: String, p: Program) {
-  call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) ?> { Ok(_) => {}, Err(e) => log.debug("the browser did not stop", { error: e.message }) }
-  forget_launch(launch)
-}
-fn forget_launch(launch: String) {
-  for k in Said.keys(launch) { Said.delete(launch, k) }
-}
-
 // ── Chromium
 
 /// Starts Chromium on the profile, and says where it listens.
-fn start_chromium(launch: String, path: String, args: String[], variables: Map<String, String>? = None): { program: Program, url: String } throws BrowserError {
-  const program = open_program(launch, path, args, variables)
+fn start_chromium(launch: String, path: String, args: String[], variables: Map<String, String>? = None): String throws BrowserError {
+  const _pid = open_program(launch, path, args, variables)
   const end = uptime() + START_TIME
   while true {
-    const words = said(launch)
+    const words = heard_from(launch)
     const at = words.find_match(r"listening on (?<url>ws\S+devtools/browser\S*)")
-    at ?> { Some(m) => { forget_launch(launch); return { program, url: m.url } }, None => {} }
-    Endings.get(launch) ?> {
+    at ?> { Some(m) => { hush(launch); return m.url }, None => {} }
+    ending_of(launch) ?> {
       Some(how) => {
-        forget_launch(launch)
+        end_program(launch)
         throw failed("failed to launch Chromium: Browser process exited with status ${how} before websocket URL could be resolved, stderr: ${words}")
       }
       None => {}
     }
     if uptime() >= end {
-      end_program(launch, program)
+      end_program(launch)
       throw failed("failed to launch Chromium: Timeout while resolving websocket URL from browser process, stderr: ${words}")
     }
     const _more = wait_for("launch ${launch}", end - uptime())
   }
 }
-type LaunchedBrowser = { launch: String, program: Program, url: String }
+type LaunchedBrowser = { launch: String, url: String }
 /// The build of the provider when there is one and it starts, or else the browser's own Chromium.
 fn launch_chromium(headless: Bool): LaunchedBrowser throws BrowserError {
   const profile = made_folder("profile")
@@ -129,7 +84,7 @@ fn launched_at(found: Found, profile: String, headless: Bool, provided: Provided
   const args = chromium_args(profile, headless, sandbox)
   const first = new_launch()
   const why = start_chromium(first, found.path, provided.map(p => with_provided(args, p)).or(args), variables) ?> {
-    Ok(s) => return { launch: first, program: s.program, url: s.url }
+    Ok(url) => return { launch: first, url }
     Err(e) => e
   }
   const no_sandbox = is_cache_copy(found.source) && why.message.contains("No usable sandbox")
@@ -139,10 +94,9 @@ fn launched_at(found: Found, profile: String, headless: Bool, provided: Provided
   log.warn("the browser did not start; once more", { error: if provided == None { why.message } else { "<provided build>" }, no_sandbox })
   const second = new_launch()
   const again = chromium_args(profile, headless, sandbox && !no_sandbox)
-  const s = start_chromium(second, found.path, provided.map(p => with_provided(again, p)).or(again), variables)
-  return { launch: second, program: s.program, url: s.url }
+  const url = start_chromium(second, found.path, provided.map(p => with_provided(again, p)).or(again), variables)
+  return { launch: second, url }
 }
-fn new_launch(): String = uuid().replace("-", "")
 /// The absolute path of a folder under `data_dir`, for the browser has another one of its own to start from.
 fn made_folder(name: String): String throws BrowserError {
   const f = Data.at(name)
@@ -163,7 +117,7 @@ fn runs_on(pid: Int, words: String[]): Bool = said_by("ps", ["-o", "command=", "
 // ── Lightpanda and Obscura
 
 /// Starts `serve` of the engine. It listens on this machine only.
-fn launch_server(engine: Engine): { launch: String, program: Program, line: String } throws BrowserError {
+fn launch_server(engine: Engine): { launch: String, line: String } throws BrowserError {
   const name = engine_name(engine)
   // The first launch of Obscura gets it, when this machine has none.
   if engine == Obscura && config.executable == "" && find_engine(engine) == None { get_obscura(false) ?> { Ok(_) => {}, Err(e) => throw failed("installing Obscura failed: ${e.message}") } }
@@ -184,18 +138,18 @@ fn launch_server(engine: Engine): { launch: String, program: Program, line: Stri
     ["--cookie-jar", jar].concat(if Data.at(name).at("cookies.json").exists() { ["--cookie", jar] } else { [] })
   }
   const launch = new_launch()
-  const program = open_program(launch, found.path, ["serve", "--host", "127.0.0.1", "--port", "${port}"].concat(own))
-  program.pid ?> { Some(p) => note_server(name, p), None => {} }
-  return { launch, program, line: connect_server(launch, program, name, "ws://127.0.0.1:${port}/") }
+  const pid = open_program(launch, found.path, ["serve", "--host", "127.0.0.1", "--port", "${port}"].concat(own))
+  pid ?> { Some(p) => note_server(name, p), None => {} }
+  return { launch, line: connect_server(launch, name, "ws://127.0.0.1:${port}/") }
 }
-fn connect_server(launch: String, program: Program, name: String, url: String): String throws BrowserError {
+fn connect_server(launch: String, name: String, url: String): String throws BrowserError {
   const end = uptime() + SERVER_READY
   const line = "browser ${launch}"
   while true {
-    Endings.get(launch) ?> { Some(how) => throw failed("${name} exited before serving CDP: ${how}"), None => {} }
-    const why = open_line(line, url, own: true) ?> { Ok(_) => { forget_launch(launch); return line }, Err(e) => e.message }
+    ending_of(launch) ?> { Some(how) => throw failed("${name} exited before serving CDP: ${how}"), None => {} }
+    const why = open_line(line, url, own: true) ?> { Ok(_) => { hush(launch); return line }, Err(e) => e.message }
     if uptime() >= end {
-      end_program(launch, program)
+      end_program(launch)
       throw failed("${name} did not accept CDP on ${url}: ${why}")
     }
     sleep(100)
@@ -234,22 +188,22 @@ fn running_browser(headful: Bool?): Running throws BrowserError {
   if engine == Chromium && config.live_view == Webrtc { log.warn("the WebRTC live view is not in this version; the screencast is used") }
   const up = if engine == Chromium { connected_chromium(headless) } else { launch_server(engine) }
   const said = cdp_try({ line: up.line, session: "" }, "Browser.getVersion").then(v => v.get("userAgent")).then(a => a.string())
-  const r = Running { line: up.line, program: up.program, engine, headless, density: dense, user_agent: said.or("").replace("HeadlessChrome", "Chrome") }
+  const r = Running { line: up.line, engine, headless, density: dense, user_agent: said.or("").replace("HeadlessChrome", "Chrome") }
   Shared.set(OWN, r)
   log.info("browser launched", { engine: engine_name(engine), headless, frame_density: dense })
   return r
 }
-fn connected_chromium(headless: Bool): { launch: String, program: Program, line: String } throws BrowserError {
+fn connected_chromium(headless: Bool): { launch: String, line: String } throws BrowserError {
   const s = launch_chromium(headless)
   const line = "browser ${s.launch}"
   open_line(line, s.url, own: true) ?> {
     Ok(_) => {}
     Err(e) => {
-      end_program(s.launch, s.program)
+      end_program(s.launch)
       throw failed("failed to launch Chromium: ${e.message}")
     }
   }
-  return { launch: s.launch, program: s.program, line }
+  return { launch: s.launch, line }
 }
 /// Closes it, so that the profile is written to the disk. Who calls this has the turn "browser".
 fn close_browser() {
@@ -259,11 +213,6 @@ fn close_browser() {
   if r.engine == Chromium && cdp_try({ line: r.line, session: "" }, "Browser.close") != None { await_exit(launch, 10000) }
   // A `serve` writes its cookies when it is told to stop, and does not answer `Browser.close`.
   drop_line(r.line)
-  if Endings.get(launch) == None { end_program(launch, r.program) }
-  Endings.delete(launch)
+  end_program(launch)
   log.info("browser closed (no live tabs)")
-}
-fn await_exit(launch: String, within: Int) {
-  const end = uptime() + within
-  while Endings.get(launch) == None && uptime() < end { const _more = wait_for("launch ${launch}", end - uptime()) }
 }

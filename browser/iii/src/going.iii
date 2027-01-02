@@ -29,7 +29,12 @@ fn goto_address(before: Page, url: String, end: Int): Went throws BrowserError {
   // A file ends the navigation, and says so a moment before or after.
   const file = error == Some("net::ERR_ABORTED") || a.get("isDownload") == Some(true)
   if file && until_page(before, min(1000, max(end - uptime(), 0)), q => has_begun(before, q)) { return went(before, None, false) }
-  if error != None || words(a, "loaderId") == "" { return went(before, error, false) }
+  if error != None {
+    // The error page of Chromium has a title too, a moment later.
+    const _there = until_page(before, min(1000, max(end - uptime(), 0)), q => has_loaded(before, q))
+    return went(before, error, false)
+  }
+  if words(a, "loaderId") == "" { return went(before, None, false) }
   const there = until_page(before, end - uptime(), q => has_loaded(before, q) || has_begun(before, q))
   if !is_open(before) { throw failed("navigation failed: Received no response from the chromium instance.") }
   return went(before, None, !there)

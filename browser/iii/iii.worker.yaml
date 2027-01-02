@@ -14,8 +14,8 @@ scripts:
 dependencies:
   configuration: "latest"
   ui-runtime: "latest"
-  # Chromium runs as a program of this one.
-  shell: "latest"
+  # Runs Chromium, ffmpeg and the steps of the installs.
+  programs: "latest"
   # Keeps the elements of `adaptive`.
   database: "latest"
   # Reads PDF and Office files for `format`.
