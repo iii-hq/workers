@@ -17,6 +17,7 @@ import {
   redactEngineUrl,
   removeSavedEngine,
   setActiveEngine,
+  setEngineTrust,
   takeArriving,
   upsertSavedEngine,
 } from './engines'
@@ -132,6 +133,48 @@ describe('saved engines', () => {
       JSON.stringify({ engines: [{ id: 'home', name: 'x', url: 'ws://h:1' }] }),
     )
     expect(loadSavedEngines()).toEqual([])
+  })
+
+  it('trusts no engine saved before the choice existed, then only the one chosen', () => {
+    localStorage.setItem(
+      'iii-engines',
+      JSON.stringify({
+        engines: [
+          cloud,
+          { ...local, trusted: 'true' },
+          { ...local, id: 'engine-c', trusted: 1 },
+        ],
+      }),
+    )
+    const trusted = () =>
+      loadSavedEngines().flatMap((e) => (e.trusted ? [e.id] : []))
+    expect(loadSavedEngines()).toHaveLength(3)
+    expect(trusted()).toEqual([])
+
+    expect(setEngineTrust(local.id, true)).toBe(true)
+    expect(trusted()).toEqual([local.id])
+    expect(loadSavedEngines()[0]).toEqual(cloud)
+    expect(setEngineTrust(local.id, false)).toBe(true)
+    expect(trusted()).toEqual([])
+    expect(loadSavedEngines()[1]).toEqual(local)
+  })
+
+  it('says when a choice to trust was not kept', () => {
+    upsertSavedEngine(local)
+    expect(setEngineTrust('engine-gone', true)).toBe(false)
+    expect(loadSavedEngines()).toEqual([local])
+
+    const refused = Object.create(localStorage, {
+      getItem: { value: (key: string) => localStorage.getItem(key) },
+      setItem: {
+        value: () => {
+          throw new Error('full')
+        },
+      },
+    }) as Storage
+    pinRawStores(refused, sessionStorage)
+    expect(setEngineTrust(local.id, true)).toBe(false)
+    expect(loadSavedEngines()).toEqual([local])
   })
 
   it('opens a tab on its own choice, a new tab on the last, home otherwise', () => {

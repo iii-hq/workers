@@ -26,6 +26,15 @@ def test_codex_backend_documentation_does_not_run_contracts() -> None:
     ) == []
 
 
+def test_a_worker_before_its_first_release_is_tested_and_a_deprecated_one_is_not() -> None:
+    tested = discover.tested_workers(SCRIPTS.parents[1])
+    assert discover._lib.UNRELEASED_WORKERS <= tested.keys()
+    assert not any(tested[worker].publish for worker in discover._lib.UNRELEASED_WORKERS), (
+        "a published worker is tested anyway: take it out of UNRELEASED_WORKERS"
+    )
+    assert "lsp" not in tested
+
+
 def harness_changed(files: list[str]) -> bool:
     return discover.suite_changed(
         files,
@@ -49,8 +58,11 @@ def test_store_screenshots_are_worker_metadata() -> None:
     assert harness_changed(["ade/screenshots/screenshots.yaml", "ade/screenshots/board.png"]) is False
 
 
-def test_harness_runs_for_worker_source_changes() -> None:
-    assert harness_changed(["ade/src/main.rs"]) is True
+@pytest.mark.parametrize(
+    "source", ["ade/src/main.rs", "cron/ui/src/lib/api.ts", "approval-gate/src/main.rs"]
+)
+def test_harness_runs_for_worker_source_changes(source: str) -> None:
+    assert harness_changed([source]) is True
 
 
 def test_harness_runs_for_integration_infrastructure_changes() -> None:
@@ -101,19 +113,24 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["memory/tests/fixtures/automatic-model-cases.json", "memory/tests/fixtures/ticket-key-cases.json"],
+    ("path", "reader"),
+    [
+        ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
+        ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
+        ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+        ("harness/tests/golden/agents-never-call.txt", "code-runner"),
+    ],
 )
-def test_the_shared_case_tables_run_memory_consolidate(
-    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_a_shared_case_table_runs_the_worker_that_reads_it(
+    path: str, reader: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
     assert discover.main(["--base", "main"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert {"memory", "memory-consolidate"} <= set(payload["changed_workers"])
-    assert "memory-consolidate" not in payload["source_changed"]
+    assert {path.split("/")[0], reader} <= set(payload["changed_workers"])
+    assert reader not in payload["source_changed"]
 
 
 @pytest.mark.parametrize(
@@ -168,9 +185,10 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
         "packages/native-ui/src/list.ts",
         "browser/native-ui/src/app.tsx",
         "crates/native-ui/src/lib.rs",
-        "home/src/widgets.json",
-        "home/src/catalog.rs",
-        "home/tests/say.mjs",
+        "crates/widget-compiler/native-ui/src/iii.ts",
+        "cockpit/src/dashboard/widgets.json",
+        "cockpit/src/dashboard/catalog.rs",
+        "cockpit/tests/dashboard/say.mjs",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         ".github/workflows/ci.yml",
@@ -179,7 +197,8 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
     for path in (
         "browser/src/main.rs",
         "browser/ui/page.tsx",
-        "home/README.md",
+        "cockpit/README.md",
+        "cockpit/src/widgets/broker.rs",
         "packages/console-ui/index.d.ts",
         "README.md",
     ):
@@ -301,6 +320,9 @@ def test_a_native_ui_web_change_runs_only_the_docs_job(
         "packages/native-ui-web/src/render/view.tsx",
         "packages/native-ui-docs/examples/chart.tsx",
         "packages/native-ui-docs/src/app/layout.tsx",
+        "queue/native-ui/src/app.tsx",
+        "kanban/native-ui/test/fake.ts",
+        "kanban/tests/fixtures/board.json",
         "packages/native-ui/catalog.json",
         "packages/native-ui/src/build.ts",
         "biome.json",
@@ -328,6 +350,11 @@ def test_native_ui_docs_skips_other_changes(path: str) -> None:
     assert discover.native_ui_docs_changed([path]) is False, path
 
 
+def test_native_ui_docs_runs_for_every_worker_the_site_shows() -> None:
+    shown = Path(__file__).resolve().parents[3] / "packages/native-ui-docs/showcase/workers"
+    assert sorted(f.stem for f in shown.glob("*.ts")) == sorted(discover.NATIVE_UI_DOCS_WORKERS)
+
+
 @pytest.mark.parametrize(
     "path",
     ["packages/native-ui-web/src/index.ts", "packages/native-ui-docs/src/app/page.tsx"],
@@ -352,7 +379,9 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "crates/attachment-names/fixtures/sentences.json",
         "acp-client/src/builtin.rs",
+        "session-manager/tests/stored-names.json",
         "judge/assets/marks/laya.svg",
         "provider-openai/assets/icon.svg",
         "pnpm-lock.yaml",

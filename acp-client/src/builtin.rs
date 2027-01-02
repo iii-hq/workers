@@ -82,7 +82,7 @@ pub struct Fallback {
 }
 
 /// The Codex ACP adapter, pinned to its latest version; not run live yet.
-pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.13.0";
+pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.18.0";
 
 /// The detail of Codex found with `codex` alone.
 pub const CODEX_ACP_MISSING: &str = "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
@@ -754,7 +754,7 @@ mod tests {
             with_fallback[0].fallback,
             Some(Fallback {
                 needs: "codex",
-                package: "@agentclientprotocol/codex-acp@2.13.0",
+                package: "@agentclientprotocol/codex-acp@2.18.0",
                 earlier: &["@zed-industries/codex-acp"],
                 env: "CODEX_PATH",
                 missing: CODEX_ACP_MISSING,
@@ -1168,7 +1168,7 @@ mod tests {
                 args: vec![
                     format!("--prefix={}", d.parent().unwrap().display()),
                     "-y".into(),
-                    "@agentclientprotocol/codex-acp@2.13.0".into()
+                    "@agentclientprotocol/codex-acp@2.18.0".into()
                 ],
                 env: Default::default(),
                 mode: None,
@@ -1269,7 +1269,7 @@ mod tests {
             json!({"command": "/opt/elsewhere/codex-acp", "disabled": true}),
             // The package after an `=`, as an alias, or as a folder in a path.
             json!({"command": "npx", "args": [format!("--package={package}"), "codex-acp"]}),
-            json!({"command": "npm", "args": ["exec", format!("--package={package}@2.13.0"), "--", "codex-acp"]}),
+            json!({"command": "npm", "args": ["exec", format!("--package={package}@2.18.0"), "--", "codex-acp"]}),
             json!({"command": "npx", "args": ["-p", format!("cx@npm:{package}"), "cx"]}),
             json!({"command": "node", "args": [format!("/usr/lib/node_modules/{package}/dist/index.js")]}),
             // The adapter's earlier package.
@@ -1442,7 +1442,7 @@ mod tests {
             [
                 "--prefix=/usr",
                 "-y",
-                "@agentclientprotocol/codex-acp@2.13.0"
+                "@agentclientprotocol/codex-acp@2.18.0"
             ]
         );
     }

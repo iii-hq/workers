@@ -61,7 +61,7 @@ pub struct CookiesSetInput {
     pub cookies: Vec<CookieSpec>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct CookiesSetOutput {
     pub ok: bool,
     /// How many cookies were sent.
@@ -81,7 +81,7 @@ pub struct CookiesClearInput {
     pub urls: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Default, Serialize, JsonSchema)]
 pub struct CookiesClearOutput {
     pub ok: bool,
 }

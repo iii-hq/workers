@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::code::config::TemplatesConfig;
 use crate::code::error::CoderError;
+use crate::quiet_git;
 
 /// Where the templates were read from.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -40,8 +41,8 @@ pub struct ResolvedSource {
 
 /// When each `(clone dir, ref)` last tried to sync, and the warning a failed
 /// refresh left. A clone dir holds one ref at a time, so a successful clone
-/// or fetch drops the clone's other refs, and switching the ref back forces
-/// a fetch instead of serving another ref's tree. A failed refresh is stamped
+/// drops the stamps of the other refs, and switching the ref back clones
+/// again instead of serving another ref's tree. A failed refresh is stamped
 /// too: the stale copy and its warning are served until the next
 /// `refresh_secs` window, so a hung remote costs one `GIT_TIMEOUT` per window
 /// instead of one per call. Holding the lock also serialises every clone and
@@ -118,7 +119,7 @@ async fn from_git(cfg: &TemplatesConfig, refresh: bool) -> Result<ResolvedSource
             .get(&key)
             .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(cfg.refresh_secs))
     {
-        let warning = match fetch(cfg, &clone).await {
+        let warning = match clone_again(cfg, &clone).await {
             Ok(()) => {
                 synced.retain(|(d, _), _| d != &clone);
                 None
@@ -160,30 +161,31 @@ async fn clone_into(cfg: &TemplatesConfig, dir: &Path) -> Result<(), String> {
     run(cmd).await.map(drop)
 }
 
-async fn fetch(cfg: &TemplatesConfig, dir: &Path) -> Result<(), String> {
-    git(
-        dir,
-        &[
-            "fetch",
-            "--quiet",
-            "--depth",
-            "1",
-            "--",
-            "origin",
-            cfg.git_ref.as_str(),
-        ],
-    )
-    .await?;
-    git(dir, &["reset", "--quiet", "--hard", "FETCH_HEAD"])
-        .await
-        .map(drop)
+/// A new clone in the place of `dir`, which stays as it is when that fails.
+/// Not a fetch into it: git would go by the settings the cached copy has now.
+async fn clone_again(cfg: &TemplatesConfig, dir: &Path) -> Result<(), String> {
+    let (new, old) = (dir.with_extension("new"), dir.with_extension("old"));
+    for left in [&new, &old] {
+        let _ = std::fs::remove_dir_all(left);
+    }
+    clone_into(cfg, &new).await?;
+    let failed = |e| format!("replacing the cached copy failed: {e}");
+    std::fs::rename(dir, &old).map_err(failed)?;
+    if let Err(e) = std::fs::rename(&new, dir) {
+        let _ = std::fs::rename(&old, dir);
+        return Err(failed(e));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
 }
 
 /// git on the clone. `--git-dir` pins the repository, so a clone dir that
 /// lost its `.git` fails here instead of resolving to an enclosing repo.
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = git_command();
-    cmd.arg("--git-dir")
+    cmd.args(quiet_git::QUIET)
+        .envs(quiet_git::QUIET_ENV)
+        .arg("--git-dir")
         .arg(dir.join(".git"))
         .arg("--work-tree")
         .arg(dir)

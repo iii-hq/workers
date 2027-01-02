@@ -4,12 +4,15 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 use tmux::accounts::project::Projects;
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::events::{self, Monitor};
-use tmux::functions::{self, Ctx};
+use tmux::functions::{self, Ctx, accounts};
 use tmux::terminal::{self, TerminalManager};
 use tmux::{binary, configuration, install, manifest, ui};
 
@@ -33,6 +36,16 @@ struct Cli {
     install_tmux: bool,
 }
 
+/// What is typed or pasted in a terminal, a sign-in's link and code and an
+/// account's token: not even the error texts of these are kept in the traces.
+const UNTRACED: [&str; 5] = [
+    accounts::CREDENTIAL,
+    accounts::LOGIN_START,
+    accounts::LOGIN_CODE,
+    "tmux::terminal::write",
+    "tmux::terminal::upload",
+];
+
 async fn wait_for_shutdown_signal() -> Result<()> {
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
@@ -54,20 +67,40 @@ fn load_seed(path: &str) -> Option<WorkerConfig> {
         .ok()
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // This binary shares its name with tmux. If tmux resolution ever probes
     // a copy of it, answer like a program that is not tmux and stop there.
     if std::env::var_os(binary::PROBE_ENV).is_some() {
         std::process::exit(2);
     }
+    // iii-sdk records each call's input and answer on its span, which would keep
+    // what is typed in a terminal, a sign-in's code and an account's token in the
+    // engine's traces. Off, whatever the environment says.
+    // SAFETY: before the runtime or any other thread.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
 
+/// Logs what `filter` asks for, without the websocket library's own lines,
+/// which stay off whatever it says: they are whole messages, with what is typed
+/// in a terminal and what it shows.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_websocket = filter_fn(|meta| {
+        let library = meta.target().split("::").next();
+        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+    });
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+        .with_env_filter(filter)
+        .finish()
+        .with(no_websocket)
+}
+
+async fn run() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     let cli = Cli::parse();
     if cli.manifest {
@@ -111,6 +144,10 @@ async fn main() -> Result<()> {
         }
     }
     .into_shared();
+    // The variable set in `main` leaves the error texts in the traces: those of
+    // these functions go too. The engine answered, so the SDK's tracer provider
+    // is in place.
+    iii_quiet_traces::install(&UNTRACED);
     iii_console_ui::register_configuration_identity(&iii, "tmux", configuration::config_id());
 
     let console = ConsoleClients::default();
@@ -194,8 +231,23 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
+    use tracing::Level;
 
-    use super::Cli;
+    use super::{Cli, EnvFilter, log_subscriber};
+
+    #[test]
+    fn the_websocket_librarys_lines_stay_off() {
+        let filter = EnvFilter::new(
+            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
+        );
+        tracing::subscriber::with_default(log_subscriber(filter), || {
+            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(tracing::enabled!(target: "tmux", Level::TRACE));
+        });
+    }
 
     #[test]
     fn url_accepts_the_release_engine_environment() {

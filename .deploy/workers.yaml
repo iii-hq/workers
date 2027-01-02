@@ -218,6 +218,69 @@ workers:
         outputs:
         - dist
     publish: true
+  chat-client:
+    source:
+      path: chat-client
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: chat-client
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: chat-client/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: chat-client/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
+  chat-server:
+    source:
+      path: chat-server
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: chat-server
+      targets: *id001
+    publish: true
   claude-code:
     source:
       path: claude-code
@@ -432,6 +495,38 @@ workers:
         outputs:
         - dist
     publish: true
+  cockpit:
+    source:
+      path: cockpit
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: cockpit
+      targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: crates/widget-compiler/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: false
   context-manager:
     source:
       path: context-manager
@@ -555,6 +650,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: database/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: database/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -2428,6 +2542,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: storage/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   fixture-storage-harness:
     source:
@@ -2610,6 +2743,18 @@ workers:
         name: rust
         version: 1.97.1
       binary: home
+      targets: *id001
+    publish: false
+  palette:
+    source:
+      path: palette
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: palette
       targets: *id001
     publish: true
   control-plane:

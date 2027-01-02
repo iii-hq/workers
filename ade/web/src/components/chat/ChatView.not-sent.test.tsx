@@ -16,6 +16,11 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
+  hydrate: vi.fn(),
+}))
+vi.mock('@/lib/attachments/draft-hydrate', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  hydrateDraftAttachments: mocks.hydrate,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
@@ -58,6 +63,7 @@ let settled: boolean[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   draft = {}
   said = []
   settled = []
@@ -75,6 +81,7 @@ beforeEach(() => {
       draft.text = text
     },
     getDraftAttachments: () => draft.attachments,
+    saveDraftNow: async () => true,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       draft.attachments = attachments
     },
@@ -98,12 +105,14 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
+/** 20 ms of the chat's own time, however long that takes here. */
 const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
   })
 
 let commands: PageCommand[]
@@ -114,7 +123,11 @@ const register: PageCommandsApi['register'] = (rows) => {
   }
 }
 
-async function open(conversation: Conversation, backend: Partial<ChatBackend>) {
+async function open(
+  conversation: Conversation,
+  backend: Partial<ChatBackend>,
+  onUsed?: () => void,
+) {
   const noop = vi.fn()
   commands = []
   await act(async () =>
@@ -132,6 +145,7 @@ async function open(conversation: Conversation, backend: Partial<ChatBackend>) {
           onAppendMessage={(_id, message) => said.push(message)}
           onPatchMessage={noop}
           onCompactConversation={noop}
+          onUsed={onUsed}
         />
       </TooltipProvider>,
     ),
@@ -171,6 +185,24 @@ const notices = () =>
 const asks = () => said.filter((m) => m.role === 'user').map((m) => m.content)
 const files = () => draft.attachments?.map((a) => a.name)
 
+it('fetches the bytes of a file that gets its stored copy later', async () => {
+  const chip = { id: 'c1', name: 'plan.txt', size: 1, type: 'text/plain' }
+  const file = new File(['x'], chip.name, { type: chip.type })
+  mocks.hydrate.mockResolvedValue(new Map([[chip.id, { file }]]))
+  const real = { id: 'real' } as unknown as Partial<ChatBackend>
+  draft.attachments = [chip]
+  await open({ ...chat, draftAttachments: draft.attachments }, real)
+  expect(mocks.hydrate).not.toHaveBeenCalled()
+  // Its session took it over: stored, and without its bytes here.
+  draft.attachments = [{ ...chip, attachmentId: 'at-1' }]
+  await open({ ...chat, draftAttachments: draft.attachments }, real)
+  expect(mocks.hydrate).toHaveBeenCalledTimes(1)
+  expect(draft.attachments?.[0].file).toBe(file)
+  // Nothing is left to fetch.
+  await open({ ...chat, draftAttachments: draft.attachments }, real)
+  expect(mocks.hydrate).toHaveBeenCalledTimes(1)
+})
+
 it('without a model, the message is still in the composer', async () => {
   const stream = vi.fn(async function* () {})
   await open({ ...chat, model: null, messages: [] }, { stream })
@@ -184,6 +216,139 @@ it('without a model, the message is still in the composer', async () => {
 })
 
 const working = { ...chat, status: 'working' as const }
+
+describe('a chat says that somebody uses it', () => {
+  // The editor measures its caret, and its menu itself; jsdom does neither.
+  beforeEach(() => {
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+  })
+
+  it('not for what it was opened with', async () => {
+    draft = {
+      text: 'from yesterday\n\n- one\n- two  ',
+      attachments: [{ id: 'f', name: 'plan.txt', size: 1, type: 'text/plain' }],
+    } as typeof draft
+    const used = vi.fn()
+    await open(chat, {}, used)
+    await act(async () => editor().focus())
+    await settle()
+    expect(editor().textContent).toContain('from yesterday')
+    expect(used).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'steps\n1. a\n1. b',
+    'see\n* one\n* two',
+    '# A\n\n> *b* and __c__',
+    '```\nlet a = 1',
+  ])('nor when it comes back in other marks: %j', async (text) => {
+    draft = { text }
+    const used = vi.fn()
+    await open(chat, {}, used)
+    await act(async () => editor().focus())
+    await settle()
+    expect(used).not.toHaveBeenCalled()
+    await write('and more')
+    expect(used).toHaveBeenCalled()
+  })
+
+  it.each(['2', '?', '+', '-', '#', '192.168.1.10'])(
+    'but when they add %s to a restored one',
+    async (text) => {
+      draft = { text: '1. pears\n\nand plums' }
+      const used = vi.fn()
+      await open(chat, {}, used)
+      await act(async () => insertIntoComposer(text, { inline: true }))
+      await settle()
+      expect(used).toHaveBeenCalled()
+    },
+  )
+
+  it.each([' *', '*', '\n'])(
+    'also when all they add to a restored one is %j',
+    async (text) => {
+      draft = { text: 'from yesterday' }
+      const used = vi.fn()
+      await open(chat, {}, used)
+      await act(async () => insertIntoComposer(text, { inline: true }))
+      await settle()
+      expect(used).toHaveBeenCalled()
+    },
+  )
+
+  it('nor when the same draft was changed in another pane', async () => {
+    draft = { text: 'from yesterday' }
+    const used = vi.fn()
+    await open(chat, {}, used)
+    draft.text = 'from yesterday, and today'
+    await act(async () => editor().focus())
+    await settle()
+    expect(used).not.toHaveBeenCalled()
+  })
+
+  it.each(['half a thought', '/', '2', '192.168.1.10'])(
+    'once they write or paste: %s',
+    async (text) => {
+      const used = vi.fn()
+      await open(chat, {}, used)
+      await write(text)
+      expect(used).toHaveBeenCalled()
+    },
+  )
+
+  it('once they attach a file', async () => {
+    const used = vi.fn()
+    await open(chat, {}, used)
+    await act(async () => attachToComposer([new File(['x'], 'plan.txt')]))
+    await act(async () =>
+      vi.waitFor(() => expect(files()).toContain('plan.txt')),
+    )
+    expect(used).toHaveBeenCalled()
+  })
+
+  it('once they send what was restored, also while the chat still loads', async () => {
+    draft = { text: 'from yesterday' }
+    const used = vi.fn()
+    const stream = vi.fn(async function* () {})
+    await open(
+      { ...chat, hydrated: false, messages: [] },
+      { id: 'real', stream },
+      used,
+    )
+    expect(used).not.toHaveBeenCalled()
+    await send()
+    expect(used).toHaveBeenCalledOnce()
+    // It waits in the composer until the chat is there.
+    expect(stream).not.toHaveBeenCalled()
+    expect(editor().textContent).toContain('from yesterday')
+  })
+
+  it('before what they send is on its way', async () => {
+    draft = { text: 'from yesterday' }
+    const seen: string[] = []
+    await open(
+      working,
+      {
+        queueMessage: vi.fn(async () => {
+          seen.push('queued')
+        }) as never,
+      },
+      () => seen.push('used'),
+    )
+    expect(seen).toEqual([])
+    await send()
+    expect(seen[0]).toBe('used')
+    expect(seen).toContain('queued')
+  })
+})
 
 it('a message the queue refuses is back in the composer, and says why', async () => {
   // The browser SDK rejects with the wire error, not an Error.

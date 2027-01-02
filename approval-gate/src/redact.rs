@@ -1,7 +1,5 @@
 //! Recursive argument redaction for pending records and denial envelopes.
-//! Pure and immutable — never mutates its input. Ported behavior-for-
-//! behavior from the proven implementation
-//! (harness/src/approval-gate/redact.ts). This is what makes pending
+//! Pure and immutable — never mutates its input. This is what makes pending
 //! records safe to forward to notification channels.
 
 use serde_json::Value;
@@ -92,10 +90,9 @@ const CREDENTIAL_ENDINGS: [&str; 39] = [
 /// a policy may read and which grants nothing on its own.
 const CURSOR_ENDINGS: [&str; 1] = ["pagetoken"];
 
-/// The key rule for arguments sent to the policy function: wider than
-/// [`is_secret_key`], which the pending record and denial envelopes keep
-/// unchanged. It catches camelCase, kebab-case and compound names
-/// (`githubToken`, `clientSecret`, `privateKey`, `x-api-key`, `Set-Cookie`,
+/// The key rule for arguments, whole for the policy function or in an excerpt:
+/// wider than [`is_secret_key`]. It catches camelCase, kebab-case and compound
+/// names (`githubToken`, `clientSecret`, `privateKey`, `x-api-key`, `Set-Cookie`,
 /// `aws_credentials`), and every key [`is_secret_key`] catches but a page
 /// token (`next_page_token`).
 pub fn is_credential_key(key: &str) -> bool {
@@ -130,7 +127,9 @@ pub fn clip(s: &str) -> String {
 }
 
 /// Walk the value tree, redacting secret-keyed values and clipping long
-/// strings. Returns a brand-new tree.
+/// strings. Returns a brand-new tree. It hides every value
+/// [`redact_secrets`] hides, and one under a `page_token` key too; a `true`,
+/// `false` or `null` stays, as there.
 pub fn redact(value: &Value) -> Value {
     redact_at(value, 0)
 }
@@ -176,7 +175,8 @@ fn redact_at(value: &Value, depth: usize) -> Value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| {
-                    let redacted = if is_secret_key(k) {
+                    let secret = is_secret_key(k) || is_credential_key(k);
+                    let redacted = if secret && !matches!(v, Value::Bool(_) | Value::Null) {
                         Value::String(REDACTED.to_string())
                     } else {
                         redact_at(v, depth + 1)
@@ -207,6 +207,35 @@ mod tests {
             out,
             json!({ "github_token": "<redacted>", "stripe_api_key": "<redacted>" })
         );
+    }
+
+    #[test]
+    fn an_excerpt_hides_every_credential_the_whole_arguments_hide() {
+        let args = json!({
+            "clientSecret": "v1",
+            "nested": [{ "accessToken": "v2", "x-api-key": "v3" }],
+            "headers": { "Set-Cookie": "v4" },
+            "next_page_token": "v5",
+            "skip_auth": true,
+            "credentials": null,
+            "title": "kept",
+            "max_tokens": 512
+        });
+        let excerpt = redact(&args);
+        assert_eq!(
+            excerpt,
+            json!({
+                "clientSecret": "<redacted>",
+                "nested": [{ "accessToken": "<redacted>", "x-api-key": "<redacted>" }],
+                "headers": { "Set-Cookie": "<redacted>" },
+                "next_page_token": "<redacted>",
+                "skip_auth": true,
+                "credentials": null,
+                "title": "kept",
+                "max_tokens": 512
+            })
+        );
+        assert_eq!(redact(&redact_secrets(&args)), excerpt);
     }
 
     #[test]
@@ -367,10 +396,10 @@ mod tests {
         }
     }
 
-    /// The policy's rule covers every key the pending record's rule covers,
-    /// page tokens aside.
+    /// [`is_credential_key`] covers every key [`is_secret_key`] covers, page
+    /// tokens aside.
     #[test]
-    fn the_credential_rule_covers_the_record_rule() {
+    fn the_credential_rule_covers_the_secret_rule() {
         for key in REDACT_KEYS {
             for candidate in [key.to_string(), key.to_uppercase(), format!("github_{key}")] {
                 assert!(is_secret_key(&candidate), "{candidate}");

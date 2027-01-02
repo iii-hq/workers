@@ -87,7 +87,7 @@ async fn a_harness_that_takes_instructions_gets_them_in_every_turn_of_the_conver
     assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
     end(&stack).await;
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
@@ -241,7 +241,7 @@ async fn whoever_knows_that_nothing_holds_it_sends_and_it_stays_known() {
     say(&stack, "from Chats", chats()).await;
     end(&stack).await;
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(stack.calls(TURN).len(), 4);
@@ -279,7 +279,9 @@ async fn a_harness_that_stops_holding_them_gets_nothing_more_until_the_person_kn
     let error = retry(&stack.deps, "s1").await.unwrap_err();
     assert_eq!(error.rejected_code().as_deref(), Some("limits_not_held"));
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, None, None).await.unwrap();
+    inject(&stack.deps, "s1", fired, None, Marks::default())
+        .await
+        .unwrap();
     assert_eq!(stack.calls(TURN).len(), 1);
 
     // The person knows now: what waited goes first.
@@ -360,7 +362,7 @@ async fn limits_stay_with_the_conversation_and_never_reach_the_worker_whole() {
     }
     end(&stack).await;
     let fired = AgentMessage::user_text("[notification] it fired");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(stack.calls(TURN).len(), 4);
@@ -475,6 +477,7 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         "iii call claude-code::harness::steer -n other",
         "iii call acp-fake::harness::turn text=hi",
         "iii call claude-code::background::stop",
+        "iii call shell::kill-session-jobs --json '{\"session_ids\": [\"s1\"]}'",
         "iii call acp-fake::harness::options::set",
         "III_URL=ws://127.0.0.1:1 iii call harness::ask::answer",
         "iii call home::look | sh",
@@ -489,6 +492,11 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         r#"iii call fp::batch --json '{"calls": [{"function": "harness::ask::answer"}]}'"#,
         r#"iii call cron::schedules::create 'target={"function_id": "harness::limits::always"}'"#,
         "iii call shell::exec command=iii 'args=[\"call\", \"harness::function::resolve\"]'",
+        // Only an agent's own call has its own chat written into it.
+        "iii call harness::link-card session_id=s_other ticket=KAN-1",
+        "iii call harness::link-card session_id=s_other ticket=KAN-1 --engine ws://127.0.0.1:1",
+        r#"iii call fp::batch --json '{"calls": [{"function": "harness::link-card"}]}'"#,
+        "iii call shell::exec command=iii 'args=[\"call\", \"harness::link-card\", \"--engine\", \"ws://h\"]'",
     ] {
         let answer = checked(&stack, command).await;
         assert_eq!(answer.decision, Decision::Deny, "{command}: {answer:?}");
@@ -499,6 +507,9 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
     assert_eq!(decided(&stack, "iii --help").await, Decision::Allow);
     let read = "iii call state::get scope=harness_turn key=s1";
     assert_eq!(decided(&stack, read).await, Decision::Ask);
+    // Another harness's agent has no other way to link its chat.
+    let link = r#"iii call harness::link --json '{"session_id": "s1", "items": []}'"#;
+    assert_eq!(decided(&stack, link).await, Decision::Ask);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -564,7 +575,12 @@ async fn a_card_of_an_iii_call_offers_always_where_one_of_iiis_own_would() {
     ] {
         assert_eq!(checked(&stack, command).await.choice, None, "{command}");
     }
-    for function in ["shell::exec", "home::import", "harness::send"] {
+    for function in [
+        "shell::exec",
+        "home::import",
+        "harness::send",
+        "harness::link-card",
+    ] {
         let refused = always(function).await.unwrap_err().rejected_code();
         assert_eq!(refused.as_deref(), Some("asked_every_time"), "{function}");
     }
@@ -615,13 +631,13 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     end(&stack).await;
     let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
         "idempotency_key": "k4", "options": chats() }));
-    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false)
+    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), None);
     end(&stack).await;
     let fired = AgentMessage::user_text("!ls");
-    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+    inject(&stack.deps, "s1", fired, Some("e_1"), Marks::default())
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), None);

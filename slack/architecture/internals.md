@@ -80,7 +80,8 @@ When the optional `approval-gate` worker is present, `approval::on-pending-creat
 posts a card (`approvals.rs`) with the function, its arguments in a block of plain
 text and Approve / Reject / Always buttons; for a sub-agent's session it goes to the
 thread of the session it works for. The `block_actions` interaction resolves the
-held call via `approval::*` and writes who decided in place of the buttons;
+held call via `approval::*`, naming the hold the card is for by its `pending_at`, and
+writes who decided in place of the buttons;
 `approval::on-pending-resolved` does it for a call decided elsewhere or whose turn
 ended. `approval::resolve` answers when the call it let run is over, so the card is
 settled as soon as the gate marks the call as approved (`approval::get-pending`).

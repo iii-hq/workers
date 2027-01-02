@@ -12,8 +12,9 @@
 //! restart.
 
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::types::turn::FunctionPolicy;
 
@@ -163,7 +164,7 @@ pub struct WorkerConfig {
     pub default_filesystem_root: Option<String>,
 
     /// The boundary stamped on scoped `shell::*`/`coder::*` calls. `auto` →
-    /// `workspace` iff approval-gate's filesystem access watch is bound, else
+    /// `workspace` iff the project has approval-gate, here or away, else
     /// `configured_roots`; `workspace` makes `fs_scope.root` plus the
     /// session's grants the boundary without approval-gate;
     /// `configured_roots` leaves it to the worker's own roots (the root only
@@ -188,10 +189,13 @@ pub struct WorkerConfig {
     #[serde(default = "default_folders_file_path")]
     pub folders_file_path: String,
 
-    /// Conversation descriptions written by agents (`harness::set-description`).
-    /// Read and written by devices through `harness::chat-settings::get|set`.
-    #[serde(default)]
-    pub descriptions: DescriptionsConfig,
+    /// What an earlier harness stored here (`{ agent_writes }`, whether agents
+    /// wrote conversation descriptions): read past and never written, so an
+    /// entry that holds it still boots. Not a setting any more, so the schema
+    /// only lets the key stand ([`WorkerConfig::json_schema`]).
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub descriptions: IgnoredAny,
 
     /// The global autocompact setting (chat-projects phase 3): a conversation
     /// compacts by itself at the end of a turn once its context passes
@@ -222,6 +226,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
+
+    /// [`ChatEntry::limits`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub limits: LimitsConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -267,6 +276,12 @@ pub struct ChatEntry {
     /// out while it is the default.
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
+
+    /// What a conversation does at its provider's usage limit. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
+    pub limits: LimitsConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -280,6 +295,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -330,6 +346,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("limits") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
+                Ok(limits) => entry.limits = limits,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable limits in the harness chat entry; using the default");
+                }
+            },
+        }
         entry
     }
 
@@ -339,6 +364,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            limits: cfg.limits.clone(),
         }
     }
 
@@ -348,6 +374,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.limits = self.limits;
     }
 
     pub fn to_json(&self) -> Value {
@@ -415,9 +442,40 @@ pub struct ClaudeCodeConfig {
     /// project's `skip_permissions` overrides it.
     #[serde(default)]
     pub skip_permissions: bool,
+    /// Where a conversation compacts when no Auto-compact size applies to it.
+    #[serde(default)]
+    pub auto_compact: ClaudeAutoCompact,
+}
+
+/// [`ClaudeCodeConfig::auto_compact`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaudeAutoCompact {
+    /// At 400,000 tokens on a model with a 1M window, Claude Code's own default
+    /// there, unless the person's Claude Code settings name another size.
+    #[default]
+    Default,
+    /// Only near the model's limit.
+    ModelLimit,
 }
 
 impl ClaudeCodeConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::limits`]: what a conversation does at its provider's usage
+/// limit. Read leniently, as [`ClaudeCodeConfig`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct LimitsConfig {
+    /// A conversation whose answer hit the limit waits and carries on by
+    /// itself when the limit is back. Off by default.
+    #[serde(default)]
+    pub carry_on: bool,
+}
+
+impl LimitsConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -436,29 +494,6 @@ pub struct DefaultModel {
     /// default.
     #[serde(default)]
     pub thinking_level: Option<String>,
-}
-
-/// [`WorkerConfig::descriptions`].
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DescriptionsConfig {
-    /// Agents keep each conversation's one-line description up to date with
-    /// `harness::set-description`, inside the turn they are running. Off
-    /// leaves the tool out of every turn's tools.
-    #[serde(default = "default_agent_writes")]
-    pub agent_writes: bool,
-}
-
-impl Default for DescriptionsConfig {
-    fn default() -> Self {
-        Self {
-            agent_writes: default_agent_writes(),
-        }
-    }
-}
-
-fn default_agent_writes() -> bool {
-    true
 }
 
 impl WorkerConfig {
@@ -488,7 +523,10 @@ impl WorkerConfig {
 
     /// The JSON Schema registered with the `configuration` worker. Field
     /// doc-comments become property descriptions; the shipped defaults are
-    /// attached as a top-level `example`.
+    /// attached as a top-level `example`. The configuration worker refuses to
+    /// hand out a stored value its schema does not allow, so the retired
+    /// `descriptions` key is allowed as a pattern: forms list only
+    /// `properties`.
     pub fn json_schema() -> Value {
         let root = schemars::schema_for!(WorkerConfig);
         let mut schema =
@@ -500,6 +538,7 @@ impl WorkerConfig {
                     serde_json::to_value(&root.definitions).expect("definitions serialize"),
                 );
             }
+            obj.insert("patternProperties".into(), json!({ "^descriptions$": {} }));
             obj.insert("example".into(), WorkerConfig::default().to_json());
         }
         schema
@@ -743,12 +782,13 @@ impl Default for WorkerConfig {
             filesystem_boundary: Default::default(),
             projects_file_path: default_projects_file_path(),
             folders_file_path: default_folders_file_path(),
-            descriptions: DescriptionsConfig::default(),
+            descriptions: IgnoredAny,
             autocompact: AutocompactConfig::default(),
             default_model: None,
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -817,7 +857,6 @@ mod tests {
         assert_eq!(cfg.sweep_expression, "0 0 0 * * *");
         assert_eq!(cfg.projects_file_path, "data/harness-projects.json");
         assert_eq!(cfg.folders_file_path, "data/harness-folders.json");
-        assert!(cfg.descriptions.agent_writes);
         assert_eq!(cfg.autocompact.mode, AutocompactMode::Off);
     }
 
@@ -860,9 +899,6 @@ mod tests {
                 tokens: Some(160_000),
                 instructions: Some("Keep the PR numbers.".into()),
             },
-            descriptions: DescriptionsConfig {
-                agent_writes: false,
-            },
             ..WorkerConfig::default()
         };
         let stored = cfg.to_json();
@@ -874,8 +910,15 @@ mod tests {
         }
         let old = v1_14::WorkerConfig::from_json(&stored).expect("1.14 boots on it");
         assert_eq!(old.default_max_turns, cfg.default_max_turns);
-        assert!(!old.descriptions.agent_writes);
         assert!(v1_14::WorkerConfig::from_json(&WorkerConfig::default().to_json()).is_ok());
+        // This harness leaves `descriptions` out: 1.14 then has its default,
+        // and a choice stored before this harness counts for it again.
+        assert!(stored.get("descriptions").is_none(), "{stored}");
+        assert!(old.descriptions.agent_writes);
+        let mut chosen = stored.clone();
+        chosen["descriptions"] = json!({ "agent_writes": false });
+        let old = v1_14::WorkerConfig::from_json(&chosen).expect("1.14 boots on it");
+        assert!(!old.descriptions.agent_writes);
         // What a pre-release build wrote is what 1.14 refuses, and what this
         // harness moves out.
         let mut written_by_a_pre_release = stored.clone();
@@ -947,7 +990,7 @@ mod tests {
         assert!(on.claude_code.skip_permissions);
         assert_eq!(
             on.to_json(),
-            serde_json::json!({ "claude_code": { "skip_permissions": true } })
+            serde_json::json!({ "claude_code": { "skip_permissions": true, "auto_compact": "default" } })
         );
         let mut applied = WorkerConfig::default();
         on.apply(&mut applied);
@@ -979,6 +1022,30 @@ mod tests {
                 !ChatEntry::from_stored(&odd).claude_code.skip_permissions,
                 "{odd}"
             );
+        }
+    }
+
+    /// As `claude_code`: in the chat entry only, left out while off, and a
+    /// value this harness cannot read is off.
+    #[test]
+    fn the_usage_limit_settings_live_in_the_chat_entry() {
+        assert!(!WorkerConfig::default().limits.carry_on);
+        let stored = serde_json::json!({ "limits": { "carry_on": true } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(applied.limits.carry_on);
+        assert!(ChatEntry::of(&applied).limits.carry_on);
+        assert!(applied.to_json().get("limits").is_none());
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        for off in [
+            serde_json::json!({ "limits": { "carry_on": false } }),
+            serde_json::json!({ "limits": { "carry_on": "yes" } }),
+            serde_json::json!({ "limits": true }),
+            serde_json::json!({ "limits": null }),
+        ] {
+            assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
         }
     }
 
@@ -1033,6 +1100,37 @@ mod tests {
         assert!(
             WorkerConfig::from_json(&serde_json::json!({ "filesystem_boundary": "jail" })).is_err()
         );
+    }
+
+    /// Every harness before this one stored `descriptions`: the entry still
+    /// boots, past the configuration worker's schema check too, and the key
+    /// is no setting: not read, not written, not in the form.
+    #[test]
+    fn a_stored_descriptions_key_still_boots_and_is_no_setting() {
+        let schema = WorkerConfig::json_schema();
+        let valid = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut stored = WorkerConfig::default().to_json();
+        for descriptions in [
+            json!({ "agent_writes": true }),
+            json!({ "agent_writes": false }),
+            json!({}),
+        ] {
+            stored["descriptions"] = descriptions;
+            assert!(valid.is_valid(&stored), "{stored}");
+            let cfg = WorkerConfig::from_json(&stored).unwrap();
+            assert_eq!(cfg, WorkerConfig::default());
+            assert!(cfg.to_json().get("descriptions").is_none());
+        }
+        let seeded = WorkerConfig::from_yaml("descriptions:\n  agent_writes: false\n").unwrap();
+        assert_eq!(seeded, WorkerConfig::default());
+        for part in ["properties", "definitions", "example"] {
+            let text = schema[part].to_string();
+            assert!(!text.contains("agent_writes"), "{part}: {text}");
+            assert!(schema[part].get("descriptions").is_none(), "{part}");
+        }
+        // Any other unknown key is still refused.
+        assert!(!valid.is_valid(&json!({ "max_turnz": 3 })));
+        assert!(!valid.is_valid(&json!({ "descriptions_x": 3 })));
     }
 
     #[test]

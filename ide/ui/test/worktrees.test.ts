@@ -3,11 +3,23 @@
    page's tsconfig (DOM only) type-checks `src`. */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { checkoutBranch } from '../src/page/branch-actions'
 import {
   branchStanding,
   checkRemovable,
@@ -67,6 +79,22 @@ describe('worktrees', () => {
     expect(sh(repo, 'branch', '--list', 'feat-a')).toBe('')
   })
 
+  it('asks for the newest of the remote, except from a start point the person picked', async () => {
+    const asked: unknown[] = []
+    const call: Host['iii']['call'] = (fn, payload, options) => {
+      if (fn === 'shell::worktree::create') asked.push(payload)
+      return host.iii.call(fn, payload, options)
+    }
+    const listening = { ...host, iii: { ...host.iii, call } }
+    const list = await listWorktrees(host, repo)
+    await createWorktree(listening, list, 'newest')
+    await createWorktree(listening, list, 'picked', 'main')
+    expect(asked).toEqual([
+      { path: repo, branch: 'newest' },
+      { path: repo, branch: 'picked', base: 'main', from_remote: false },
+    ])
+  })
+
   it('lists every local branch, the most recently committed first, with its counts', async () => {
     sh(repo, 'branch', 'idle')
     env.GIT_COMMITTER_DATE = '2030-01-01T00:00:00Z'
@@ -96,7 +124,7 @@ describe('worktrees', () => {
     expect((await createWorktree(host, list, 'feat/r')).path).toBe(path)
   })
 
-  it('lists a submodule by its checkout, not its git dir, and makes no worktrees of it', async () => {
+  it('lists a submodule by its checkout, not its git dir', async () => {
     const lib = join(dir, 'lib')
     sh(dir, 'init', '-q', '-b', 'main', lib)
     commit(lib, 'lib.txt', 'lib\n', 'lib')
@@ -107,7 +135,6 @@ describe('worktrees', () => {
     // Git names `<repo>/.git/modules/mod` as the main worktree.
     expect(list.worktrees[0]).toMatchObject({ path: mod, main: true, submodule: true })
     expect(list.current?.path).toBe(mod)
-    await expect(createWorktree(host, list, 'topic')).rejects.toThrow(/submodule/)
   })
 
   it('deletes a branch no worktree has, and only from where it was when the user was asked', async () => {
@@ -248,6 +275,137 @@ describe('worktrees', () => {
     expect(existsSync(child)).toBe(true)
   })
 
+  // Prevents: a folder that is taken for a build's because a file in it has the
+  // right name, and goes without a word, where the worker's clean-up keeps it.
+  it('takes only a real cache tag for one', async () => {
+    commit(repo, '.gitignore', 'build*/\n', 'ignore')
+    const { list, path } = await withBranch('feat/tags')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    const signature = 'Signature: 8a477f597d28d172789f06886806bc55'
+    const put = (folder: string, tag: string) => {
+      mkdirSync(join(path, folder), { recursive: true })
+      writeFileSync(join(path, folder, 'CACHEDIR.TAG'), tag)
+      writeFileSync(join(path, folder, 'data.db'), 'x\n')
+    }
+    put('build', `${signature}\n# made by a tool\n`)
+    put('build-crlf', `${signature}\r\n`)
+    put('build [1]', signature)
+    await expect(checkRemovable(host, list, wt, false)).resolves.toBeUndefined()
+
+    put('build-noted', 'Signature: none\n')
+    put('build-second-line', `# not first\n${signature}\n`)
+    mkdirSync(join(path, 'build-link'))
+    symlinkSync(join(path, 'build/CACHEDIR.TAG'), join(path, 'build-link/CACHEDIR.TAG'))
+    await expect(checkRemovable(host, list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-tags has files git ignores (build-link/, build-noted/, build-second-line/)',
+    })
+  })
+
+  // Prevents: an `.env` that goes with the worktree and nobody was told.
+  it('names the files git ignores before they go, but no packages and no caches', async () => {
+    commit(repo, '.gitignore', '.env*\nnode_modules\ntarget/\ndist/\n*.log\n', 'ignore')
+    const { list, path } = await withBranch('feat/ignored')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    const put = (file: string, text = 'x\n') => {
+      mkdirSync(join(path, file, '..'), { recursive: true })
+      writeFileSync(join(path, file), text)
+    }
+    put('node_modules/a/index.js')
+    put('sub/node_modules/b/index.js')
+    put('target/CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55\n')
+    put('target/debug/program')
+    mkdirSync(join(path, 'dist'))
+    await expect(checkRemovable(host, list, wt, false)).resolves.toBeUndefined()
+
+    put('.env', 'SECRET=1\n')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-ignored has files git ignores (.env)',
+    })
+    // Nothing went, although git by itself would take it.
+    await expect(removeWorktree(host, list, wt)).rejects.toMatchObject({ dirty: true })
+    expect(existsSync(join(path, '.env'))).toBe(true)
+
+    put('dist/page.js')
+    put('sub/.env.local')
+    put('sub/ä b.log')
+    put('new.txt')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toThrow(
+      /^repo\.feat-ignored has uncommitted changes and files git ignores \(\.env, dist\/, sub\/\.env\.local and 1 more\)$/,
+    )
+    // After the yes it goes as before.
+    await removeWorktree(host, list, wt, true)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('keeps a worktree whose files git does not look at, also with force', async () => {
+    commit(repo, '.gitignore', '.env\n', 'ignore')
+    const { list, path } = await withBranch('feat/elsewhere')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    sh(repo, 'config', 'extensions.worktreeConfig', 'true')
+    // Another folder, the one around it, and one inside it.
+    for (const other of [repo, dir, join(path, 'sub')]) {
+      sh(path, 'config', '--worktree', 'core.worktree', other)
+      writeFileSync(join(path, '.env'), 'SECRET=1\n')
+      await expect(removeWorktree(host, list, wt)).rejects.toThrow(/has a core\.worktree setting/)
+      rmSync(join(path, '.env'))
+
+      writeFileSync(join(path, 'base.txt'), 'edited\n')
+      await expect(removeWorktree(host, list, wt, true)).rejects.toThrow(/has a core\.worktree setting/)
+      expect(readFileSync(join(path, 'base.txt'), 'utf8')).toBe('edited\n')
+    }
+
+    // With the setting gone, git sees the edit again.
+    sh(path, 'config', '--worktree', '--unset', 'core.worktree')
+    await expect(checkRemovable(host, list, wt, false)).rejects.toMatchObject({
+      dirty: true,
+      message: 'repo.feat-elsewhere has uncommitted changes',
+    })
+    await removeWorktree(host, list, wt, true)
+    expect(existsSync(path)).toBe(false)
+  })
+
+  // Prevents: a folder's name that runs as a command when somebody copies the sentence.
+  it('names a command that can be pasted, whatever the folder is called', async () => {
+    const { path } = await withBranch('feat/odd')
+    const odd = join(dir, "it's; touch oops")
+    sh(repo, 'worktree', 'move', path, odd)
+    const list = await listWorktrees(host, repo)
+    const wt = list.worktrees.find((entry) => entry.path === odd)!
+    sh(repo, 'config', 'extensions.worktreeConfig', 'true')
+    sh(odd, 'config', '--worktree', 'core.worktree', repo)
+    const refused: Error = await checkRemovable(host, list, wt, true).then(
+      () => Promise.reject(new Error('it was not refused')),
+      (error) => error,
+    )
+    const command = refused.message.slice(refused.message.indexOf('git -C '))
+    const ran = spawnSync('sh', ['-c', command], { cwd: dir, env, encoding: 'utf8' })
+    expect(ran.stderr).toBe('')
+    expect(existsSync(join(dir, 'oops'))).toBe(false)
+    await checkRemovable(host, list, wt, true)
+    sh(repo, 'worktree', 'lock', odd)
+    await expect(checkRemovable(host, list, wt, true)).rejects.toThrow(/unlock '.*it'\\''s; touch oops'$/)
+  })
+
+  it('removes a worktree that is reached through a link', async () => {
+    const { path } = await withBranch('feat/linked')
+    const link = `${dir}-link`
+    symlinkSync(dir, link)
+    try {
+      // As git keeps it when the folder above was moved and linked.
+      const admin = sh(path, 'rev-parse', '--absolute-git-dir').trim()
+      const linked = join(link, 'repo.feat-linked')
+      writeFileSync(join(admin, 'gitdir'), `${join(linked, '.git')}\n`)
+      const list = await listWorktrees(host, repo)
+      const wt = list.worktrees.find((entry) => entry.path === linked)!
+      await removeWorktree(host, list, wt)
+      expect(existsSync(path)).toBe(false)
+    } finally {
+      rmSync(link)
+    }
+  })
+
   it('asks for force before dropping commits only a detached HEAD holds, or submodules', async () => {
     const { list, path } = await withBranch('feat/det')
     sh(path, 'checkout', '-q', '--detach')
@@ -271,6 +429,13 @@ describe('worktrees', () => {
       dirty: true,
       message: expect.stringMatching(/has submodule repositories$/),
     })
+    // As the worker runs it, a status says nothing of edits in a submodule.
+    sh(sub.path, 'config', 'submodule.vendor/lib.ignore', 'dirty')
+    writeFileSync(join(sub.path, 'vendor', 'lib', 'lib.txt'), 'edit\n')
+    await expect(checkRemovable(host, sub.list, subWt, false)).rejects.toThrow(
+      /has uncommitted changes and submodule repositories$/,
+    )
+    sh(sub.path, 'config', '--unset', 'submodule.vendor/lib.ignore')
     // A deinit leaves the submodule's repository in the worktree's git dir,
     // which git still refuses to delete without force.
     sh(sub.path, 'submodule', 'deinit', '-q', '-f', 'vendor/lib')
@@ -365,8 +530,6 @@ describe('worktrees', () => {
     sh(repo, 'switch', '-q', '-c', 'dev')
     const a = await withBranch('feat/a')
     expect(a.list.defaultBranch).toBe('main')
-    // `@{-1}` names main here; a failed create must not touch main.
-    await expect(createWorktree(host, a.list, '@{-1}')).rejects.toThrow(/not a plain branch name/)
     commit(a.path, 'a.txt', 'a\n', 'a')
     const rowA = a.list.worktrees.find((entry) => entry.path === a.path)!
     await mergeWorktree(host, a.list, rowA, { squash: false, message: '' })
@@ -408,6 +571,69 @@ describe('worktrees', () => {
     await expect(removeWorktree(host, list, wt)).rejects.toThrow(/untracked/)
     expect(existsSync(join(path, 'late.md'))).toBe(true)
   })
+
+  it('looks for a merged branch with a read, and merges a branch with a plain git', async () => {
+    const trees: string[][] = []
+    const call = async (fn: string, payload: { args?: string[] }) => {
+      if (payload.args?.includes('merge-tree')) trees.push(payload.args)
+      return host.iii.call(fn, payload)
+    }
+    const watched = { iii: { call } } as unknown as Host
+    const { path } = await withBranch('gone')
+    commit(path, 'g.txt', 'g\n', 'g')
+    commit(repo, 'g.txt', 'g\n', 'g, squash-merged')
+    const list = await listWorktrees(host, repo)
+    const wt = list.worktrees.find((other) => other.path === path)
+    if (!wt) throw new Error('no worktree')
+    expect(await removeWorktree(watched, list, wt)).toEqual({ branchDeleted: true })
+    sh(repo, 'switch', '-q', '-c', 'side')
+    commit(repo, 's.txt', 's\n', 's')
+    sh(repo, 'switch', '-q', 'main')
+    await mergeBranch(watched, await listWorktrees(host, repo), 'side', { squash: true, message: 'side' })
+    expect(trees.map((args) => args[0])).toEqual(['--no-optional-locks', 'merge-tree'])
+  })
+
+  it('has no file as changed for a filter alone, after a checkout, a new worktree and a merge', async () => {
+    // A read as the worker runs it: with the filter off.
+    const off = ['clean=', 'smudge=', 'required=false'].flatMap((setting) => ['-c', `filter.f.${setting}`])
+    const call = (fn: string, payload: { args?: string[] }) => {
+      const read = payload.args?.[0] === '--no-optional-locks'
+      return host.iii.call(fn, read ? { ...payload, args: [...off, ...(payload.args ?? [])] } : payload)
+    }
+    const worker = { iii: { call } } as unknown as Host
+    const changed = async () => (await listWorktrees(worker, repo)).worktrees.filter((wt) => wt.dirty)
+    sh(repo, 'config', 'filter.f.clean', 'sed s/shown/stored/')
+    sh(repo, 'config', 'filter.f.smudge', 'sed s/stored/shown/')
+    sh(repo, 'config', 'filter.f.required', 'true')
+    commit(repo, '.gitattributes', '*.f filter=f\n', 'attributes')
+    commit(repo, 'a.f', 'shown 1\n', 'one')
+    sh(repo, 'switch', '-q', '-c', 'side')
+    commit(repo, 'a.f', 'shown 2\n', 'two')
+
+    // In a subfolder: the file is outside it.
+    await checkoutBranch(worker, join(repo, 'sub'), 'main')
+    expect(await changed()).toEqual([])
+    const { path } = await createWorktree(worker, await listWorktrees(worker, repo), 'side')
+    expect(readFileSync(join(path, 'a.f'), 'utf8')).toBe('shown 2\n')
+    expect(await changed()).toEqual([])
+
+    // Committed in there as fast as an agent does; main moves meanwhile.
+    commit(repo, 'main.f', 'shown on main\n', 'main moves')
+    commit(path, 'b.f', 'shown\n', 'b')
+    const list = await listWorktrees(worker, repo)
+    const wt = list.worktrees.find((other) => other.path === path)
+    if (!wt) throw new Error('no worktree')
+    await mergeWorktree(worker, list, wt, { squash: false, message: '' })
+    expect(sh(repo, 'show', 'main:b.f')).toBe('stored')
+    expect(readFileSync(join(repo, 'b.f'), 'utf8')).toBe('shown\n')
+    expect(await changed()).toEqual([])
+    await expect(checkRemovable(worker, list, wt, false)).resolves.toBeUndefined()
+
+    // An edit is still one.
+    writeFileSync(join(path, 'b.f'), 'shown too\n')
+    await expect(mergeWorktree(worker, list, wt, { squash: false, message: '' })).rejects.toThrow(/commit the changes/)
+    await expect(checkRemovable(worker, list, wt, false)).rejects.toThrow(/has uncommitted changes$/)
+  }, 30_000)
 
   it('keeps a branch whose changes a merge driver drops', async () => {
     commit(repo, '.gitattributes', 'CHANGELOG.md merge=ours\n', 'attributes')

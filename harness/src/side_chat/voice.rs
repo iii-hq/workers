@@ -118,6 +118,21 @@ pub fn adopt(running: &mut TurnOptions, incoming: &TurnOptions) -> bool {
     }
 }
 
+/// A turn runs again: it still answers the words said aloud that `prev` did.
+/// Where they cut a reply short was told then, and a mark that names no message
+/// can't say so.
+pub fn keep(options: &mut TurnOptions, prev: &TurnOptions) {
+    let Some(mut mark) = marked(prev).cloned() else {
+        return;
+    };
+    if mark.get("entry_id").is_none()
+        && let Some(mark) = mark.as_object_mut()
+    {
+        mark.remove("heard");
+    }
+    set(options, mark);
+}
+
 /// The turn takes these messages out of its queue: whether one of them was
 /// said aloud.
 pub fn mark_delivered(options: &mut TurnOptions, rows: &[QueuedMessage]) -> bool {
@@ -315,6 +330,19 @@ mod tests {
                 .collect(),
             new_order: None,
         }
+    }
+
+    #[test]
+    fn a_retry_answers_the_same_spoken_words_and_does_not_tell_the_cut_again() {
+        let kept = |mark: Option<Value>| {
+            let mut again = turn(None).options;
+            keep(&mut again, &turn(mark).options);
+            marked(&again).cloned()
+        };
+        let whole = json!({ "entry_id": "e_1", "heard": "so far", "settles": true });
+        assert_eq!(kept(Some(whole.clone())), Some(whole));
+        assert_eq!(kept(Some(json!({ "heard": "so far" }))), Some(json!({})));
+        assert_eq!(kept(None), None, "it was typed");
     }
 
     #[test]

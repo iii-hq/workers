@@ -50,6 +50,11 @@ export interface SavedEngine {
    * session, never straight from the browser. `url` is its engine address.
    */
   cloud?: { team: string; computer: string }
+  /**
+   * The person lets this engine's worker pages run in this console (they get
+   * the console's own rights). Unset, the console leaves them out.
+   */
+  trusted?: true
   addedAt: number
 }
 
@@ -177,6 +182,7 @@ export function loadSavedEngines(): SavedEngine[] {
             cloud: { team: engine.cloud.team, computer: engine.cloud.computer },
           }
         : {}),
+      ...(engine.trusted === true ? { trusted: true } : {}),
       addedAt: typeof engine.addedAt === 'number' ? engine.addedAt : 0,
     }))
   } catch {
@@ -184,9 +190,10 @@ export function loadSavedEngines(): SavedEngine[] {
   }
 }
 
-function saveList(list: SavedEngine[]): void {
-  write(store(), LIST_KEY, JSON.stringify({ engines: list }))
+function saveList(list: SavedEngine[]): boolean {
+  const saved = write(store(), LIST_KEY, JSON.stringify({ engines: list }))
   notify()
+  return saved
 }
 
 export function upsertSavedEngine(engine: SavedEngine): void {
@@ -195,6 +202,19 @@ export function upsertSavedEngine(engine: SavedEngine): void {
   if (at === -1) list.push(engine)
   else list[at] = engine
   saveList(list)
+}
+
+/**
+ * Keep the person's answer to "Trust this engine", which only the dialog in
+ * `EngineHost` asks. `false` when nothing was kept: the engine is gone from
+ * the list, or the browser refused the write.
+ */
+export function setEngineTrust(id: string, trusted: boolean): boolean {
+  const list = loadSavedEngines()
+  const engine = list.find((e) => e.id === id)
+  if (!engine) return false
+  engine.trusted = trusted ? true : undefined
+  return saveList(list)
 }
 
 /**

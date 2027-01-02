@@ -50,6 +50,8 @@ import {
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
+  setWorkerPagesOff,
+  WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
 import { CHAT_SCREEN, isValidScreen } from '@/lib/workspace-tabs'
@@ -85,6 +87,19 @@ export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
  */
 const SCRIPTS_AT_ONCE = 4
 
+/**
+ * What a tab still loads on an engine the person has not marked as trusted,
+ * always from this ADE's own `/ui`: the harness's question and permission
+ * cards, folder proposals and the settings forms the ADE ships.
+ */
+const OWN_ASSETS: ReadonlySet<string> = new Set([
+  'harness/page.js',
+  'harness/styles.css',
+  'console/config-form.js',
+  'console/styles.css',
+  'console/workspace-proposal.js',
+])
+
 interface LoadedScript {
   kind: 'script'
   path: string
@@ -111,9 +126,10 @@ interface UiLoaderOptions {
   importModule?: (url: string) => Promise<{ default?: SetupFn }>
   /**
    * Read each asset over the engine (`ade::ui::serve`) into a blob URL
-   * instead of from this origin's `/ui`. Defaults to on for a saved engine
-   * (the engine switcher): this origin's ADE worker serves its own
-   * engine's assets, not the ones this tab's engine announces.
+   * instead of from this origin's `/ui`. Defaults to on for a trusted saved
+   * engine (the engine switcher): this origin's ADE worker serves its own
+   * engine's assets, not the ones this tab's engine announces. Never on for
+   * an engine that is not trusted.
    */
   assetsViaEngine?: boolean
 }
@@ -181,6 +197,7 @@ export function ScopedExtension({
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
   return (
     <span
+      data-ext-error=""
       className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-meta text-alert"
       title={error.message}
     >
@@ -551,6 +568,8 @@ function makeHost(
           requestComposerFocus(target)
           return 'composed'
         }
+        // The console picks the chat here, so nothing is sent (`submit`): the
+        // text waits in the composer for the person, who sees which chat it is.
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
@@ -572,10 +591,7 @@ function makeHost(
         }
         if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
         if (draft.text) {
-          insertIntoComposer(draft.text, {
-            inline: draft.inline === true,
-            submit: draft.submit === true,
-          })
+          insertIntoComposer(draft.text, { inline: draft.inline === true })
         }
         requestComposerFocus()
         return 'composed'
@@ -616,16 +632,30 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /**
+   * Imports that failed, by path. A module that threw stays failed at its
+   * address, and before Chrome 156 and Firefox 155 so does one that could not
+   * be fetched, so the next try needs an address of its own. Kept when the
+   * asset goes away: a restarted worker comes back with the same bytes.
+   */
+  const failures = new Map<string, number>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
   // Keep the synchronous injected-UI compatibility view backed by the same
   // durable harness catalog as the first-party project picker.
   void listSavedFolders(client).catch(() => undefined)
+  // A worker page runs with the console's own rights, so another engine's
+  // pages load only once the person marked that engine as trusted.
+  // shortcut: a trusted engine's pages still share the console's page, until they get a frame of their own.
+  const saved = client.connection?.saved
+  const pagesOff = saved !== undefined && !saved.trusted
+  const mayLoad = (path: string) => !pagesOff || OWN_ASSETS.has(path)
+  setWorkerPagesOff(pagesOff)
   // Asset URLs resolve against the DOCUMENT base (the console supports
   // arbitrary subpath mounting); the loader itself lives in a Vite chunk
   // under assets/, so module-relative resolution would be wrong.
-  const assetBase = client.connection?.assetBase
+  const assetBase = pagesOff ? undefined : client.connection?.assetBase
   const base =
     options.baseUrl ??
     (assetBase ? new URL(assetBase) : new URL('.', document.baseURI))
@@ -659,8 +689,9 @@ export function startUiLoader(
   // A saved engine's assets come over the engine, unless they have a base of
   // their own (an iii Cloud computer's console, read through this worker).
   const viaEngine =
-    options.assetsViaEngine ??
-    (client.connection?.saved !== undefined && assetBase === undefined)
+    !pagesOff &&
+    (options.assetsViaEngine ??
+      (saved !== undefined && assetBase === undefined))
   /** Blob URLs of assets read over the engine, by path. */
   const blobs = new Map<string, string>()
 
@@ -671,13 +702,18 @@ export function startUiLoader(
     URL.revokeObjectURL(url)
   }
 
-  /** Where to load `path` from: this origin's `/ui`, or a blob of what the engine serves. */
-  async function assetHref(path: string, hash?: string): Promise<string> {
-    if (!viaEngine) {
-      return hash === undefined
-        ? new URL(`ui/${path}`, base).href
-        : assetUrl(path, hash)
-    }
+  /**
+   * Where to load `path` from: this origin's `/ui`, or a blob of what the
+   * engine serves. Everything the loader imports or links asks here, so this
+   * is where an engine that is not trusted is refused.
+   */
+  async function assetHref(
+    path: string,
+    hash?: string,
+    retries?: number,
+  ): Promise<string> {
+    if (!mayLoad(path)) throw new Error(`${WORKER_PAGES_OFF.title}: ${path}`)
+    if (!viaEngine) return assetUrl(path, hash, retries)
     const served = await client.call<ServedAsset>(
       SERVE_ASSET_FN,
       { path },
@@ -703,14 +739,25 @@ export function startUiLoader(
     disposeEntry(entry)
   }
 
-  function assetUrl(path: string, hash: string): string {
-    return new URL(`ui/${path}?v=${hash}`, base).href
+  /** `retries` gives each try after a failed one an address of its own. */
+  function assetUrl(path: string, hash?: string, retries = 0): string {
+    const url = new URL(`ui/${path}`, base)
+    if (hash !== undefined) url.searchParams.set('v', hash)
+    if (retries > 0) url.searchParams.set('retry', String(retries))
+    return url.href
   }
 
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
-  function importAsset(path: string): Promise<unknown> {
-    return assetHref(path, modules.get(path)).then(importModule)
+  async function importAsset(path: string): Promise<unknown> {
+    try {
+      return await importModule(
+        await assetHref(path, modules.get(path), failures.get(path)),
+      )
+    } catch (err) {
+      failures.set(path, (failures.get(path) ?? 0) + 1)
+      throw err
+    }
   }
 
   async function applyScript(path: string, hash: string) {
@@ -859,15 +906,19 @@ export function startUiLoader(
     enqueue(() => {
       if (!payload || typeof payload !== 'object') return
       switch (payload.op) {
+        // What may not load is dropped here too: a sync's download hints
+        // don't ask `assetHref`, and each refusal would log an error.
         case 'sync':
           return applySync(
-            Array.isArray(payload.assets) ? payload.assets : [],
+            (Array.isArray(payload.assets) ? payload.assets : []).filter(
+              (asset) => mayLoad(asset.path),
+            ),
           ).then(() => {
             receivedInitialSync = true
             if (active) setUiAssetsStatus('ready')
           })
         case 'set':
-          if (!payload.asset) return
+          if (!payload.asset || !mayLoad(payload.asset.path)) return
           return applySet(
             payload.asset.path,
             payload.asset.kind,
@@ -919,6 +970,7 @@ export function startUiLoader(
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)
     for (const path of [...blobs.keys()]) releaseBlob(path)
+    setWorkerPagesOff(false)
     setUiAssetsStatus('unavailable')
   }
 }

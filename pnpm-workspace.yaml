@@ -27,6 +27,7 @@ packages:
   - computer/ui
   - computer/native-ui
   - database/ui
+  - database/native-ui
   - eval/ui
   - harness/ui
   - memory/ui
@@ -36,6 +37,7 @@ packages:
   - state/ui
   - state/native-ui
   - storage/ui
+  - storage/native-ui
   - cron/ui
   - cron/native-ui
   - queue/native-ui
@@ -57,9 +59,12 @@ packages:
   - voice/ui
   - vscode/ui
   - kanban/ui
+  - chat-client/native-ui
+  - chat-client/ui
   - kanban/native-ui
   - system/native-ui
   - canvas/native-ui
+  - crates/widget-compiler/native-ui
   - onboarding/ui
   - control-plane/ui
   - stories/ui

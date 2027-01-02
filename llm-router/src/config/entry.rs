@@ -34,6 +34,32 @@ pub async fn register_entry(
     provider_schemas: &BTreeMap<String, Value>,
 ) -> Result<(), Error> {
     migrate_provider_system_prompts(iii).await?;
+    register_schema(iii, compose_entry_schema(provider_schemas)).await
+}
+
+/// The entry at boot. The engine hands out no value its schema refuses, and an
+/// invalid `small_models` or `writing` must not take the chats down with it.
+pub async fn read_entry_at_boot(
+    iii: &IIIClient,
+    provider_schemas: &BTreeMap<String, Value>,
+) -> Result<Value, Error> {
+    let refused = match read_entry_value(iii).await {
+        Err(error) if has_code(&error, "SCHEMA_INVALID") => error,
+        read => return read,
+    };
+    tracing::error!(%refused, "the stored settings are invalid; reading them without the checks of small_models and writing");
+    let strict = compose_entry_schema(provider_schemas);
+    let mut open = strict.clone();
+    // `parse_settings` refuses these two alone, by name.
+    open["properties"]["small_models"] = json!({});
+    open["properties"]["writing"] = json!({});
+    register_schema(iii, open).await?;
+    let read = read_entry_value(iii).await;
+    register_schema(iii, strict).await?;
+    read
+}
+
+async fn register_schema(iii: &IIIClient, schema: Value) -> Result<(), Error> {
     iii.call(
         CallRequest {
             function_id: "configuration::register".into(),
@@ -41,7 +67,7 @@ pub async fn register_entry(
                 "id": config_id(),
                 "name": "LLM Router",
                 "description": "Model providers, keys and routing.",
-                "schema": compose_entry_schema(provider_schemas),
+                "schema": schema,
                 "metadata": { "ui_form": ENTRY_ID },
             }),
             action: None,
@@ -102,9 +128,11 @@ async fn set_entry_value(iii: &IIIClient, value: Value) -> Result<Value, Error> 
 /// compound code or the lowercase `function_not_found` transport failure still
 /// propagates instead of being mistaken for an absent entry.
 fn is_not_found(error: &Error) -> bool {
-    error
-        .invocation_error()
-        .is_some_and(|inv| inv.code == "NOT_FOUND")
+    has_code(error, "NOT_FOUND")
+}
+
+fn has_code(error: &Error, code: &str) -> bool {
+    error.invocation_error().is_some_and(|inv| inv.code == code)
 }
 
 /// Remove retired provider-owned prompt overrides before the final strict

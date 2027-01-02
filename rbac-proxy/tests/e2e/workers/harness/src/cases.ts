@@ -432,7 +432,9 @@ export const CASES: TestCase[] = [
   {
     name: 'observer-registration-hook-denies',
     async run({ down, expectError }) {
-      const handle = down.observe({ function_id: 'api::echo', args: { deny: true } }, 'api::sink')
+      // A target of the session's own: any other is refused with FORBIDDEN too.
+      down.registerFunction('on-denied', async () => null)
+      const handle = down.observe({ function_id: 'api::echo', args: { deny: true } }, 'on-denied')
       await expectError(() => handle.ready(), 'FORBIDDEN')
     },
   },
@@ -477,13 +479,18 @@ export const CASES: TestCase[] = [
         type: 'observe',
         id,
         source: { function_id: 'api::echo' },
-        target: { function_id: 'api::sink' },
+        target: { function_id: 'raw::sink' },
+      }
+      // The target is a function of the session's own.
+      const send = (raw: RawSession) => {
+        raw.send({ type: 'registerfunction', id: 'raw::sink' })
+        raw.send(observe)
       }
       const answer = (raw: RawSession) => raw.next((f) => f?.type === 'observeresult' && f.id === id)
 
       const first = await openDeclared(TENANT1_TOKEN, workerName)
       try {
-        first.send(observe)
+        send(first)
         const created = await answer(first)
         if (created.state === 'error') throw new Error(`the first observe failed: ${JSON.stringify(created)}`)
         await waitForObserver(support, id, (o) => o?.state === 'active')
@@ -494,7 +501,7 @@ export const CASES: TestCase[] = [
 
       const other = await openDeclared(TENANT2_TOKEN, workerName)
       try {
-        other.send(observe)
+        send(other)
         const refused = await answer(other)
         if (refused.state !== 'error' || refused.error?.code !== 'OBSERVER_ID_CONFLICT') {
           throw new Error(`another tenant's worker took the suspended observer over: ${JSON.stringify(refused)}`)
@@ -509,7 +516,7 @@ export const CASES: TestCase[] = [
 
       const back = await openDeclared(TENANT1_TOKEN, workerName)
       try {
-        back.send(observe)
+        send(back)
         const replaced = await answer(back)
         if (replaced.state === 'error') {
           throw new Error(`the tenant's own worker could not take its observer over: ${JSON.stringify(replaced)}`)

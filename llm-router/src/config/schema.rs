@@ -2,7 +2,9 @@
 use std::collections::BTreeMap;
 
 use crate::settings::MAX_RETRY_MAX;
+use crate::small;
 use crate::types::errors::{RouterCode, RouterError};
+use crate::writing::WritingConfig;
 use serde_json::{Value, json};
 
 /// Shown beside the default slice's `api_key` field.
@@ -12,6 +14,13 @@ pub const API_KEY_DESCRIPTION: &str = "API key or a secret://NAME reference. \
 /// Shown beside the default slice's `max_tokens` field.
 pub const MAX_TOKENS_DESCRIPTION: &str =
     "Output tokens per request. Empty uses the model's maximum.";
+
+/// Shown beside the `small_models` field.
+pub const SMALL_MODELS_DESCRIPTION: &str = "Small models for titles, drafts and the model `small`, \
+     best first. `gpt-6-luna` is that model from any provider, `openai-codex::gpt-6-luna` from \
+     this one only, `antigravity::default` a provider's default model and `default` that of every \
+     provider. Models you don't have are skipped, and nobody outside the list is asked. Left out, \
+     the built-in order counts; an empty list means none.";
 
 pub fn default_provider_schema(defaults: &Value) -> Value {
     let mut api_url = json!({ "type": "string" });
@@ -100,6 +109,16 @@ pub fn compose_entry_schema(provider_schemas: &BTreeMap<String, Value>) -> Value
                     }
                 }
             },
+            // No `default`: a form would save the built-in order, and later
+            // versions of it would never arrive. The settings page shows the
+            // example while nothing is saved.
+            "small_models": {
+                "type": "array",
+                "items": { "type": "string" },
+                "examples": [small::built_in()],
+                "description": SMALL_MODELS_DESCRIPTION
+            },
+            "writing": WritingConfig::json_schema(),
             "providers": { "type": "object", "properties": provider_schemas }
         }
     })
@@ -150,6 +169,8 @@ mod tests {
             "providers",
             "routing_heuristics",
             "settings",
+            "small_models",
+            "writing",
         ] {
             assert!(s["properties"].get(key).is_some(), "missing {key}");
         }
@@ -158,6 +179,37 @@ mod tests {
                 .get("anthropic")
                 .is_some()
         );
+    }
+
+    /// The definitions of a nested schema would not be found: a `$ref` counts
+    /// from the root.
+    #[test]
+    fn the_writing_block_is_strict_and_needs_no_definitions() {
+        let schema = compose_entry_schema(&BTreeMap::new());
+        assert!(!schema.to_string().contains("$ref"));
+        // A misspelled `small_models` must not mean the built-in order.
+        assert_eq!(schema["additionalProperties"], false);
+        let writing = &schema["properties"]["writing"];
+        let scope = &writing["properties"]["scopes"]["additionalProperties"];
+        for block in [
+            writing,
+            &writing["properties"]["kinds"]["additionalProperties"],
+            scope,
+            &scope["properties"]["kinds"]["additionalProperties"],
+        ] {
+            assert_eq!(block["additionalProperties"], false, "{block}");
+        }
+    }
+
+    /// The settings page shows both while nothing is saved.
+    #[test]
+    fn the_schema_says_what_counts_without_a_setting() {
+        let schema = compose_entry_schema(&BTreeMap::new());
+        let order = &schema["properties"]["small_models"];
+        assert_eq!(order["examples"][0], json!(small::built_in()));
+        assert_eq!(order.get("default"), None);
+        let writing = &schema["properties"]["writing"]["properties"];
+        assert_eq!(writing["thinking"]["default"], "low");
     }
 
     #[test]

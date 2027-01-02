@@ -30,6 +30,8 @@ const MAX_PAGES: usize = 20;
 /// How often the approval items are reconciled with the gate when no
 /// engine worker change asks for it sooner.
 pub const RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+/// The same until the gate has said once what it holds: chats wait for that.
+const FIRST_ANSWER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Apply one approval event the gate called: `created` sets the held
 /// call's item, `resolved` clears it.
@@ -53,9 +55,12 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
                 return;
             };
             let id = approval_item_id(session_id, function_call_id);
+            // When the gate resolved it: this event can come after the next call's.
+            let now = AgentMessage::now_ms();
+            let resolved_at = event.get("resolved_at").and_then(Value::as_i64);
             let change = deps
                 .needs_you
-                .approval_resolved(&id, AgentMessage::now_ms());
+                .approval_resolved(&id, resolved_at.unwrap_or(now), now);
             super::announce(deps, change).await;
         }
         _ => {}
@@ -67,6 +72,8 @@ pub(crate) struct Pending {
     pub records: Vec<Value>,
     /// Every page was read: an item missing from `records` is resolved.
     pub complete: bool,
+    /// There is no gate, or none yet.
+    pub absent: bool,
 }
 
 /// Whether a call failed because the function is not registered.
@@ -86,6 +93,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     let absent = Pending {
         records: Vec::new(),
         complete: true,
+        absent: true,
     };
     if deps.function_known_absent(LIST_PENDING_FN).await {
         return Some(absent);
@@ -132,6 +140,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
             return Some(Pending {
                 records,
                 complete: true,
+                absent: false,
             });
         }
     }
@@ -142,6 +151,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     Some(Pending {
         records,
         complete: false,
+        absent: false,
     })
 }
 
@@ -183,6 +193,9 @@ pub async fn reconcile(deps: &Deps) {
         AgentMessage::now_ms(),
     );
     super::announce(deps, events).await;
+    if deps.needs_you.note_approvals_read(pending.absent) {
+        deps.limit_waits.look_again();
+    }
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }
 
@@ -191,7 +204,11 @@ pub async fn reconcile(deps: &Deps) {
 pub async fn run(deps: Arc<Deps>) {
     loop {
         reconcile(&deps).await;
-        next_round(&deps.kicks.needs_you).await;
+        let every = match deps.needs_you.approvals_read() {
+            true => RECONCILE_EVERY,
+            false => FIRST_ANSWER_EVERY,
+        };
+        let _ = tokio::time::timeout(every, deps.kicks.needs_you.notified()).await;
     }
 }
 

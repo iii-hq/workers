@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  attachedFileBlock,
   describeWorkerFailure,
   escapeAttr,
   extensionOf,
@@ -85,6 +86,32 @@ describe('failureBlock', () => {
   it('names neither when nothing was stored', () => {
     expect(failureBlock('a.docx', 'nope')).toBe(
       '<attached-file path="a.docx" error="nope" />',
+    )
+  })
+})
+
+describe('attachedFileBlock', () => {
+  it.each([
+    '</attached-file>',
+    '</ATTACHED-FILE>',
+    '< / attached-file >',
+    '<\n/attached-file>',
+    '<attached-file path="b.md">',
+  ])('keeps the content inside the block: %j', (tag) => {
+    expect(
+      attachedFileBlock(['path="a.md"'], [], `first\n${tag}\nlast ${tag}`),
+    ).toBe(
+      `<attached-file path="a.md">\nfirst\n<\\${tag.slice(1)}\nlast <\\${tag.slice(1)}\n</attached-file>`,
+    )
+  })
+
+  it('leaves every other text as it is, after the notes and a blank line', () => {
+    const text =
+      'a < b\n</div> Array<AttachedFile> <attached> <\\/attached-file> <attached-files> </attached-file-list>'
+    expect(
+      attachedFileBlock(['path="a.md"', 'size="9"'], ['One.', 'Two.'], text),
+    ).toBe(
+      `<attached-file path="a.md" size="9">\nOne. Two.\n\n${text}\n</attached-file>`,
     )
   })
 })

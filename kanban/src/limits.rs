@@ -21,7 +21,7 @@ use crate::days::instant;
 use crate::dispatch::{DispatchProject, DispatchRule, normalize, resolve_project, runs, waits};
 use crate::functions::{Ctx, refused};
 use crate::pace::WINDOW;
-use crate::store::{Board, LimitChange, Ticket, config_snapshot};
+use crate::store::{Board, LimitChange, Refused, Ticket, config_snapshot};
 
 /// The code of a refusal: an agent asked for what only a person does.
 pub const PERSON_ONLY: &str = "PROJECT_PERSON_ONLY";
@@ -165,8 +165,8 @@ pub(crate) async fn keep(ctx: &Ctx, before: &KanbanConfig, next: &KanbanConfig) 
         };
         ctx.store.update(write).await
     };
-    let noted: Result<(), String> = noted.await;
-    if let Err(error) = noted {
+    let noted: Result<(), Refused> = noted.await;
+    if let Err(Refused(error)) = noted {
         tracing::warn!(%error, "a project has another number of agents, and its board can't keep since when");
     }
 }
@@ -384,8 +384,15 @@ pub async fn project_agents(ctx: Arc<Ctx>, input: AgentsInput) -> Result<AgentsC
     static WRITE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     person_only().map_err(refused)?;
     let _write = WRITE_GATE.lock().await;
-    let id = crate::configuration::config_id();
+    let id = ctx.config_id;
     let board = ctx.store.read().await.map_err(Error::Handler)?;
+    let known = resolve_project(&board, &input.project);
+    if known.is_none_or(|id| board.projects[id].moved_to.is_some()) && ctx.remote.link().is_some() {
+        return Err(Error::Handler(format!(
+            "{} is not a project of this machine's board; the agents of a project on the team's are started by the machine that holds it, and set there",
+            input.project
+        )));
+    }
     // The configuration worker has no way to write only over what was read: an
     // edit made between the last read and the write is lost.
     let read = |raw: bool| {

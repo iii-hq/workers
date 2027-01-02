@@ -18,9 +18,12 @@ rules:
   # The doors other machines come in by.
   - '!identity::authenticate'
   - '!identity::team::accept'
+  - '!identity::team::look'
   - '!identity::team::call'
+  - '!identity::invite-page'
   - '!identity::on-change'
   - '!identity::on-config-change'
-  # What a provider does for this worker: tokens again.
+  # What a provider does for this worker: tokens again, and where they open.
   - '!identity-*::token'
   - '!identity-*::verify'
+  - '!identity-*::servers'

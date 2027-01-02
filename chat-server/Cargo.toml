@@ -1,0 +1,48 @@
+[workspace]
+
+[package]
+name = "iii-chat-server"
+version = "0.1.3"
+edition = "2024"
+description = "The team chat's server for iii: keeps channels, direct messages and files on one engine, and takes calls only from machines of the team"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[lib]
+name = "iii_chat_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chat-server"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-chat-protocol = { path = "../crates/chat-protocol" }
+iii-config-client = { path = "../crates/config-client" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+rusqlite = { version = "0.42", features = ["bundled", "fallible_uint"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+# Must stay on the same schemars major as iii-sdk so the derived schemas line up.
+schemars = "0.8"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+iii-function-titles = { path = "../crates/function-titles" }
+
+# Release profile for published binaries: thin LTO with one codegen unit runs
+# faster than Cargo's default, and strip drops the symbol table for a smaller
+# download at no runtime cost.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
