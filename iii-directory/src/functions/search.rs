@@ -387,7 +387,7 @@ normal discovery.";
 const SEARCH_GUIDANCE_REPEAT: &str = "Same rules as the search guidance earlier in this \
 session: choose the smallest candidate set from `workers`, fetch their contracts in ONE \
 engine::functions::info call before first use, and search again only for unmet external \
-capabilities.";
+capabilities. Events are never listed here.";
 
 const SEARCH_REFINE_GUIDANCE: &str = "No functions matched these capabilities. When the need is to BUILD something no function \
 covers — authoring a worker, registering a new engine function, running custom code — the \
@@ -414,12 +414,14 @@ directory::skills::get { id: \"<id>\" }. Do not search for intrinsic reasoning, 
 summarization, planning, or formatting. Always write every `capabilities` entry in English, \
 even when the user writes in another language; preserve proper names, URLs, and function IDs.";
 
-/// With every answer that lists no installed function: an event source is private,
-/// so the corpus has none, and the agent would take the event for impossible.
+/// An event source is private, so the corpus has none, and the agent would take
+/// the event for impossible. With every answer that lists no installed function,
+/// and with a session's first one that does: what it lists may be unrelated.
 const SEARCH_EVENTS_NOTE: &str = "Events are never listed here, so this does NOT mean that \
-something cannot be observed: to hear when something happens, list the functions of the worker it \
-would come from with engine::functions::list { prefix: \"<worker>::\" } \
-(engine::workers::list names the workers) and observe its `::on-…` function.";
+something cannot be observed. To hear when something happens, first find the worker it would come \
+from: call engine::workers::list, which also names the ones this search did not offer. Then list \
+its functions with engine::functions::list { prefix: \"<worker>::\" } and observe its `::on-…` \
+function.";
 
 fn nothing_installed(installable: bool) -> String {
     let guidance = match installable {
@@ -1674,7 +1676,7 @@ Search again without `namespace` to search every namespace."
         }
     } else {
         let mut guidance = if first_send("guidance") {
-            SEARCH_GUIDANCE.to_string()
+            format!("{SEARCH_GUIDANCE} {SEARCH_EVENTS_NOTE}")
         } else {
             SEARCH_GUIDANCE_REPEAT.to_string()
         };
@@ -3282,6 +3284,7 @@ mod tests {
         let loaded = search().await;
         assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
         assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+        assert!(loaded.guidance.contains(SEARCH_EVENTS_NOTE));
     }
 
     /// The rounds of the process are the ones [`refresh_catalog`] uses.
