@@ -8,11 +8,13 @@ use serde_json::Value;
 
 use super::agents::Row;
 use super::{About, Book};
+use crate::dashboard::context::given;
 use crate::widgets::broker::{Asked, At};
 use crate::widgets::bundles::Bundle;
 use crate::widgets::caller::Caller;
 use crate::widgets::error::{Res, bad};
 use crate::widgets::others::Called;
+use crate::widgets::shelf::{Chosen, Place};
 use crate::widgets::worker::{Can, These, Worker};
 
 /// The one function that a widget's own script reaches by itself.
@@ -40,6 +42,17 @@ the archive is emptied. The iii app names them before it asks for that.",
             agents: false,
         },
         kept,
+    );
+    book.function(
+        About {
+            id: "cockpit::widgets::context",
+            title: "Choose a widget for the Context",
+            says: "Internal: the person puts a widget in the Context of its conversation or takes it out, and has it \
+whole or as one line there. What is left out stays, null takes a choice back. Eight at most are there: one more takes \
+the place of the agent's oldest, and of the person's oldest when all are theirs.",
+            agents: false,
+        },
+        context,
     );
     book.function(
         About {
@@ -91,13 +104,14 @@ pub struct OpenResponse {
 
 async fn open(worker: Arc<Worker>, _: Caller, req: OpenRequest) -> Res<OpenResponse> {
     let opened = worker.open(req.widget_id, req.place).await?;
+    let pushed = worker.pushed(&opened.widget.id);
     Ok(OpenResponse {
         pass: opened.pass,
         bundle: Bundle::of(opened.widget.now()),
         catalog: opened.widget.now().catalog,
         can: opened.can,
         archived: opened.archived,
-        widget: opened.widget.into(),
+        widget: Row::of(opened.widget, pushed.map(|pushed| pushed.told())),
     })
 }
 
@@ -138,6 +152,35 @@ async fn kept(worker: Arc<Worker>, _: Caller, req: KeptRequest) -> Res<KeptRespo
     });
     Ok(KeptResponse {
         widgets: widgets.collect(),
+    })
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextRequest {
+    pub widget_id: String,
+    /// Whether it is there.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<bool>")]
+    pub shown: Option<Option<bool>>,
+    /// Whether it is whole, or one line.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<bool>")]
+    pub open: Option<Option<bool>>,
+}
+
+/// As cockpit::widgets::list has it from now on.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ContextResponse {
+    pub context: Chosen,
+    pub places: Vec<Place>,
+}
+
+async fn context(worker: Arc<Worker>, _: Caller, req: ContextRequest) -> Res<ContextResponse> {
+    let widget = worker.choose(req.widget_id, req.shown, req.open).await?;
+    Ok(ContextResponse {
+        context: widget.context,
+        places: widget.told_places(),
     })
 }
 

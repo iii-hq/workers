@@ -1,5 +1,8 @@
 //! `cockpit::open` with an engine, State and devices that say what they open.
 
+use iii_helpers::observability::opentelemetry::baggage::BaggageExt as _;
+use iii_helpers::observability::opentelemetry::context::FutureExt as _;
+use iii_helpers::observability::opentelemetry::{Context, KeyValue};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use serde_json::{Value, json};
@@ -378,4 +381,18 @@ async fn the_registry_and_the_widgets_say_what_there_is() {
         code(open("iii://app/widget/w_none").await),
         "COCKPIT_UNKNOWN_WIDGET"
     );
+    // It is there for whoever asks: this worker looks, for no conversation but by
+    // what goes along with a call, and that is another than the widget's.
+    let kanban = live.connect("kanban").await;
+    let turn = || Context::current_with_baggage([KeyValue::new("iii.session.id", "s-2")]);
+    for (asks, of) in [(&harness, turn()), (&kanban, Context::new())] {
+        let open = async |widget: &str| {
+            let address = json!({ "address": format!("iii://app/widget/{widget}") });
+            let opened = call(asks, "cockpit::open", address);
+            opened.with_context(of.clone()).await
+        };
+        let opened = open(&widget).await.unwrap();
+        assert_eq!(opened["did"], "Asked Ana's Mac to open a widget");
+        assert_eq!(code(open("w_none").await), "COCKPIT_UNKNOWN_WIDGET");
+    }
 }

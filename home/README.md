@@ -16,10 +16,11 @@ A new project needs only `cockpit`, which that brings: `iii call compose::add wo
 ## Coming from home 0.2
 
 ```bash
-iii call compose::update worker=home
+iii call compose::update worker=home@latest
 ```
 
-brings `cockpit` beside it. What the person and the agents made is still there, and `home` may then be taken out of the
+brings `cockpit` beside it. Without `@latest` a `home` that `compose::add` put in stays at the exact version that it wrote
+in `worker-compose.yaml`. What the person and the agents made is still there, and `home` may then be taken out of the
 project.
 
 ## Configuration

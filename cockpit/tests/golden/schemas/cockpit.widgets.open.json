@@ -105,6 +105,26 @@
         ],
         "type": "object"
       },
+      "Chosen": {
+        "description": "What the person chose of a widget in the Context of its conversation.",
+        "properties": {
+          "open": {
+            "description": "Whether it is whole there, or one line.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "shown": {
+            "description": "They put it there, or took it out. Nothing that an agent does is over this.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Does": {
         "description": "What a function in the lists of a widget does there.",
         "oneOf": [
@@ -149,7 +169,7 @@
             "type": "string"
           },
           {
-            "description": "A cell of the Dashboard.",
+            "description": "On the person's Dashboard: a page, which only they keep there.",
             "enum": [
               "dashboard"
             ],
@@ -163,6 +183,98 @@
             "type": "string"
           }
         ]
+      },
+      "Progress": {
+        "additionalProperties": false,
+        "description": "How far something is.",
+        "properties": {
+          "all": {
+            "description": "How many there are: a whole number, from 1.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "done": {
+            "description": "How many are done: a whole number, from 0 to `all`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "all",
+          "done"
+        ],
+        "type": "object"
+      },
+      "State": {
+        "description": "What became of something that goes on and ends.",
+        "enum": [
+          "running",
+          "done",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "Told": {
+        "description": "The last of all that was pushed, as others are told it.",
+        "properties": {
+          "at_ms": {
+            "description": "When the last push was, by this worker's clock.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "data": {
+            "description": "Only where a widget is read by itself."
+          },
+          "line": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Progress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/State"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state_at_ms": {
+            "description": "When it was said to be done or failed.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "within_s": {
+            "description": "While it runs: in how many seconds the next push is expected, at the latest.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at_ms"
+        ],
+        "type": "object"
       },
       "Trouble": {
         "description": "What went wrong with it on somebody's screen.",
@@ -213,6 +325,14 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "context": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Chosen"
+          }
+        ],
+        "description": "What the person chose of it in the Context."
+      },
       "kept": {
         "description": "The person keeps it on the Dashboard: only they remove it. It goes with its conversation all the same.",
         "type": "boolean"
@@ -231,6 +351,17 @@
           "$ref": "#/definitions/Place"
         },
         "type": "array"
+      },
+      "pushed": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Told"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The last of all that was pushed to it, once something was."
       },
       "session_id": {
         "type": "string"
@@ -270,6 +401,7 @@
       "calls",
       "can",
       "catalog",
+      "context",
       "kept",
       "observes",
       "pass",

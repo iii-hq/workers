@@ -10,6 +10,7 @@ use crate::dashboard::functions::Home;
 use crate::dashboard::reduce::find_view;
 use crate::dashboard::refusal::{Refusal, UNKNOWN_CHAT, UNKNOWN_WIDGET, UNKNOWN_WORKER};
 use crate::open::address::Address;
+use crate::widgets::error::codes;
 
 /// `address`, with the id of a view for its name. A file is not looked for: the
 /// answer would tell an agent what there is where it may not look.
@@ -48,17 +49,20 @@ pub async fn is(home: &Home, address: Address) -> Result<Address, Refusal> {
                 view: stored.board.views[view].id.clone(),
             });
         }
-        Address::Widget { widget } => match ask(home, "cockpit::widgets::list", json!({})).await {
-            Ok(list) if !has(&list["widgets"], "widget_id", widget) => {
-                let message = "no agent wrote a widget with this id";
-                return Err(Refusal::new(UNKNOWN_WIDGET, message));
-            }
-            Err(Error::Remote { code, .. }) if code == "function_not_found" => {
-                let message = "the widgets that agents write are off, in the settings of cockpit";
-                return Err(Refusal::new(UNKNOWN_WIDGET, message));
-            }
-            _ => {}
-        },
+        Address::Widget { widget } => {
+            // Another conversation's than the caller's is refused by another code: it is there.
+            let read = json!({ "widget_id": widget });
+            let message = match ask(home, "cockpit::widgets::read", read).await {
+                Err(Error::Remote { code, .. }) if code == codes::NOT_FOUND => {
+                    "no agent wrote a widget with this id"
+                }
+                Err(Error::Remote { code, .. }) if code == "function_not_found" => {
+                    "the widgets that agents write are off, in the settings of cockpit"
+                }
+                _ => return Ok(address),
+            };
+            return Err(Refusal::new(UNKNOWN_WIDGET, message));
+        }
     }
     Ok(address)
 }

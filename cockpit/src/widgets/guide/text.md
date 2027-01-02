@@ -4,7 +4,8 @@ One TSX file that you write and the iii app draws where your message is, on the 
 the person will look at it again, try something in it or press something: a thing that is running, numbers to compare, a
 choice to play with, a switch. For an answer that is read once, write words, or a Markdown table. One widget for one
 question. When the person means to come back to it, or the answers are several and belong together, write a page:
-`cockpit::widgets::guide { "of": ["page"] }` says how.
+`cockpit::widgets::guide { "of": ["page"] }` says how. When they will want to look at it again while you work together, like
+how far a long run is or what was decided, keep one in the Context: `cockpit::widgets::guide { "of": ["context"] }`.
 
 ## The file
 
@@ -34,7 +35,7 @@ question. When the person means to come back to it, or the answers are several a
   does on the button. A read that is told to do more, like `fresh: true` of `github::*`, needs the touch too.
 - `iii.call` fails with an `IiiError`. With the `code` `said_no` the person answered no: draw things as they were and say
   nothing. For any other, draw its `message`.
-- A widget has no network, no files, no clipboard and no memory of its own once it is closed. It never asks for a key, a
+- A widget has no network, no files and no clipboard. A signal is gone once it is closed: `useKept` keeps one. It never asks for a key, a
   password or an address: that is `secrets::form::ask`, which you call.
 
 ## What it looks like

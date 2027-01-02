@@ -60,6 +60,10 @@ rules:
   - '!cockpit::widgets::open'
   - '!cockpit::widgets::kept'
   - '!cockpit::widgets::report'
+  # What the person wants to see beside a conversation is theirs to choose, and
+  # what is pushed to the widgets of every conversation is told to the app alone.
+  - '!cockpit::widgets::context'
+  - '!cockpit::widgets::on-push'
   # What this worker observes with.
   - '!cockpit::widgets::on-event'
   - '!cockpit::widgets::on-conversation-deleted'
@@ -70,6 +74,7 @@ rules:
   # asks.
   # A widget does nothing by being written: each call it makes later goes by the
   # rules of its conversation, and one that changes something waits for a touch.
+  # cockpit::widgets::push has no rule: it goes by what is said of write.
   - cockpit::widgets::guide
   - cockpit::widgets::write
   - cockpit::widgets::read

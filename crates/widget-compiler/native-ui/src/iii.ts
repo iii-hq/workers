@@ -108,6 +108,18 @@ interface Known<T> {
 const BACK = 'back'
 
 /**
+ * Does `again` as the widget comes back into sight, or the engine is back. What happened
+ * while it was away came as no event, and the last one ("done") has none after it.
+ */
+export function whenBack(again: () => void): void {
+  createEffect<boolean | undefined>((was) => {
+    const here = iii.env.online && iii.env.visible
+    if (here && was === false) again()
+    return here
+  })
+}
+
+/**
  * Calls `fn` as a Solid resource, again whenever `payload` changes; `payload`
  * returning undefined (or `enabled` false) means "do not call now". For what
  * only reads: it runs without a touch. One that comes too soon is made again by
@@ -168,12 +180,7 @@ export function useCall<T>(
     return retryMs !== undefined && last?.to === to ? { value: last.value } : read
   }
   const [resource, { refetch, mutate }] = createResource<Known<T>, { given: JsonValue }, unknown>(source, fetched)
-  // What happened while it was away came as no event, and the last one ("done") has none after it.
-  createEffect<boolean | undefined>((was) => {
-    const here = iii.env.online && iii.env.visible
-    if (here && was === false) refetch(BACK)
-    return here
-  })
+  whenBack(() => refetch(BACK))
   const reading = () => resource()?.value
   Object.defineProperties(reading, {
     loading: { get: () => resource.loading && !quiet() },

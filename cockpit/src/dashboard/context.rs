@@ -116,7 +116,7 @@ impl Choice {
 pub struct GetRequest {}
 
 /// A field that is there and null, apart from one that isn't.
-fn given<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn given<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -149,6 +149,12 @@ fn bad(message: impl Into<String>) -> Refusal {
 /// `key`, when it can name a worker's widget.
 fn widget(key: &str) -> Result<String, Refusal> {
     let key = key.trim();
+    if key.split_once('/').is_some_and(|(ns, _)| ns == "widget") {
+        return Err(bad(
+            "this one is an agent's, and is in the Context of its own conversation: the iii app chooses it with \
+             cockpit::widgets::context",
+        ));
+    }
     let named = key.split_once('/').is_some_and(|(ns, id)| {
         let plain = |c: char| !c.is_whitespace() && !c.is_control() && c != '/';
         !ns.is_empty() && !id.is_empty() && ns.chars().chain(id.chars()).all(plain)

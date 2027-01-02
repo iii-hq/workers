@@ -3,10 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::support::{Bench, TALK, bench, done, payload, writing};
-use cockpit::widgets::broker::{Asked, At};
+use crate::support::{Bench, TALK, bench, done, ids, payload, writing};
+use cockpit::widgets::broker::{Asked, At, DATA};
 use cockpit::widgets::others::{Called, Outcome};
-use cockpit::widgets::worker::Worker;
+use cockpit::widgets::worker::{Worker, Writing};
 use serde_json::{Value, json};
 
 const READS: &str = "orders::by-day";
@@ -460,6 +460,84 @@ async fn the_person_is_asked_and_the_call_goes_again_with_their_yes() {
     // Nobody is there to ask when it reads by itself.
     fake.answer(READS, Called::refused("would_ask", "it would ask"));
     refused(&screen.call(READS, None).await, "needs_a_tap");
+}
+
+/// Prevents: a widget of another harness's conversation that gets nothing of what
+/// its script pushes, and one that reads what was pushed to another.
+#[tokio::test]
+async fn what_was_pushed_is_read_without_a_list_and_without_the_harness() {
+    let screen = screen(&[]).await;
+    let worker = &screen.bench.worker;
+    screen.bench.fake.say(|said| said.harness_away = true);
+    assert_eq!(screen.call(DATA, None).await, done(Value::Null));
+    // The compiler is a process, whose time goes on.
+    tokio::time::resume();
+    let other = other(worker).await;
+    tokio::time::pause();
+    for (id, line) in [(screen.id.clone(), "mine"), (other, "another's")] {
+        let slot = worker.shelf(move |shelf| shelf.slot(&id)).await.unwrap();
+        let said = json!({ "data": { "n": 1 }, "line": line, "state": "done" });
+        let push = serde_json::from_value(said).unwrap();
+        worker.push(&slot, push).await.unwrap();
+    }
+    let read = screen.call(DATA, None).await;
+    let value = read.value.unwrap();
+    assert_eq!(
+        (&value["data"], &value["state"]),
+        (&json!({ "n": 1 }), &json!("done"))
+    );
+    assert_eq!(value["line"], "mine");
+    assert_eq!(
+        (screen.made(), screen.bench.fake.say(|said| said.told.len())),
+        (0, 0)
+    );
+    // It is a read as any other, and counts.
+    for _ in 0..6 {
+        assert_eq!(screen.call(DATA, None).await.outcome, Outcome::Done);
+    }
+    refused(&screen.call(DATA, None).await, "too_often");
+    tokio::time::advance(Duration::from_secs(8)).await;
+    screen.bench.fake.talk(false, true);
+    refused(&screen.call(DATA, None).await, "archived");
+    // What is pushed meanwhile is kept, for when it is back.
+    let id = screen.id.clone();
+    let slot = worker.shelf(move |shelf| shelf.slot(&id)).await.unwrap();
+    let push = serde_json::from_value(json!({ "line": "meanwhile" })).unwrap();
+    worker.push(&slot, push).await.unwrap();
+    screen.bench.fake.talk(false, false);
+    let read = screen.call(DATA, None).await;
+    assert_eq!(read.value.unwrap()["line"], "meanwhile");
+}
+
+/// Another widget of the same conversation.
+async fn other(worker: &Worker) -> String {
+    let written = worker.write(writing(&[])).await;
+    written
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .widget
+        .id
+}
+
+/// Prevents: a name in a list that says to the person what the widget does, and
+/// that is nothing it does to them.
+#[tokio::test]
+async fn what_was_pushed_is_in_no_list() {
+    let bench = bench();
+    for observes in [false, true] {
+        let ids = ids(&[DATA]);
+        let draft = match observes {
+            true => Writing {
+                observes: ids,
+                ..writing(&[])
+            },
+            false => Writing {
+                calls: ids,
+                ..writing(&[])
+            },
+        };
+        let refusal = bench.worker.write(draft).await.err().unwrap();
+        assert!(refusal.message.contains(DATA), "{refusal}");
+    }
 }
 
 #[tokio::test]

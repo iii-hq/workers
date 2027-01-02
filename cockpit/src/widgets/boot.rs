@@ -46,9 +46,10 @@ pub fn start(iii: &Arc<IIIClient>, folder: PathBuf, compiler: Compiler) -> Res<W
     let others = Arc::new(Engine::new(iii.clone()));
     let worker = Worker::new(folder, compiler, others)?;
     let mut tasks = JoinSet::new();
-    let (on_change, telling) = events::register(iii, &worker);
+    let (events, telling) = events::register(iii, &worker);
     tasks.spawn(telling);
-    let mut functions = vec![on_change, bundles::register(iii, &worker)];
+    let mut functions = vec![bundles::register(iii, &worker)];
+    functions.extend(events);
     functions.extend(functions::register(iii, &worker));
     let (feeds, of_feeds) = feed::register(iii, &worker);
     functions.extend(of_feeds);
@@ -60,6 +61,7 @@ pub fn start(iii: &Arc<IIIClient>, folder: PathBuf, compiler: Compiler) -> Res<W
         deletions,
     ];
     tasks.spawn(end_old_feeds(worker.clone(), feeds.clone()));
+    tasks.spawn(feeds.clone().hear_of_pushes());
     let following = worker.clone();
     tasks.spawn(async move { following.follow_dashboard().await });
     tasks.spawn(sweep(worker.clone()));
@@ -78,6 +80,7 @@ impl Widgets {
         for function in &self.functions {
             function.unregister();
         }
+        self.worker.stop().await;
         for observer in &self.observers {
             if let Err(error) = observer.dispose().await {
                 tracing::debug!(%error, "an observer of the widgets that are off stays");
@@ -138,6 +141,7 @@ async fn end_old_feeds(worker: Arc<Worker>, feeds: Feeds) {
     let mut changes = worker.changes();
     loop {
         match changes.recv().await {
+            Ok(changed) if changed.context => {}
             Ok(changed) => feeds.end_all(&changed.widget_id).await,
             Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => return,

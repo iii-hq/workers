@@ -22,6 +22,8 @@ pub mod codes {
     pub const WONT_COMPILE: &str = "wont_compile";
     /// Past a limit, in bytes or in number.
     pub const TOO_BIG: &str = "too_big";
+    /// Too many calls in a second.
+    pub const TOO_OFTEN: &str = "too_often";
     /// Somebody wrote the widget since the caller read it.
     pub const CHANGED: &str = "changed_meanwhile";
     /// The widget is another conversation's.

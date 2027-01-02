@@ -60,6 +60,68 @@ pub const PAGE: Example = Example {
     source: include_str!("../../../crates/widget-compiler/native-ui/examples/sale.tsx"),
 };
 
+/// Those of the Context, where the agent and the person come back to one.
+pub const CONTEXT: [Example; 3] = [
+    Example {
+        what: "What you say yourself, each time that something changes",
+        title: "The returns page",
+        calls: &[],
+        observes: &[],
+        places: &["context"],
+        source: include_str!("../../../crates/widget-compiler/native-ui/examples/decisions.tsx"),
+    },
+    Example {
+        what: "Something to try, which is as they left it",
+        title: "What a discount leaves",
+        calls: &[],
+        observes: &[],
+        places: &["context"],
+        source: include_str!("../../../crates/widget-compiler/native-ui/examples/discount.tsx"),
+    },
+    Example {
+        what: "A long run, which its script tells of",
+        title: "The checkout with the new query",
+        calls: &[],
+        observes: &[],
+        places: &["context"],
+        source: include_str!("../../../crates/widget-compiler/native-ui/examples/progress.tsx"),
+    },
+];
+
+/// What the first of them is pushed as something is decided.
+const DECIDED: &str = r#"
+`cockpit::widgets::push`, as something is decided:
+
+```json
+{
+  "widget_id": "w_…",
+  "line": "30 days to send it back",
+  "data": {
+    "decided": [{ "what": "30 days to send it back", "why": "Most come back in the first week" }],
+    "open": ["Who pays for the parcel"]
+  }
+}
+```
+"#;
+
+/// The work that the last of them shows, in the two languages it is mostly in.
+pub const BASH: &str = include_str!("guide/progress.sh");
+pub const PYTHON: &str = include_str!("guide/progress.py");
+
+static OF_CONTEXT: LazyLock<String> = LazyLock::new(|| {
+    let [decisions, discount, progress] = &CONTEXT;
+    [
+        include_str!("guide/context.md"),
+        &decisions.said(),
+        DECIDED,
+        &discount.said(),
+        &progress.said(),
+        &format!("\nIts script in bash:\n\n```bash\n{BASH}```\n"),
+        &format!("\nAnd in Python:\n\n```python\n{PYTHON}```\n"),
+    ]
+    .concat()
+});
+
 pub static TEXT: LazyLock<String> = LazyLock::new(|| {
     let examples = EXAMPLES.iter().map(Example::said);
     include_str!("guide/text.md").to_string() + &examples.collect::<String>()
@@ -102,6 +164,7 @@ pub fn of(names: &[String]) -> Res<String> {
 fn one(name: &str) -> Result<String, String> {
     match name {
         "page" => return Ok(include_str!("guide/page.md").to_string() + &PAGE.said()),
+        "context" => return Ok(OF_CONTEXT.clone()),
         "components" => return Ok(components()),
         "icons" => return Ok(format!("Icons:\n{}", sorted(TABLE.icons.iter()))),
         "common" => return Ok(common()),
@@ -225,13 +288,13 @@ mod tests {
 
     #[test]
     fn its_examples_compile_and_their_lists_are_what_they_reach() {
-        for example in EXAMPLES.iter().chain([&PAGE]) {
+        for example in EXAMPLES.iter().chain(&CONTEXT).chain([&PAGE]) {
             let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect();
             let options = Options {
                 calls: ids(example.calls),
                 observes: ids(example.observes),
                 title: example.title.to_string(),
-                page: !example.places.is_empty(),
+                page: example.places == ["page"],
                 ..Options::default()
             };
             match compile(example.source, &options) {
@@ -254,6 +317,19 @@ mod tests {
         let page = one("page").unwrap();
         assert!(TEXT.contains("\"of\": [\"page\"]") && page.contains("places: [\"page\"]"));
         assert!(page.len() < 6_500, "{} bytes", page.len());
+        // So does who writes one for the Context, with the scripts that feed it.
+        let context = one("context").unwrap();
+        assert!(TEXT.contains("\"of\": [\"context\"]"));
+        assert!(context.len() < 12_000, "{} bytes", context.len());
+        for needed in [
+            "--no-follow",
+            "useKept('off', 15)",
+            "within_s",
+            "places: [\"context\"]",
+        ] {
+            assert!(context.contains(needed), "{needed}");
+        }
+        assert_eq!(context.matches("```").count(), 2 * 6);
         // How the person's message quotes a block is the apps' to say.
         assert!(page.contains("> [Where people leave](iii://widget/w_…#steps)"));
     }

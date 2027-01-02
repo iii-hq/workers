@@ -195,12 +195,15 @@ claude-code::terminal::needs  asks
 claude-code::terminals::list  asks
 claude-code::terminals::on-changed  asks
 claude-code::terminals::set  asks
+cockpit::widgets::context  asks
 cockpit::widgets::guide  read
 cockpit::widgets::kept  asks
 cockpit::widgets::list  read
 cockpit::widgets::on-change  asks
 cockpit::widgets::on-event  asks
+cockpit::widgets::on-push  asks
 cockpit::widgets::open  asks
+cockpit::widgets::push  asks
 cockpit::widgets::read  read
 cockpit::widgets::remove  each time
 cockpit::widgets::report  asks

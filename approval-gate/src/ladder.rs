@@ -36,6 +36,14 @@
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
+//! A call that goes by the permission of another function
+//! ([`iii_renamed_functions::goes_by`]), and that no line of a list is about
+//! alone, gets what that list says of the other: denied where the other is,
+//! and where the other runs or holds, allowed, for what it carries on was let
+//! through. Two things still hold it: a rule that turns on the other's
+//! arguments, which this call doesn't have, and a configured policy, which is
+//! asked about the call itself.
+//!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
 //! under every mode. No writes happen here: holding is the gate's job.
@@ -143,12 +151,8 @@ pub async fn decide(
     if let Some(floor) = floor(cfg, settings, call, policy_client, asker).await {
         return floor;
     }
-    if decision::pre_policy_allow(
-        settings,
-        call.namespace,
-        call.implicit_namespace,
-        call.function_id,
-    ) {
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    if decision::pre_policy_allow(settings, ns, implicit, id) {
         return Outcome::Allow;
     }
     // A `rules` list that is not valid as a whole (it does not compile, or
@@ -159,13 +163,14 @@ pub async fn decide(
         Some(permissions) => (permissions, true),
         None => (cfg.permissions(), false),
     };
-    match permissions.check_call(
-        call.namespace,
-        call.implicit_namespace,
-        call.function_id,
-        call.arguments,
-        settings.mode,
-    ) {
+    // What a list that is not valid as a whole says of the call alone may be in
+    // a line that it cannot read.
+    let other = permissions.goes_by(ns, implicit, id, settings.mode);
+    let other = other.filter(|_| rules_valid);
+    if other.is_some_and(|other| decision::pre_policy_allow(settings, ns, implicit, other)) {
+        return Outcome::Allow;
+    }
+    match permissions.check_call(ns, implicit, id, call.arguments, settings.mode) {
         Decision::Allow { .. } => Outcome::Allow,
         Decision::Deny {
             rule_id,
@@ -175,6 +180,15 @@ pub async fn decide(
             matched_constraint,
         }),
         Decision::NeedsApproval => match &cfg.policy {
+            // Whoever is asked about the other is not asked about this too. But a
+            // rule that turns on the other's arguments says nothing of a call
+            // that doesn't have them.
+            None if other.is_some() => {
+                match permissions.turns_on_arguments(ns, implicit, id, settings.mode) {
+                    true => Outcome::Hold(HoldCause::NoRule),
+                    false => Outcome::Allow,
+                }
+            }
             None if rules_valid && call.limited && settings.limits_ask => Outcome::Allow,
             None => Outcome::Hold(HoldCause::NoRule),
             Some(_) if !rules_valid => Outcome::Hold(HoldCause::NoRule),
@@ -328,7 +342,7 @@ async fn floor(
         Err(error) => return Some(Outcome::Deny(Denial::FloorInvalid { error })),
     };
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
-    let pattern = always_ask.matching(ns, implicit, id)?;
+    let pattern = always_ask.asking(ns, implicit, id)?;
     // `always_ask` only ever makes the gate stricter: when the first inline
     // rule to match the call is a `deny`, it stays denied, so a person
     // cannot approve what the operator's own rules refuse. A `deny` that an
@@ -1494,5 +1508,158 @@ pub(crate) mod tests {
             let outcome = in_limits(&cfg, &s, id, args, &p).await;
             assert_ne!(outcome, Outcome::Allow, "{id}");
         }
+    }
+
+    const PUSH: &str = "cockpit::widgets::push";
+    const WRITE: &str = "cockpit::widgets::write";
+    /// What fits a push and `write` alike.
+    const BOTH: [&str; 4] = [WRITE, "cockpit::widgets::*", "cockpit::*", "*"];
+    /// What is about a push alone.
+    const OWN: [&str; 3] = [PUSH, "*::push", "cockpit::widgets::p*"];
+
+    async fn pushes(cfg: &WorkerConfig, s: &ApprovalSettings) -> Outcome {
+        run(cfg, s, PUSH, &FakePolicy::failing("nobody asks it")).await
+    }
+
+    fn ruled(rules: Value) -> WorkerConfig {
+        config(rules.as_array().unwrap().clone(), None)
+    }
+
+    fn denied(outcome: &Outcome) -> bool {
+        matches!(outcome, Outcome::Deny(Denial::Rule { .. }))
+    }
+
+    const NO_RULE: Outcome = Outcome::Hold(HoldCause::NoRule);
+
+    /// Prevents: the person asked about each number that a widget they let an
+    /// agent write is given, and a push where `write` is refused.
+    #[tokio::test]
+    async fn a_push_runs_where_write_runs_or_asks_and_is_denied_where_write_is() {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let s = settings(mode, &[]);
+            // Asked about, as no rule speaks of either.
+            assert_eq!(pushes(&ruled(json!([])), &s).await, Outcome::Allow);
+            for both in BOTH {
+                let allowed = ruled(json!([both]));
+                assert_eq!(pushes(&allowed, &s).await, Outcome::Allow, "{both}");
+                let refused = ruled(json!([format!("!{both}"), "*"]));
+                assert!(denied(&pushes(&refused, &s).await), "{both}");
+                let floor = |never: &[&str], always_ask: &[&str]| WorkerConfig {
+                    rules: vec![],
+                    policy: None,
+                    ..floored(never, always_ask)
+                };
+                let asked = floor(&[], &[both]);
+                assert_eq!(pushes(&asked, &s).await, Outcome::Allow, "{both}");
+                let never = floor(&[both], &[]);
+                assert_eq!(pushes(&never, &s).await, never_hit(both));
+            }
+        }
+        let full = settings(PermissionMode::Full, &[]);
+        assert_eq!(
+            pushes(&floored(&[WRITE], &[]), &full).await,
+            never_hit(WRITE)
+        );
+    }
+
+    /// Prevents: a rule that somebody wrote for a push and that counts for
+    /// nothing.
+    #[tokio::test]
+    async fn a_line_about_a_push_alone_goes_before_what_is_said_of_write() {
+        let s = settings(PermissionMode::Manual, &[]);
+        for own in OWN {
+            // The first line that fits decides, as for any function.
+            let first = ruled(json!([WRITE, "cockpit::*", format!("!{own}")]));
+            assert_eq!(pushes(&first, &s).await, Outcome::Allow, "{own}");
+            let refused = ruled(json!([WRITE, format!("!{own}"), "cockpit::*"]));
+            assert!(denied(&pushes(&refused, &s).await), "{own}");
+            let allowed = ruled(json!([format!("!{WRITE}"), own]));
+            assert_eq!(pushes(&allowed, &s).await, Outcome::Allow, "{own}");
+            let some = json!({ "function": own, "action": "allow", "args": { "state": { "equals": "done" } } });
+            assert_eq!(
+                pushes(&ruled(json!([some, WRITE])), &s).await,
+                NO_RULE,
+                "{own}"
+            );
+            for mode in MODES {
+                let s = settings(mode, &[WRITE]);
+                let asked = WorkerConfig {
+                    policy: None,
+                    ..floored(&[], &["cockpit::*", own])
+                };
+                let outcome = pushes(&asked, &s).await;
+                assert!(matches!(
+                    outcome,
+                    Outcome::Hold(HoldCause::AlwaysAsk { .. })
+                ));
+                assert_eq!(pushes(&floored(&[own], &[]), &s).await, never_hit(own));
+            }
+        }
+    }
+
+    /// Prevents: a push let through by a rule that weighs what only `write` is
+    /// given.
+    #[tokio::test]
+    async fn a_rule_that_turns_on_what_write_is_given_has_a_push_asked_about() {
+        let s = settings(PermissionMode::Manual, &[]);
+        for both in BOTH {
+            for action in ["allow", "deny"] {
+                // Of a field that the push has too, and as it has it.
+                for field in ["account", "title"] {
+                    let some = json!({ "function": both, "action": action, "args": { field: { "equals": "work" } } });
+                    for rules in [json!([some]), json!([some, "*"]), json!([some, "!*"])] {
+                        let outcome = pushes(&ruled(rules.clone()), &s).await;
+                        assert_eq!(outcome, NO_RULE, "{rules}");
+                    }
+                    // What comes before it decides, as ever.
+                    let outcome = pushes(&ruled(json!([both, some])), &s).await;
+                    assert_eq!(outcome, Outcome::Allow);
+                    let outcome = pushes(&ruled(json!([format!("!{both}"), some])), &s).await;
+                    assert!(denied(&outcome));
+                }
+            }
+        }
+        // Nor where the session's limits do the asking: they don't know that rule.
+        let cfg = ruled(
+            json!([{ "function": WRITE, "action": "allow", "args": { "title": { "equals": "x" } } }]),
+        );
+        let p = FakePolicy::failing("nobody asks it");
+        let said = limits_asking(PermissionMode::Manual);
+        assert_eq!(in_limits(&cfg, &said, PUSH, &json!({}), &p).await, NO_RULE);
+    }
+
+    /// What the session trusts `write` with, by a click or as auto does.
+    #[tokio::test]
+    async fn a_push_runs_where_the_session_always_runs_write() {
+        let refused = ruled(json!([format!("!{WRITE}")]));
+        let trusted = settings(PermissionMode::Manual, &[WRITE]);
+        assert_eq!(pushes(&refused, &trusted).await, Outcome::Allow);
+        for trusts in BOTH {
+            let mut auto = settings(PermissionMode::Auto, &[]);
+            auto.always_allow = settings(PermissionMode::Auto, &[trusts]).approved_always;
+            assert_eq!(pushes(&refused, &auto).await, Outcome::Allow, "{trusts}");
+            auto.mode = PermissionMode::Manual;
+            assert!(denied(&pushes(&refused, &auto).await), "{trusts}");
+        }
+        let own = ruled(json!([format!("!{PUSH}")]));
+        assert!(denied(&pushes(&own, &trusted).await));
+    }
+
+    /// Prevents: a push let through past a line that nobody can read, which may
+    /// be about it, and past the operator's own policy.
+    #[tokio::test]
+    async fn a_push_holds_where_the_rules_cannot_be_read_and_the_policy_is_asked_about_it() {
+        let s = settings(PermissionMode::Manual, &[WRITE]);
+        let unreadable = json!({ "function": "x", "action": "maybe" });
+        assert_eq!(pushes(&ruled(json!([unreadable])), &s).await, NO_RULE);
+        let refused = ruled(json!([unreadable, format!("!{WRITE}")]));
+        assert!(denied(&pushes(&refused, &s).await));
+
+        let s = settings(PermissionMode::Manual, &[]);
+        let cfg = config(vec![], Some("p::check"));
+        let p = FakePolicy::replying(json!({ "decision": "deny", "rule_id": "no" }));
+        let outcome = run(&cfg, &s, PUSH, &p).await;
+        assert!(matches!(outcome, Outcome::Deny(Denial::Policy { .. })));
+        assert_eq!(p.asked()[0].1["function_id"], PUSH);
     }
 }

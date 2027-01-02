@@ -10,13 +10,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::widgets::error::{Res, codes, disk, not_found, refuse};
+use crate::widgets::error::{Refusal, Res, codes, disk, not_found, refuse};
+use crate::widgets::pushes::{Pushes, Slot};
 use iii_widget_compiler::sdk;
 
 /// The largest file the iii app runs (`limits.maxBundleBytes`).
@@ -35,6 +36,8 @@ const WHOLE: usize = 512 << 20;
 /// leave the others without room.
 const SHARE: usize = 8 << 20;
 const QUIET: i64 = 7;
+/// Widgets in the Context of one conversation, the person's and the agent's.
+pub const IN_CONTEXT: usize = 8;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// An id, which is the name of a folder: `w_` and hexadecimal digits.
@@ -56,7 +59,7 @@ pub enum Place {
     Message,
     /// In the pane beside it.
     Context,
-    /// A cell of the Dashboard.
+    /// On the person's Dashboard: a page, which only they keep there.
     Dashboard,
     /// A page of its own.
     Page,
@@ -84,6 +87,28 @@ pub struct Trouble {
     pub error: String,
 }
 
+/// What the person chose of a widget in the Context of its conversation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Chosen {
+    /// They put it there, or took it out. Nothing that an agent does is over this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<bool>,
+    /// Whether it is whole there, or one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
+}
+
+/// Why a widget that its agent wrote for the Context isn't there, when it isn't the
+/// person who took it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoRoom {
+    /// Another one took its place.
+    Newer,
+    /// The person keeps as many as there may be.
+    Persons,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Widget {
     pub id: String,
@@ -94,7 +119,12 @@ pub struct Widget {
     pub text: String,
     pub calls: Vec<String>,
     pub observes: Vec<String>,
+    /// Without `Context` where there was no room for it, whatever its agent wrote.
     pub places: Vec<Place>,
+    #[serde(default)]
+    pub context: Chosen,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_room: Option<NoRoom>,
     /// The last few, the newest last. Never empty.
     versions: Vec<Version>,
     /// The person keeps it on the Dashboard, and this is what they saw there. Only
@@ -119,6 +149,65 @@ impl Widget {
     /// By what name its calls are made: this version of it.
     pub fn name(&self) -> String {
         format!("widget:{}@{}", self.id, self.version())
+    }
+
+    /// `places`, as everybody is told them. An app from before the Context draws a
+    /// widget in its conversation or as a page, and one for neither nowhere: there it
+    /// stays a message, also after it made way. One for the Dashboard alone is nowhere
+    /// either, until the person keeps it there.
+    pub fn told_places(&self) -> Vec<Place> {
+        let mut places = self.places.clone();
+        let has = |place| self.places.contains(&place);
+        let drawn = has(Place::Message) || has(Place::Page);
+        let for_context = has(Place::Context) || self.no_room.is_some();
+        if !drawn && (for_context || self.dashboard.is_none()) {
+            places.insert(0, Place::Message);
+        }
+        places
+    }
+
+    /// It is in the Context of its conversation.
+    pub fn in_context(&self) -> bool {
+        let wrote = self.places.contains(&Place::Context);
+        self.context.shown.unwrap_or(wrote)
+    }
+
+    /// Why one that its agent wrote for the Context isn't there, for the agent.
+    pub fn out_of_context(&self) -> Option<&'static str> {
+        let wrote = self.places.contains(&Place::Context) || self.no_room.is_some();
+        match (self.context.shown, self.no_room) {
+            (Some(true), _) => None,
+            (Some(false), _) => wrote.then_some(
+                "the person took it out of the Context, and it stays out. Don't put another in its place.",
+            ),
+            (None, Some(NoRoom::Persons)) => Some(
+                "the Context has the eight widgets that the person keeps there: this one is in the conversation.",
+            ),
+            (None, Some(NoRoom::Newer)) => Some(
+                "the Context has eight widgets at most, and a newer one took the place of this: it is in the \
+                 conversation.",
+            ),
+            (None, None) => None,
+        }
+    }
+
+    fn made_way(&self, why: NoRoom) -> Self {
+        let mut out = self.clone();
+        out.makes_way(why);
+        out
+    }
+
+    /// It isn't in the Context by its agent's word any more.
+    fn makes_way(&mut self, why: NoRoom) {
+        // To an agent that never wrote it for the Context there is nothing to say.
+        self.no_room = self.places.contains(&Place::Context).then_some(why);
+        self.places.retain(|place| *place != Place::Context);
+        if self.places.is_empty() {
+            self.places.push(Place::Message);
+        }
+        if self.context.shown == Some(true) {
+            self.context.shown = None;
+        }
     }
 
     fn on_disk(&self) -> usize {
@@ -154,6 +243,8 @@ pub struct Draft {
     pub calls: Vec<String>,
     pub observes: Vec<String>,
     pub places: Vec<Place>,
+    /// Nobody said `places`: the ones it has as it is written stay.
+    pub places_left: bool,
 }
 
 /// What the person saw that a widget may do, when they put it on the Dashboard or
@@ -170,6 +261,8 @@ pub struct Wrote {
     pub widget: Widget,
     /// The ones that went to make room for it.
     pub gone: Vec<Widget>,
+    /// The one that made way for it in the Context.
+    pub out: Option<Widget>,
 }
 
 pub struct Shelf {
@@ -177,6 +270,8 @@ pub struct Shelf {
     widgets: Mutex<HashMap<String, Widget>>,
     /// What [`LEFT`] has. Locked after `widgets`.
     left: Mutex<BTreeSet<String>>,
+    /// What was pushed to each of them. Never asks for `widgets`.
+    pub pushes: Pushes,
     /// The SDK of this binary.
     sdk: String,
     /// [`WHOLE`], but in a test.
@@ -202,6 +297,7 @@ impl Shelf {
     pub fn open(root: PathBuf) -> Res<Self> {
         private_folder(&root).map_err(disk("the folder of the widgets"))?;
         let mut widgets = HashMap::new();
+        let pushes = Pushes::default();
         for entry in fs::read_dir(&root).map_err(disk("the folder of the widgets"))? {
             let folder = entry.map_err(disk("the folder of the widgets"))?.path();
             let Ok(text) = fs::read_to_string(folder.join(ABOUT)) else {
@@ -213,6 +309,7 @@ impl Shelf {
             };
             match serde_json::from_str::<Widget>(&text) {
                 Ok(widget) if !widget.versions.is_empty() && folder.ends_with(&widget.id) => {
+                    pushes.came(&widget.id, &widget.session_id, &folder);
                     widgets.insert(widget.id.clone(), widget);
                 }
                 Ok(_) => tracing::warn!(folder = %folder.display(), "this widget isn't whole"),
@@ -227,11 +324,13 @@ impl Shelf {
             root,
             widgets: Mutex::new(widgets),
             left: Mutex::new(left.unwrap_or_default()),
+            pushes,
             sdk: sha256(&[sdk::SCRIPT]),
             whole: WHOLE,
             share: SHARE,
         };
         shelf.sweep(now_ms())?;
+        shelf.fit_in_context();
         Ok(shelf)
     }
 
@@ -253,6 +352,11 @@ impl Shelf {
 
     pub fn get(&self, id: &str) -> Res<Widget> {
         self.all().get(id).cloned().ok_or_else(|| gone(id))
+    }
+
+    /// What was pushed to a widget, and where more of it goes.
+    pub fn slot(&self, id: &str) -> Res<Arc<Slot>> {
+        self.pushes.of(id).ok_or_else(|| gone(id))
     }
 
     /// The widgets of a conversation, or all of them, the newest first.
@@ -322,6 +426,8 @@ impl Shelf {
             calls: Vec::new(),
             observes: Vec::new(),
             places: Vec::new(),
+            context: Chosen::default(),
+            no_room: None,
             versions: Vec::new(),
             dashboard: None,
             created_ms: now,
@@ -349,7 +455,17 @@ impl Shelf {
         widget.text = draft.text;
         widget.calls = draft.calls;
         widget.observes = draft.observes;
-        widget.places = draft.places;
+        let was_there = widget.in_context();
+        // Left out, one that had to make way is still one that its agent wrote for
+        // the Context, also when it did after the writing began.
+        if !draft.places_left {
+            widget.no_room = None;
+            widget.places = draft.places;
+        }
+        let out = match widget.in_context() && !was_there {
+            true => room_in_context(&mut widget, &all),
+            false => None,
+        };
         widget.looked_ms = now;
         widget.trouble = None;
         let go = loop {
@@ -380,9 +496,68 @@ impl Shelf {
                 let _ = fs::remove_file(folder.join(file));
             }
         }
+        if version == 1 {
+            self.pushes.came(&widget.id, &widget.session_id, &folder);
+        }
         all.insert(widget.id.clone(), widget.clone());
         let gone = self.drop_all(&mut all, go);
-        Ok(Wrote { widget, gone })
+        let out = out.filter(|out| all.contains_key(&out.id));
+        self.out_of_context(&mut all, out.as_ref());
+        Ok(Wrote { widget, gone, out })
+    }
+
+    /// Eight of each conversation in the Context, also of what was written before
+    /// there was a most, or where one that made way couldn't be written down.
+    fn fit_in_context(&self) {
+        let mut all = self.all();
+        let there = all.values().filter(|widget| widget.in_context());
+        let talks: BTreeSet<String> = there.map(|widget| widget.session_id.clone()).collect();
+        for talk in talks {
+            loop {
+                let there = in_context_of(&talk, &all);
+                if there.len() <= IN_CONTEXT {
+                    break;
+                }
+                let out = first_out(&there, true).map(|out| out.made_way(NoRoom::Newer));
+                self.out_of_context(&mut all, out.as_ref());
+            }
+        }
+    }
+
+    /// Keeps that `out` made way in the Context. One that can't be written down
+    /// makes way again as the worker starts again.
+    fn out_of_context(&self, all: &mut HashMap<String, Widget>, out: Option<&Widget>) {
+        let Some(out) = out else { return };
+        if let Err(refusal) = self.note(out) {
+            tracing::warn!(widget = %out.id, "that it left the Context isn't on the disk: {refusal}");
+        }
+        all.insert(out.id.clone(), out.clone());
+    }
+
+    /// What the person chose of a widget in the Context: `None` leaves a choice as
+    /// it is, and `Some(None)` takes it back. The widget, and the one that made way
+    /// for it.
+    pub fn choose(
+        &self,
+        id: &str,
+        shown: Option<Option<bool>>,
+        open: Option<Option<bool>>,
+    ) -> Res<(Widget, Option<Widget>)> {
+        let mut all = self.all();
+        let mut widget = all.get(id).cloned().ok_or_else(|| gone(id))?;
+        let was_there = widget.in_context();
+        widget.context.shown = shown.unwrap_or(widget.context.shown);
+        widget.context.open = open.unwrap_or(widget.context.open);
+        let out = match widget.in_context() && !was_there {
+            true => room_in_context(&mut widget, &all),
+            false => None,
+        };
+        if all.get(id) != Some(&widget) {
+            self.note(&widget)?;
+            all.insert(id.to_string(), widget.clone());
+            self.out_of_context(&mut all, out.as_ref());
+        }
+        Ok((widget, out))
     }
 
     /// The ones that have to go for `widget` as it will be, the longest unseen
@@ -555,7 +730,9 @@ impl Shelf {
                 left.insert(id.to_string());
             })?;
         }
-        fs::remove_dir_all(self.of(id)).map_err(disk("the widget"))?;
+        let folder = self.of(id);
+        let remove = || fs::remove_dir_all(folder).map_err(disk("the widget"));
+        self.pushes.goes(id, remove)?;
         all.remove(id);
         Ok(widget)
     }
@@ -606,7 +783,50 @@ impl Shelf {
     }
 }
 
-fn gone(id: &str) -> crate::widgets::error::Refusal {
+/// Makes room in the Context for `widget`, which wasn't there. What the person put
+/// there makes way for nothing but what they put there; then `widget` isn't there
+/// by its agent's word. The one that made way, as it is from now on.
+fn room_in_context(widget: &mut Widget, all: &HashMap<String, Widget>) -> Option<Widget> {
+    let mut there = in_context_of(&widget.session_id, all);
+    there.retain(|other| other.id != widget.id);
+    if there.len() < IN_CONTEXT {
+        return None;
+    }
+    let out = first_out(&there, persons(widget)).map(|out| out.made_way(NoRoom::Newer));
+    if out.is_none() {
+        widget.makes_way(NoRoom::Persons);
+    }
+    out
+}
+
+fn in_context_of<'a>(session_id: &str, all: &'a HashMap<String, Widget>) -> Vec<&'a Widget> {
+    let its = |one: &&Widget| one.session_id == session_id && one.in_context();
+    all.values().filter(its).collect()
+}
+
+/// The person put it in the Context.
+fn persons(one: &Widget) -> bool {
+    one.context.shown == Some(true)
+}
+
+/// Which of `there` makes way: the agent's oldest, and where there is none the
+/// person's, if theirs may.
+fn first_out<'a>(there: &[&'a Widget], theirs_may: bool) -> Option<&'a Widget> {
+    // The last of the list, where the newest is the first.
+    let oldest = |of_persons: bool| {
+        let some = there.iter().filter(|one| persons(one) == of_persons);
+        let some = some.min_by(|a, b| {
+            a.now()
+                .written_ms
+                .cmp(&b.now().written_ms)
+                .then(b.id.cmp(&a.id))
+        });
+        some.copied()
+    };
+    oldest(false).or_else(|| oldest(true).filter(|_| theirs_may))
+}
+
+pub(super) fn gone(id: &str) -> Refusal {
     let id: String = id.chars().take(80).collect();
     not_found(format!("there is no widget {id:?}, or not any more"))
 }
@@ -629,7 +849,7 @@ fn private_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// The whole file or none of it.
-fn put(file: &Path, text: &str) -> std::io::Result<()> {
+pub(super) fn put(file: &Path, text: &str) -> std::io::Result<()> {
     let half = file.with_extension("half");
     let mut writing = fs::File::create(&half)?;
     writing.write_all(text.as_bytes())?;

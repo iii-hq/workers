@@ -23,7 +23,7 @@
             "type": "string"
           },
           {
-            "description": "A cell of the Dashboard.",
+            "description": "On the person's Dashboard: a page, which only they keep there.",
             "enum": [
               "dashboard"
             ],
@@ -64,7 +64,7 @@
       },
       "places": {
         "default": null,
-        "description": "Where it was made to be drawn. Leave it out for the conversation. `[\"page\"]`: a page beside it, for which `cockpit::widgets::guide` has `{ of: [\"page\"] }`. Another only when the person asked for it.",
+        "description": "Where it was made to be drawn. Leave it out for the conversation. `[\"page\"]`: a page beside it, for which `cockpit::widgets::guide` has `{ of: [\"page\"] }`. `[\"context\"]`: in the Context of this conversation, with `{ of: [\"context\"] }`. Another only when the person asked for it.",
         "items": {
           "$ref": "#/definitions/Place"
         },
@@ -162,6 +162,24 @@
         ],
         "type": "object"
       },
+      "Commands": {
+        "description": "The ways to push to a widget from a shell, with both ids written out: a script doesn't know its conversation.",
+        "properties": {
+          "many": {
+            "description": "As many as there are, in one call: one state as JSON in each line of its stdin.",
+            "type": "string"
+          },
+          "one": {
+            "description": "One state: add --json '{…}'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "many",
+          "one"
+        ],
+        "type": "object"
+      },
       "Does": {
         "description": "What a function in the lists of a widget does there.",
         "oneOf": [
@@ -206,7 +224,7 @@
             "type": "string"
           },
           {
-            "description": "A cell of the Dashboard.",
+            "description": "On the person's Dashboard: a page, which only they keep there.",
             "enum": [
               "dashboard"
             ],
@@ -231,11 +249,26 @@
         "type": "array"
       },
       "places": {
-        "description": "Where it is drawn.",
+        "description": "Where it is drawn. With `context` there is `message` too, for an app that has no widgets in the Context.",
         "items": {
           "$ref": "#/definitions/Place"
         },
         "type": "array"
+      },
+      "push": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Commands"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where the file uses `useData`: the commands that push to it from a script. Say none of its ids in another way."
+      },
+      "session_id": {
+        "description": "Its conversation: a script that pushes to it says both.",
+        "type": "string"
       },
       "title": {
         "type": "string"
@@ -260,6 +293,7 @@
     "required": [
       "can",
       "places",
+      "session_id",
       "title",
       "version",
       "warnings",

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use iii_renamed_functions::other_name;
+use iii_renamed_functions::{all_that_go_by_another, goes_by, other_name};
 use serde_json::{Value, json};
 
 use crate::types::content::ContentBlock;
@@ -167,6 +167,12 @@ pub(crate) fn old_mesh_spellings(namespace: &str, function_id: &str) -> Vec<Stri
     spellings
 }
 
+/// What a list that takes away may call `function_id` instead.
+fn aliases(namespace: &str, function_id: &str) -> impl Iterator<Item = String> {
+    let others = other_ids(function_id).into_iter();
+    others.chain(old_mesh_spellings(namespace, function_id))
+}
+
 /// Splits a policy pattern into its engine namespace and id parts:
 /// `laptop/shell::*` → `(Some("laptop"), "shell::*")`. Only a non-empty prefix
 /// without `:` counts, so an id that holds a `/` (`api::get/x`) stays whole.
@@ -192,6 +198,18 @@ pub enum Verdict {
     Refuse,
 }
 
+impl Verdict {
+    /// How much it lets a call do.
+    fn freedom(self) -> u8 {
+        match self {
+            Self::Refuse => 0,
+            Self::Ask { each: true } => 1,
+            Self::Ask { each: false } => 2,
+            Self::Run => 3,
+        }
+    }
+}
+
 /// One list of a policy, compiled, with the namespace qualifier of each glob
 /// by its index in the set.
 #[derive(Clone, Default)]
@@ -213,22 +231,33 @@ impl Globs {
     /// Whether a glob matches `id`, its namespace qualifier (if any) naming
     /// `namespace`.
     fn hit(&self, namespace: &str, id: &str) -> bool {
-        self.set.matches(id).into_iter().any(|i| {
-            self.qualifiers[i]
+        self.matching(namespace, id).next().is_some()
+    }
+
+    /// The globs of [`Self::hit`].
+    fn matching(&self, namespace: &str, id: &str) -> impl Iterator<Item = usize> {
+        self.set.matches(id).into_iter().filter(move |i| {
+            self.qualifiers[*i]
                 .as_deref()
                 .is_none_or(|ns| ns == namespace)
         })
+    }
+
+    /// Whether a glob here matches `id`, under any spelling, and not `other`.
+    fn singles_out(&self, namespace: &str, id: &str, other: &str) -> bool {
+        let all = |id: &str| -> BTreeSet<usize> {
+            let spellings = std::iter::once(id.to_string()).chain(aliases(namespace, id));
+            let globs = spellings.map(|id| self.matching(namespace, &id).collect::<Vec<_>>());
+            globs.flatten().collect()
+        };
+        !all(id).is_subset(&all(other))
     }
 
     /// [`Self::hit`], under any alias spelling of `id` too: for the lists that
     /// take away.
     fn names(&self, namespace: &str, id: &str) -> bool {
         // Only these cross over: an allow on `sandbox::*` grants no adapter id.
-        self.hit(namespace, id)
-            || other_ids(id)
-                .into_iter()
-                .chain(old_mesh_spellings(namespace, id))
-                .any(|alias| self.hit(namespace, &alias))
+        self.hit(namespace, id) || aliases(namespace, id).any(|alias| self.hit(namespace, &alias))
     }
 
     /// These globs intersected with exact function ids, keeping namespace
@@ -290,13 +319,47 @@ impl CompiledPolicy {
         }
     }
 
+    /// The namespaces that its globs name.
+    fn namespaces(&self) -> impl Iterator<Item = &str> {
+        let lists = [&self.allow, &self.ask, &self.ask_each, &self.deny];
+        let named = lists.into_iter().flat_map(|list| &list.qualifiers);
+        named.filter_map(Option::as_deref)
+    }
+
     /// Whether the policy reaches no function at all.
     fn reaches_nothing(&self) -> bool {
         self.allow.is_empty() && self.ask.is_empty()
     }
 
+    /// The function whose verdict a call to `function_id` goes by
+    /// ([`iii_renamed_functions::goes_by`]), unless a glob of these lists is
+    /// about `function_id` alone.
+    fn goes_by(&self, namespace: &str, function_id: &str) -> Option<&'static str> {
+        let other = goes_by(function_id)?;
+        let lists = [&self.allow, &self.ask, &self.ask_each, &self.deny];
+        let mut lists = lists.into_iter();
+        let alone = lists.any(|list| list.singles_out(namespace, function_id, other));
+        (!alone).then_some(other)
+    }
+
     /// Whether a call to `function_id` in `namespace` runs, asks or is refused.
     pub fn verdict(&self, namespace: &str, function_id: &str) -> Verdict {
+        // A deny wins here over every other list, and two policies put together
+        // have the lists of both: who names a call doesn't free it of a deny of
+        // the function that it goes by.
+        if self.denies_in(namespace, function_id) {
+            return Verdict::Refuse;
+        }
+        match self.goes_by(namespace, function_id) {
+            None => self.says(namespace, function_id),
+            Some(other) if self.says(namespace, other) == Verdict::Refuse => Verdict::Refuse,
+            // What the other did is there because it ran: nobody is asked again.
+            Some(_) => Verdict::Run,
+        }
+    }
+
+    /// What the lists say of `function_id` by its own name.
+    fn says(&self, namespace: &str, function_id: &str) -> Verdict {
         let runs = self.allow.hit(namespace, function_id);
         if self.deny.names(namespace, function_id)
             || !(runs || self.ask.hit(namespace, function_id))
@@ -345,7 +408,9 @@ impl CompiledPolicy {
     /// Whether a deny glob names `function_id` in `namespace`, whatever the
     /// other lists say.
     pub(crate) fn denies_in(&self, namespace: &str, function_id: &str) -> bool {
+        let other = goes_by(function_id);
         self.deny.names(namespace, function_id)
+            || other.is_some_and(|other| self.deny.names(namespace, other))
     }
 
     /// Whether a harness-owned tool is offered and answered: the turn may call
@@ -421,6 +486,7 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     let Some(p) = functions.as_mut().filter(|p| compiles(p)) else {
         return;
     };
+    let sides = [&*p, ceiling].map(|side| CompiledPolicy::from(Some(side)));
     let allow = meet(&p.allow, &ceiling.allow);
     if p.asks() || ceiling.asks() {
         let mut ask = meet(p.asked(), &ceiling.reach());
@@ -432,6 +498,42 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     p.allow = allow;
     add_missing(&mut p.ask_each, &ceiling.ask_each);
     add_missing(&mut p.deny, &ceiling.deny);
+    hold_by_name(p, &sides);
+}
+
+/// As two policies are put together, a glob that is about a function alone which goes by
+/// another ([`goes_by`]) may be left out: the other side doesn't have it, or `allow`
+/// covers it. The function would then go by the other again. So it is named where
+/// `joined` lets it do more than one of `sides` does, or refuses it and each of them
+/// asks at least.
+fn hold_by_name(joined: &mut FunctionPolicy, sides: &[CompiledPolicy]) {
+    let named = sides.iter().flat_map(CompiledPolicy::namespaces);
+    // First where no glob names the namespace: what is said there holds in all.
+    let namespaces: BTreeSet<&str> = std::iter::once("").chain(named).collect();
+    for id in all_that_go_by_another() {
+        for namespace in &namespaces {
+            let said = sides.iter().map(|side| side.verdict(namespace, id));
+            let most = said.min_by_key(|said| said.freedom());
+            let most = most.unwrap_or(Verdict::Refuse);
+            let is = CompiledPolicy::from(Some(joined)).verdict(namespace, id);
+            let more = is.freedom() > most.freedom();
+            // Its name is left in `ask_each`, which grants nothing by itself.
+            let lost = is == Verdict::Refuse && matches!(most, Verdict::Ask { .. });
+            if !more && !lost {
+                continue;
+            }
+            let own = match *namespace {
+                "" => id.to_string(),
+                namespace => format!("{namespace}/{id}"),
+            };
+            // `ask_each` has the globs of all of `sides`: one that fits it holds again.
+            let list = match most {
+                Verdict::Refuse => &mut joined.deny,
+                _ => joined.ask.get_or_insert_default(),
+            };
+            add_missing(list, &[own]);
+        }
+    }
 }
 
 /// The globs of each side that the other covers.
@@ -2169,6 +2271,74 @@ mod tests {
         assert_eq!(verdict(&own, "default", now), Verdict::Run);
     }
 
+    const PUSH: &str = "cockpit::widgets::push";
+    const WRITE: &str = "cockpit::widgets::write";
+
+    /// A push is refused where `write` is, and else it runs, whichever list says
+    /// so, by the whole name or by a pattern that fits both.
+    #[test]
+    fn a_push_goes_by_what_the_lists_say_of_write() {
+        let other = ["cockpit::open", "state::*"];
+        for both in [WRITE, "cockpit::widgets::*", "cockpit::*", "*"] {
+            for (policy, expected) in [
+                (asking(&[both], None, &[], &[]), Verdict::Run),
+                (asking(&[], Some(&[both]), &[], &[]), Verdict::Run),
+                (asking(&[both], None, &[both], &[]), Verdict::Run),
+                (asking(&["*"], None, &[], &[both]), Verdict::Refuse),
+                (asking(&["*"], Some(&["*"]), &[], &[both]), Verdict::Refuse),
+                // It may only read, or only what is none of these.
+                (asking(&other, Some(&other), &[], &[]), Verdict::Refuse),
+                (asking(&[], None, &[], &[]), Verdict::Refuse),
+            ] {
+                assert_eq!(verdict(&policy, "default", PUSH), expected, "{policy:?}");
+                let compiled = CompiledPolicy::from(Some(&policy));
+                let refused = expected == Verdict::Refuse;
+                assert_eq!(compiled.offers(PUSH), !refused, "{policy:?}");
+                let denied = compiled.denies_in("default", WRITE);
+                assert_eq!(compiled.denies_in("default", PUSH), denied, "{policy:?}");
+            }
+        }
+        // By the namespace of the call too, in either spelling.
+        for there in [
+            "laptop/cockpit::widgets::write",
+            "laptop::cockpit::widgets::write",
+        ] {
+            let denied = asking(&["*"], None, &[], &[there]);
+            assert_eq!(verdict(&denied, "laptop", PUSH), Verdict::Refuse, "{there}");
+            assert_eq!(verdict(&denied, "default", PUSH), Verdict::Run, "{there}");
+        }
+    }
+
+    /// A glob that is about a push and not about `write` counts for itself, in
+    /// each of the lists, and goes before what they say of `write`. But a deny of
+    /// `write` holds.
+    #[test]
+    fn a_glob_about_a_push_alone_goes_first() {
+        let each = Verdict::Ask { each: true };
+        let asked = Verdict::Ask { each: false };
+        for own in [PUSH, "*::push", "cockpit::widgets::p*"] {
+            for (policy, expected) in [
+                (asking(&["*"], None, &[], &[own]), Verdict::Refuse),
+                (asking(&["*"], None, &[own], &[]), each),
+                (asking(&["*"], None, &["cockpit::*", own], &[]), each),
+                (asking(&[WRITE], Some(&[own]), &[], &[]), asked),
+                (asking(&[own], None, &[], &[]), Verdict::Run),
+                (asking(&[own], None, &[], &[WRITE]), Verdict::Refuse),
+                (asking(&[own], None, &[], &["cockpit::*"]), Verdict::Refuse),
+            ] {
+                assert_eq!(verdict(&policy, "default", PUSH), expected, "{policy:?}");
+            }
+        }
+        // In its own namespace only, and in the spelling of before.
+        let there = asking(&["*"], None, &["laptop/cockpit::widgets::push"], &[]);
+        assert_eq!(verdict(&there, "laptop", PUSH), each);
+        assert_eq!(verdict(&there, "default", PUSH), Verdict::Run);
+        let old = asking(&["*"], None, &[], &["laptop::cockpit::widgets::push"]);
+        assert_eq!(verdict(&old, "laptop", PUSH), Verdict::Refuse);
+        // It says nothing of `write`.
+        assert_eq!(verdict(&old, "laptop", WRITE), Verdict::Run);
+    }
+
     #[test]
     fn what_asks_every_time_does_so_under_every_name_the_function_has() {
         let p = asking(&["*"], Some(&[]), &["sandbox::exec", "shell::exec"], &[]);
@@ -2179,26 +2349,16 @@ mod tests {
         assert_eq!(verdict(&old, "laptop", "shell::exec"), each);
     }
 
-    /// How much a verdict lets a call do.
-    fn freedom(verdict: Verdict) -> u8 {
-        match verdict {
-            Verdict::Refuse => 0,
-            Verdict::Ask { each: true } => 1,
-            Verdict::Ask { each: false } => 2,
-            Verdict::Run => 3,
-        }
-    }
-
     // Prevents: a sub-agent, a profile's ceiling or a narrowed turn that runs
     // what one of the two policies would have asked about or refused.
     #[test]
     fn two_policies_together_never_let_a_call_do_more_than_either() {
-        const IDS: [&str; 5] = ["a::x", "a::y", "b::y", "b::z", "c::z"];
+        const IDS: [&str; 7] = ["a::x", "a::y", "b::y", "b::z", "c::z", PUSH, WRITE];
         let judged = |p: &FunctionPolicy| -> Vec<u8> {
             let compiled = CompiledPolicy::from(Some(p));
             let of = |namespace: &'static str| {
                 let compiled = compiled.clone();
-                IDS.map(move |id| freedom(compiled.verdict(namespace, id)))
+                IDS.map(move |id| compiled.verdict(namespace, id).freedom())
             };
             [of("default"), of("laptop")].concat()
         };
@@ -2211,17 +2371,32 @@ mod tests {
                 }
             }
         }
+        for allow in [&[PUSH][..], &[WRITE], &["cockpit::*"], &["*"]] {
+            for each in [none, &[PUSH], &[WRITE]] {
+                for deny in [none, &[PUSH], &[WRITE], &["laptop/cockpit::widgets::w*"]] {
+                    policies.push(asking(allow, None, each, deny));
+                }
+            }
+        }
+        // By name in a list that the other policy says it all without.
+        const LAPTOPS: &str = "laptop/cockpit::widgets::push";
+        for own in [PUSH, WRITE, LAPTOPS] {
+            policies.push(asking(&["*"], Some(&[own]), &["*"], &[]));
+            policies.push(asking(&["*"], None, &[own], &[]));
+            policies.push(asking(&[WRITE], Some(&[own]), &[], &[]));
+            policies.push(asking(&[WRITE], None, &[own], &[]));
+            policies.push(asking(&["*", own], None, &["*"], &[]));
+        }
         let policies: Vec<_> = policies.iter().map(|p| (p, judged(p))).collect();
         for (one, alone) in &policies {
             for (other, most) in &policies {
-                if !one.asks() && !other.asks() {
-                    continue;
-                }
+                let asks = one.asks() || other.asks();
                 let mut clamped = Some((*one).clone());
                 clamp_to(&mut clamped, other);
                 let clamped = clamped.unwrap();
                 let child = subset_policy(Some(other), Some(one)).unwrap();
-                assert!(clamped.asks() && child.asks(), "{one:?} {other:?}");
+                let both = (clamped.asks(), child.asks());
+                assert_eq!(both, (asks, asks), "{one:?} {other:?}");
                 let (clamped, child) = (judged(&clamped), judged(&child));
                 for call in 0..most.len() {
                     let both = most[call].min(alone[call]);
@@ -2234,6 +2409,62 @@ mod tests {
                     };
                     assert!(child[call] <= own, "{one:?} {other:?} {call}");
                 }
+            }
+        }
+    }
+
+    // Prevents: a push that two policies together refuse, or ask about more than
+    // either of them does, and one named in a policy where neither named it.
+    #[test]
+    fn two_policies_together_ask_about_a_push_as_the_stricter_of_them() {
+        let asked = Verdict::Ask { each: false };
+        let each = Verdict::Ask { each: true };
+        for (one, other, expected) in [
+            (
+                asking(&["*"], Some(&[PUSH]), &["*"], &[]),
+                policy(&["*"], &[]),
+                each,
+            ),
+            (
+                asking(&[WRITE], Some(&[PUSH]), &[], &[]),
+                policy(&[WRITE], &[]),
+                asked,
+            ),
+            (
+                asking(&[WRITE], Some(&[PUSH]), &[], &[]),
+                policy(&["*"], &[]),
+                asked,
+            ),
+            (
+                asking(&["*", PUSH], None, &["*"], &[]),
+                policy(&[WRITE], &[]),
+                each,
+            ),
+            (
+                asking(&["*"], None, &[PUSH], &[]),
+                policy(&[WRITE], &[]),
+                each,
+            ),
+            (
+                asking(&[WRITE, PUSH], Some(&["a::*"]), &[], &[]),
+                policy(&[WRITE], &[]),
+                Verdict::Run,
+            ),
+            (
+                asking(&["*"], None, &["*"], &[]),
+                policy(&["*"], &[]),
+                Verdict::Run,
+            ),
+        ] {
+            for (send, ceiling) in [(&one, &other), (&other, &one)] {
+                let mut both = Some(send.clone());
+                clamp_to(&mut both, ceiling);
+                let joined = both.clone().unwrap();
+                assert_eq!(verdict(&joined, "default", PUSH), expected, "{joined:?}");
+                let names_it = |p: &FunctionPolicy| format!("{p:?}").contains(PUSH);
+                assert!(!names_it(&joined) || names_it(&one), "{joined:?}");
+                clamp_to(&mut both, ceiling);
+                assert_eq!(both.unwrap(), joined, "a later send is held to the same");
             }
         }
     }

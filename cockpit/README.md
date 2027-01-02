@@ -157,6 +157,10 @@ The iii app shows, beside a conversation, what the workers know of it, each in a
 `cockpit::context::set` takes `{ widget, shown?, open? }` or `{ order }`, keeps what is left out and takes a choice back
 with null; only the person's apps may call it. `cockpit::context::on-changed` has all of it after each change.
 
+A [widget that an agent wrote](https://github.com/iii-hq/workers/blob/main/cockpit/docs/widgets.md#in-the-context) is in
+the Context of its own conversation alone. It is chosen with `cockpit::widgets::context`, and `cockpit::context::set`
+refuses it (`widget/<id>`).
+
 ## Opening something in the app
 
 `cockpit::open { address, device?, note?, session_id? }` asks the iii app that the person has in front to show
@@ -265,6 +269,9 @@ when the worker runs alone. `iii call configuration::list` shows it.
 |---|---|---|
 | `widgets` | `off` | The widgets that agents write. Off, none of `cockpit::widgets::*` and `widget::*` is on the engine: no agent is told of them and no app offers them. What was written stays in its folder, and a page that you kept on the Dashboard says that widgets are off. It holds at once, without a restart |
 
+What an agent pushes to a widget that it wrote (`cockpit::widgets::push`) goes by the permission to write one, with
+`harness` newer than 1.29.7 and `approval-gate` newer than 1.3.3. An older gate asks about each push in `manual`.
+
 The limits: 24 views and 60 widgets in each, 3 temporary views for each device and 24 in all, 8 KB of settings for a
 widget, 1 MB for the Dashboard, 200 ops in a call, 200 changes to undo.
 
@@ -284,8 +291,10 @@ device alone until this worker is back, and a computer that is new to the engine
 with. Nothing is lost: the Dashboard is still this worker's, and the old records stay in State, with a mark that they
 moved.
 
-`iii call compose::update worker=home` brings this worker. It takes over the views and their widgets, the chat, what you
-chose for the Context, and the last 200 changes, which can still be undone.
+`iii call compose::update worker=home@latest` brings this worker. The `@latest` is needed where `home` was put in with
+`compose::add`, which writes its exact version in `worker-compose.yaml`: without it the update keeps to that one. This
+worker takes over the views and their widgets, the chat, what you chose for the Context, and the last 200 changes, which
+can still be undone.
 
 - **While a `home` of before 0.3 runs, it has the Dashboard** and this worker has no function of it. This one moves the
   records and answers once `home` 0.3 is there, which that update brings, or the older one has been gone for 10 seconds.

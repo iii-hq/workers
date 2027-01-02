@@ -104,6 +104,11 @@ A function of iii's workers that got a new name answers under both
 ([`crates/renamed-functions`](https://github.com/iii-hq/workers/blob/main/crates/renamed-functions/src/lib.rs)).
 A `functions.deny` or `ask_each` glob, or a hook's `functions` glob, written for either name covers
 both; `functions.allow` and `functions.ask` give only the name they say.
+`cockpit::widgets::push` goes by what the lists say of `cockpit::widgets::write`, in the same table:
+refused where that is, and run where that runs or is asked about. A glob in any list that fits the
+push and not `write` has it judged by its own name, but never past a deny of `write`. Two policies
+put together (a sub-agent's with its parent's, a message's with its profile's) let it do no more
+than either: the result names the push where its lists would otherwise let it do more.
 Between running a function and refusing it there is asking the person:
 `options.functions.ask` and `ask_each` (see [A conversation's limits](#a-conversations-limits)).
 

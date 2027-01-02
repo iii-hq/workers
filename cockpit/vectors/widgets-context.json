@@ -1,0 +1,366 @@
+{
+  "cockpit::widgets::context": [
+    {
+      "answer": {
+        "context": {
+          "open": false,
+          "shown": true
+        },
+        "places": [
+          "message",
+          "context"
+        ]
+      },
+      "ask": {
+        "open": false,
+        "shown": true,
+        "widget_id": "w_0000000000000004"
+      }
+    },
+    {
+      "answer": {
+        "context": {},
+        "places": [
+          "message",
+          "context"
+        ]
+      },
+      "ask": {
+        "open": null,
+        "shown": null,
+        "widget_id": "w_0000000000000004"
+      }
+    },
+    {
+      "answer": {
+        "context": {
+          "shown": false
+        },
+        "places": [
+          "message",
+          "context"
+        ]
+      },
+      "ask": {
+        "shown": false,
+        "widget_id": "w_0000000000000004"
+      }
+    }
+  ],
+  "cockpit::widgets::list": {
+    "of_a_conversation": {
+      "answer": {
+        "now_ms": 1798891300000,
+        "widgets": [
+          {
+            "calls": [],
+            "context": {
+              "shown": false
+            },
+            "kept": false,
+            "observes": [],
+            "places": [
+              "message",
+              "context"
+            ],
+            "session_id": "session-a",
+            "text": "Discount, for Acme's shop",
+            "title": "Discount",
+            "version": 1,
+            "widget_id": "w_0000000000000004",
+            "written_ms": 1798891204000
+          },
+          {
+            "calls": [],
+            "context": {},
+            "kept": false,
+            "observes": [],
+            "places": [
+              "message",
+              "context"
+            ],
+            "pushed": {
+              "at_ms": 1798891290000,
+              "line": "12,480 orders, 3 left out",
+              "progress": {
+                "all": 12480,
+                "done": 12480
+              },
+              "state": "done",
+              "state_at_ms": 1798891260000
+            },
+            "session_id": "session-a",
+            "text": "Orders import, for Acme's shop",
+            "title": "Orders import",
+            "version": 1,
+            "widget_id": "w_0000000000000003",
+            "written_ms": 1798891203000
+          },
+          {
+            "calls": [],
+            "context": {},
+            "kept": false,
+            "observes": [],
+            "places": [
+              "message",
+              "context"
+            ],
+            "pushed": {
+              "at_ms": 1798891290000,
+              "line": "p95 212 ms, was 340",
+              "progress": {
+                "all": 40,
+                "done": 14
+              },
+              "state": "running",
+              "within_s": 300
+            },
+            "session_id": "session-a",
+            "text": "Checkout benchmark, for Acme's shop",
+            "title": "Checkout benchmark",
+            "version": 1,
+            "widget_id": "w_0000000000000002",
+            "written_ms": 1798891202000
+          },
+          {
+            "calls": [],
+            "context": {},
+            "kept": false,
+            "observes": [],
+            "places": [
+              "message",
+              "context"
+            ],
+            "session_id": "session-a",
+            "text": "Returns page, for Acme's shop",
+            "title": "Returns page",
+            "version": 1,
+            "widget_id": "w_0000000000000001",
+            "written_ms": 1798891201000
+          }
+        ]
+      },
+      "ask": {
+        "session_id": "session-a"
+      }
+    },
+    "of_all": {
+      "answer": {
+        "now_ms": 1798891300000,
+        "widgets": [
+          {
+            "session_id": "session-above",
+            "widget_id": "w_000000000000000d"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_000000000000000c"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_000000000000000b"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_000000000000000a"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_0000000000000009"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_0000000000000008"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_0000000000000007"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_0000000000000006"
+          },
+          {
+            "session_id": "session-above",
+            "widget_id": "w_0000000000000005"
+          },
+          {
+            "session_id": "session-a",
+            "widget_id": "w_0000000000000004"
+          },
+          {
+            "session_id": "session-a",
+            "widget_id": "w_0000000000000003"
+          },
+          {
+            "session_id": "session-a",
+            "widget_id": "w_0000000000000002"
+          },
+          {
+            "session_id": "session-a",
+            "widget_id": "w_0000000000000001"
+          }
+        ]
+      },
+      "ask": {}
+    }
+  },
+  "cockpit::widgets::on-change": {
+    "args": {
+      "context": true,
+      "draws": 99,
+      "pages": true
+    },
+    "in_the_context_or_out": {
+      "context": true,
+      "session_id": "session-a",
+      "version": 1,
+      "widget_id": "w_0000000000000004"
+    },
+    "removed": {
+      "removed": true,
+      "session_id": "session-a",
+      "version": 2,
+      "widget_id": "w_0000000000000004"
+    }
+  },
+  "cockpit::widgets::on-push": {
+    "event": {
+      "now_ms": 1798891300000,
+      "pushed": {
+        "at_ms": 1798891290000,
+        "line": "p95 212 ms, was 340",
+        "progress": {
+          "all": 40,
+          "done": 14
+        },
+        "state": "running",
+        "within_s": 300
+      },
+      "session_id": "session-a",
+      "widget_id": "w_0000000000000002"
+    },
+    "filters": {
+      "input.session_id": {
+        "$eq": "session-a"
+      }
+    }
+  },
+  "cockpit::widgets::write": {
+    "in_the_context": {
+      "answer": {
+        "can": [],
+        "places": [
+          "message",
+          "context"
+        ],
+        "push": {
+          "many": "iii call cockpit::widgets::push widget_id=w_0000000000000002 session_id=session-a --print-result",
+          "one": "iii call cockpit::widgets::push widget_id=w_0000000000000002 session_id=session-a --no-follow"
+        },
+        "session_id": "session-a",
+        "title": "Checkout benchmark",
+        "version": 1,
+        "widget_id": "w_0000000000000002"
+      },
+      "ask": {
+        "places": [
+          "context"
+        ],
+        "session_id": "session-a",
+        "source": "import { Text, useData } from '@iii-dev/native-ui'\n\nexport default function Main() {\n  const run = useData<{ p95: number[] }>()\n  return <Text>{run()?.p95.at(-1) ?? 'Nothing measured yet'}</Text>\n}\n",
+        "text": "Checkout benchmark, for Acme's shop",
+        "title": "Checkout benchmark"
+      }
+    },
+    "no_app_has_a_context": {
+      "answer": {
+        "can": [],
+        "places": [
+          "message",
+          "context"
+        ],
+        "push": {
+          "many": "iii call cockpit::widgets::push widget_id=w_0000000000000001 session_id=session-a --print-result",
+          "one": "iii call cockpit::widgets::push widget_id=w_0000000000000001 session_id=session-a --no-follow"
+        },
+        "session_id": "session-a",
+        "title": "Returns page",
+        "version": 1,
+        "warnings": [
+          "the iii app that is connected has no widgets in the Context: the person sees this one in the conversation."
+        ],
+        "widget_id": "w_0000000000000001"
+      },
+      "ask": {
+        "places": [
+          "context"
+        ],
+        "session_id": "session-a",
+        "source": "import { Text, useData } from '@iii-dev/native-ui'\n\nexport default function Main() {\n  const run = useData<{ p95: number[] }>()\n  return <Text>{run()?.p95.at(-1) ?? 'Nothing measured yet'}</Text>\n}\n",
+        "text": "Returns page, for Acme's shop",
+        "title": "Returns page"
+      }
+    },
+    "the_ninth": {
+      "answer": {
+        "can": [],
+        "places": [
+          "message",
+          "context"
+        ],
+        "push": {
+          "many": "iii call cockpit::widgets::push widget_id=w_000000000000000d session_id=session-above --print-result",
+          "one": "iii call cockpit::widgets::push widget_id=w_000000000000000d session_id=session-above --no-follow"
+        },
+        "session_id": "session-above",
+        "title": "Cause 9",
+        "version": 1,
+        "warnings": [
+          "the Context has eight widgets at most: \"Cause 1\" (w_0000000000000005) made way for this one, and is in the conversation."
+        ],
+        "widget_id": "w_000000000000000d"
+      },
+      "ask": {
+        "places": [
+          "context"
+        ],
+        "session_id": "session-above",
+        "source": "import { Text, useData } from '@iii-dev/native-ui'\n\nexport default function Main() {\n  const run = useData<{ p95: number[] }>()\n  return <Text>{run()?.p95.at(-1) ?? 'Nothing measured yet'}</Text>\n}\n",
+        "text": "Cause 9, for Acme's shop",
+        "title": "Cause 9"
+      }
+    },
+    "the_person_took_it_out": {
+      "answer": {
+        "can": [],
+        "places": [
+          "message",
+          "context"
+        ],
+        "push": {
+          "many": "iii call cockpit::widgets::push widget_id=w_0000000000000004 session_id=session-a --print-result",
+          "one": "iii call cockpit::widgets::push widget_id=w_0000000000000004 session_id=session-a --no-follow"
+        },
+        "session_id": "session-a",
+        "title": "Discount",
+        "version": 2,
+        "warnings": [
+          "the person took it out of the Context, and it stays out. Don't put another in its place."
+        ],
+        "widget_id": "w_0000000000000004"
+      },
+      "ask": {
+        "places": [
+          "context"
+        ],
+        "session_id": "session-a",
+        "source": "import { Text, useData } from '@iii-dev/native-ui'\n\nexport default function Main() {\n  const run = useData<{ p95: number[] }>()\n  return <Text>{run()?.p95.at(-1) ?? 'Nothing measured yet'}</Text>\n}\n",
+        "text": "Discount, for Acme's shop",
+        "title": "Discount",
+        "version": 1,
+        "widget_id": "w_0000000000000004"
+      }
+    }
+  }
+}

@@ -13,6 +13,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::dashboard::bus::EngineBus;
+use crate::dashboard::caller::Callers;
+use crate::dashboard::model::Who;
 use crate::widgets::error::{Refusal, Res, codes, refuse};
 use crate::widgets::shelf::Saw;
 
@@ -96,6 +99,16 @@ pub struct Called {
 }
 
 impl Called {
+    pub fn done(value: Value) -> Self {
+        Self {
+            outcome: Outcome::Done,
+            value: Some(value),
+            code: None,
+            message: None,
+            ..Self::refused("", "")
+        }
+    }
+
     pub fn refused(code: &str, message: impl Into<String>) -> Self {
         Self {
             outcome: Outcome::Refused,
@@ -156,6 +169,9 @@ pub struct Kept {
 #[async_trait]
 pub trait Others: Send + Sync {
     async fn harness(&self) -> Res<Harness>;
+    /// Whether one of the person's apps makes the call being served, by the name of
+    /// its connection, as the Dashboard tells them.
+    async fn an_app_asks(&self) -> bool;
     /// `None`: there is no such conversation.
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>>;
     /// What its rules say of `function_id`, called with nothing or observed.
@@ -173,12 +189,14 @@ pub trait Others: Send + Sync {
 
 pub struct Engine {
     iii: Arc<IIIClient>,
+    callers: Callers,
     known: Mutex<HashMap<String, (Instant, Function)>>,
 }
 
 impl Engine {
     pub fn new(iii: Arc<IIIClient>) -> Self {
         Self {
+            callers: Callers::new(Arc::new(EngineBus::new(iii.clone()))),
             iii,
             known: Mutex::default(),
         }
@@ -256,6 +274,11 @@ impl Others for Engine {
             [false, true] => Harness::Older,
             [false, false] => Harness::Away,
         })
+    }
+
+    async fn an_app_asks(&self) -> bool {
+        let caller = self.callers.now(None).await;
+        caller.is_ok_and(|caller| caller.who == Who::Person)
     }
 
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>> {

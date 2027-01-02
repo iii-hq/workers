@@ -11,7 +11,7 @@ use cockpit::widgets::error::{Refusal, codes};
 use cockpit::widgets::functions;
 use cockpit::widgets::others::Decision;
 use cockpit::widgets::shelf::Place;
-use cockpit::widgets::worker::{App, Can, Does, Writing};
+use cockpit::widgets::worker::{App, Can, Commands, Does, Writing};
 use iii_sdk::{InitOptions, register_worker};
 use iii_widget_compiler::sdk::TABLE;
 use serde_json::{Value, json};
@@ -247,6 +247,116 @@ return <Card testTag=\"orders\"><Text>12</Text></Card>\n}\n"
     bench.worker.app_left("computer");
     bench.worker.app_left(PHONE);
     assert!(page(&[Place::Page]).await.is_empty());
+}
+
+/// Prevents: a script that has to find out its own ids, and one that is given an
+/// id which its shell reads as more than that.
+#[tokio::test]
+async fn who_writes_one_that_is_pushed_to_gets_the_commands() {
+    let bench = bench();
+    let plain = bench.worker.write(writing(&[])).await.ok().unwrap();
+    assert_eq!(plain.push, None);
+    let drawn = "import { Text, useData } from '@iii-dev/native-ui'\n\
+        export default function Main() { const n = useData<number>(); return <Text>{n() ?? 0}</Text> }\n";
+    let fed = Writing {
+        source: drawn.to_string(),
+        ..writing(&[])
+    };
+    let fed = bench.worker.write(fed).await.ok().unwrap();
+    let (id, push) = (fed.widget.id.clone(), fed.push.unwrap());
+    let call = format!("iii call cockpit::widgets::push widget_id={id} session_id={TALK}");
+    assert_eq!(push.one, format!("{call} --no-follow"));
+    assert_eq!(push.many, format!("{call} --print-result"));
+    let mut odd = fed.widget;
+    odd.session_id = "a b'; touch x".to_string();
+    let odd = Commands::of(&odd).one;
+    assert!(
+        odd.contains(r"session_id='a b'\''; touch x' --no-follow"),
+        "{odd}"
+    );
+}
+
+/// Prevents: an agent that writes one after another, because nothing says that the
+/// person doesn't have them in the Context.
+#[tokio::test]
+async fn an_agent_is_told_when_its_widget_is_not_in_the_context() {
+    let bench = bench();
+    let for_context = || Writing {
+        places: Some(vec![Place::Context]),
+        ..writing(&[])
+    };
+    let mut changes = bench.worker.changes();
+    let wrote = bench.worker.write(for_context()).await.ok().unwrap();
+    assert_eq!(wrote.warnings, [""; 0]);
+    let id = wrote.widget.id;
+    assert!(!changes.try_recv().unwrap().context);
+    bench
+        .worker
+        .choose(id.clone(), Some(Some(false)), None)
+        .await
+        .unwrap();
+    let told = changes.try_recv().unwrap();
+    assert_eq!(
+        (told.widget_id, told.version, told.context),
+        (id.clone(), 1, true)
+    );
+    let again = Writing {
+        widget_id: Some(id),
+        version: Some(1),
+        ..for_context()
+    };
+    let warnings = bench.worker.write(again).await.ok().unwrap().warnings;
+    let words =
+        "the person took it out of the Context, and it stays out. Don't put another in its place.";
+    assert_eq!(warnings, [words]);
+    changes.try_recv().unwrap();
+    // The ninth says which one made way for it, and so does that one.
+    for at in 1..=9 {
+        let wrote = bench.worker.write(for_context()).await.ok().unwrap();
+        assert_eq!(
+            wrote.warnings.len(),
+            usize::from(at == 9),
+            "{:?}",
+            wrote.warnings
+        );
+        assert_eq!(changes.try_recv().unwrap().widget_id, wrote.widget.id);
+        if at == 9 {
+            let out = changes.try_recv().unwrap();
+            assert!(out.context && wrote.warnings[0].contains(&out.widget_id));
+        }
+        assert!(changes.try_recv().is_err());
+    }
+    // An app that has no widgets there.
+    let bench = self::bench();
+    let old = App {
+        context: false,
+        ..draws(10)
+    };
+    bench.worker.app_came(PHONE, old);
+    let words = "the iii app that is connected has no widgets in the Context: the person sees this one in the conversation.";
+    let wrote = bench.worker.write(for_context()).await.ok().unwrap();
+    assert_eq!(wrote.warnings, [words]);
+    assert_eq!(
+        bench
+            .worker
+            .write(writing(&[]))
+            .await
+            .ok()
+            .unwrap()
+            .warnings,
+        [""; 0]
+    );
+    bench.worker.app_came("computer", draws(10));
+    assert_eq!(
+        bench
+            .worker
+            .write(for_context())
+            .await
+            .ok()
+            .unwrap()
+            .warnings,
+        [""; 0]
+    );
 }
 
 #[tokio::test]
