@@ -218,6 +218,7 @@ describe('conformance files', () => {
         'catalog10-message',
         'catalog10-pieces',
         'catalog12-pieces',
+        'catalog14-rows',
         'catalog3',
         'catalog5-time',
         'catalog5-values',

@@ -95,3 +95,4 @@ export const maxCrew = 48
 export const maxMessageTextChars = 500
 export const maxMessageValueChars = 8192
 export const maxCoverBytes = 6291456
+export const maxFilesSaved = 1000

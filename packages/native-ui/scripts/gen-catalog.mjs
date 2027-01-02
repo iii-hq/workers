@@ -52,6 +52,7 @@ const EVENT_ARGS = {
     Ring: 'arc: string | null',
     Blocks: 'id: string',
     Mosaic: 'key: string | number',
+    List: 'key: string | number',
     '*': 'index: number',
   },
   focus: { '*': 'focused: boolean' },
@@ -69,7 +70,7 @@ const EVENT_ARGS = {
   },
   link: { '*': 'href: string' },
   // The SDK hands the source List over as its node (the object a `ref` gives), not the wire id.
-  drop: { '*': 'key: string | number, index: number, source: NodeRef | null' },
+  drop: { '*': 'key: string | number, index: number, source: NodeRef | null, onto?: DroppedOnto' },
   commit: { Dial: 'minute: number', '*': 'value: number' },
   edit: { '*': 'path: ValuePath, value: JsonValue' },
   sort: { '*': 'column: string' },
@@ -237,12 +238,31 @@ const ADDED = {
   10: ['Band', 'Crew', 'Head', 'Message', 'Places', 'Blocks.columns', 'Widget.text'],
   // 11 is iii.files: requests, and no type, prop or event.
   12: ['Band.ground', 'FileFace', 'FileView', 'Mosaic', 'Page.titleEnd'],
+  14: [
+    'List.follow',
+    'List.order',
+    'List.typeAhead',
+    'List.checked',
+    'List.dropField',
+    'List.resize',
+    'List.onSelect',
+    'List.onCheck',
+    'List.onCommit',
+    'ListRow.titleCut',
+    'FileView.nearby',
+  ],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
 const HAND_TYPED = {
   TextField: { value: 'string | null' },
-  List: { keyField: null, kindField: null },
+  List: {
+    keyField: null,
+    kindField: null,
+    order: 'Prop<readonly ListOrder[]>',
+    checked: 'Prop<readonly (string | number)[]>',
+    resize: 'Prop<readonly [min: number, max: number]>',
+  },
   CodeView: { highlight: 'Prop<LineMarks>', numbers: 'Prop<readonly (number | null)[]>' },
   Stat: { series: 'Prop<readonly (number | null)[]>' },
   Chart: {
@@ -323,7 +343,7 @@ const HAND_TYPED = {
   Spine: { items: 'Prop<readonly SpineItem[]>' },
   Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
   FileFace: { file: 'Prop<HostFile>', pictures: 'Prop<readonly BoardFile[]>', over: 'Prop<FaceOver>' },
-  FileView: { file: 'Prop<HostFile>', more: 'Prop<MoreFiles>' },
+  FileView: { file: 'Prop<HostFile>', more: 'Prop<MoreFiles>', nearby: 'Prop<NearbyFiles>' },
   Mosaic: {
     keyField: null,
     wide: 'Prop<MosaicRule>',
@@ -354,6 +374,7 @@ const HAND_IMPORTS = [
   'ChartTones',
   'ComparePin',
   'DialMark',
+  'DroppedOnto',
   'FaceOver',
   'FlowLink',
   'FlowNode',
@@ -362,9 +383,11 @@ const HAND_IMPORTS = [
   'HostFile',
   'LaneMark',
   'LineMarks',
+  'ListOrder',
   'MarkdownImages',
   'MoreFiles',
   'MosaicRule',
+  'NearbyFiles',
   'PageResize',
   'PageShortcut',
   'PageSize',

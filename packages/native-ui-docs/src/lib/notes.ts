@@ -105,6 +105,9 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - **Drag and drop**: Lists with the same \`dragGroup\` take each other's rows; the List under the drop hears \`onDrop(key, index, source)\`. The drop is optimistic: splice both lists in \`onDrop\` itself, then call the worker, and put the item back on a failure.
 - \`TextField\`, \`List\`, \`RemoteScreen\`, \`Sheet\` and \`Lanes\` can't sit in a template: the host draws a placeholder there.
 - \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
+- \`order\` has the app order the items by their fields (\`[{ field: 'isFile' }, { field: 'name' }]\`): sorting sends nothing again. \`checked\` marks several, as a [DataGrid](/data-grid)'s. Both are catalogue 14.
+- \`dropField\` is for a list with folders: an item, or all that is marked, goes onto one whose field is true, or into the List. \`onDrop\` then says it in a fourth argument, \`{ keys, key, copy }\`. Have the same in a menu, for who can't drag.
+- \`follow\` tells the item the arrows rest at (\`onSelect\`), for a list with what it is about beside it.
 `,
   ListRow: `
 - 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle; any other subtitle is cut at its end.
@@ -226,6 +229,7 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - \`rest\` is for one beside a list: nothing is read until the arrow keys have stopped for 300 ms.
 - A PDF of up to 100 MB is copied before its first page, with how far it is and a Stop; a text has its first megabyte, and up to ten when the person asks.
 - It shows a file whose name says that it may hold keys, because the person opened it, and keeps nothing of it. A [FileFace](/file-face) never reads one.
+- \`nearby\` says how a picture that a Markdown names beside itself is a file of your worker's: the function, the folder, and the field that takes the path (catalogue 14). Without it, and for an address, it is a link.
 - Your script hears of a step (\`onStep\`) and of a failure (\`onError\`), never of what is in the file. A picture is an [Image](/image), a recording a [Video](/video), a text that you made a [CodeView](/code-view).
 `,
   Mosaic: `

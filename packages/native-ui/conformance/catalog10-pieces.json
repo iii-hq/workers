@@ -6,7 +6,7 @@
   "app": "conformance/apps/catalog10-pieces.tsx",
   "ns": "demo",
   "toVm": [
-    "[[1,{\"catalog\":12,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"ticket\",{\"calls\":[{\"fn\":\"demo::move\",\"input\":{\"key\":\"ACME-23\"},\"output\":{\"key\":\"ACME-23\",\"title\":\"Gift cards at checkout\",\"status\":\"todo\"},\"state\":\"done\"}]},{\"kind\":\"message\",\"w\":660,\"h\":480,\"session\":\"s1\"}]]",
+    "[[1,{\"catalog\":14,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"ticket\",{\"calls\":[{\"fn\":\"demo::move\",\"input\":{\"key\":\"ACME-23\"},\"output\":{\"key\":\"ACME-23\",\"title\":\"Gift cards at checkout\",\"status\":\"todo\"},\"state\":\"done\"}]},{\"kind\":\"message\",\"w\":660,\"h\":480,\"session\":\"s1\"}]]",
     "[[2,2,1,[]]]",
     "[[8,1,1,{\"opened\":true}]]",
     "[[2,4,5,[2]]]",

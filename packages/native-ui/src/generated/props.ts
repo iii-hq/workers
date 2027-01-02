@@ -22,6 +22,7 @@ import type {
   ChartTones,
   ComparePin,
   DialMark,
+  DroppedOnto,
   FaceOver,
   FlowLink,
   FlowNode,
@@ -32,9 +33,11 @@ import type {
   JsonValue,
   LaneMark,
   LineMarks,
+  ListOrder,
   MarkdownImages,
   MoreFiles,
   MosaicRule,
+  NearbyFiles,
   NodeRef,
   Padding,
   PageResize,
@@ -505,10 +508,25 @@ export interface ListBaseProps extends CommonProps {
   anchor?: Prop<ListAnchor>
   /** Catalogue 4, in a Widget: no scrolling; the host draws the items that fit in the List's box and ends with one "+N more" line for the rest (the app's widget rule, D30). Ignored outside a Widget. */
   fit?: Prop<boolean>
+  /** Catalogue 14: the arrows choose: when the focus has rested on an item for 120 ms after a key that moved it (the arrows, Home, End, Page Up, Page Down, a typed letter), select [key], once for each item it rests at. For a list with what it is about beside it. Holding an arrow asks for nothing on the way. */
+  follow?: Prop<boolean>
+  /** Catalogue 14: [{field, dir?}], at most 3, the first one first: the host draws the items in this order (list.order), and the script sends none of them again. dir a sortDir name (missing = asc). null: as they came. The items stay where they are for listSplice, whose places are the ones they came in. */
+  order?: Prop<readonly ListOrder[]>
+  /** Catalogue 14: an item field: letters typed while the List has the focus go to the item whose field begins with them (list.typing). null: they go on to the page's shortcuts. */
+  typeAhead?: Prop<string>
+  /** Catalogue 14: the keys of the items marked, an array; null = the List marks none. An empty array says that it may (list.marks). The marks change at once; check says the new keys, and the host goes back to checked when the script keeps another. */
+  checked?: Prop<readonly (string | number)[]>
+  /** Catalogue 14, with dragGroup: an item field, true in the items that something can be dropped on (a folder). Nothing is then dropped between two items: an item goes onto another, or into the List itself (list.onto). null: a drag is a place among the items, as before. */
+  dropField?: Prop<string>
+  /** Catalogue 14: [min, max] in dp: on a computer a divider at the List's end edge, 8 dp wide to the pointer, which the person drags. The List is as wide as it is held, between the two; commit [width] comes once, when it is let go, and the script keeps it and gives it back in width. null: no divider, and none on a phone or a tablet. */
+  resize?: Prop<readonly [min: number, max: number]>
   onRefresh?: (item?: any) => void
   onEndReached?: (item?: any) => void
-  onDrop?: (key: string | number, index: number, source: NodeRef | null) => void
+  onDrop?: (key: string | number, index: number, source: NodeRef | null, onto?: DroppedOnto) => void
   onStartReached?: (item?: any) => void
+  onSelect?: (key: string | number) => void
+  onCheck?: (keys: (string | number)[]) => void
+  onCommit?: (value: number) => void
   header?: JSX.Element
   empty?: JSX.Element
   footer?: JSX.Element
@@ -545,6 +563,8 @@ export interface ListRowProps extends CommonProps {
   subtitleTone?: Prop<Tone>
   /** Catalogue 6: how many lines the title may take, 1 to 3 (clamped): it wraps to them, then it is cut at its end. The stroke of hue is as tall as the text; the time and the chevron stay where they are for one line. */
   titleLines?: Prop<number>
+  /** Catalogue 14: where a title that is too long is cut, as Text.overflow: with middle both ends of it are there (harbour-at-ni…0412.png), for names whose last part tells them apart. With titleLines 1 alone. */
+  titleCut?: Prop<Overflow>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   leading?: JSX.Element
@@ -1307,6 +1327,8 @@ export interface FileViewProps extends CommonProps {
   more?: Prop<MoreFiles>
   /** A preview beside a list the arrows run through. Nothing is asked for until it has been the same file for 300 ms; a file of media.view.asks bytes or more that has to be copied waits for a press, with its size; and one that may hold keys (face.secret) is its title face. */
   rest?: Prop<boolean>
+  /** Catalogue 14: {fn, payload?, field, folder, address?}: how a name that the file gives of another one beside it (img/quay.png, in a Markdown) is a file of the worker's (media.nearby). null: a picture it names is a link. */
+  nearby?: Prop<NearbyFiles>
   onStep?: (by: number) => void
   onError?: (message: string) => void
   /** In the place of a file of a kind that has no viewer. Without one: the title face and No preview. What went wrong with a file of a kind that has one, the host says itself. */

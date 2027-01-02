@@ -1,0 +1,120 @@
+[
+  {
+    "name": "its own number",
+    "app": {
+      "catalog": 14
+    },
+    "bundle": {
+      "catalog": 14
+    },
+    "missing": []
+  },
+  {
+    "name": "an older one",
+    "app": {
+      "catalog": 12
+    },
+    "bundle": {
+      "catalog": 10
+    },
+    "missing": []
+  },
+  {
+    "name": "no number is 1",
+    "app": {
+      "catalog": 1
+    },
+    "bundle": {},
+    "missing": []
+  },
+  {
+    "name": "a newer one",
+    "app": {
+      "catalog": 12
+    },
+    "bundle": {
+      "catalog": 14
+    },
+    "missing": [13, 14]
+  },
+  {
+    "name": "an app from before without",
+    "app": {
+      "catalog": 12
+    },
+    "bundle": {
+      "catalog": 14,
+      "without": [13]
+    },
+    "missing": [14]
+  },
+  {
+    "name": "13 is missing and isn’t used",
+    "app": {
+      "catalog": 12,
+      "draws": [14]
+    },
+    "bundle": {
+      "catalog": 14,
+      "without": [13]
+    },
+    "missing": []
+  },
+  {
+    "name": "13 is missing, and may be used",
+    "app": {
+      "catalog": 12,
+      "draws": [14]
+    },
+    "bundle": {
+      "catalog": 14
+    },
+    "missing": [13]
+  },
+  {
+    "name": "12 and 13 are missing",
+    "app": {
+      "catalog": 11,
+      "draws": [14]
+    },
+    "bundle": {
+      "catalog": 14,
+      "without": [13]
+    },
+    "missing": [12]
+  },
+  {
+    "name": "both are out of order",
+    "app": {
+      "catalog": 11,
+      "draws": [13, 14]
+    },
+    "bundle": {
+      "catalog": 14,
+      "without": [12]
+    },
+    "missing": []
+  },
+  {
+    "name": "what it does without is drawn",
+    "app": {
+      "catalog": 14
+    },
+    "bundle": {
+      "catalog": 14,
+      "without": [13]
+    },
+    "missing": []
+  },
+  {
+    "name": "the number itself can’t be left out",
+    "app": {
+      "catalog": 13
+    },
+    "bundle": {
+      "catalog": 14,
+      "without": [13]
+    },
+    "missing": [14]
+  }
+]

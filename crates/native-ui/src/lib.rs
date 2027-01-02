@@ -60,6 +60,7 @@ pub const MAX_BUNDLE_BYTES: usize = 1024 * 1024;
 const MAX_TITLE_CHARS: usize = 40;
 const MAX_BLURB_CHARS: usize = 120;
 const MAX_PATH_LEN: usize = 512;
+const MAX_PAGE_CHARS: usize = 64;
 const MAX_ICON_LEN: usize = 64;
 /// `limits.maxWidgetsPerApp` and `limits.maxWidgetParams` of the catalogue.
 const MAX_WIDGETS: usize = 24;
@@ -127,8 +128,7 @@ pub struct NativeUi {
     app: Option<AppInfo>,
     bundle_path: Option<String>,
     source: Option<String>,
-    catalog: u32,
-    replaces: Option<String>,
+    asks: Asks,
     declared: Declared,
 }
 
@@ -160,8 +160,10 @@ impl NativeUi {
             app: None,
             bundle_path: None,
             source: None,
-            catalog: 1,
-            replaces: None,
+            asks: Asks {
+                catalog: 1,
+                ..Asks::default()
+            },
             declared: Declared::default(),
         }
     }
@@ -199,7 +201,31 @@ impl NativeUi {
     /// an older catalogue says "Needs a newer iii app".
     pub fn catalog(mut self, min: u32) -> Self {
         assert!(min >= 1, "native ui catalog version must be at least 1");
-        self.catalog = min;
+        self.asks.catalog = min;
+        self
+    }
+
+    /// Catalogues before the one of [`catalog`](Self::catalog) that the bundle
+    /// uses nothing of (catalogue 14), the same as `defineApp({ without })`. An
+    /// app that draws 14 and not 13 yet opens `.catalog(14).without(&[13])`;
+    /// one from before this, and one that draws neither, go by `catalog` alone.
+    ///
+    /// [`metadata`](Self::metadata) panics unless each is from 2 to the one before `catalog`.
+    pub fn without(mut self, catalogs: &[u32]) -> Self {
+        self.asks.without = catalogs.to_vec();
+        self
+    }
+
+    /// The page (catalogue 14) that an address of the worker's own opens,
+    /// `iii://<ns>/…` pressed in the Chat, a terminal or a note, with the
+    /// address as its `uri` parameter. Without it an address does what it does
+    /// in an app that knows nothing of the worker's.
+    ///
+    /// Panics on a name of no character or of more than 64.
+    pub fn links(mut self, page: impl Into<String>) -> Self {
+        let page = page.into();
+        validate_text("links", &page, MAX_PAGE_CHARS);
+        self.asks.links = Some(page);
         self
     }
 
@@ -216,7 +242,7 @@ impl NativeUi {
             is_widget_key(&key),
             "native ui replaces '{key}' must match [a-z][a-z0-9-]{{0,31}}"
         );
-        self.replaces = Some(key);
+        self.asks.replaces = Some(key);
         self
     }
 
@@ -281,23 +307,30 @@ impl NativeUi {
         let (app, path, source) = self.parts();
         metadata(
             app,
-            self.replaces.as_deref(),
+            &self.asks,
             path,
             &BundleState::of(source.to_string(), false, self.declared.clone()),
-            self.catalog,
         )
     }
 
     fn parts(&self) -> (Option<&AppInfo>, &str, &str) {
         let app = self.app.as_ref();
         assert!(
-            app.is_some() || self.replaces.is_none(),
+            app.is_some() || self.asks.replaces.is_none(),
             "NativeUi::new(\"{}\").replaces needs .app(title, icon, blurb): what takes a built-in's place opens",
             self.ns
         );
         assert!(
             app.is_some() || self.declared.only_in_conversations(),
             "NativeUi::new(\"{}\") needs .app(title, icon, blurb): only a worker with nothing but messages and widgets of the Context goes without",
+            self.ns
+        );
+        let Asks {
+            catalog, without, ..
+        } = &self.asks;
+        assert!(
+            without.iter().all(|n| (2..*catalog).contains(n)),
+            "NativeUi::new(\"{}\").without({without:?}): only catalogues from 2 to the one before {catalog}",
             self.ns
         );
         let (Some(path), Some(source)) = (self.bundle_path.as_deref(), self.source.as_deref())
@@ -328,8 +361,7 @@ impl NativeUi {
             ns: self.ns.clone(),
             app: app.cloned(),
             path: path.to_string(),
-            catalog: self.catalog,
-            replaces: self.replaces.clone(),
+            asks: self.asks.clone(),
         });
         let function = register_content_function(iii, &spec, &served, &state);
         tracing::info!(
@@ -388,8 +420,16 @@ struct Spec {
     ns: String,
     app: Option<AppInfo>,
     path: String,
+    asks: Asks,
+}
+
+/// What the descriptor asks of the iii app, whatever the bundle is now.
+#[derive(Debug, Clone, Default)]
+struct Asks {
     catalog: u32,
+    without: Vec<u32>,
     replaces: Option<String>,
+    links: Option<String>,
 }
 
 /// What the build declared beside the bundle, as the descriptor carries it (None: nothing of it).
@@ -488,21 +528,22 @@ pub fn sha256_hex(content: &str) -> String {
         .collect()
 }
 
-fn metadata(
-    app: Option<&AppInfo>,
-    replaces: Option<&str>,
-    path: &str,
-    state: &BundleState,
-    catalog: u32,
-) -> Value {
+fn metadata(app: Option<&AppInfo>, asks: &Asks, path: &str, state: &BundleState) -> Value {
     let mut native_ui = json!({
-        "v": if replaces.is_some() { REPLACES_VERSION } else { DESCRIPTOR_VERSION },
+        "v": if asks.replaces.is_some() { REPLACES_VERSION } else { DESCRIPTOR_VERSION },
         "bundle": { "path": path, "hash": state.hash, "size": state.size },
-        "catalog": catalog,
+        "catalog": asks.catalog,
         "dev": state.dev,
     });
-    if let Some(key) = replaces {
+    if let Some(key) = &asks.replaces {
         native_ui["replaces"] = json!(key);
+    }
+    // An app from before these two goes by `catalog`, and opens no address of a worker's.
+    if !asks.without.is_empty() {
+        native_ui["without"] = json!(asks.without);
+    }
+    if let Some(page) = &asks.links {
+        native_ui["links"] = json!(page);
     }
     if let Some(app) = app {
         native_ui["app"] = json!({ "title": app.title, "icon": app.icon, "blurb": app.blurb });
@@ -790,13 +831,7 @@ fn register_content_function(
             spec.ns
         ))
         // App plumbing, not an API for agents or other workers.
-        .metadata(metadata(
-            spec.app.as_ref(),
-            spec.replaces.as_deref(),
-            &spec.path,
-            state,
-            spec.catalog,
-        )),
+        .metadata(metadata(spec.app.as_ref(), &spec.asks, &spec.path, state)),
     )
 }
 
@@ -1032,7 +1067,7 @@ mod tests {
         assert_eq!(ui.function_id(), "browser::native-ui");
         assert_eq!(ui.watch_env, "III_BROWSER_NATIVE_UI_WATCH");
         assert_eq!(ui.watch_default_dir, PathBuf::from("native-ui/dist"));
-        assert_eq!(ui.catalog, 1);
+        assert_eq!(ui.asks.catalog, 1);
 
         let ui = NativeUi::new("ios-simulator");
         assert_eq!(ui.function_id(), "ios-simulator::native-ui");
@@ -1047,7 +1082,7 @@ mod tests {
             .catalog(2);
         assert_eq!(ui.watch_env, "DEMO_WATCH");
         assert_eq!(ui.watch_default_dir, PathBuf::from("web/out"));
-        assert_eq!(ui.catalog, 2);
+        assert_eq!(ui.asks.catalog, 2);
     }
 
     #[test]
@@ -1102,6 +1137,50 @@ mod tests {
             assert!(is.get("app").is_some());
         }
         assert_eq!(seen, 6);
+    }
+
+    /// What a published iii app asks of a descriptor: it knows `catalog` alone.
+    fn published_opens(native_ui: &Value, draws: u64) -> bool {
+        native_ui["catalog"].as_u64().unwrap() <= draws
+    }
+
+    #[test]
+    fn a_catalogue_out_of_its_turn_is_asked_for_without_the_one_before() {
+        let ui = browser()
+            .catalog(14)
+            .without(&[13])
+            .replaces("storage")
+            .metadata();
+        let is = &ui["native_ui"];
+        assert_eq!(is["catalog"], 14);
+        assert_eq!(is["without"], json!([13]));
+        for draws in [10, 11, 12, 13] {
+            assert!(!published_opens(is, draws), "one that draws {draws}");
+        }
+        assert!(published_opens(is, 14));
+        // Nothing of it in any other descriptor.
+        let plain = browser().catalog(14).without(&[]).metadata();
+        assert!(plain["native_ui"].get("without").is_none());
+        assert!(plain["native_ui"].get("links").is_none());
+    }
+
+    #[test]
+    fn without_names_only_what_is_before_the_catalogue() {
+        for (catalog, without) in [(14, 14), (14, 15), (14, 1), (14, 0), (1, 2)] {
+            let asks = || browser().without(&[without]).catalog(catalog).metadata();
+            assert!(
+                std::panic::catch_unwind(asks).is_err(),
+                "{catalog} without {without}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_of_the_workers_own_has_a_page() {
+        let meta = browser().links("open").metadata();
+        assert_eq!(meta["native_ui"]["links"], "open");
+        assert_eq!(meta["native_ui"]["v"], 1);
+        assert!(std::panic::catch_unwind(|| browser().links("")).is_err());
     }
 
     #[test]
@@ -1481,7 +1560,8 @@ mod tests {
         let next = poll_once(&file, &sha256_hex(BUNDLE)).await.unwrap();
         assert_eq!(next.hash, sha256_hex("(()=>{})();"));
         assert!(next.dev);
-        let meta = metadata(browser().app.as_ref(), None, "browser/native.js", &next, 1);
+        let ui = browser();
+        let meta = metadata(ui.app.as_ref(), &ui.asks, "browser/native.js", &next);
         assert_eq!(meta["native_ui"]["dev"], json!(true));
         assert_eq!(meta["native_ui"]["bundle"]["hash"], json!(next.hash));
 

@@ -301,11 +301,16 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
   and `onDrag`, `Image.mark`; catalogue 10: `Band`; catalogue 11:
   `iii.files`; catalogue 12: `FileFace`, `FileView`, `Mosaic`, `Band.ground`,
-  `Page.titleEnd`); an iii app with an older catalogue then shows
+  `Page.titleEnd`; catalogue 14: a `List` with `order`, `follow`, `checked`,
+  `dropField`, `FileView.nearby`, files brought to the device); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
   (from `ready`). An app that asks `iii.env.catalog` and has another way where
   a piece is missing keeps the lower number (the SDK's README, "The catalogue
   an app needs").
+- `.without(&[13])`, the same as `defineApp({ without: [13] })`, is for a
+  bundle that uses 14 and nothing of 13: an iii app may draw them out of
+  order. `.links("open")` names the page that the worker's own addresses
+  (`iii://<ns>/…`) open.
 
 ### Workers in TypeScript or Python
 

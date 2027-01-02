@@ -318,6 +318,24 @@ export interface GridSort {
   dir?: SortDir
 }
 
+/** One entry of a List's `order` (catalogue 14; `list.order` in catalog.json). */
+export interface ListOrder {
+  /** The item's field: a text, a number or a boolean. */
+  field: string
+  /** Default asc. An item without the field comes last either way. */
+  dir?: SortDir
+}
+
+/** What something was dropped onto, in a List with `dropField` (catalogue 14; `list.onto` in catalog.json). */
+export interface DroppedOnto {
+  /** What was dragged: every item marked, when the one held is one of them. */
+  keys: (string | number)[]
+  /** The item under the pointer; null: the List itself. */
+  key: string | number | null
+  /** Alt was held, or Option on a Mac: a copy. */
+  copy: boolean
+}
+
 /** A bar of a column's summary: how many rows hold what. */
 export interface GridSummaryPart {
   /** Its size. */
@@ -394,6 +412,22 @@ export interface FaceOver {
 export interface MoreFiles {
   before?: boolean
   after?: boolean
+}
+
+/**
+ * How a name that a file gives of another one beside it is a file of the worker's (catalogue 14; `media.nearby` in
+ * catalog.json): `img/quay.png` in a Markdown of `acme/notes/` is `fn` called with `payload` and `acme/notes/img/quay.png`
+ * in its `field`.
+ */
+export interface NearbyFiles {
+  fn: string
+  payload?: JsonObject
+  /** The name of the payload's field that takes the path. */
+  field: string
+  /** The folder that the file is in, from the top: `acme/notes/`; empty at the top. */
+  folder: string
+  /** What the worker's own addresses of files there begin with: `iii://storage/acme-media/`. */
+  address?: string
 }
 
 /** How a Mosaic places its pieces (catalogue 12; catalog.json › mosaic.rule). */

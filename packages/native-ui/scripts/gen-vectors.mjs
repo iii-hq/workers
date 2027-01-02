@@ -2,15 +2,18 @@
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
  * vectors/surface.json, vectors/parts.json, vectors/screen.json,
- * vectors/message.json, vectors/files.json, vectors/face.json and
- * vectors/mosaic.json: what the hosts' own code for these rules of
+ * vectors/message.json, vectors/files.json, vectors/face.json,
+ * vectors/mosaic.json, vectors/rows.json, vectors/nearby.json and
+ * vectors/opens.json: what the hosts' own code for these rules of
  * catalog.json must find, worked out by the reference implementations here
  * (region's and surface's are in src/surface.mjs, those of parts in
  * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
  * screen-vectors.mjs, those of a message in src/messages.mjs and
  * message-vectors.mjs, those of the person's files in
  * src/testing/person-files.mjs and its cases in files-vectors.mjs, those of a
- * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs).
+ * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs,
+ * those of catalogue 14 in src/rows.mjs, src/nearby.mjs, src/opens.mjs and
+ * rows-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -293,6 +296,19 @@
  *   wrong: [{name, rule, why}], rules that are none; why is only words.
  *   held: [{name, was, next, shown, waiting}], mosaic.waits: the keys that
  *     were shown, those there are now, what is shown and how many wait.
+ * rows.json, `list` (List): an object, a list of cases for each rule.
+ *   orders: [{name, items, order, drawn}], list.order: the items as they came
+ *     and the indexes of them as they are drawn.
+ *   letters: [{name, drawn, focus, typed: [{letter, ms}], goes}], list.typing:
+ *     the names as they are drawn, the index of the one with the focus (-1:
+ *     none), each letter and when, and where it goes (-1: the focus stays).
+ * nearby.json, `media.nearby` (FileView):
+ *   [{name, nearby, says, file}]: the prop, the name a Markdown gives of a
+ *   picture, and the file that is read for it; null: a link.
+ * opens.json, `protocol.opens`:
+ *   [{name, app: {catalog, draws?}, bundle: {catalog?, without?}, missing}]:
+ *   init.catalog and env.draws, what ready or the descriptor says, and the
+ *   catalogues that keep the app from opening it; none: it opens.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -307,6 +323,7 @@ import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
 import { messageVectors } from './message-vectors.mjs'
 import { partsVectors } from './parts-vectors.mjs'
+import { nearbyVectors, opensVectors, rowsVectors } from './rows-vectors.mjs'
 import { screenVectors } from './screen-vectors.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -1603,6 +1620,9 @@ export function generateVectors() {
     ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
     ['vectors/face.json', `${formatJson(faceVectors({ unique }))}\n`],
     ['vectors/mosaic.json', `${formatJson(mosaicVectors({ unique }))}\n`],
+    ['vectors/rows.json', `${formatJson(rowsVectors({ unique }))}\n`],
+    ['vectors/nearby.json', `${formatJson(nearbyVectors({ unique }))}\n`],
+    ['vectors/opens.json', `${formatJson(opensVectors({ unique }))}\n`],
   ]
 }
 

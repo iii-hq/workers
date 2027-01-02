@@ -30,7 +30,7 @@ import {
   warnOnce,
 } from './runtime/tree'
 import { isVmStop, push, reportError } from './runtime/wire'
-import type { Bound, GridSummary, JsonValue, Prop, ValueOption } from './types'
+import type { Bound, DroppedOnto, GridSummary, JsonValue, Prop, ValueOption } from './types'
 
 export interface ListSource<T extends object> {
   /** The item field holding its key (a string or a number, unique). */
@@ -314,11 +314,14 @@ export function List<T extends object>(props: ListProps<T>): JSX.Element {
         node,
         'onDrop',
         typeof onDrop === 'function'
-          ? (key: string | number, index: number, from: unknown) => onDrop(key, index, nodeById(from) ?? null)
+          ? (key: string | number, index: number, from: unknown, onto?: DroppedOnto) =>
+              onDrop(key, index, nodeById(from) ?? null, onto)
           : undefined,
       )
     })
   }
+
+  keepsMarks(node)
 
   const templates = untrack(() => props.templates) ?? []
   if (templates.length > 4) throw new Error('a List has at most 4 templates')
@@ -516,14 +519,19 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
     rows = []
     askAll()
   }
-  const checked = node.spec.props.checked[0]
-  node.afterEvent = (event, [keys]) => {
-    if (event === EVENTS.check && !sameKeys(node.props.get(checked), keys)) resendProp(node, checked)
-  }
+  keepsMarks(node)
   source[VIEWS].add(node)
   onCleanup(() => source[VIEWS].delete(node))
   applySlots(node, props as unknown as Record<string, unknown>)
   return node as unknown as JSX.Element
+}
+
+/** The host shows a mark at once: it goes back to `checked` when the script kept another. */
+function keepsMarks(node: ElementNode): void {
+  const checked = node.spec.props.checked[0]
+  node.afterEvent = (event, [keys]) => {
+    if (event === EVENTS.check && !sameKeys(node.props.get(checked), keys)) resendProp(node, checked)
+  }
 }
 
 /** The same keys, in any order. */

@@ -1,0 +1,258 @@
+{
+  "name": "catalog14-rows",
+  "description": "Catalogue 14, and ready says without [13]. A List (30) of four files with follow (25), order (26), typeAhead (27), checked (28), dropField (29) beside dragGroup, and resize (30), with select, drop, commit and check in its events; its template is a ListRow with titleCut (35, 1). select [key] is the item the arrows rested at; check [keys] marks two, which comes back in checked; By size sets order alone and sends no item. drop [key, -1, source, {keys, key, copy}] onto a folder takes the two marked out of the source: two listSplice. The same into the other List, whose key is null. commit [width] comes back in width. New file is a listSplice of one item and reveal (25) of it, {shown: true}, and of one that is not there, {shown: false}. Download is openUrl (31) of a folder of the worker with ?save=downloads and files. And a FileView (63) with nearby (22).",
+  "catalog": 14,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog14-rows.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":14,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,5,[\"Notes.md\"]]]",
+    "[[2,11,1,[]]]",
+    "[[2,3,26,[[\"week-10.pdf\"]]]]",
+    "[[2,3,26,[[\"week-2.pdf\",\"week-10.pdf\"]]]]",
+    "[[2,13,1,[]]]",
+    "[[8,1,1,{\"opened\":true}]]",
+    "[[2,3,15,[\"week-2.pdf\",-1,3,{\"keys\":[\"week-2.pdf\",\"week-10.pdf\"],\"key\":\"invoices/\",\"copy\":false}]]]",
+    "[[2,12,1,[]]]",
+    "[[8,2,1,{\"shown\":true}]]",
+    "[[8,3,1,{\"shown\":false}]]",
+    "[[2,5,15,[\"Notes.md\",-1,3,{\"keys\":[\"Notes.md\"],\"key\":null,\"copy\":true}]]]",
+    "[[2,3,18,[312]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":14,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}],\"without\":[13]}]]",
+    "[[1,1,40],[2,1,16,\"Week\"],[1,2,2],[1,3,30],[2,3,22,\"files\"],[2,3,25,true],[2,3,26,[{\"field\":\"file\"},{\"field\":\"name\"}]],[2,3,27,\"name\"],[2,3,28,[]],[2,3,29,\"into\"],[2,3,30,[160,480]],[2,3,2,67403808],[2,3,3,\"files\"],[2,3,6,240],[1,4,31],[2,4,16,{\"$item\":\"name\"}],[2,4,35,1],[2,4,2,2],[3,3,1,0,4],[8,3,0,0,[{\"key\":\"week-10.pdf\",\"name\":\"week-10.pdf\",\"size\":90,\"file\":1,\"into\":false},{\"key\":\"week-2.pdf\",\"name\":\"week-2.pdf\",\"size\":400,\"file\":1,\"into\":false},{\"key\":\"invoices/\",\"name\":\"invoices\",\"file\":0,\"into\":true},{\"key\":\"Notes.md\",\"name\":\"Notes.md\",\"size\":12,\"file\":1,\"into\":false}]],[3,2,0,0,3],[1,5,30],[2,5,22,\"files\"],[2,5,29,\"into\"],[2,5,2,32768],[2,5,3,\"beside\"],[1,6,31],[2,6,16,{\"$item\":\"name\"}],[3,5,1,0,6],[8,5,0,0,[{\"key\":\"quay.png\",\"name\":\"quay.png\",\"size\":30,\"file\":1,\"into\":false}]],[3,2,0,1,5],[1,7,63],[2,7,16,{\"fn\":\"demo::read\",\"payload\":{\"key\":\"week/Notes.md\"},\"key\":\"v1\"}],[2,7,17,\"Notes.md\"],[2,7,22,{\"fn\":\"demo::read\",\"payload\":{},\"field\":\"key\",\"folder\":\"week/\",\"address\":\"iii://demo/acme/\"}],[2,7,3,\"file\"],[3,2,0,2,7],[3,1,0,0,2],[1,8,1],[1,9,10],[2,9,3,\"said\"],[3,8,0,0,9],[1,10,10],[2,10,16,\"null\"],[2,10,3,\"at\"],[3,8,0,1,10],[1,11,20],[2,11,16,\"By size\"],[2,11,2,2],[2,11,3,\"by-size\"],[3,8,0,2,11],[1,12,20],[2,12,16,\"New file\"],[2,12,2,2],[2,12,3,\"make\"],[3,8,0,3,12],[1,13,20],[2,13,16,\"Download\"],[2,13,2,2],[2,13,3,\"save\"],[3,8,0,4,13],[3,1,0,1,8],[7,1,1]]",
+    "[[2,10,16,\"Notes.md\"]]",
+    "[[2,3,26,[{\"field\":\"file\"},{\"field\":\"size\",\"dir\":\"desc\"},{\"field\":\"name\"}]]]",
+    "[[2,3,28,[\"week-10.pdf\"]]]",
+    "[[2,3,28,[\"week-2.pdf\",\"week-10.pdf\"]]]",
+    "[[20,1,31,{\"url\":\"iii://demo/week/?save=downloads\",\"files\":[\"week-2.pdf\",\"week-10.pdf\"]}]]",
+    "[[2,9,16,\"saving true\"]]",
+    "[[8,3,1,1,[]],[8,3,0,1,[]],[2,9,16,\"week-2.pdf -1 week-2.pdf+week-10.pdf onto invoices/\"]]",
+    "[[8,3,0,0,[{\"key\":\"week-3.pdf\",\"name\":\"week-3.pdf\",\"size\":7,\"file\":1,\"into\":false}]],[20,2,25,{\"node\":3,\"key\":\"week-3.pdf\"}]]",
+    "[[20,3,25,{\"node\":3,\"key\":\"lost.pdf\"}]]",
+    "[[2,9,16,\"shown true, false\"]]",
+    "[[2,9,16,\"Notes.md into null\"]]",
+    "[[2,3,6,312]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Week"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Row",
+            "id": 2,
+            "slots": {
+              "children": [
+                {
+                  "type": "List",
+                  "id": 3,
+                  "props": {
+                    "events": ["select", "drop", "commit", "check"],
+                    "testTag": "files",
+                    "width": 312,
+                    "dragGroup": "files",
+                    "follow": true,
+                    "order": [
+                      {
+                        "field": "file"
+                      },
+                      {
+                        "field": "size",
+                        "dir": "desc"
+                      },
+                      {
+                        "field": "name"
+                      }
+                    ],
+                    "typeAhead": "name",
+                    "checked": ["week-2.pdf", "week-10.pdf"],
+                    "dropField": "into",
+                    "resize": [160, 480]
+                  },
+                  "slots": {
+                    "template0": [
+                      {
+                        "type": "ListRow",
+                        "id": 4,
+                        "props": {
+                          "events": ["press"],
+                          "title": {
+                            "$item": "name"
+                          },
+                          "titleCut": "middle"
+                        }
+                      }
+                    ]
+                  },
+                  "items": [
+                    {
+                      "key": "week-3.pdf",
+                      "name": "week-3.pdf",
+                      "size": 7,
+                      "file": 1,
+                      "into": false
+                    },
+                    {
+                      "key": "invoices/",
+                      "name": "invoices",
+                      "file": 0,
+                      "into": true
+                    },
+                    {
+                      "key": "Notes.md",
+                      "name": "Notes.md",
+                      "size": 12,
+                      "file": 1,
+                      "into": false
+                    }
+                  ]
+                },
+                {
+                  "type": "List",
+                  "id": 5,
+                  "props": {
+                    "events": ["drop"],
+                    "testTag": "beside",
+                    "dragGroup": "files",
+                    "dropField": "into"
+                  },
+                  "slots": {
+                    "template0": [
+                      {
+                        "type": "ListRow",
+                        "id": 6,
+                        "props": {
+                          "title": {
+                            "$item": "name"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "items": [
+                    {
+                      "key": "quay.png",
+                      "name": "quay.png",
+                      "size": 30,
+                      "file": 1,
+                      "into": false
+                    }
+                  ]
+                },
+                {
+                  "type": "FileView",
+                  "id": 7,
+                  "props": {
+                    "testTag": "file",
+                    "file": {
+                      "fn": "demo::read",
+                      "payload": {
+                        "key": "week/Notes.md"
+                      },
+                      "key": "v1"
+                    },
+                    "name": "Notes.md",
+                    "nearby": {
+                      "fn": "demo::read",
+                      "payload": {},
+                      "field": "key",
+                      "folder": "week/",
+                      "address": "iii://demo/acme/"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "Column",
+            "id": 8,
+            "slots": {
+              "children": [
+                {
+                  "type": "Text",
+                  "id": 9,
+                  "props": {
+                    "testTag": "said",
+                    "text": "Notes.md into null"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 10,
+                  "props": {
+                    "testTag": "at",
+                    "text": "Notes.md"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 11,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "by-size",
+                    "text": "By size"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 12,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "make",
+                    "text": "New file"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 13,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "save",
+                    "text": "Download"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}
