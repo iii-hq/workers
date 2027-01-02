@@ -14,7 +14,12 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const p = t.options.functions
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
-    Goes => reached(c, p) ?> { Ok(v) => with_reason(came_of(v), c, t), Err(e) => went_wrong(c, t, e.code, e.message) }
+    Goes if c.function_id == TODO => keep_todo(c, t)
+    Goes => {
+      const m = mended(c)
+      const came = reached(m.call, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) }
+      if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+    }
   }
   to.put(Answered { id: c.id, came })
 }
@@ -25,14 +30,15 @@ fn reached(c: Call, p: FunctionPolicy?): Json = p.then(p => p.allowed_effects) ?
 }
 fn went_wrong(c: Call, t: Talk, code: String, message: String): Came {
   if code == "engine_lost" { return failed("execution interrupted by engine restart; it may have run", { code: "engine_restart", message }) }
-  const hint = if code == "FX_DENIED" { beyond(c, t.options.functions) } else { misfit(c, t.session_id) }
+  const hint = if code == "FX_DENIED" { beyond(c, t.options.functions) } else { misfit(c, t) }
   return failed([Some("${code}: ${message}"), hint].compact().join("\n\n"), { code, message })
 }
 /// A function can also answer with an error.
 fn with_reason(came: Came, c: Call, t: Talk): Came {
-  const why = (if came.is_error { misfit(c, t.session_id) } else { None }) ?> { Some(w) => w, None => { return came } }
-  return { ..came, content: came.content.items().concat(said(why).items()) }
+  const why = (if came.is_error { misfit(c, t) } else { None }) ?> { Some(w) => w, None => { return came } }
+  return with_note(came, why)
 }
+fn with_note(came: Came, note: String): Came = { ..came, content: came.content.items().concat(said(note).items()) }
 /// An answer that is made for a model has `content`. Any other is shown as it is.
 fn came_of(v: Json): Came {
   const made = v.items_at("content")

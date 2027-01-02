@@ -56,6 +56,7 @@ type Talk = {
   owed: Bool = false,
   started: Bool = false,
   result: Json?,
+  todo: TodoList?,
   created_at: Int,
   updated_at: Int,
   ..

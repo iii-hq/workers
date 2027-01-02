@@ -114,13 +114,13 @@ export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Json[] = [], observing: Bool = false, expects_wake: Bool = false, open_asks: Int = 0,
-  queued: Arrival[], result: Json?, reason: String?, created_at: Int, updated_at: Int,
+  queued: Arrival[], result: Json?, reason: String?, todo: TodoList?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message),
+  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
   created_at: t.created_at, updated_at: t.updated_at,
 })
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }
