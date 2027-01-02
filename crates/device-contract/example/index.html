@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Laptop · iii</title>
+  <style>
+    body { color-scheme: light dark; font: 1rem/1.5 system-ui; max-width: 30rem; margin: 10vh auto; padding: 1rem; }
+    h1 { margin: 0; }
+    output { display: block; overflow-wrap: anywhere; }
+    label { display: flex; justify-content: space-between; padding: 1rem 0; border-top: 1px solid #8887; }
+    input { width: 1.25rem; height: 1.25rem; }
+    article { white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+  <h1>Laptop</h1>
+  <output>Give the engine address in ?engine=</output>
+  <p>Anyone on this engine can use what you turn on. Close the page to disconnect.</p>
+  <label>Camera <input type="checkbox" id="camera" disabled></label>
+  <p>For <code>NOT_ALLOWED_YET</code>, <code>retry_after_ms=3000</code> means wait three seconds.
+    Without a time, wait for a person to allow the photo on the device.</p>
+  <p><code>WAITS_FOR_PERSON</code> means the device took a picture but sent nothing, so don't ask again.</p>
+  <label>Location <input type="checkbox" id="location" disabled></label>
+  <label>Notifications <input type="checkbox" id="notifications" disabled></label>
+  <article aria-live="polite"></article>
+  <ol aria-label="Recent uses" aria-live="polite"></ol>
+  <script type="module" src="./device.js"></script>
+</html>

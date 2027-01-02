@@ -1,0 +1,99 @@
+{
+  "ability": "camera",
+  "description": "The cameras in the order set on this device, including those disconnected.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "camera::list",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "NoArguments",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "CameraId": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "CameraInfo": {
+        "properties": {
+          "connected": {
+            "description": "False also for a built-in camera under a closed lid.",
+            "type": "boolean"
+          },
+          "facing": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Facing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/definitions/CameraId"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connected",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Facing": {
+        "enum": [
+          "back",
+          "front"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "cameras": {
+        "description": "In the order the person set on the device.",
+        "items": {
+          "$ref": "#/definitions/CameraInfo"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "cameras"
+    ],
+    "title": "Cameras",
+    "type": "object"
+  },
+  "title": "List the cameras",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}

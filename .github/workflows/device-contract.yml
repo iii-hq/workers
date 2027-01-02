@@ -1,0 +1,44 @@
+name: Device contract
+
+on:
+  pull_request:
+    paths:
+      - 'crates/device-contract/**'
+      - '.github/workflows/device-contract.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: device-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  page:
+    name: Laptop page in Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: crates/device-contract
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install iii 0.28.2
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/iii-hq/iii/releases/download/iii%2Fv0.28.2/iii-x86_64-unknown-linux-musl.tar.gz -o iii.tar.gz
+          echo '5a0d9a9b9731fbad0eda67e673374c42f8ec3b8bbc69bbcbe677d208d99bb221  iii.tar.gz' | sha256sum --check
+          tar -xzf iii.tar.gz iii
+          echo "III_ENGINE_BIN=$RUNNER_TEMP/iii" >> "$GITHUB_ENV"
+      - name: Install the browser and test packages
+        run: |
+          npm install --prefix . --no-save --package-lock=false --ignore-scripts @playwright/test@1.61.1 ajv@8.21.0 iii-browser-sdk@0.28.2
+          node_modules/.bin/playwright install --with-deps --no-shell chromium
+      - name: Test the page against its own engine
+        run: node tests/example.mjs

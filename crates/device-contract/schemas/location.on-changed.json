@@ -1,0 +1,85 @@
+{
+  "ability": "movement",
+  "description": "Called by the app when this device has moved noticeably. Observe it; only the app calls it.",
+  "error_codes": [],
+  "function_id": "location::on-changed",
+  "observable": true,
+  "private": true,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "accuracy_m": {
+        "description": "The device is within so many meters of this point, as far as it knows.",
+        "format": "double",
+        "minimum": 0.0,
+        "type": "number"
+      },
+      "latitude": {
+        "description": "Degrees north, WGS 84.",
+        "format": "double",
+        "maximum": 90.0,
+        "minimum": -90.0,
+        "type": "number"
+      },
+      "longitude": {
+        "description": "Degrees east, WGS 84.",
+        "format": "double",
+        "maximum": 180.0,
+        "minimum": -180.0,
+        "type": "number"
+      },
+      "measured_at_ms": {
+        "description": "When it was measured, in Unix milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accuracy_m",
+      "latitude",
+      "longitude",
+      "measured_at_ms"
+    ],
+    "title": "Location",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "accuracy_m": {
+        "description": "The device is within so many meters of this point, as far as it knows.",
+        "format": "double",
+        "minimum": 0.0,
+        "type": "number"
+      },
+      "latitude": {
+        "description": "Degrees north, WGS 84.",
+        "format": "double",
+        "maximum": 90.0,
+        "minimum": -90.0,
+        "type": "number"
+      },
+      "longitude": {
+        "description": "Degrees east, WGS 84.",
+        "format": "double",
+        "maximum": 180.0,
+        "minimum": -180.0,
+        "type": "number"
+      },
+      "measured_at_ms": {
+        "description": "When it was measured, in Unix milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accuracy_m",
+      "latitude",
+      "longitude",
+      "measured_at_ms"
+    ],
+    "title": "Location",
+    "type": "object"
+  },
+  "title": "The device moved"
+}

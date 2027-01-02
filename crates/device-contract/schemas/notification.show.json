@@ -1,0 +1,98 @@
+{
+  "ability": "notifications",
+  "description": "Shows a notification on this device. It says that the system took it, not that anybody saw it. Call it again with the same id and revision when the answer was lost: it never rings twice.",
+  "error_codes": [
+    "TOO_MANY"
+  ],
+  "function_id": "notification::show",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Words for the person, and which of them replace which. No link, no picture and no sound: a tap opens iii.",
+    "properties": {
+      "body": {
+        "maxLength": 1000,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "The caller's name for this notification, the same each time it calls about it: a repeat never rings twice. One that nobody else would hit, such as a random one: any caller can replace or withdraw by it.",
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      },
+      "revision": {
+        "default": 0,
+        "description": "Rises when the words change. A higher one replaces what this `id` shows; the same or a lower one shows and rings nothing.",
+        "format": "uint64",
+        "maximum": 9007199254740991.0,
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "description": "The chat it is about. A tap opens it in iii, and iii alone when the app can't find it.",
+        "maxLength": 128,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "silent": {
+        "default": false,
+        "description": "Show it without a sound, as when only the words changed.",
+        "type": "boolean"
+      },
+      "title": {
+        "maxLength": 100,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "title"
+    ],
+    "title": "NotificationRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "shown": {
+        "description": "The system took these words or newer ones of this `id`, now or at an earlier call. It doesn't say that anybody saw them. False when the person has notifications of the app off.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "shown"
+    ],
+    "title": "Shown",
+    "type": "object"
+  },
+  "title": "Show a notification",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "ability": "location",
+  "description": "Where this device is now, with how exact that is and when it was measured.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "location::current",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "max_age_ms": {
+        "description": "Take a measurement no older than this, in milliseconds. Left out, the device measures now.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "LocationRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "accuracy_m": {
+        "description": "The device is within so many meters of this point, as far as it knows.",
+        "format": "double",
+        "minimum": 0.0,
+        "type": "number"
+      },
+      "latitude": {
+        "description": "Degrees north, WGS 84.",
+        "format": "double",
+        "maximum": 90.0,
+        "minimum": -90.0,
+        "type": "number"
+      },
+      "longitude": {
+        "description": "Degrees east, WGS 84.",
+        "format": "double",
+        "maximum": 180.0,
+        "minimum": -180.0,
+        "type": "number"
+      },
+      "measured_at_ms": {
+        "description": "When it was measured, in Unix milliseconds.",
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "accuracy_m",
+      "latitude",
+      "longitude",
+      "measured_at_ms"
+    ],
+    "title": "Location",
+    "type": "object"
+  },
+  "title": "Get the location",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}

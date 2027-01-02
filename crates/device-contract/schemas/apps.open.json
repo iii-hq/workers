@@ -1,0 +1,78 @@
+{
+  "ability": "apps",
+  "description": "Opens an app or a web link on this device, in front of whatever is shown there. What it opens may act by itself, as when the person opens it.",
+  "error_codes": [
+    "DEVICE_LOCKED",
+    "APP_NOT_IN_FRONT",
+    "LINK_NOT_ALLOWED",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "apps::open",
+  "observable": true,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "One of the two.",
+    "oneOf": [
+      {
+        "required": [
+          "app"
+        ]
+      },
+      {
+        "required": [
+          "url"
+        ]
+      }
+    ],
+    "properties": {
+      "app": {
+        "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a web link the app answers to.",
+        "pattern": "^[A-Za-z0-9._-]{1,255}$",
+        "type": "string"
+      },
+      "url": {
+        "description": "An `http` or `https` link, opened as if the person had tapped it. Any other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can make it send, buy or delete without another tap.",
+        "type": "string"
+      }
+    },
+    "title": "OpenRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "opened": {
+        "description": "False when nothing on the device opens it.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "opened"
+    ],
+    "title": "Opened",
+    "type": "object"
+  },
+  "title": "Open an app or a link",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}
