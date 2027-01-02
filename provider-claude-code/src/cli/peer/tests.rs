@@ -1171,12 +1171,23 @@ async fn what_claude_sent_says_who_got_it() {
     ] {
         assert_eq!(sent(&w, call, to, &made, said).await, Value::Null, "{call}");
     }
-    // It has the name only since: another had it when the message went, and
-    // ended. The socket is its own all the same.
+    // It began only since: another had its name, or its number and with it
+    // the socket, when the message went, and ended.
     let before = at(5, 0);
-    let late = sent(&w, "v1", NAME, &before, went(NAME)).await;
+    for (call, to) in [("v1", NAME), ("v2", socket.as_str())] {
+        let late = sent(&w, call, to, &before, went(to)).await;
+        assert_eq!(late, Value::Null, "{to}");
+    }
+    // It ran, and has the name only since: the socket was its own.
+    let named = |since: &str, name: &str| {
+        let times = json!({ "startedAt": ms(since), "nameSince": ms(name) });
+        session_file(&folder, std::process::id(), times);
+    };
+    named(&at(1, 0), &at(10, 0));
+    let late = sent(&w, "v7", NAME, &before, went(NAME)).await;
     assert_eq!(late, Value::Null);
-    assert_eq!(sent(&w, "v2", &socket, &before, went(&socket)).await, c2);
+    assert_eq!(sent(&w, "v8", &socket, &before, went(&socket)).await, c2);
+    named(&at(10, 0), &at(10, 0));
 
     // Two of that name: which one got it is not known.
     let mut other = std::process::Command::new("sleep")

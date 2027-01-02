@@ -183,7 +183,8 @@ pub struct Going {
 
 /// The session a `SendMessage` to `to`, called at `made`, went to: the one
 /// that has that socket, in any of `folders`, or that had that name by then,
-/// in `own`, the sender's folder then (Claude Code finds by name only there).
+/// in `own`, the sender's folder then (Claude Code finds by name only there);
+/// it ran by then.
 /// None when it is not one alone.
 fn addressed(folders: &[PathBuf], own: &Path, to: &str, made: u64) -> Option<Live> {
     let socket = to.strip_prefix("uds:");
@@ -210,11 +211,11 @@ fn addressed(folders: &[PathBuf], own: &Path, to: &str, made: u64) -> Option<Liv
                 name: said["name"].as_str().map(str::to_string),
             };
             let had_it =
-                socket.is_some() || by_then(&said["startedAt"]) && by_then(&said["nameSince"]);
+                by_then(&said["startedAt"]) && (socket.is_some() || by_then(&said["nameSince"]));
             runs(pid, started).then_some((live, had_it))
         });
     // One that has the name only since may have it from the one that got the
-    // message, which ended.
+    // message, which ended; and one that began since, its number and socket.
     let (one, had_it) = found.next()?;
     (had_it && found.all(|(other, _)| other.pid == one.pid)).then_some(one)
 }
