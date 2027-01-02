@@ -1385,8 +1385,9 @@ answered by the turn loop: it shares the "one per step" rule, needs a person
 (no sub-agent, no JSON output contract), and ends the turn. A form comes when the
 person is there and has asked for something, so only a turn that a person began can
 ask for one: with a message they typed or said, or with the answer to a question or
-to another form. In a turn that a schedule, something observed, another chat or a
-sub-agent's report began, the agent is told to say in words what it needs, and the
+to another form (filled, left after a refusal, or put off). In a turn that a schedule,
+something observed, a form that closed by itself, another chat or a sub-agent's report
+began, the agent is told to say in words what it needs, and the
 person's next message begins a turn that can ask. What goes on with a turn goes by
 who began that one (`harness::retry`, a chat that carries on after its usage limit);
 a mark that is missing or can't be read counts as nobody's. A form that waits stays,

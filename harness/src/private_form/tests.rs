@@ -167,7 +167,11 @@ async fn only_a_turn_that_a_person_began_asks_for_a_form() {
         ("news", Err(NOT_BEGUN)),
         ("nobody answered", Err(NOT_BEGUN)),
         ("answered", Ok(())),
-        ("form", Ok(())),
+        ("form filled", Ok(())),
+        ("form refused", Ok(())),
+        ("form not_now", Ok(())),
+        ("form lapsed", Err(NOT_BEGUN)),
+        ("form gone", Err(NOT_BEGUN)),
     ] {
         let fake = Fake::with_conversation().await;
         ready(&fake, MAIN).await;
@@ -184,8 +188,8 @@ async fn only_a_turn_that_a_person_began_asks_for_a_form() {
                 let sent = send::inject(deps, MAIN, news, Some("e_news"), None);
                 Box::pin(sent).await.unwrap();
             }
-            "form" => {
-                let outcome = form("filled").outcome();
+            way if way.starts_with("form ") => {
+                let outcome = form(&way["form ".len()..]).outcome();
                 assert!(tell(deps, MAIN, "e_form_f1", &outcome).await.unwrap());
             }
             answer => {

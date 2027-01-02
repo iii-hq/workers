@@ -88,9 +88,10 @@ const NO_PERSON: &str = "A private form needs a person to fill it and none is at
 /// The turn goes on, and nothing is lost: the person's next message begins one
 /// that can ask.
 const NOT_BEGUN: &str = "A form for a secret comes when the person is there and has asked for \
-     something, and something else began this turn (a schedule, something you observe, another \
-     chat or a sub-agent). Say here in words what you need and what for, without asking for the \
-     value itself. In the turn that the person's next message begins you can ask with the form.";
+     something, and something else began this turn (a schedule, something you observe, a form \
+     that closed by itself, another chat or a sub-agent). Say here in words what you need and \
+     what for, without asking for the value itself. In the turn that the person's next message \
+     begins you can ask with the form.";
 const ONE_PER_STEP: &str = "only one question or private form per step; put all the fields of one \
      worker in one form, and ask for the rest after this one is answered";
 const NO_SECRETS: &str = "Private forms need the `secrets` worker, and this engine has none. Ask \
@@ -635,9 +636,13 @@ async fn tell(
     });
     let marks = crate::functions::ext_turn::Marks {
         origin: Some(&origin),
-        // Only a turn that a person began asks for a form, and this goes on with it:
-        // the next form, or the same one again when its worker came anew.
-        by_person: true,
+        // What the person did with a form begins the turn that can ask for the next
+        // one. One that closed by itself, as when its worker came anew, says nothing
+        // of a person.
+        by_person: matches!(
+            outcome["state"].as_str(),
+            Some("filled" | "refused" | "not_now")
+        ),
         ..Default::default()
     };
     let sent = Box::pin(crate::functions::send::inject_from(

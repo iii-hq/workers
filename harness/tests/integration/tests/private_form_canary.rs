@@ -1297,7 +1297,7 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     let form = twice.form(1).await;
     assert_eq!(form.get("newcomer"), None, "a person gave it a key before");
     twice.quiet().await;
-    model.will(&twice.id, [again("twice")]);
+    model.will(&twice.id, [again("twice"), Says::Text("I need it again.")]);
     let connected = || async {
         let named = json!({ "search": "payments" });
         let all = call(&app, "engine::workers::list", named).await.ok()?;
@@ -1333,7 +1333,12 @@ async fn what_a_person_types_is_nowhere_but_in_the_vault() {
     }
     let told = twice.told(1).await;
     assert_eq!(told[0]["state"], "lapsed", "{}", told[0]);
-    let form = twice.form(2).await;
+    // A worker that came anew is no sign of a person: the agent asks in words.
+    let asked = twice.results("secrets::form::ask", 2).await;
+    assert_eq!(asked[1]["is_error"], true, "{}", asked[1]);
+    twice.quiet().await;
+    twice.say("Ask me again.", [again("twice")]).await;
+    let form = twice.form(3).await;
     assert_eq!(form["newcomer"]["known"], true, "{form}");
     twice.quiet().await;
     let put_off = json!({ "form_id": form["form_id"], "manager_token": TOKEN });
