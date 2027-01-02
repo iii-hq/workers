@@ -222,6 +222,7 @@ export function useDraftState(
             own: true,
             behind: now.heldSends.current.length,
           })
+          now.onHeld?.()
         }
         return
       }
@@ -656,6 +657,12 @@ export function useDraftState(
     () => Boolean(shellRef.current?.closest('[inert]')),
     [shellRef],
   )
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId, isHidden])
   useEffect(() => {
     if (!externalInput) return
     // A page hands a longer text over line by line. Written as one, its blank
@@ -725,13 +732,6 @@ export function useDraftState(
     sessionId,
     setWaiting,
   ])
-  // Files dropped on the chat's row in the list, before the chat was open. Not
-  // for one nobody sees: the chat is opening somewhere else for them.
-  useEffect(() => {
-    if (externalInput && !isHidden()) {
-      void attachFiles(claimHeldFiles(sessionId))
-    }
-  }, [attachFiles, externalInput, isHidden, sessionId])
 
   const mention = useCallback(
     (token: string) => editorRef.current?.mention(token),

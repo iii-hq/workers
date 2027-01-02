@@ -125,7 +125,7 @@
 .conversation-tree
 :is(
   .conversation-thread:has(> .reorder-grip) [data-row-variant],
-  .conversation-project-header:has(> .reorder-grip)
+  .conversation-project-header
 )[draggable="true"] {
   cursor: grab;
 }

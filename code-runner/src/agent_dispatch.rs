@@ -148,8 +148,10 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::compact",
     "harness::filesystem::grant",
     "harness::filesystem::revoke",
+    "harness::link",
     "harness::link-card",
     "harness::next-prompt",
+    "harness::unlink",
     // It writes in the name of the chat that calls: from here none does, and a
     // guest could name another.
     "harness::tell",
@@ -431,6 +433,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs the Dashboard's chat and what it may do: a
             // guest must not say yes in their place.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // Calls made for a conversation outside its turns, and the
             // person's yes to them.
             "harness::outside::",

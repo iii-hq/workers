@@ -536,11 +536,25 @@ pub(crate) async fn invoke_for(
             | crate::ask_store::WITHDRAW_ID
             | crate::tell::TELL_ID
             | crate::tell::peers::PEERS_ID
-            | crate::functions::link_card::ID => {
+            | crate::functions::link_card::ID
+            | crate::linked_items::LINK_ID
+            | crate::linked_items::UNLINK_ID
+            | crate::linked_items::LINKS_ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
-                let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                match with_caller_session_id(function_id, arguments, session_id) {
+                    Ok(args) => {
+                        call::invoke_target_classified(
+                            engine,
+                            policy,
+                            function_id,
+                            namespace,
+                            &args,
+                        )
+                        .await
+                    }
+                    Err(error) => (refused_arguments(function_id, &error), false),
+                }
             }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`), and with its call, so the person
@@ -549,8 +563,19 @@ pub(crate) async fn invoke_for(
             "shell::exec_bg" => {
                 crate::background::watch(deps, namespace.unwrap_or(&implicit)).await;
                 let call_id = caller.and_then(|caller| caller.function_call_id);
-                let args = with_job_owner(arguments, session_id, call_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                match with_job_owner(arguments, session_id, call_id) {
+                    Ok(args) => {
+                        call::invoke_target_classified(
+                            engine,
+                            policy,
+                            function_id,
+                            namespace,
+                            &args,
+                        )
+                        .await
+                    }
+                    Err(error) => (refused_arguments(function_id, &error), false),
+                }
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
             _ => {
@@ -724,6 +749,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // What is called for a conversation outside its turns, and the
             // person's yes to it.
             "harness::outside::",
@@ -901,26 +928,45 @@ async fn intercept_send(
     }
 }
 
-/// Stamp `session_id` with the calling session. Non-object args pass through
-/// untouched — the target's own deserialization owns that rejection.
-fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
-    let mut args = arguments.clone();
-    if let Some(map) = args.as_object_mut() {
-        map.insert("session_id".into(), Value::String(session_id.to_string()));
-    }
-    args
+/// Stamp `session_id` with the calling session. Refuses what is no object: the
+/// target would read an array field by field, `session_id` first.
+fn with_caller_session_id(
+    function_id: &str,
+    arguments: &Value,
+    session_id: &str,
+) -> Result<Value, HarnessError> {
+    let Some(mut args) = arguments.as_object().cloned() else {
+        return Err(HarnessError::InvalidRequest(
+            "the arguments must be a JSON object".into(),
+        ));
+    };
+    args.insert("session_id".into(), json!(session_id));
+    let args = Value::Object(args);
+    Ok(if function_id == crate::linked_items::LINK_ID {
+        crate::linked_items::as_the_agents(args)
+    } else {
+        args
+    })
 }
 
 /// [`with_caller_session_id`], and the call that starts the job.
-pub(super) fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
-    let mut args = with_caller_session_id(arguments, session_id);
+pub(super) fn with_job_owner(
+    arguments: &Value,
+    session_id: &str,
+    call_id: Option<&str>,
+) -> Result<Value, HarnessError> {
+    let mut args = with_caller_session_id("shell::exec_bg", arguments, session_id)?;
     if let Some(map) = args.as_object_mut() {
         match call_id {
             Some(id) => map.insert("function_call_id".into(), Value::String(id.to_string())),
             None => map.remove("function_call_id"),
         };
     }
-    args
+    Ok(args)
+}
+
+fn refused_arguments(function_id: &str, error: &HarnessError) -> ResultData {
+    call::invocation_error_result(Some(error.code().into()), format!("{function_id}: {error}"))
 }
 
 /// The `once` default, by SHAPE — the single semantic that killed three of
@@ -3356,17 +3402,28 @@ pub(crate) mod tests {
     #[test]
     fn in_turn_observer_calls_are_forced_to_the_calling_session() {
         // Absent, null, and forged explicit ids all take the caller.
-        let filled = with_caller_session_id(&json!({}), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let filled = with_caller_session_id(&json!({ "session_id": null }), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let replaced = with_caller_session_id(&json!({ "session_id": "s_other" }), "s_me");
-        assert_eq!(replaced["session_id"], "s_me");
-        // Non-object args pass through for the target to reject.
-        assert_eq!(
-            with_caller_session_id(&json!("nope"), "s_me"),
-            json!("nope")
-        );
+        let filled = |id: &str, args: Value| with_caller_session_id(id, &args, "s_me");
+        let links = crate::linked_items::LINKS_ID;
+        for args in [
+            json!({}),
+            json!({ "session_id": null }),
+            json!({ "session_id": "s_other" }),
+        ] {
+            assert_eq!(
+                filled(links, args).unwrap(),
+                json!({ "session_id": "s_me" })
+            );
+        }
+        let link = json!({ "items": [], "source": "manual" });
+        let linked = filled(crate::linked_items::LINK_ID, link).unwrap();
+        assert_eq!(linked["source"], "agent");
+        // An array would be read field by field: its session must not pass.
+        for shapeless in [json!("nope"), json!(null), json!(["s_other", []])] {
+            let refused = with_job_owner(&shapeless, "s_me", None).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+            let refused = filled(links, shapeless).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+        }
     }
 
     #[test]
@@ -3969,6 +4026,9 @@ pub(crate) mod tests {
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

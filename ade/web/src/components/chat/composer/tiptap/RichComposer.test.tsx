@@ -4,7 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
-import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import {
+  attachToChat,
+  attachToComposer,
+  insertIntoComposer,
+} from '@/lib/composer-insert'
 import {
   getMentionRuntime,
   type MentionRuntime,
@@ -327,6 +331,12 @@ it('takes the place of a pasted file out when the file is gone', async () => {
   })
   expect(chips).toBe(0)
   expect(onTextChange.mock.lastCall?.[0]).toBe('see it here')
+})
+
+it('takes files that were dropped on its chat before it was open', async () => {
+  expect(attachToChat('closed-chat', [picture('a.png')])).toBe(false)
+  await render({ sessionId: 'closed-chat' })
+  expect(chips()).toEqual(['a.png'])
 })
 
 it('puts a file in once the word of an input method is done', async () => {

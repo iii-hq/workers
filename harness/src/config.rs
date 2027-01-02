@@ -231,6 +231,11 @@ pub struct WorkerConfig {
     /// entry, as `default_model`.
     #[serde(skip)]
     pub next_prompt: NextPromptConfig,
+
+    /// [`ChatEntry::limits`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub limits: LimitsConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -282,6 +287,12 @@ pub struct ChatEntry {
     /// `harness::chat-settings::get|set`. Left out while it is the default.
     #[serde(default, skip_serializing_if = "NextPromptConfig::is_default")]
     pub next_prompt: NextPromptConfig,
+
+    /// What a conversation does at its provider's usage limit. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
+    pub limits: LimitsConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -296,6 +307,7 @@ impl Default for ChatEntry {
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
             next_prompt: NextPromptConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -357,6 +369,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("limits") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
+                Ok(limits) => entry.limits = limits,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable limits in the harness chat entry; using the default");
+                }
+            },
+        }
         entry
     }
 
@@ -367,6 +388,7 @@ impl ChatEntry {
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
             next_prompt: cfg.next_prompt.clone(),
+            limits: cfg.limits.clone(),
         }
     }
 
@@ -377,6 +399,7 @@ impl ChatEntry {
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
         cfg.next_prompt = self.next_prompt;
+        cfg.limits = self.limits;
     }
 
     pub fn to_json(&self) -> Value {
@@ -490,6 +513,22 @@ impl Default for NextPromptConfig {
 }
 
 impl NextPromptConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::limits`]: what a conversation does at its provider's usage
+/// limit. Read leniently, as [`ClaudeCodeConfig`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct LimitsConfig {
+    /// A conversation whose answer hit the limit waits and carries on by
+    /// itself when the limit is back. Off by default.
+    #[serde(default)]
+    pub carry_on: bool,
+}
+
+impl LimitsConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -803,6 +842,7 @@ impl Default for WorkerConfig {
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
             next_prompt: NextPromptConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -1072,6 +1112,30 @@ mod tests {
                 enabled,
                 "{stored}"
             );
+        }
+    }
+
+    /// As `claude_code`: in the chat entry only, left out while off, and a
+    /// value this harness cannot read is off.
+    #[test]
+    fn the_usage_limit_settings_live_in_the_chat_entry() {
+        assert!(!WorkerConfig::default().limits.carry_on);
+        let stored = serde_json::json!({ "limits": { "carry_on": true } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(applied.limits.carry_on);
+        assert!(ChatEntry::of(&applied).limits.carry_on);
+        assert!(applied.to_json().get("limits").is_none());
+        assert!(v1_14::WorkerConfig::from_json(&applied.to_json()).is_ok());
+        for off in [
+            serde_json::json!({ "limits": { "carry_on": false } }),
+            serde_json::json!({ "limits": { "carry_on": "yes" } }),
+            serde_json::json!({ "limits": true }),
+            serde_json::json!({ "limits": null }),
+        ] {
+            assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
         }
     }
 

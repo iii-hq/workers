@@ -37,7 +37,6 @@ import {
 } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { startChatDrag } from '@/lib/chat-drag'
@@ -194,8 +193,7 @@ export function ConversationRow({
       : draft.title.trim() && draft.title.trim() !== conversation.title
         ? onRename(draft.title.trim())
         : undefined
-  // A long press on a phone opens or scrolls, and has no chat beside the list.
-  const touch = useMediaQuery('(pointer: coarse)')
+
   const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
     // React also brings up drags begun in the row's own dialog and menu.
     if (event.target !== event.currentTarget) return
@@ -479,7 +477,8 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: !renaming && (reorder !== undefined || !touch),
+          // On a touch screen a long press opens the menu or scrolls.
+          draggable: !renaming && (reorder !== undefined || !view.touch),
           onDragStart: handleDragStart,
           // Coming in counts as moving: after it a pointer can rest, and let go.
           onDragEnter: reorder?.onDragOver,

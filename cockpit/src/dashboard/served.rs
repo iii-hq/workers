@@ -140,6 +140,28 @@ impl Served<'_> {
         Reply: Serialize + JsonSchema + Send + 'static,
         Work: Future<Output = Result<Reply, Refusal>> + Send + 'static,
     {
+        self.at_once(function_id, description, move |home: Arc<Home>, request| {
+            let work = work.clone();
+            async move {
+                home.gate.passed().await?;
+                work(home, request).await
+            }
+        })
+    }
+
+    /// A function that is not of the Dashboard: it answers also while an older
+    /// `home` has that, and without State.
+    pub fn at_once<Request, Reply, Work>(
+        &self,
+        function_id: &'static str,
+        description: impl Into<String>,
+        work: impl Fn(Arc<Home>, Request) -> Work + Send + Sync + Clone + 'static,
+    ) -> FunctionRef
+    where
+        Request: DeserializeOwned + JsonSchema + Send + 'static,
+        Reply: Serialize + JsonSchema + Send + 'static,
+        Work: Future<Output = Result<Reply, Refusal>> + Send + 'static,
+    {
         let (home, names) = (self.home.clone(), self.names);
         self.iii.register_function(
             names.id(function_id),
@@ -147,9 +169,7 @@ impl Served<'_> {
                 let (home, work) = (home.clone(), work.clone());
                 async move {
                     let answer = async {
-                        let request = sent.read()?;
-                        home.gate.passed().await?;
-                        let reply = work(home, request).await?;
+                        let reply = work(home, sent.read()?).await?;
                         Ok(Wire::<Reply>(json!(reply), PhantomData))
                     };
                     names.answer(answer.await)

@@ -86,6 +86,7 @@ export function RichComposerFromProps(props: Props) {
       insertsWait: props.insertsWait,
       dropHeld: props.dropHeld,
       onHeldDropped: props.onHeldDropped,
+      onHeld: props.onHeld,
       heldSends: props.heldSends ?? OWN_HELD_SENDS,
       claimDraftSend: props.claimDraftSend ?? (() => undefined),
       onSentByHand: props.onSentByHand,
