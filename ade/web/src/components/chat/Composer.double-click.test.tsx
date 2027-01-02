@@ -18,6 +18,7 @@ let now = 10_000
 let clock: MockInstance<() => number>
 const onStop = vi.fn()
 const onSubmit = vi.fn()
+const onResume = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -34,7 +35,10 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const show = (isStreaming: boolean, { chat = 'a', box = 1 } = {}) =>
+const show = (
+  isStreaming: boolean,
+  { chat = 'a', box = 1, stopped = false } = {},
+) =>
   act(async () =>
     root.render(
       <Composer
@@ -47,9 +51,10 @@ const show = (isStreaming: boolean, { chat = 'a', box = 1 } = {}) =>
         onModelChange={vi.fn()}
         onThinkingLevelChange={vi.fn()}
         onPermissionModeChange={vi.fn()}
-        initialText={isStreaming ? undefined : 'Sort the shed'}
+        initialText={isStreaming || stopped ? undefined : 'Sort the shed'}
         onSubmit={onSubmit}
         onStop={onStop}
+        onResume={stopped ? onResume : undefined}
         isStreaming={isStreaming}
         queueWhileStreaming
       />,
@@ -73,6 +78,21 @@ it('the second click of a double click on Send does not stop the agent', async (
   await show(false)
   await click('send message', 1)
   expect(onSubmit).toHaveBeenCalledOnce()
+  await show(true)
+  now += 200
+  await click('stop generating', 2)
+  expect(onStop).not.toHaveBeenCalled()
+  now += 400
+  await click('stop generating', 1)
+  expect(onStop).toHaveBeenCalledOnce()
+})
+
+it('nor does the second click of one on Resume', async () => {
+  await show(false, { stopped: true })
+  // Not one that was still meant for Stop.
+  now += 1_000
+  await click('resume', 1)
+  expect(onResume).toHaveBeenCalledOnce()
   await show(true)
   now += 200
   await click('stop generating', 2)

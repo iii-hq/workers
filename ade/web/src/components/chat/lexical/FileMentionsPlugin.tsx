@@ -29,6 +29,7 @@ import {
 import { $createFileMentionNode } from './FileMentionNode'
 import { FlipMenu } from './FlipMenu'
 import { FileGlyph, MentionRow, MoreRow } from './MentionRow'
+import { $typedWord } from './typed-word'
 import { useFileSearch } from './use-file-search'
 
 type FileRowModel =
@@ -119,13 +120,14 @@ export function FileMentionsPlugin({
   const onSelectOption = useCallback(
     (
       option: FileMentionOption,
-      textNodeContainingQuery: TextNode | null,
+      known: TextNode | null,
       closeMenu: () => void,
     ) => {
       if (option.row.kind === 'more') {
         setPage((current) => current + 1)
         return
       }
+      const textNodeContainingQuery = $typedWord(known, hashTriggerFn)
       if (textNodeContainingQuery && option.row.candidate.kind === 'file') {
         const mention = $createFileMentionNode(option.row.candidate.path)
         const trailing = $createTextNode(' ')

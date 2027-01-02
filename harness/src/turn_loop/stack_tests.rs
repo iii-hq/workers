@@ -2718,6 +2718,14 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         carry_on: false,
                         carry_on_at: None,
                         queued_at: n,
+                        hold_on_restart: false,
+                        held: false,
+                        held_for: None,
+                        editors: Vec::new(),
+                        alone: None,
+                        after_turn: false,
+                        model_follows: false,
+                        picks: None,
                     };
                     crate::state::enqueue_message(&deps.iii, &row, timeout)
                         .await
@@ -2760,6 +2768,14 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     carry_on: next_one,
                     carry_on_at: None,
                     queued_at: 9,
+                    hold_on_restart: false,
+                    held: false,
+                    held_for: None,
+                    editors: Vec::new(),
+                    alone: None,
+                    after_turn: false,
+                    model_follows: false,
+                    picks: None,
                 };
                 crate::state::enqueue_message(&deps.iii, &row, timeout)
                     .await
@@ -2789,6 +2805,10 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
         run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
             let cfg = deps.cfg().await;
             let notice = crate::state::QueuedMessage {
+                alone: None,
+                after_turn: false,
+                model_follows: false,
+                picks: None,
                 id: "q_notice".into(),
                 session_id: "s".into(),
                 message: AgentMessage::user_text("[notification] fired"),
@@ -2802,6 +2822,10 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: 1,
+                hold_on_restart: false,
+                held: false,
+                held_for: None,
+                editors: Vec::new(),
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
@@ -3145,6 +3169,64 @@ async fn a_step_drain_failing_after_a_notification_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
+/// Prevents: a chat that does not show which messages joined a running turn, or marks the one
+/// that started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
+    let ((), calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            queue_notification_then_message(&deps).await;
+            let cfg = deps.cfg().await;
+            let rows = crate::state::list_queued(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            let mut before = rows[1].clone();
+            before.id = "q_0".into();
+            before.entry_id = "e_user_0".into();
+            before.queued_at = 0;
+            // Written while the turn was being made, queued once it ran.
+            let mut early = rows[1].clone();
+            early.id = "q_3".into();
+            early.entry_id = "e_user_3".into();
+            early.written_at = Some(0);
+            early.queued_at = 3;
+            let mut rule = rows[0].clone();
+            rule.id = "q_4".into();
+            rule.entry_id = "e_fire_rule_1".into();
+            rule.origin = Some(json!({ "notification": true, "binding": "rule", "rule": true }));
+            rule.queued_at = 4;
+            for row in [before, early, rule] {
+                crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+            }
+            step_one(deps.clone()).await.ok();
+            assert!(queued_entries(&deps).await.is_empty());
+        },
+    )
+    .await;
+    let noted: Vec<_> = calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == crate::steered::SCOPE
+        })
+        .map(|(_, data)| data["value"].clone())
+        .collect();
+    assert_eq!(
+        noted,
+        [json!([
+            { "entry_id": "e_user_2", "turn_id": "t1", "read": true },
+            { "entry_id": "e_user_3", "turn_id": "t1", "read": true },
+            { "entry_id": "e_fire_rule_1", "turn_id": "t1", "read": true },
+        ])]
+    );
+}
+
 /// A stuck delete must start a turn for the delivered message, but must
 /// not keep starting new turns if the reseeded step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3258,7 +3340,8 @@ async fn a_finalize_drain_failing_after_a_notification_still_reseeds() {
                     .unwrap()
                     .unwrap();
             let session = deps.session().await;
-            let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None).await;
+            let reseeds =
+                drain_queued_best_effort(&deps, &session, &mut record, None, Sweep::First).await;
             (record.fired_observers, reseeds, queued_entries(&deps).await)
         },
     )
@@ -3337,6 +3420,10 @@ async fn queue_three_messages(deps: &Deps) {
     let cfg = deps.cfg().await;
     for queued_at in 1..=3 {
         let row = crate::state::QueuedMessage {
+            alone: None,
+            after_turn: false,
+            model_follows: false,
+            picks: None,
             id: format!("q_{queued_at}"),
             session_id: "s".into(),
             message: AgentMessage::user_text("hi"),
@@ -3350,6 +3437,10 @@ async fn queue_three_messages(deps: &Deps) {
             carry_on: false,
             carry_on_at: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
+            held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -3431,6 +3522,10 @@ async fn queue_notification_then_message(deps: &Deps) {
     ];
     for (queued_at, (id, entry_id, origin)) in (1..).zip(rows) {
         let row = crate::state::QueuedMessage {
+            alone: None,
+            after_turn: false,
+            model_follows: false,
+            picks: None,
             id: id.into(),
             session_id: "s".into(),
             message: AgentMessage::user_text(entry_id),
@@ -3444,6 +3539,10 @@ async fn queue_notification_then_message(deps: &Deps) {
             carry_on: false,
             carry_on_at: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
+            held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -4327,6 +4426,10 @@ async fn finalize_t1_after_queueing_a_notification(
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let notice = crate::state::QueuedMessage {
+        alone: None,
+        after_turn: false,
+        model_follows: false,
+        picks: None,
         id: "q_notice".into(),
         session_id: "s".into(),
         message: AgentMessage::user_text("[notification] fired"),
@@ -4340,6 +4443,10 @@ async fn finalize_t1_after_queueing_a_notification(
         channel: None,
         written_at: None,
         turn_opts: None,
+        hold_on_restart: false,
+        held: false,
+        held_for: None,
+        editors: Vec::new(),
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
         .await

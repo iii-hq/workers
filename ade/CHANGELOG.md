@@ -35,6 +35,21 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
+  another agent it has the agent's own commands and your skills; before, it had only the first. The
+  exact name comes first, then names that start with what you typed, a word inside a name, a part of
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Enter takes a command whose name has what you typed; a close spelling only once you move
+  to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
+  skills and `/model`. It opens with what it already knows, says when nothing
+  matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
+  row. Enter right behind the last letter takes the whole word, here and in the `@` and `#` menus; on
+  a busy computer some of it stayed in the message.
+  A skill that an agent has just written is in the open menu at once. A skill in a draft from
+  before a reload is attached again instead of going out as bare words.
+  Each skill says where it comes from: this project, you, a worker or a kit (needs an
+  iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
+  files attached keeps them and says why it did not run.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
@@ -147,6 +162,11 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **The send button goes on where a chat stopped.** After Stop, an error or the step limit, and
+  with nothing written, it shows a play sign: one click and the agent goes on, in every harness,
+  and paused messages follow. Write something and it is Send again. At a usage limit it tries
+  at once, with the model and account picked by then. It stays away while a question or an approval
+  waits. Needs a harness with `harness::resume`.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -200,6 +220,9 @@
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
   default): off makes the built-in Codex speak version 1, as every other agent does.
+- **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
+  order, marked Paused, and go out with Resume or your next message. With a harness that cannot
+  hold them, a restart sends them and a Stop puts them back into the composer, as before.
 - **The background tray is back, fed by the conversation's harness** (tech-specs/2026-12-chat-harnesses
   H26). Workers #2216 removed it with acp-client's `acp-client::background::*`, its only source. The
   tray above the composer, the chip on a call that started a shell, the live card under a Monitor
@@ -211,6 +234,69 @@
   four functions; `on-changed` is observed filtered on the session (`input.transcript_session_id` in
   a sub-agent's transcript), as before. Any other harness, an older engine, a draft or a side chat
   shows nothing. Claude Code's ACP continuation, also removed by #2216, stays removed.
+- **Choose whether a message joins the running turn or waits for its end.** Settings › Chat ›
+  Follow-up behavior: Steer (the default, as before) or Queue, per browser. Mod+Enter does the
+  opposite for one message (Mod+Shift+Enter if you send with Mod+Enter). A waiting message has
+  **Send now**, which sends that one alone, also into the running turn, and leaves the others as
+  they are. When the agent doesn't say whether it took it, the message stays in the list and says so.
+  Needs a harness with `harness::send_queued`.
+- **What waits runs on the model you picked since.** Pick another model, effort or speed, and the
+  messages that wait for a turn of their own take it too, paused or not; Resume and Send now come after
+  that. While such a message waits, the model can be changed also while the agent works. Each says under
+  it what it runs on ("Opus 5.6 · High"); one that joins the running turn says nothing. Needs a
+  harness with `harness::repick_queued`; with an older one a message keeps the model it was sent with.
+- **Queued messages stand at the end of the chat.** Each looks like the message it will be, dashed
+  until it is sent, and can be read in full; before they were one-line rows above the message box.
+  Of a longer queue the first two show, and "Show all" the rest. Drag one by its grip or move it with
+  the arrows beside it. Mod+Shift+Enter sends the first one now, and so does Ctrl+Enter while the
+  message box is empty; Alt+↑ with the caret at the start opens the latest for editing, and all
+  are in the shortcut list. Scrolled up, the way back to the latest message says how many
+  wait.
+- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
+  message box: they are set aside, and come back whole once you save the message, press Cancel on
+  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
+  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
+  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
+  Open in two tabs, it waits for both. Its files stand where they stood in the words, and one that
+  has to be sent anew, for a file or a mention, goes back to its place.
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
+- **`/clear` starts a fresh session in the same chat.** After it a line above the composer says that
+  your next message starts one; its X keeps the current session. Then "New session" stands in the
+  chat: everything above it stays on screen, and the agent sees none of it. During a reply `/clear`
+  waits in the queue as a row of its own, in front of that message. Files and skills you attach go
+  with the message, and a handover to a new chat tells only what is below the line.
+  It needs a harness worker with `capabilities.clear`; with an older one the menu says so, and a
+  typed `/clear` is never passed on to the agent.
+- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
+  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
+  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
+  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
+  words stay in the composer. `/side` works in a chat that iii runs itself, and in one of another
+  agent whose harness allows side chats, such as Claude Code's; an agent that has a `/side` or
+  `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
+  own.
+- **A reload no longer loses what you were sending or changing.** A message whose files still
+  upload comes back into the message box, files and all, when the page goes away before it
+  was sent. One that did arrive is not offered again, and when nobody can tell, the chat says
+  so. The unsaved words of an edit in the queue open again at their message.
+- **"Steer" above a message shows that it joined the running turn.** A message that started a
+  turn has no mark. In iii's own chats, too, and there also while it still waits in the queue.
+- **`/compact` waits its turn.** Sent while the agent works, it stands in the queue and runs
+  when the answer is done; what you send after it is read when the conversation is compacted.
+  **Send now** compacts at once, beside the running turn, as before. Stop ends a compaction.
+- **Choose what your queue does after a restart.** Settings › Chat › Queue after a restart: Wait for
+  me (the default) or Go on, for every device. With Go on, an answer that the restart cut is
+  finished first and the queued messages follow, once the agent is back. What you stopped still
+  waits for you. Needs a harness whose chat settings have `queue`.
+- **A message sent while another agent works says whether the agent has read it.**
+  Agents read such a message between two steps. Until then it says "waiting to be read";
+  when the turn ends first, that it may not have arrived. Claude Code confirms what it
+  read; on a message to an agent that can't tell, it only says that it joined the turn.
 
 ### Fixed
 
@@ -311,6 +397,9 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
+  could not find a chat, a ticket or a file by its whole name. It now stays open as long as a found
+  name contains what was typed; in ordinary prose it closes and Enter sends, as before.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as
@@ -396,3 +485,18 @@
   `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
   backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
   and the stored original are as before.
+- **What a page sends no longer overtakes a message whose files still upload.** Both waited until
+  the chat could send, and then went at the same moment.
+- **One Escape does one thing.** With text marked in a running chat, Escape hid the Copy and Ask in
+  side chat bar and stopped the agent too. Now it only hides the bar, and the next one stops the
+  agent. Escape while a tab is dragged only ends the drag, and in Safari the Escape that ends an input
+  method's composition no longer stops the agent.
+- **An Enter right after a reply is no longer ignored.** After each turn the chat looks whether its
+  folder is still there, and cannot send meanwhile: 50 ms, or a second on a busy machine. An Enter in
+  that time, or a click on Send, did nothing and the message stayed in the box. It now goes as soon as
+  it can, as it does while a chat is still loading. It stays in the box if the folder is gone or
+  another one by then, or after a Stop.
+- **An open hint no longer uses up the Escape.** With the mouse on a button whose tooltip showed, the
+  first Escape only closed the tooltip, and the agent went on until the second. It now closes the
+  tooltip and does what Escape does there. So do a picture's previews, in the message box and in a
+  reply.

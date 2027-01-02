@@ -9,7 +9,8 @@
  *
  * `scope` says who dispatches, not who may press: a `palette` binding is live
  * only while the palette owns the keyboard, so it is documented here and
- * handled there. Only `global` reaches the window listener.
+ * handled there, and a `chat` one belongs to the chat that has the focus. Only
+ * `global` reaches the window listener.
  */
 
 import {
@@ -30,13 +31,15 @@ import {
 
 export type { Platform }
 
-export type KeybindingScope = 'global' | 'palette'
+export type KeybindingScope = 'global' | 'palette' | 'chat'
 
 export type KeybindingActionId =
   | 'palette.toggle'
   | 'app.settings'
   | 'app.shortcuts'
   | 'chat.new'
+  | 'queue.sendFirst'
+  | 'queue.editLatest'
   | 'chat.undo'
   | 'project.add'
   | 'page.chat'
@@ -278,6 +281,26 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
   },
+  // T3 Code's two. Either chord can also mean what is written, which wins then: the first is
+  // "Steer" or "Queue it" for who sends with Mod+Enter, the second sends off a Mac (see ChatView).
+  {
+    id: 'queue.sendFirst',
+    title: 'Send the first queued message now',
+    group: 'Chat',
+    scope: 'chat',
+    bindings: ['Mod+Shift+Enter', 'Ctrl+Enter'],
+    firesWhileTyping: true,
+    keywords: ['queue', 'steer', 'waiting'],
+  },
+  {
+    id: 'queue.editLatest',
+    title: 'Edit the latest queued message',
+    group: 'Chat',
+    scope: 'chat',
+    bindings: ['Alt+ArrowUp'],
+    firesWhileTyping: true,
+    keywords: ['queue', 'change', 'waiting'],
+  },
   {
     id: 'chat.undo',
     title: 'Undo the last change to the chat list',
@@ -394,6 +417,7 @@ export function shortcutClaimReason(
   const identity = conflictIdentity(binding, platform)
   const head = conflictIdentity(splitSequence(binding)[0] ?? binding, platform)
   for (const definition of KEYBINDINGS) {
+    // The palette's and the chat's own keys work only in there.
     if (definition.scope !== 'global') continue
     for (const own of resolveBindings(definition.bindings, platform)) {
       const variants = definition.digitIndex

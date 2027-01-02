@@ -29,6 +29,8 @@ pub struct CallError {
     text: String,
     /// The function's own answer, not a worker or an engine out of reach.
     pub answered: bool,
+    /// Nobody offers the function.
+    pub missing: bool,
 }
 
 impl CallError {
@@ -38,9 +40,12 @@ impl CallError {
         let away = ["function_not_found", "invocation_stopped", "timeout"];
         let answered = matches!(error, iii_sdk::Error::Remote { code, .. }
             if !away.iter().any(|a| code.eq_ignore_ascii_case(a)));
+        let missing = matches!(error, iii_sdk::Error::Remote { code, .. }
+            if code.eq_ignore_ascii_case(away[0]));
         Self {
             text: format!("{function_id}: {error}"),
             answered,
+            missing,
         }
     }
 }
@@ -192,8 +197,11 @@ impl Worker {
             if (error.downcast_ref::<CallError>()).is_some_and(|e| e.answered) {
                 due.refused += 1;
             }
-            if due.is_entry() && due.refused >= DUE_TRIES {
-                tracing::warn!(session = %id, entry = due.about(), %error, "a message Claude read is not in the conversation: the Chat never took it");
+            // A report of what Claude has read is let go of too: its chat may run in another
+            // harness by now, which takes none.
+            let given_up = due.is_entry() || due.function == "harness::turn::report";
+            if given_up && due.refused >= DUE_TRIES {
+                tracing::warn!(session = %id, function = %due.function, about = due.about(), %error, "the harness never took it: let go of");
                 s.due.remove(at);
             }
             Some(())

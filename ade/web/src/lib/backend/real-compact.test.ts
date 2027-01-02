@@ -110,7 +110,32 @@ describe('realBackend.sendCompactCommand', () => {
       model: 'claude-x',
       provider: 'anthropic',
       idempotency_key: 'msg-1',
+      options: { hold_on_restart: true, model_follows: true },
     })
+  })
+
+  it('says when the command waits for the agent', async () => {
+    const send = () =>
+      realBackend.sendCompactCommand?.(
+        's-1',
+        'anthropic::claude-x' as never,
+        '/compact',
+        'msg-1',
+      )
+    expect(await send()).toEqual({ queued: false })
+
+    const waits = { session_id: 's-1', turn_id: 't-1', queued: true }
+    const row = { entry_id: 'e_idem_msg-1' }
+    let queue = [row]
+    call.mockImplementation(async (id: string) => {
+      if (id === 'harness::send') return waits
+      if (id === 'harness::status') return { queued: queue }
+      throw new Error('unreachable')
+    })
+    expect(await send()).toEqual({ queued: true })
+    // The turn ended meanwhile: the command stands in the chat.
+    queue = []
+    expect(await send()).toEqual({ queued: false })
   })
 
   it('surfaces a rejected send', async () => {

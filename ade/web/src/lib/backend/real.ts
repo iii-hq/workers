@@ -1,3 +1,4 @@
+import { noteTurnStart } from '@/lib/turn-starts'
 /**
  * iii-browser-sdk + harness turn kickoff. Deployment permission rules live in
  * the `approval-gate` configuration entry; the console derives the harness
@@ -21,11 +22,17 @@ import type {
 import { readMarks, readsMarks, writeMarks } from '@/lib/attachments/marks'
 import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
-import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import {
+  makeCatalogModelKey,
+  parseCatalogModelKey,
+} from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { CLEAR_COMMAND } from '@/lib/slash-commands'
+import { SKILL_PREFIX } from '@/lib/slash-search'
 import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
@@ -44,6 +51,7 @@ import {
   type HarnessImageBlock,
   type HarnessQueuedMessage,
   type HarnessSendRequest,
+  type HarnessSendResponse,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
@@ -70,6 +78,7 @@ import {
   startAskEventsSubscription,
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
+  startResumeEventsSubscription,
   startTurnEventsSubscription,
 } from './turn-events-live'
 import type {
@@ -80,7 +89,13 @@ import type {
   CompactResult,
   ContextUsageReport,
   HarnessSwitchResult,
+  PickedModel,
   QueuedMessagePreview,
+  ResumeOptions,
+  ResumeState,
+  SentNow,
+  SteeredMessage,
+  SteeredState,
   StreamEvent,
 } from './types'
 
@@ -212,6 +227,7 @@ export function buildMessageInput(
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
   marks = false,
+  harness: string = DEFAULT_HARNESS_ID,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -228,13 +244,21 @@ export function buildMessageInput(
     ? writeMarks(prompt, attachedFiles, attachedImages)
     : { prompt, files: attachedFiles, rest: attachedImages }
   const { lead, rest } = placeBlocks(marked.prompt, marked.files, marked.rest)
+  const blocks = attachedBlocks.map((text) => ({ type: 'text' as const, text }))
+  // Another harness's agent reads a message that starts with `/` as a command
+  // of its own, and `/skill:` is none: the skill's text goes first there. In
+  // iii's own chats the words stay first, for the chat is named after them.
+  const skillLeads =
+    harness !== DEFAULT_HARNESS_ID &&
+    prompt.trimStart().startsWith(SKILL_PREFIX)
   return {
     role: 'user' as const,
     content: [
+      ...(skillLeads ? blocks : []),
       // The sentence stays together, then what was read from its files. What
       // has no place goes last.
       ...lead,
-      ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
+      ...(skillLeads ? [] : blocks),
       ...rest,
     ],
     timestamp: Date.now(),
@@ -283,6 +307,7 @@ async function buildSendRequest(
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
     readsMarks(opts?.harness),
+    opts?.harness,
   )
 
   return {
@@ -301,16 +326,19 @@ async function buildSendRequest(
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
+      hold_on_restart: true,
+      ...(opts?.afterTurn ? { after_turn: true } : {}),
+      model_follows: true,
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
 }
 
 /**
- * A side chat's send on an engine with side chats: the message and the
- * tracing ids only. Everything the lock holds is left out, so the harness
- * fills it from the lock (and the first request reads the conversation's
- * prompt cache).
+ * A side chat's send on an engine with side chats: the message, the tracing
+ * ids and what a restart does with it. Everything the lock holds is left out,
+ * so the harness fills it from the lock (and the first request reads the
+ * conversation's prompt cache).
  */
 export function buildLockedSendRequest(
   prompt: string,
@@ -326,10 +354,13 @@ export function buildLockedSendRequest(
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
       readsMarks(opts?.harness),
+      opts?.harness,
     ),
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      hold_on_restart: true,
+      ...(opts?.afterTurn ? { after_turn: true } : {}),
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }
@@ -583,16 +614,132 @@ async function* realStream(
  */
 async function realListQueued(
   sessionId: string,
+  onSteered?: (steered: SteeredMessage[]) => void,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
   const status = await getTurnStatus(client, sessionId)
-  return (status?.queued ?? []).map((row) => ({
+  onSteered?.(steeredOf(status))
+  const rows = status?.queued ?? []
+  // No turn reads past a message that stands alone.
+  const alone = rows.findIndex((row) => row.alone && !row.held)
+  const readable =
+    status && isTurnActive(status.status)
+      ? rows.slice(0, alone < 0 ? undefined : alone)
+      : []
+  return rows.map((row) => ({
     id: row.entry_id,
     text: queuedText(row.message.content),
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,
+    held: row.held,
+    canHold: row.hold_on_restart,
+    afterTurn: row.after_turn || row.alone?.compact,
+    joins:
+      readable.includes(row) && !row.held && !row.after_turn ? true : undefined,
+    aloud: row.voice ? true : undefined,
+    unconfirmed: row.held && row.held_for === 'unconfirmed',
+    forEdit: row.held && row.held_for === 'edit' ? true : undefined,
+    forLimit: row.held && row.held_for === 'limit' ? true : undefined,
+    ...ownRun(row),
+    plain:
+      row.message.content?.length === 1 &&
+      typeof row.message.content[0].text === 'string',
   }))
+}
+
+/** What the row's own turn runs on; nothing for one that joins the running turn. */
+function ownRun(
+  row: HarnessQueuedMessage,
+): Pick<QueuedMessagePreview, 'model' | 'effort' | 'follows'> {
+  const own = row.after_turn || row.alone ? row.picks : undefined
+  const { model, provider, thinking_level } = own ?? row.turn_opts ?? {}
+  if (!model) return {}
+  const native = provider ? own?.provider_options?.[provider] : undefined
+  const named = (native as { reasoning_effort?: unknown } | undefined)
+    ?.reasoning_effort
+  const effort = typeof named === 'string' ? named : thinking_level
+  return {
+    model: provider ? makeCatalogModelKey(provider, model) : model,
+    ...(row.alone ? { effort: null } : effort ? { effort } : {}),
+    ...(row.model_follows ? { follows: true } : {}),
+  }
+}
+
+const STEERED: ReadonlySet<string> = new Set<SteeredState>([
+  'joined',
+  'waiting',
+  'read',
+  'unconfirmed',
+])
+
+/** A state of a newer harness is no mark. */
+function steeredOf(status: HarnessStatusReport | null): SteeredMessage[] {
+  return (status?.steered ?? [])
+    .filter((row) => STEERED.has(row.state))
+    .map((row) => ({ id: row.entry_id, state: row.state as SteeredState }))
+}
+
+/** `harness::resume_queued` — send what the harness holds. */
+async function realResumeQueued(sessionId: string): Promise<number> {
+  const client = await getIiiClient()
+  const res = await client.call<{ resumed?: number } | null>(
+    'harness::resume_queued',
+    { session_id: sessionId },
+    { timeoutMs: 30_000 },
+  )
+  return res?.resumed ?? 0
+}
+
+async function realResumeState(sessionId: string): Promise<ResumeState> {
+  const client = await getIiiClient()
+  const res = await client.call<{
+    how?: ResumeState['how']
+    why_not?: string
+    turn_id?: string
+  } | null>(
+    'harness::resume::get',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+  return {
+    how: res?.how ?? null,
+    turnId: res?.turn_id ?? null,
+    passing: ['running', 'needs_you', 'not_connected'].includes(
+      res?.why_not ?? '',
+    ),
+  }
+}
+
+/** What was picked, as `harness::resume` and `harness::repick_queued` take it. */
+function pickedParams({ model, thinkingLevel, speed }: PickedModel) {
+  const level = toThinkingLevel(thinkingLevel)
+  const run = model ? resolveRunParams(model) : undefined
+  const native = run && toProviderOptions(run.provider, thinkingLevel, speed)
+  return {
+    ...run,
+    ...(level ? { thinking_level: level } : {}),
+    ...(native ? { provider_options: native } : {}),
+  }
+}
+
+async function realResumeTurn(
+  sessionId: string,
+  { turnId, ...picked }: ResumeOptions,
+): Promise<void> {
+  const client = await getIiiClient()
+  const asked = Date.now()
+  const res = await client.call<{ turn_id?: string } | null>(
+    'harness::resume',
+    {
+      session_id: sessionId,
+      ...(turnId ? { turn_id: turnId } : {}),
+      ...pickedParams(picked),
+    },
+    { timeoutMs: 30_000 },
+  )
+  // No message of the person's starts it, so its reply is timed from here.
+  if (res?.turn_id) noteTurnStart(res.turn_id, asked)
 }
 
 async function realConnected(): Promise<void> {
@@ -615,13 +762,13 @@ export function queuedText(
 }
 
 /**
- * The queue first, then the transcript: a message only ever moves that way,
- * so one that moves in between is still found.
+ * Where a message is. The queue first, then the transcript: it only ever moves
+ * that way, so one that moves in between is still found.
  */
-async function realHasMessage(
+async function whereIsMessage(
   sessionId: string,
   entryId: string,
-): Promise<boolean | undefined> {
+): Promise<'queue' | 'chat' | 'nowhere' | undefined> {
   const timeoutMs = 5_000
   try {
     const client = await getIiiClient()
@@ -630,20 +777,28 @@ async function realHasMessage(
       { session_id: sessionId, verbose: true },
       { timeoutMs },
     )
-    if (status?.queued?.some((row) => row.entry_id === entryId)) return true
+    if (status?.queued?.some((row) => row.entry_id === entryId)) return 'queue'
     await fetchTranscriptRange(
       sessionId,
       { entryIds: [entryId] },
       { timeoutMs },
     )
-    return true
+    return 'chat'
   } catch (err) {
     const reason = errText(err)
     // Nobody wrote it; on another branch, somebody did.
-    if (reason.includes('session/entry_not_found')) return false
-    if (reason.includes('session/invalid_cursor')) return true
+    if (reason.includes('session/entry_not_found')) return 'nowhere'
+    if (reason.includes('session/invalid_cursor')) return 'chat'
     return undefined
   }
+}
+
+async function realHasMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<boolean | undefined> {
+  const where = await whereIsMessage(sessionId, entryId)
+  return where && where !== 'nowhere'
 }
 
 /**
@@ -719,18 +874,48 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
   }
 }
 
-/** `harness::unqueue` — pull a still-parked message back out of the queue.
- *  `false` when it was no longer parked (it already went to the agent). */
+/** How long one `harness::unqueue` may take, and how often it is tried. */
+const UNQUEUE_TIMEOUT_MS = 5_000
+const UNQUEUE_TRIES = 2
+
+/**
+ * `harness::unqueue` — pull a still-parked message back out of the queue.
+ * `false` when it was no longer parked (it already went to the agent).
+ *
+ * The harness can take it out and only the answer be lost. A call that fails
+ * therefore says nothing: the harness is asked where the message is. In
+ * neither the queue nor the transcript, this call took it out; still in the
+ * queue, the call is made again. So is one answered with a no while the message
+ * still waits: it was moved or edited in that moment. Rejects when nobody can tell.
+ */
 async function realRemoveQueued(
   sessionId: string,
   entryId: string,
 ): Promise<boolean> {
   const client = await getIiiClient()
-  const res = await client.call<{ removed?: boolean } | null>(
-    'harness::unqueue',
-    { session_id: sessionId, entry_id: entryId },
-  )
-  return res?.removed !== false
+  let failure: unknown
+  for (let tries = 0; tries < UNQUEUE_TRIES; tries += 1) {
+    if (tries > 0) await new Promise((resolve) => setTimeout(resolve, 1_000))
+    // A call made while the connection is down could go out much later, when
+    // nobody waits for its answer any more.
+    await realConnected()
+    try {
+      const res = await client.call<{ removed?: boolean } | null>(
+        'harness::unqueue',
+        { session_id: sessionId, entry_id: entryId },
+        { timeoutMs: UNQUEUE_TIMEOUT_MS },
+      )
+      if (res?.removed !== false) return true
+    } catch (err) {
+      failure = err
+    }
+    await realConnected()
+    const where = await whereIsMessage(sessionId, entryId)
+    if (where === 'chat') return false
+    // Gone: by a call of ours whose answer was lost, or by somebody else.
+    if (where === 'nowhere') return failure !== undefined
+  }
+  throw failure ?? new Error('the queued message kept changing')
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another
@@ -752,10 +937,66 @@ async function realMoveQueued(
   return res?.moved === true
 }
 
+/** `harness::send_queued` — send one still-parked message at once. */
+async function realSendQueued(
+  sessionId: string,
+  entryId: string,
+): Promise<SentNow> {
+  const client = await getIiiClient()
+  const res = await client.call<{ sent: SentNow }>(
+    'harness::send_queued',
+    { session_id: sessionId, entry_id: entryId },
+    { timeoutMs: 30_000 },
+  )
+  return res.sent
+}
+
+/** `harness::hold_queued` — keep one in the queue while it is edited. */
+async function realHoldQueued(
+  sessionId: string,
+  entryId: string,
+  held: boolean,
+  editor?: string,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ held?: boolean } | null>(
+    'harness::hold_queued',
+    {
+      session_id: sessionId,
+      entry_id: entryId,
+      held,
+      ...(editor ? { editor } : {}),
+    },
+    { timeoutMs: 30_000 },
+  )
+  return res?.held === true
+}
+
+/** `harness::repick_queued` — what waits runs on what was picked since. */
+async function realRepickQueued(
+  sessionId: string,
+  { harness, ...picked }: PickedModel & { harness?: string },
+): Promise<number> {
+  const client = await getIiiClient()
+  const res = await client.call<{ changed?: number } | null>(
+    'harness::repick_queued',
+    {
+      session_id: sessionId,
+      ...(harness ? { harness } : {}),
+      ...pickedParams(picked),
+    },
+    { timeoutMs: 10_000 },
+  )
+  return res?.changed ?? 0
+}
+
 /**
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
  * does (string sugar, or structured with `#file(...)` expansions).
+ *
+ * The answer can be lost and the edit be saved: it is made once more, which
+ * changes nothing then. Rejects when that does not settle it either.
  */
 async function realEditQueued(
   sessionId: string,
@@ -766,18 +1007,32 @@ async function realEditQueued(
     attachedImages?: HarnessImageBlock[]
     attachedFiles?: PlacedFileBlock[]
   },
-): Promise<void> {
+): Promise<boolean> {
   const client = await getIiiClient()
-  await client.call('harness::edit_queued', {
-    session_id: sessionId,
-    entry_id: entryId,
-    message: buildMessageInput(
-      prompt,
-      opts?.attachedBlocks ?? [],
-      opts?.attachedImages ?? [],
-      opts?.attachedFiles ?? [],
-    ),
-  })
+  const save = () =>
+    client.call<{ updated?: boolean } | null>(
+      'harness::edit_queued',
+      {
+        session_id: sessionId,
+        entry_id: entryId,
+        message: buildMessageInput(
+          prompt,
+          opts?.attachedBlocks ?? [],
+          opts?.attachedImages ?? [],
+          opts?.attachedFiles ?? [],
+        ),
+      },
+      { timeoutMs: UNQUEUE_TIMEOUT_MS },
+    )
+  let failure: unknown
+  try {
+    return (await save())?.updated === true
+  } catch (err) {
+    failure = err
+  }
+  if ((await save())?.updated === true) return true
+  // Gone by now: with the old words or the new ones, nobody can tell.
+  throw failure
 }
 
 /**
@@ -1006,16 +1261,20 @@ async function realSettleAsk(
   })
 }
 
-/** Ask events for a session, with the same reconnect reseed as
+/** Events for a session, with the same reconnect reseed as
  *  `realOnObserversChanged`. */
-function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
+function reseeded(
+  start: typeof startAskEventsSubscription,
+  sessionId: string,
+  onEvent: () => void,
+): () => void {
   let disposed = false
   let off: (() => void) | null = null
   let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
-      off = startAskEventsSubscription(client, sessionId, onEvent)
+      off = start(client, sessionId, onEvent)
       offConn = client.addConnectionStateListener((state) => {
         if (state === 'connected') onEvent()
       })
@@ -1027,6 +1286,12 @@ function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
     offConn?.()
   }
 }
+
+const realOnAskChanged = (sessionId: string, onEvent: () => void) =>
+  reseeded(startAskEventsSubscription, sessionId, onEvent)
+
+const realOnResumeChanged = (sessionId: string, onEvent: () => void) =>
+  reseeded(startResumeEventsSubscription, sessionId, onEvent)
 
 async function realListObservers(
   sessionId: string,
@@ -1073,6 +1338,19 @@ async function realResolveApproval(
 async function realAbortRun(sessionId: string): Promise<void> {
   const client = await getIiiClient()
   await stopTurn(client, sessionId)
+}
+
+async function realStopAndHold(
+  sessionId: string,
+  onTheirWay: string[],
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ held?: boolean } | null>(
+    'harness::stop_and_hold',
+    { session_id: sessionId, on_their_way: onTheirWay },
+    { timeoutMs: 30_000 },
+  )
+  return res?.held !== false
 }
 
 /** Ask the actual assembly pipeline without permitting inference or mutation.
@@ -1265,22 +1543,55 @@ async function realSwitchHarness(
  * of their own. A `/compact` sent while another compaction runs writes no row:
  * its `busy` notice takes that id instead. A harness before 1.15 gave the id
  * to the start notice.
+ *
+ * While the agent works the command waits in the queue instead: `queued`.
  */
 async function realSendCompactCommand(
   sessionId: string,
   model: ModelId,
   text: string,
   messageId: string,
-): Promise<void> {
+): Promise<{ queued: boolean }> {
   const { provider, model: modelId } = resolveRunParams(model)
   const client = await getIiiClient()
-  await client.call('harness::send', {
+  const sent = await client.call<{ queued?: boolean } | null>('harness::send', {
     session_id: sessionId,
     message: text,
     model: modelId,
     provider,
     idempotency_key: messageId,
+    options: { hold_on_restart: true, model_follows: true },
   })
+  // Its turn may have come before this answer.
+  const waits =
+    sent?.queued === true &&
+    (await whereIsMessage(sessionId, `e_idem_${messageId}`)) === 'queue'
+  return { queued: waits }
+}
+
+async function realClearSession(
+  sessionId: string,
+  key: string,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  try {
+    const { queued } = await client.call<HarnessSendResponse>(
+      'harness::send',
+      {
+        session_id: sessionId,
+        message: CLEAR_COMMAND,
+        idempotency_key: key,
+        options: { hold_on_restart: true },
+      },
+      // The agent's worker lets go of its session first, as in a switch.
+      { timeoutMs: 60_000 },
+    )
+    return queued === true
+  } catch (err) {
+    // The harness wrote its refusal (`clear_refused`) for the person.
+    const reason = parseProjectError(err)?.message
+    throw reason ? new Error(reason) : toHarnessSendError(err)
+  }
 }
 
 export const realBackend: ChatBackend = {
@@ -1288,12 +1599,19 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  resumeQueued: realResumeQueued,
+  resumeState: realResumeState,
+  onResumeChanged: realOnResumeChanged,
+  resumeTurn: realResumeTurn,
   connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
   removeQueued: realRemoveQueued,
   moveQueued: realMoveQueued,
+  sendQueued: realSendQueued,
+  holdQueued: realHoldQueued,
+  repickQueued: realRepickQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,
@@ -1311,8 +1629,10 @@ export const realBackend: ChatBackend = {
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,
   abortRun: realAbortRun,
+  stopAndHold: realStopAndHold,
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
+  clearSession: realClearSession,
   switchHarness: realSwitchHarness,
   previewModelSwitch: realPreviewModelSwitch,
 }

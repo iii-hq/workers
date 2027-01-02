@@ -378,6 +378,16 @@ impl TurnOptions {
         true
     }
 
+    /// The turn is for the queued `rows` alone: it goes by what their sends asked, and by
+    /// nothing of the turn before it.
+    pub(crate) fn carry_on_only_for(&mut self, rows: &[crate::state::QueuedMessage]) {
+        (self.carry_on, self.news, self.carry_on_at) = (false, false, None);
+        let asked = rows
+            .iter()
+            .filter_map(crate::state::QueuedMessage::carry_on_asked_at);
+        self.carry_on_with(asked.max());
+    }
+
     /// Nobody sits in front of the turn, which news that came at `at` starts: where no
     /// send asked for it, it is carried on all the same.
     pub(crate) fn carry_on_news(&mut self, at: i64) {
@@ -501,6 +511,18 @@ impl TurnOptions {
                 FS_SCOPE_BOUNDARY_KEY,
                 FilesystemBoundary::Workspace.as_str(),
             );
+        }
+    }
+
+    /// Work in the folder of `prior`, with what is granted there, whatever this one names.
+    pub fn take_folder_of(&mut self, prior: &TurnOptions) {
+        let theirs = (prior.metadata.as_ref()).and_then(|m| m.get(FS_SCOPE_KEY).cloned());
+        let metadata = self
+            .metadata
+            .get_or_insert_with(|| Value::Object(Default::default()));
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.remove(FS_SCOPE_KEY);
+            metadata.extend(theirs.map(|scope| (FS_SCOPE_KEY.to_string(), scope)));
         }
     }
 
@@ -721,6 +743,10 @@ pub struct TurnRecord {
     /// start another turn indefinitely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reseed_queue_id: Option<String>,
+    /// A finished turn that `continues` with the queue, whose next message stands
+    /// alone ([`crate::stands_alone`]): nothing of it is in the transcript yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_next: bool,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -812,14 +838,16 @@ pub struct TurnRecord {
     pub autocompact: Option<crate::autocompact::TurnAutocompact>,
     /// The compaction the end of this turn runs (D158), while it runs: the
     /// record stays `running`, so sends queue, and a side chat reads its
-    /// reply as final.
+    /// reply as final. Or, once the turn has ended, the person's `/compact`
+    /// that what waits in the queue comes after ([`crate::compact_command`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<String>,
     /// A Stop abandoned the compaction at the end of this turn. It stopped
     /// the compaction only: the reply was already final, and a message
-    /// queued during it keeps its continuation, so `harness::stop` never takes
-    /// that continuation back. `written_at` then holds the stamp of that Stop:
-    /// only a later one stops the turn it seeds.
+    /// queued during it keeps its continuation, so that Stop never takes the
+    /// continuation back. `written_at` then holds its stamp: only a later one
+    /// stops the turn it seeds. A later one also takes the continuation back
+    /// once the queue goes on after this turn (`queue_next`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_stopped: bool,
     /// Function ids the spawn granted at dispatch level only (the discovery
@@ -1058,6 +1086,7 @@ pub(crate) mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

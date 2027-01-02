@@ -726,6 +726,10 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
     let Some(snapshot) = record.context_snapshot.clone() else {
         return;
     };
+    // The person's own `/compact` comes next, with what they wrote behind it.
+    if crate::stands_alone::is_compaction_next(deps, &record.session_id).await {
+        return;
+    }
     // Resolved again: a change made during the turn applies at its end.
     let resolution = resolve(deps, session, record).await;
     let Some(effective) = effective_tokens(resolution.setting_tokens, snapshot.usable) else {

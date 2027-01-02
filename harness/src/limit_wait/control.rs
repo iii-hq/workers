@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::check::CheckRequest;
-use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, check, decide, store};
+use super::{AskedBy, LimitWait, NotReady, Wait, WaitState, account, check, decide, queue, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -443,8 +443,8 @@ pub(super) async fn room_again(deps: &Deps, session_id: &str, ran: CheckRequest,
 }
 
 /// Where `applies` says so, the chat no longer starts by itself, and `state`
-/// says why. The conversation that started it as a sub-agent waited along, so
-/// it is told.
+/// says why. Its queue and the conversation that started it as a sub-agent
+/// waited along: the one stays paused, the other is told.
 pub(super) async fn leave(
     deps: &Deps,
     session_id: &str,
@@ -469,6 +469,9 @@ pub(super) async fn leave(
     // Also after a write that failed, which may be there all the same: this looks again,
     // and says nothing while the chat still waits.
     if waited {
+        if wait.is_ok() || !queue::still_waits(deps, session_id).await {
+            queue::give_up(deps, session_id).await;
+        }
         crate::child_report::tell_held_end(deps, session_id, Some(after));
     }
     wait

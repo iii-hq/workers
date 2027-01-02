@@ -479,6 +479,24 @@ describe('HarnessSwitchDivider', () => {
   )
 })
 
+it('draws the line of a fresh session, with no summary to open', () => {
+  const html = renderToStaticMarkup(
+    <Message
+      message={{
+        id: 'e_line',
+        role: 'system',
+        kind: 'compaction',
+        cleared: true,
+        content: 'New session',
+        createdAt: 0,
+      }}
+    />,
+  )
+  expect(html).toContain('role="separator"')
+  expect(html).toContain('aria-label="New session"')
+  expect(html).not.toContain('show summary')
+})
+
 describe('replyProvider', () => {
   it('names the provider that served a reply, for its logo', async () => {
     const { replyProvider } = await import('./Message')

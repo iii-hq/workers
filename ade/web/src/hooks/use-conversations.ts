@@ -112,6 +112,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
+import { forgetChat } from '@/lib/outbox'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -2126,11 +2127,13 @@ export interface ConversationsApi {
   /**
    * Save the draft now, not a moment later; answers whether it is saved.
    * `next`: what it is about to become, so that it is safe before the
-   * composer shows it.
+   * composer shows it. `onWords`: the session has its words, before the files
+   * that still upload.
    */
   saveDraftNow: (
     id: string,
     next?: { text: string; attachments: Attachment[] },
+    onWords?: () => void,
   ) => Promise<boolean>
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
@@ -4370,6 +4373,16 @@ export function useConversations(
       // voids that send: it stays as a draft and never goes by itself later.
       if (!draft && activeId) claimDraftSend(activeId)
       if (pending) {
+        // A notice is about the words or files still in the box, or names files
+        // that are not. A blank one has nothing else it could be about.
+        if (pending.messages.length > 0) {
+          patchConversation(pending.id, (c) => ({
+            ...c,
+            messages: c.messages.filter(
+              (m) => m.role === 'system' && m.namesFiles,
+            ),
+          }))
+        }
         setActiveId(pending.id)
         requestComposerFocus()
         return pending.id
@@ -4380,7 +4393,7 @@ export function useConversations(
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, isWritten],
+    [conversations, activeId, preferredModel, isWritten, patchConversation],
   )
 
   const discardDraft = useCallback(
@@ -4405,6 +4418,8 @@ export function useConversations(
         },
         commit: () => {
           taken.commit()
+          // Or a message of it that never went out would come back in a new chat.
+          void forgetChat(id).catch(() => {})
           void releaseConsoleClaimIfAny(id)
         },
       }
@@ -4789,6 +4804,7 @@ export function useConversations(
         draftPlacingRef.current.delete(deletedId)
         publishLiveDraft(deletedId, undefined)
         draftAttachmentsRef.current.delete(deletedId)
+        void forgetChat(deletedId).catch(() => {})
         draftUploadChainRef.current.delete(deletedId)
         lastSavedDraftRef.current.delete(deletedId)
         writtenHereRef.current.delete(deletedId)
@@ -5687,24 +5703,46 @@ export function useConversations(
   )
 
   const saveDraftNow = useCallback(
-    async (id: string, next?: { text: string; attachments: Attachment[] }) => {
+    async (
+      id: string,
+      next?: { text: string; attachments: Attachment[] },
+      onWords?: () => void,
+    ) => {
       const conv = conversationsRef.current.find((c) => c.id === id)
-      if (!serverEnabled || !conv || conv.draft) return true
-      const text = getDraftText(id) ?? ''
-      const attachments = getDraftAttachments(id) ?? []
-      // This tab's own from here on: a session read would bring `next` back
-      // as the draft, before the composer has it.
-      draftTextsRef.current.set(id, text)
-      draftAttachmentsRef.current.set(id, attachments)
-      const draft = {
-        text: next ? next.text : text,
-        attachmentIds: draftAttachmentIds(next?.attachments ?? attachments),
+      if (!serverEnabled || !conv) return true
+      // Its words are in this browser, and its files wait for the session.
+      if (conv.draft) return !getDraftAttachments(id)?.length
+      const save = async () => {
+        const text = getDraftText(id) ?? ''
+        const live = getDraftAttachments(id) ?? []
+        // This tab's own from here on: a session read would bring `next` back
+        // as the draft, before the composer has it.
+        draftTextsRef.current.set(id, text)
+        draftAttachmentsRef.current.set(id, live)
+        const files = next?.attachments ?? live
+        const draft = {
+          text: next ? next.text : text,
+          attachmentIds: draftAttachmentIds(files),
+        }
+        queueDraftSave(id, draft)
+        flushDraft()
+        await draftSaveChainRef.current.get(id)
+        const saved = lastSavedDraftRef.current.get(id)
+        return {
+          saved: draftSaveIsRedundant(saved, { id, ...draft }),
+          whole: !hasUnstoredDraftAttachments(files),
+        }
       }
-      queueDraftSave(id, draft)
-      flushDraft()
-      await draftSaveChainRef.current.get(id)
-      const saved = lastSavedDraftRef.current.get(id)
-      return draftSaveIsRedundant(saved, { id, ...draft })
+      let result = await save()
+      if (result.saved) onWords?.()
+      // What there is has gone, and a file follows once it is stored. Not for
+      // `next`: it is out of date by then.
+      if (!next && !result.whole) {
+        if (!draftUploadChainRef.current.has(id)) storeDraftAttachments(id)
+        await draftUploadChainRef.current.get(id)?.catch(() => {})
+        result = await save()
+      }
+      return result.saved && result.whole
     },
     [
       serverEnabled,
@@ -5712,6 +5750,7 @@ export function useConversations(
       flushDraft,
       getDraftText,
       getDraftAttachments,
+      storeDraftAttachments,
     ],
   )
 

@@ -61,6 +61,9 @@ pub struct Typed {
     /// When a Stop in the Chat pressed Escape for it.
     #[serde(default)]
     pub stopped: Option<u64>,
+    /// The entry of the person's message, when it is a turn's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 impl Typed {
@@ -70,6 +73,7 @@ impl Typed {
             texts: vec![text.to_string()],
             read: false,
             stopped: None,
+            entry: None,
         }
     }
 
@@ -105,8 +109,15 @@ pub(crate) fn follow(s: &mut Sess, entry: &Value) {
         _ => false,
     };
     if over && read {
-        s.typed = None;
+        kept(s);
     }
+}
+
+/// The message typed last stays in the conversation, and so does what it
+/// brought.
+fn kept(s: &mut Sess) {
+    s.typed = None;
+    crate::cli::earlier::arrived(s);
 }
 
 fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
@@ -117,7 +128,7 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
     }
     if text.starts_with("[Request interrupted by user") || text.starts_with("<local-command-std") {
         if read {
-            s.typed = None;
+            kept(s);
         }
         return;
     }
@@ -140,7 +151,10 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
         if text.starts_with("<command-") {
             return !read && typed.texts[0].trim_start().starts_with('/');
         }
+        // Its words may be others there: a picture's path is `[Image #1]`.
+        let brings = crate::cli::earlier::brings;
         crate::cli::steer::says(text, &typed.texts.join("\n"))
+            || brings(text) && typed.texts.iter().any(|text| brings(text))
     });
     if ours {
         if let Some(typed) = &mut s.typed {
@@ -155,10 +169,14 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
             read: true,
             ..Typed::new("")
         });
+        // Whether the first of them is still there, nothing says: rather twice
+        // what came before than never.
+        crate::cli::earlier::not_sent(s);
     } else if read || s.typed.as_ref().is_some_and(|t| t.stopped.is_some()) {
         // The person's: they sent what stood in the prompt, or wrote over it.
         // Before the message was read, a prompt that waited is ahead of it.
         s.typed = None;
+        crate::cli::earlier::not_sent(s);
     }
 }
 
@@ -166,6 +184,35 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
 pub(crate) fn stopped(s: &mut Sess) {
     if let Some(typed) = &mut s.typed {
         typed.stopped = Some(now_ms());
+    }
+}
+
+/// Claude Code took `typed` out of the conversation after a Stop in the Chat, and
+/// it is erased: Claude doesn't have it. Going on hands it over again, and the
+/// next message of the person's goes alone. A `!` command ran, if not to its end.
+fn give_back(s: &mut Sess, typed: Typed) {
+    if typed.stopped.is_none() {
+        return;
+    }
+    if let Some(turn) = s.turn.as_mut().filter(|turn| turn.stopping) {
+        turn.taken_back = true;
+    }
+    if typed.texts[0].starts_with('!') {
+        return;
+    }
+    // Handed over again, it is no message Claude Code has.
+    s.typed_entry
+        .take_if(|entry| typed.entry.as_ref() == Some(entry));
+    match &mut s.turn {
+        // Its end says so (`undelivered`), and the harness has it, files too.
+        Some(turn) if turn.entry.is_some() && turn.entry == typed.entry && !turn.borrowed => {
+            turn.untyped = true;
+        }
+        // Another message is on its way.
+        Some(turn) if turn.untyped => {}
+        // The harness has no message for it to hand over: sent into a turn, one
+        // that waited behind a card, or its turn is over. A retry types it.
+        _ => s.put_aside = Some(typed.texts.join("\n")),
     }
 }
 
@@ -428,6 +475,17 @@ impl Pane {
     }
 }
 
+/// For a Claude Code that just started, its transcript read: what was stopped in
+/// the one before, which did not keep it, is not in its prompt either.
+pub(crate) fn gone(s: &mut Sess, pane: &Pane) {
+    if pane.draft().is_some_and(|draft| draft.text.is_empty())
+        && let Some(typed) = s.typed.take_if(|typed| typed.stopped.is_some())
+    {
+        crate::cli::earlier::not_sent(s);
+        give_back(s, typed);
+    }
+}
+
 impl Worker {
     /// Erases what Claude Code put back in the prompt of `pane`, when it is
     /// all that stands there. True when it was. `stopped`: only after a Stop in
@@ -460,6 +518,12 @@ impl Worker {
             self.with(id, |s| s.typed = s.typed.take().or(taken));
             return false;
         }
+        self.with(id, |s| {
+            crate::cli::earlier::not_sent(s);
+            if let Some(typed) = taken {
+                give_back(s, typed);
+            }
+        });
         tracing::info!(session = %id, "erased a stopped message that Claude Code put back in its prompt");
         self.save_state();
         true

@@ -1123,6 +1123,21 @@ describe('entrySegments', () => {
     })
   })
 
+  it('maps the line of a fresh session, which sums nothing up', () => {
+    const [line] = entrySegments({
+      entry_id: 'e-n',
+      custom: {
+        custom_type: 'compaction',
+        data: { summary: '', trigger: 'clear', cleared: true, timestamp: 9 },
+      },
+    })
+    expect(line).toMatchObject({
+      kind: 'compaction',
+      cleared: true,
+      content: 'New session',
+    })
+  })
+
   // chat-projects §3.3.5 (contract C): the record says what fired it.
   it.each([
     [

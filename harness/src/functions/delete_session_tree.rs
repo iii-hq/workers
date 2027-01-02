@@ -543,7 +543,8 @@ async fn prepare(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             session_id: id.clone(),
             ..Default::default()
         };
-        if let Err(error) = super::ext_turn::stop(deps, &stop, None).await {
+        if let Err(error) = super::ext_turn::stop(deps, &stop, deps.cancels.tick(None), None).await
+        {
             tracing::warn!(session_id = %id, %error, "could not stop a foreign member before its deletion");
         }
     }
@@ -740,6 +741,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::context_snapshot::delete(&deps.iii, id, timeout).await?;
     crate::todo::delete(&deps.iii, id, timeout).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
+    crate::steered::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::limit_wait::forget(deps, id).await?;
     crate::chat_key::end(deps, id).await?;
@@ -919,6 +921,10 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
     // Always queue first. Only a running/seeded turn drains the deterministic
     // entry into history, so a crash cannot append a notice with no consumer.
     let row = state::QueuedMessage {
+        alone: None,
+        after_turn: false,
+        model_follows: false,
+        picks: None,
         id: entry_id.clone(),
         session_id: parent.into(),
         entry_id: entry_id.clone(),
@@ -932,6 +938,10 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         carry_on: false,
         carry_on_at: None,
         queued_at: AgentMessage::now_ms(),
+        hold_on_restart: false,
+        held: false,
+        held_for: None,
+        editors: Vec::new(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);

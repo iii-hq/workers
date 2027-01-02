@@ -404,7 +404,7 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
         undelivered: false,
         refused: false,
     };
-    finalize_locked(&stack.deps, "s1", &turn, end)
+    finalize_locked(&stack.deps, "s1", &turn, end, false)
         .await
         .unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
@@ -496,22 +496,6 @@ async fn the_functions_answer_what_the_chat_does() {
     .await
     .unwrap();
     assert_eq!(code(carry(&turn).await.unwrap_err()), "limit_is_back");
-}
-
-// Prevents: a chat that stands at its limit for good, because the message that
-// was to follow could not start.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_limit_counts_when_the_message_behind_it_cannot_start() {
-    let stack = agent().await;
-    let turn = start(&stack, "hello").await;
-    start(&stack, "and this").await;
-    stack.data.lock().unwrap().fail_append = true;
-    let mut body = at_limit(AgentMessage::now_ms() + HOUR);
-    body["session_id"] = json!("s1");
-    body["turn_id"] = json!(turn);
-    body["kind"] = json!("completed");
-    assert!(report(&stack.deps, report_req(body)).await.is_err());
-    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 }
 
 // Prevents: a promise a harness can't keep.

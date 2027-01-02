@@ -41,10 +41,18 @@ pub(crate) struct Data {
     pub(crate) fail_scope: Option<&'static str>,
     /// Writing a chat's wait for its usage limit fails.
     pub(crate) fail_limit_swap: bool,
-    /// The next writes of a chat's wait answer an error, `true` after they wrote.
-    pub(crate) limit_swap_errors: Vec<bool>,
+    /// One that would undo a turn's start does too.
+    pub(crate) fail_record_undo: bool,
+    /// It lands, but its answer is lost, and from then on (`record_lost`) nobody can
+    /// read the record.
+    pub(crate) lose_record_swap: bool,
+    pub(crate) record_lost: bool,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Only the entry with this id cannot be appended.
+    pub(crate) fail_append_of: Option<&'static str>,
+    /// The next writes of a chat's wait answer an error, `true` after they wrote.
+    pub(crate) limit_swap_errors: Vec<bool>,
     /// Nothing can be put on a queue.
     pub(crate) fail_enqueue: bool,
     /// The provider llm-router picks for any model; unset, it doesn't answer.
@@ -60,6 +68,10 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// So does writing one of them.
+    pub(crate) fail_queue_set: bool,
+    /// Writing what the agent has read fails.
+    pub(crate) fail_steered_set: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -167,6 +179,9 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get" if self.record_lost && scope == SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" if self.fail_scope == Some(scope) => {
                 Err("state unavailable".into())
             }
@@ -180,6 +195,9 @@ impl Data {
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
                 format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
             ),
+            "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -209,7 +227,8 @@ impl Data {
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
             "harness::state::compare-and-set"
-                if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
+                if (self.fail_limit_swap && scope == crate::limit_wait::SCOPE)
+                    || (self.fail_steered_set && scope == crate::steered::SCOPE) =>
             {
                 Err("state unavailable".into())
             }
@@ -227,12 +246,23 @@ impl Data {
             {
                 Err("state unavailable".into())
             }
+            "harness::state::compare-and-set"
+                if self.fail_record_undo
+                    && scope == SCOPE
+                    && p["expected"]["status"] == "running" =>
+            {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
                 if swapped {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                if self.lose_record_swap && scope == SCOPE {
+                    self.record_lost = true;
+                    return Err("the answer was lost".into());
                 }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
@@ -327,7 +357,12 @@ impl Data {
                 .get(session)
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
-            "session::append" if self.fail_append => Err("store unavailable".into()),
+            "session::append"
+                if self.fail_append
+                    || self.fail_append_of.is_some_and(|id| p["entry_id"] == id) =>
+            {
+                Err("store unavailable".into())
+            }
             "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
             "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
@@ -365,6 +400,7 @@ impl Data {
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
+            | crate::events::ON_MESSAGE_RETURNED_FN
             | crate::events::ON_TURN_COMPLETED_FN
             | crate::limit_wait::ON_CHANGED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
@@ -478,6 +514,7 @@ impl Stack {
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
+                        || request["id"] == crate::events::ON_MESSAGE_RETURNED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
                         || request["id"] == crate::limit_wait::ON_CHANGED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
@@ -1063,6 +1100,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         account_family: None,
         retry: false,
         compact: false,
+        clear: false,
         steer: false,
         said: false,
         effort: false,
@@ -1085,6 +1123,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
             None,
             None,
         )
@@ -1138,6 +1177,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         account_family: None,
         retry: false,
         steer: false,
+        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,
@@ -1150,6 +1190,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1221,12 +1262,12 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
-        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone())
+        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone(), false)
             .await
             .unwrap()
     );
     assert!(
-        !finalize_locked(&stack.deps, "s1", &first.turn_id, end)
+        !finalize_locked(&stack.deps, "s1", &first.turn_id, end, false)
             .await
             .unwrap(),
         "a turn ends once"
@@ -1283,6 +1324,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         account_family: None,
         retry: false,
         steer: false,
+        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,
@@ -1295,6 +1337,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1637,6 +1680,16 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     }
 }
 
+/// A stop asked for now that ends the turn after `deadline_ms`.
+pub(super) async fn stop_with_deadline(
+    deps: &Deps,
+    req: &StopRequest,
+    by: Option<&crate::calling_chat::Sender>,
+    deadline_ms: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_within(deps, req, deps.cancels.tick(None), by, deadline_ms).await
+}
+
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
     let id = format!("e_{turn}_stopped");
     stack
@@ -1682,7 +1735,8 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
+    // Long enough for the queue to be held on a busy machine.
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 1_000)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1705,7 +1759,7 @@ async fn a_report_before_the_deadline_wins() {
             .stop_timers
             .is_armed(&stop_timer_id("s1"))
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
     assert_eq!(stopped_notices(&stack, &turn), 1);
     let statuses = stack.calls("session::set-status");
     assert_eq!(statuses.len(), 2, "{statuses:?}");
@@ -2118,6 +2172,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         account_family: None,
         retry: false,
         steer: false,
+        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,
@@ -2130,6 +2185,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -4327,6 +4383,45 @@ async fn a_foreign_retry_needs_a_failed_last_turn() {
     assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_from_before_a_fresh_session_is_not_run_again() {
+    for (drawn, runs) in [(i64::MAX, 1), (0, 2)] {
+        let stack = claude_harness(json!({}), tmux_accounts()).await;
+        let first = handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "hello" })),
+        )
+        .await
+        .unwrap();
+        let failed = json!({
+            "session_id": "s1", "turn_id": first.turn_id, "kind": "completed",
+            "status": "failed", "reason": "limit"
+        });
+        report(&stack.deps, serde_json::from_value(failed).unwrap())
+            .await
+            .unwrap();
+        let line = json!({ "entry_id": "line", "custom": {
+            "custom_type": "compaction", "data": crate::fresh::line(drawn) } });
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.messages.entry("s1".into()).or_default().push(line);
+        }
+        let retried = crate::accounts::retry(
+            &stack.deps,
+            crate::accounts::RetryRequest {
+                session_id: "s1".into(),
+                report_to_parent: None,
+            },
+        )
+        .await;
+        // One from an earlier fresh session doesn't matter.
+        let refused = retried.err().and_then(|error| error.rejected_code());
+        let expected = (runs == 1).then_some("nothing_to_retry");
+        assert_eq!(refused.as_deref(), expected, "{drawn}");
+        assert_eq!(stack.calls("cc-fake::harness::turn").len(), runs);
+    }
+}
+
 async fn send_text(stack: &Stack, text: &str) -> SendResponse {
     handle(
         &stack.deps,
@@ -5306,6 +5401,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "held_queue_ext_tests.rs"]
+mod held_queue;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]

@@ -186,7 +186,8 @@ pub struct MessageQueuedEvent {
 }
 
 /// `harness::on-message-returned`: words said aloud left the queue unread:
-/// something began to wait for the person's tap before the agent got to them.
+/// something began to wait for the person's tap before the agent got to them, or
+/// another harness's turn was stopped.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MessageReturnedEvent {
     pub session_id: String,
@@ -478,6 +479,12 @@ impl TurnEvents {
             crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
             schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
         );
+        register_event(
+            iii,
+            crate::functions::harnesses::ON_CHANGED_FN,
+            crate::functions::harnesses::ON_CHANGED_DESC,
+            schema_value::<crate::functions::harnesses::HarnessesChangedEvent>(),
+        );
         // Listed as internal: the apps look for it there, and an agent
         // neither calls nor observes it.
         iii.register_function(
@@ -491,7 +498,7 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed"
+             projects::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed / harnesses::on-changed"
         );
 
         Self {

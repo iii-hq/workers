@@ -611,7 +611,9 @@ export function ChatPanel({
       if (draft.attachments.length > 0) {
         setDraftAttachments(id, draft.attachments)
       }
-      if (send) sendDraftWhenReady(id, draft.text)
+      if (send && (draft.text || draft.attachments.length > 0)) {
+        sendDraftWhenReady(id, draft.text)
+      }
       setNarrowView('chat')
     },
     [

@@ -50,6 +50,8 @@ export interface HarnessCapabilities {
    * harness gets it as its turn's message, and its agent compacts (H21).
    */
   compact: boolean
+  /** `/clear`: a fresh session in the same chat. Absent from an older harness. */
+  clear?: boolean
   /** Stopping a running turn. */
   stop: boolean
   /** A chat can leave this harness (`harness::switch`). */
@@ -62,6 +64,14 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /** A message sent while a turn runs can join it (H24). */
+  steer: boolean
+  /**
+   * Its conversations can have side chats (`harness::side-chat::open`): one
+   * that consults the conversation (`side_chats`), or a copy that goes on in
+   * the same agent (`fork`). iii's own always can.
+   */
+  side_chats?: boolean
 }
 
 export interface HarnessEntry {
@@ -102,6 +112,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   switch_to: false,
   // Only a harness that declares it has background work to show (H26).
   background: false,
+  // An older harness worker doesn't say it, and has no message that waits either.
+  steer: false,
 }
 
 /**
@@ -152,10 +164,15 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     attachments: row.attachments === true,
     ...(row.attachment_mentions === true ? { attachment_mentions: true } : {}),
     compact: row.compact === true,
+    ...(row.clear === true ? { clear: true } : {}),
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    steer: row.steer === true,
+    ...(row.side_chats === true || row.fork === true
+      ? { side_chats: true }
+      : {}),
   }
 }
 

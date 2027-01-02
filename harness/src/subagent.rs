@@ -1006,6 +1006,11 @@ async fn seed_child(
     } else {
         None
     };
+    if let Some(last) = &previous_child
+        && crate::limit_wait::queue::waits_since(deps, &child_session_id, &last.turn_id).await?
+    {
+        return Err(crate::limit_wait::queue::refuse_task(&child_session_id));
+    }
     // No turn starts it, and the parent it names is only the word of who calls: a worker for a
     // conversation, or nobody that can be named.
     if parent.is_none() && previous_child.is_none() {
@@ -1142,9 +1147,13 @@ async fn seed_child(
                 skills_explicit: requested_skills.is_some(),
                 written_at: None,
                 keyed: false,
+                hold_on_restart: false,
+                after_turn: false,
+                model_follows: false,
                 inherits_prompt: false,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
             },
         )
     })
@@ -1639,6 +1648,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

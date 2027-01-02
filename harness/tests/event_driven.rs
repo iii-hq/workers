@@ -128,6 +128,7 @@ impl Store {
                 "session_id": data["session_id"], "title": "owner", "metadata": {}
             }})),
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
+            "session::get-message" => Ok(json!({ "entry": null })),
             "approval::evaluate" => {
                 let about = data["function_id"].as_str().unwrap_or_default();
                 let field = self.gate_asks_with.as_deref().unwrap_or_default();

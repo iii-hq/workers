@@ -7,10 +7,14 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "held_queue_tests.rs"]
+mod held_queue;
 #[path = "send_line_tests.rs"]
 mod line;
 #[path = "send_sender_tests.rs"]
 mod sender;
+#[path = "stands_alone_tests.rs"]
+mod stands_alone;
 #[path = "stop_stopper_tests.rs"]
 mod stopper;
 
@@ -45,8 +49,14 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The entry whose append fails.
+    fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// A function that never answers for as long as it is named here.
+    unanswered: Option<&'static str>,
+    /// The state scope that cannot be listed for as long as it is named here.
+    unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -61,6 +71,8 @@ struct Data {
     time_out_ledger_sets: Vec<bool>,
     /// `router::models::get`'s model; unset, the lookup fails as before.
     model: Value,
+    /// `router::provider::list`'s; unset, the router is away.
+    providers: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
     /// Calls that never get an answer: the function and the session it names,
@@ -174,6 +186,9 @@ impl Data {
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
             }
+            "state::list" | "harness::state::list" if self.unlisted == Some(scope) => {
+                Err("list unavailable".into())
+            }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
                     .iter()
@@ -258,10 +273,12 @@ impl Data {
                     return Err("session append unavailable".into());
                 }
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                if self.fail_append_of == Some(id) {
+                    return Err("session append unavailable".into());
+                }
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    let mut entry =
-                        json!({"entry_id":id,"message":p["message"],"origin":p["origin"]});
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
                     if !p["sender"].is_null() {
                         entry["sender"] = p["sender"].clone();
                     }
@@ -270,6 +287,9 @@ impl Data {
                 Ok(json!({"entry_id":id}))
             }
             "router::models::get" if !self.model.is_null() => Ok(json!({"model":self.model})),
+            "router::provider::list" if !self.providers.is_null() => {
+                Ok(json!({"providers":self.providers}))
+            }
             "directory::agents::get" if !self.profiles.is_null() => {
                 Ok(self.profiles[p["id"].as_str().unwrap_or_default()].clone())
             }
@@ -340,6 +360,13 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
+                    {
+                        let mut data = shared.lock().unwrap();
+                        if data.unanswered == Some(function) {
+                            data.calls.push((function.into(), request["data"].clone()));
+                            continue;
+                        }
+                    }
                     let result =
                         shared
                             .lock()
@@ -1262,6 +1289,10 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
+            model_follows: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1304,6 +1335,10 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        spoken: false,
+        hold_on_restart: false,
+        after_turn: false,
+        model_follows: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3415,6 +3450,10 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -5014,7 +5053,7 @@ mod after_a_stop {
     }
 
     /// The turn waits for a function of another worker.
-    async fn waits_for_a_function(stack: &Stack) {
+    pub(super) async fn waits_for_a_function(stack: &Stack) {
         let mut record = turn(stack).await;
         record.status = TurnStatus::AwaitingFunctions;
         let call = json!({"state": "pending", "function_id": "test::slow"});
@@ -5868,6 +5907,10 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                spoken: false,
+                hold_on_restart: false,
+                after_turn: false,
+                model_follows: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

@@ -3,6 +3,7 @@
 //! in-flight stream via `router::abort`. The cascade to spawned children
 //! layers on with sub-agents.
 
+use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +49,9 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
 
-async fn handle_by(
+/// [`handle`] of a stop asked for at `asked_at`, a
+/// [`crate::locks::TurnCancels::tick`], by the chat `by`.
+pub(crate) async fn handle_by(
     deps: &Deps,
     req: StopRequest,
     asked_at: i64,
@@ -56,8 +59,14 @@ async fn handle_by(
 ) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    if let Some(answer) = super::ext_turn::stop(deps, &req, by).await? {
-        return Ok(answer);
+    match super::ext_turn::stop(deps, &req, asked_at, by).await {
+        Ok(Some(answer)) => return Ok(answer),
+        Ok(None) => {}
+        Err(error) => {
+            // The turn goes on: a stop noted for it is off.
+            deps.cancels.forget_stop(&req.session_id, asked_at);
+            return Err(error);
+        }
     }
     let cfg = deps.cfg().await;
     if let Some(want) = &req.turn_id
@@ -109,6 +118,11 @@ async fn handle_by(
             Ok(Some(record)) => {
                 asked_at = deps.cancels.later_than(asked_at, record.written_at);
                 if !record.status.is_terminal() && !record.began_after(asked_at) {
+                    // For what is still on its way then. Not when the stop is about
+                    // a compaction: what waits for that goes on.
+                    if record.compacting.is_none() {
+                        deps.expected_held.note(&node.session_id, &[], asked_at);
+                    }
                     let first = first_stopper(&record, by);
                     deps.cancels.stop(&record.turn_id, asked_at, first);
                     // Said here: it may end, and the next one begin, before it
@@ -132,7 +146,7 @@ async fn handle_by(
                 turn_id: None,
                 quiet_deadlines: req.quiet_deadlines,
             };
-            match super::ext_turn::stop(deps, &foreign, by).await {
+            match super::ext_turn::stop(deps, &foreign, noted_at, by).await {
                 Ok(Some(answer)) => {
                     stopping |= answer.stopping;
                     // It ended the wait too, or the end of the turn it stops does.
@@ -307,7 +321,10 @@ pub(crate) async fn stop_one_at(
             .await?
     else {
         crate::session_status::spawn_reconcile(deps, &req.session_id);
-        return Ok(StopOutcome::default());
+        return Ok(StopOutcome {
+            stopping: deps.compactions.stop(&req.session_id),
+            ..Default::default()
+        });
     };
     if let Some(tid) = &req.turn_id
         && &record.turn_id != tid
@@ -321,12 +338,14 @@ pub(crate) async fn stop_one_at(
     if record.status.is_terminal() {
         let turn_id = record.turn_id.clone();
         let continues = record.continues;
+        // Of one the queue waits for, below: what waits is held first.
+        let compacting = !continues && deps.compactions.stop(&req.session_id);
         // A Stop already abandoned this turn's end-of-turn compaction (D158):
         // that stopped the compaction only, and the messages queued during
         // it keep their continuation. The turn it seeds finds this stop, when
         // it is one more, and starts stopped.
         // Neither does this stop reach a message a person sent after it.
-        if continues && (record.compaction_stopped || record.written_since(asked_at)) {
+        if continues && keeps_what_follows(&record, asked_at) {
             crate::session_status::spawn_project(deps, record);
             return Ok(StopOutcome {
                 stopping: true,
@@ -344,6 +363,13 @@ pub(crate) async fn stop_one_at(
             .await?
             {
                 Some(mut record) if record.turn_id == turn_id && record.status.is_terminal() => {
+                    if waits_for_compaction(&record) {
+                        stop_compaction(deps, record, asked_at, by, req.quiet_deadlines).await?;
+                        return Ok(StopOutcome {
+                            stopping: true,
+                            ..Default::default()
+                        });
+                    }
                     if record.continues {
                         cancel_continuation(deps, &mut record, by, cfg.session_timeout_ms).await?;
                         return Ok(StopOutcome {
@@ -368,7 +394,12 @@ pub(crate) async fn stop_one_at(
                 _ => {}
             }
         }
-        return Ok(StopOutcome::default());
+        // No turn runs, but a message can wait for a question to settle: not after a Stop.
+        crate::held_queue::hold_session(deps, &req.session_id, asked_at).await?;
+        return Ok(StopOutcome {
+            stopping: compacting,
+            ..Default::default()
+        });
     }
     // Pin the turn we observed so the write under the lock can't land on a newer
     // turn that started in between (matters when `turn_id` was omitted).
@@ -441,7 +472,12 @@ pub(crate) async fn stop_one_at(
         if record.continues {
             // Unless the stop abandoned the turn's compaction, or a person
             // wrote after it: their messages keep their continuation.
-            if !record.compaction_stopped && !record.written_since(asked_at) {
+            if keeps_what_follows(&record, asked_at) {
+                return Ok(outcome);
+            }
+            if waits_for_compaction(&record) {
+                stop_compaction(deps, record, asked_at, by, req.quiet_deadlines).await?;
+            } else {
                 cancel_continuation(deps, &mut record, by, cfg.session_timeout_ms).await?;
             }
         } else if req.quiet_deadlines {
@@ -552,6 +588,9 @@ pub(crate) async fn cancel_continuation(
     by: Option<&Sender>,
     timeout_ms: u64,
 ) -> Result<(), HarnessError> {
+    if std::mem::take(&mut record.queue_next) {
+        crate::stands_alone::hold_next(deps, &record.session_id).await?;
+    }
     record.continues = false;
     record.stopped_by = first_stopper(record, by).cloned();
     record.abort = true;
@@ -570,6 +609,43 @@ pub(crate) async fn cancel_continuation(
     ended.map(|_| ())
 }
 
+/// Whether a stop asked for at `asked_at` leaves what follows the ended turn `record`
+/// alone: the person wrote it since, or a stop before ended only the compaction at the
+/// turn's end. Not once the queue goes on after that one, with a `/compact` say.
+fn keeps_what_follows(record: &crate::types::turn::TurnRecord, asked_at: i64) -> bool {
+    (record.compaction_stopped && !record.queue_next) || record.written_since(asked_at)
+}
+
+/// Whether the queue behind the ended turn `record` waits for a `/compact`.
+fn waits_for_compaction(record: &crate::types::turn::TurnRecord) -> bool {
+    record.continues && record.queue_next && record.compacting.is_some()
+}
+
+/// A stop while the queue behind the ended turn `record` waits for a `/compact`: it ends
+/// that one and holds what waited then. The turn had its answer and stays as it is, and
+/// what the person wrote after the stop goes on. The caller holds the session lock.
+fn stop_compaction<'a>(
+    deps: &'a Deps,
+    mut record: crate::types::turn::TurnRecord,
+    asked_at: i64,
+    by: Option<&'a Sender>,
+    quiet_deadlines: bool,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        if quiet_deadlines {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            flag_parked_turn(deps, &mut record, by, timeout).await?;
+        }
+        let session_id = record.session_id.as_str();
+        crate::held_queue::hold_all(deps, session_id, asked_at).await?;
+        // The one that runs goes on with the queue when it is through, after this stop.
+        if !deps.compactions.stop(session_id) {
+            crate::turn_loop::alone::go_on_after_compaction(deps, session_id).await?;
+        }
+        Ok(())
+    })
+}
+
 /// A pending call that is neither a hook hold nor a legacy child spawn: an
 /// external resolver owns it, and nothing here can confirm it stopped.
 pub(crate) fn has_unconfirmed_external_pending(record: &crate::types::turn::TurnRecord) -> bool {
@@ -578,4 +654,25 @@ pub(crate) fn has_unconfirmed_external_pending(record: &crate::types::turn::Turn
             && call.held_by.is_none()
             && call.child_session_id.is_none()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Prevents: a `/compact` in the queue taken back by the Stop that only ended the automatic
+    // compaction before it, or one that no later Stop takes back.
+    #[test]
+    fn the_stop_of_an_automatic_compaction_leaves_the_command_behind_it() {
+        let mut record = crate::types::turn::tests::record();
+        record.compaction_stopped = true;
+        record.queue_next = true;
+        record.written_at = Some(5);
+        assert!(keeps_what_follows(&record, 5));
+        assert!(!keeps_what_follows(&record, 6));
+
+        // An ordinary message queued during it is not what a later one is about.
+        record.queue_next = false;
+        assert!(keeps_what_follows(&record, 6));
+    }
 }

@@ -126,6 +126,12 @@ pub struct Turn {
     pub idle_since: Option<u64>,
     /// The Chat stopped the turn: nothing more is typed for it.
     pub stopping: bool,
+    /// What it typed was put back in the prompt after a Stop, and is erased:
+    /// nothing more comes of it.
+    pub taken_back: bool,
+    /// "Switch now" stops it, or a switch that waited (`switch.rs`): the messages
+    /// that wait go on after it.
+    pub switched: bool,
     /// The turn types the person's message and has not yet: a failure now
     /// reports it `undelivered`, so the harness's retry hands it over again
     /// (chat-harnesses H23).
@@ -178,6 +184,8 @@ impl Turn {
             started_at: now,
             idle_since: None,
             stopping: false,
+            taken_back: false,
+            switched: false,
             untyped: false,
             held: false,
             want: None,
@@ -433,6 +441,9 @@ pub struct Sess {
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
     pub typed_entry: Option<String>,
+    /// What its Claude Code session has to hear of the conversation before it
+    /// (`earlier.rs`).
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -586,6 +597,10 @@ pub struct Sess {
     /// What the Chat typed last, while Claude Code may put it back in its
     /// prompt (`put_back.rs`).
     pub typed: Option<crate::cli::put_back::Typed>,
+    /// A stopped message Claude doesn't have, erased from the prompt, that no
+    /// turn's end names (`put_back.rs`): a retry types it, and the next
+    /// message typed drops it.
+    pub put_aside: Option<String>,
     /// The number Claude Code gave the last long paste from the Chat.
     pub pasted: Option<u32>,
     /// The person's words in the prompt kept a message from being sent, and
@@ -691,6 +706,7 @@ impl Sess {
             turn: None,
             unsent: None,
             typed_entry: None,
+            earlier: None,
             launching: Default::default(),
             retrying: Default::default(),
             steers: Vec::new(),
@@ -778,6 +794,7 @@ impl Sess {
             away: Vec::new(),
             prompt: None,
             typed: None,
+            put_aside: None,
             pasted: None,
             kept: Default::default(),
             stop_owed: None,
@@ -786,6 +803,43 @@ impl Sess {
             term_missed: 0,
             dialog_since: None,
         }
+    }
+
+    /// The conversation goes on without its Claude Code session: the next
+    /// turn starts a new one. What is the conversation's own stays: its
+    /// folder and account, how it was launched (a turn that names no option
+    /// keeps it), what the harness still has to take, and the locks and queues
+    /// others may hold. Its sub-agents are over with the session: their
+    /// conversations stay in the Chat, and a restart no longer follows them.
+    pub fn start_over(&mut self) {
+        let mut next = Self::new(&self.session_id, &self.cwd);
+        next.account = self.account.take();
+        next.config_dir = self.config_dir.take();
+        next.launch = self.launch.take();
+        if let Some(launch) = next.launch.as_mut() {
+            launch.forget();
+        }
+        next.in_use = std::mem::take(&mut self.in_use);
+        next.children = std::mem::take(&mut self.children);
+        next.deleted_children = std::mem::take(&mut self.deleted_children);
+        next.left = std::mem::take(&mut self.left);
+        next.delegated = self.delegated;
+        next.limited = self.limited;
+        next.instructions = self.instructions.take();
+        next.named = std::mem::take(&mut self.named);
+        next.background = std::mem::take(&mut self.background);
+        next.due = std::mem::take(&mut self.due);
+        next.failed_relays = std::mem::take(&mut self.failed_relays);
+        next.launching = self.launching.clone();
+        next.retrying = self.retrying.clone();
+        next.switch = self.switch.clone();
+        next.last_switch = self.last_switch.take();
+        std::mem::swap(&mut next.typing, &mut self.typing);
+        std::mem::swap(&mut next.naming, &mut self.naming);
+        std::mem::swap(&mut next.chain, &mut self.chain);
+        next.last_activity = self.last_activity;
+        next.stopped_ms = self.stopped_ms;
+        *self = next;
     }
 
     /// Its transcript is another now, which starts with the conversation so
@@ -884,6 +938,9 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::earlier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::cli::earlier::Owed>,
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
@@ -927,6 +984,9 @@ pub struct SavedSession {
     /// Where a worker before `typed` kept a `!` command.
     #[serde(default, skip_serializing)]
     pub shell: Option<String>,
+    /// [`Sess::put_aside`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted: Option<u32>,
     /// [`Sess::kept`].

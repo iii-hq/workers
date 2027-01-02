@@ -92,6 +92,10 @@ pub struct StatusReport {
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
+    /// The messages sent into a running turn, oldest first, and whether its agent has read
+    /// them. In iii's own loop a message waits in `queued` until then. Verbose only.
+    #[serde(default)]
+    pub steered: Option<Vec<crate::steered::SteeredMessage>>,
     pub result: Option<Value>,
     pub result_error: Option<String>,
     /// Why a `completed` turn stopped when the model did not end it itself
@@ -204,6 +208,7 @@ impl Serialize for StatusReport {
             // Deprecated alias of `observers`, kept for workers built before the rename.
             serialize_non_empty(&mut report, "armed_wakes", &self.observers)?;
             serialize_non_empty(&mut report, "queued", &self.queued)?;
+            serialize_non_empty(&mut report, "steered", &self.steered)?;
             serialize_optional(&mut report, "context", &self.context)?;
         }
 
@@ -406,6 +411,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
+    let steered = if req.verbose {
+        Some(crate::steered::list(deps, &record.session_id, None).await)
+    } else {
+        None
+    };
     let waits =
         crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
             .await?;
@@ -440,6 +450,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         skip_permissions: None,
         children,
         queued,
+        steered,
         result: record.result.clone(),
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).

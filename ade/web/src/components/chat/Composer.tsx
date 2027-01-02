@@ -8,6 +8,7 @@ import {
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  CLEAR_HISTORY_COMMAND,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -72,6 +73,7 @@ import {
 } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
+import { type FollowUp, oppositeBinding } from '@/lib/follow-up'
 import type { FunctionEntry } from '@/lib/functions'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -84,7 +86,8 @@ import {
 } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
+import { sendBinding, useSendKey } from '@/lib/send-key'
+import type { SlashCommand } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -102,9 +105,10 @@ import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
-import { SendGlyph } from './ChatGlyphs'
+import { ResumeGlyph, SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { StarterPrompts } from './StarterPrompts'
+import { useStopLanded } from './use-stop-landed'
 import './conversation-design.css'
 import {
   Tooltip,
@@ -137,6 +141,8 @@ import {
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
+  type ComposerDraft,
+  draftToReturn,
   type HistoryTarget,
   nextHistoryTarget,
   queuedTargetFor,
@@ -152,11 +158,9 @@ import { useFileDrop } from './use-file-drop'
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
-function sendShortcutLabel(sendKey: SendKey): string {
+function sendShortcutLabel(binding: string): string {
   const platform = shortcutPlatform()
-  return formatBinding(sendBinding(sendKey), platform).join(
-    platform === 'mac' ? '' : '+',
-  )
+  return formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')
 }
 
 function subscribeWideToolbar(onChange: () => void): () => void {
@@ -262,6 +266,10 @@ function ComposerPickerRow({
 export interface ComposerSubmitPayload {
   text: string
   attachments: Attachment[]
+  /** The person asked for the opposite of their follow-up setting. */
+  opposite?: boolean
+  /** It takes the place of a waiting message: what stood behind that, in order. */
+  before?: readonly string[]
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -307,6 +315,10 @@ interface PendingSubmit {
   own: boolean
   /** How many texts of pages waited already: they go first. */
   behind?: number
+  /** It does the opposite of the follow-up setting. */
+  opposite?: boolean
+  /** The folder it was sent in; none was known while the chat still loaded. */
+  folder?: string | null
 }
 
 const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
@@ -320,6 +332,9 @@ interface ComposerProps {
   modelPickerOpenRequest?: number
   /** Agent profile owns model + effort for this session. */
   modelLocked?: boolean
+  /** Messages wait that run on what is picked: model, effort and speed can be changed
+   *  while the agent works. */
+  picksForQueued?: boolean
   /**
    * A side chat's lock (chat-projects §2.3.2): the model label with a lock
    * instead of the picker, and what a tap on it says.
@@ -376,7 +391,14 @@ interface ComposerProps {
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
   onSubmit: (payload: ComposerSubmitPayload) => void
+  /** The `/` commands the page around the composer carries out itself. */
+  slashCommands?: readonly SlashCommand[]
   onStop?: () => void
+  /** The chat stopped before it was done and can go on: with nothing written,
+   *  the send button does that. */
+  onResume?: () => void
+  /** Resume was pressed and is not answered yet. */
+  resuming?: boolean
   /** A stop was requested and the server hasn't finalized the turn yet. */
   stopping?: boolean
   isStreaming?: boolean
@@ -387,6 +409,9 @@ interface ComposerProps {
    * editor as before.
    */
   queueWhileStreaming?: boolean
+  /** What a message sent now does with the running turn. Absent while there is none it
+   *  could join: then there is no choice. */
+  followUp?: FollowUp
   /** External lock (e.g. harness not installed). Editor + send disabled. */
   blocked?: boolean
   /** Prevent sending without locking the editor (e.g. transcript hydration). */
@@ -411,6 +436,12 @@ interface ComposerProps {
    *  waits beside the draft then, not in the editor, where typing would call it
    *  off. */
   insertsWait?: boolean
+  /**
+   * Goes up when a held send must not go by itself any more: the chat's folder
+   * is gone, or the person pressed Stop. The text stays, and only a new send
+   * sends it. The same goes for a `workingDir` that changed since.
+   */
+  dropHeldSubmit?: number
   /**
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
@@ -482,6 +513,11 @@ interface ComposerProps {
   onTextChange?: (text: string, places?: DraftPlaces) => void
   /** Initial attachment chips (applied once on mount). */
   initialAttachments?: Attachment[]
+  /** The draft as the host keeps it now: what comes back into the editor when
+   *  an edited queued message has left it. */
+  storedDraft?: () => ComposerDraft
+  /** Bumped to give up the edit of a queued message (the strip's Cancel). */
+  cancelEditRequest?: number
   /**
    * The live chip list, fired whenever it changes by a user gesture or a
    * submit — never while a queued message is being browsed (those chips are
@@ -584,19 +620,32 @@ interface ComposerProps {
   /**
    * The composer is unmounting while it holds a browsed queued message (with
    * whatever the person typed): the host keeps it so the only copy is not lost.
+   * `delivered`: the chat has the message already, only a change is worth
+   * keeping. `changed`: it is one, also when nobody knows the original.
    */
   onAbandonQueued?: (
     id: string,
     payload: { text: string; attachments: Attachment[] },
+    delivered?: boolean,
+    changed?: boolean,
   ) => void
   /** Which queued message is being browsed (`null` = live draft), for highlight. */
   onBrowseChange?: (id: string | null) => void
+  /** The queued message being edited changed in the editor. */
+  onQueuedEditChange?: (
+    id: string,
+    payload: { text: string; attachments: Attachment[] },
+  ) => void
   /**
    * Load this queued message for editing (the strip's Edit). A new `nonce`
-   * is a new request; it is ignored while the draft holds the person's own
-   * text.
+   * is a new request. A draft is set aside meanwhile. `edit`: with these words
+   * and files, of an edit that a reload cut off.
    */
-  editQueuedRequest?: { id: string; nonce: number }
+  editQueuedRequest?: {
+    id: string
+    nonce: number
+    edit?: { text: string; attachments: Attachment[] }
+  }
 }
 
 /**
@@ -663,6 +712,7 @@ export function Composer({
   catalogLoading,
   modelPickerOpenRequest,
   modelLocked,
+  picksForQueued = false,
   lockedModel,
   permissionMode,
   permissionModeLoading,
@@ -687,13 +737,18 @@ export function Composer({
   onThinkingLevelChange,
   onPermissionModeChange,
   onSubmit,
+  slashCommands,
   onStop,
+  onResume,
+  resuming = false,
   stopping,
   isStreaming,
   queueWhileStreaming,
+  followUp,
   blocked,
   submitBlocked,
   holdSubmit,
+  dropHeldSubmit,
   insertsWait,
   dropHeld,
   onHeldDropped,
@@ -714,6 +769,8 @@ export function Composer({
   initialText,
   onTextChange,
   initialAttachments,
+  storedDraft,
+  cancelEditRequest,
   onAttachmentsChange,
   syncedAttachments,
   composerActions,
@@ -735,6 +792,7 @@ export function Composer({
   onReserveQueued,
   onReleaseQueued,
   onAbandonQueued,
+  onQueuedEditChange,
   onBrowseChange,
   editQueuedRequest,
 }: ComposerProps) {
@@ -761,6 +819,8 @@ export function Composer({
   // `holdSubmit`, or an insert that asked to be sent. A draft changed since
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<PendingSubmit | null>(null)
+  // How many of those that waited went, so that the next one is looked at.
+  const [heldSent, setHeldSent] = useState(0)
   // Texts of pages that wait beside the draft.
   const ownHeldSendsRef = useRef<string[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
@@ -822,9 +882,8 @@ export function Composer({
   // Bumped on every browse change, so a reservation answer is matched to the
   // browse that asked for it, not just to a row id a later ↑ may share.
   const browseTokenRef = useRef(0)
-  // The browsed message as it was put into the editor.
-  const loadedRef = useRef<HistoryTarget | null>(null)
-  // Its editor: `lexicalEditorRef` is empty by the time this box is gone.
+  // The browsed message's editor: `lexicalEditorRef` is empty by the time
+  // this box is gone.
   const browsedEditorRef = useRef<LexicalEditor | null>(null)
   const setBrowse = useCallback(
     (id: string | null) => {
@@ -837,49 +896,66 @@ export function Composer({
     [onBrowseChange, setPending],
   )
 
-  // The browsed message already went to the agent: the copy here would only
-  // be sent a second time, so the editor goes back to a blank draft. An edit
-  // whose Enter waits is the host's to keep, as if it had gone right away.
-  const dropBrowsed = useCallback(() => {
+  const reportEditRef = useRef(() => {})
+  reportEditRef.current = () => {
     const id = browseIdRef.current
-    const text = textRef.current.trim()
-    const files = attachmentsRef.current
-    const loaded = loadedRef.current
-    const changed =
-      text !== loaded?.text.trim() ||
-      files.length !== loaded.attachments.length ||
-      files.some((file, i) => file.id !== loaded.attachments[i].id)
-    if (id !== null && changed && pendingSubmitRef.current?.own) {
-      const placed = chipsPlacedIn(lexicalEditorRef.current, files, text)
-      onEditQueued?.(
-        id,
-        text || files.length > 0 ? { text, attachments: placed } : null,
-      )
-    }
-    textRef.current = ''
-    setHasText(false)
-    setAttachments([])
-    setBrowse(null)
-    setClearToken((t) => t + 1)
-  }, [setAttachments, setBrowse, onEditQueued])
+    if (id === null) return
+    const attachments = attachmentsRef.current
+    onQueuedEditChange?.(id, { text: textRef.current, attachments })
+  }
 
-  // The message being browsed left the queue without this composer sending
-  // it: it drained into the chat. The host keeps a browsed message's row
-  // until its edit settles, so leaving means delivered.
-  useEffect(() => {
-    if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
-      dropBrowsed()
+  // The draft that was in the editor when a queued message was opened. The
+  // host keeps it too: nothing is reported while a queued message is here.
+  const asideRef = useRef<ComposerDraft | null>(null)
+  const storedDraftRef = useRef(storedDraft)
+  storedDraftRef.current = storedDraft
+  // A queued message has left the editor: back to the draft, which is not
+  // reported as emptied, or a blank one.
+  const returnToDraft = useCallback(() => {
+    const { text, attachments: files } = draftToReturn(
+      asideRef.current,
+      storedDraftRef.current?.(),
+    )
+    asideRef.current = null
+    setBrowse(null)
+    textRef.current = text
+    setHasText(text.trim().length > 0)
+    setAttachments(files.map(withoutPlace))
+    if (!text && files.length === 0) {
+      setClearToken((t) => t + 1)
+      return
     }
-  }, [queuedForEdit, browseId, dropBrowsed])
+    lexicalEditorRef.current?.update(() => {
+      $getRoot().clear()
+      if (text && files.some((a) => a.offset !== undefined)) {
+        $fillPromptWithChips(text, files)
+      } else {
+        $fillComposerMarkdown(text)
+        if (files.length > 0) $insertAttachmentNodes(files, 'start')
+      }
+      $getRoot().getLastChild()?.selectEnd()
+    })
+    // An undo must not bring the queued message into the draft.
+    lexicalEditorRef.current?.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
+  }, [setAttachments, setBrowse])
 
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
   // only in this editor, so it goes to the host rather than vanish.
   const onAbandonQueuedRef = useRef(onAbandonQueued)
   onAbandonQueuedRef.current = onAbandonQueued
+  const onEditQueuedRef = useRef(onEditQueued)
+  onEditQueuedRef.current = onEditQueued
   useEffect(
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const isEmpty =
+        !textRef.current.trim() && attachmentsRef.current.length === 0
+      // Emptied and sent, only the chat couldn't yet: it is to be removed.
+      if (isEmpty && pendingSubmitRef.current?.own) {
+        onEditQueuedRef.current?.(id, null)
+        return
+      }
       const text = textRef.current.trim()
       onAbandonQueuedRef.current?.(id, {
         text,
@@ -906,18 +982,57 @@ export function Composer({
     [],
   )
 
+  // The message being browsed left the queue without this composer sending
+  // it: it drained into the chat. The host keeps a browsed message's row
+  // until its edit settles, so leaving means delivered; what was changed in
+  // it goes to the host first.
+  useEffect(() => {
+    if (browseId !== null && !queuedForEdit?.some((m) => m.id === browseId)) {
+      onAbandonQueuedRef.current?.(
+        browseId,
+        {
+          text: textRef.current.trim(),
+          attachments: attachmentsRef.current,
+        },
+        true,
+      )
+      returnToDraft()
+    }
+  }, [queuedForEdit, browseId, returnToDraft])
+
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
   // arrow move the caret.
   const loadHistoryTarget = useCallback(
-    (next: HistoryTarget): string => {
+    // `changed`: `next` is not as the queue has it, but an edit opened again.
+    (next: HistoryTarget, changed = false): string => {
       const target = next.id
       // Only a pristine message navigates (see queue-history: text and
       // chips), so leaving one means it is unchanged: it goes back to the
       // queue.
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
+      if (target === null) {
+        // The shell loads what this returns; the draft's files go in after it.
+        const draft = draftToReturn(
+          asideRef.current,
+          storedDraftRef.current?.(),
+        )
+        if (draft.text || draft.attachments.length > 0) {
+          queueMicrotask(returnToDraft)
+          return draft.text
+        }
+        asideRef.current = null
+      } else if (browseId === null) {
+        asideRef.current = {
+          text: textRef.current,
+          attachments: chipsPlacedIn(
+            lexicalEditorRef.current,
+            attachmentsRef.current,
+            textRef.current.trim(),
+          ),
+        }
+      }
       setBrowse(target)
-      loadedRef.current = next
       browsedEditorRef.current = lexicalEditorRef.current
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
@@ -941,7 +1056,24 @@ export function Composer({
       if (target !== null && onReserveQueued) {
         void onReserveQueued(target).then((reserved) => {
           if (reserved || browseTokenRef.current !== browseToken) return
-          dropBrowsed()
+          // It already went to the agent: the copy here would only be sent a
+          // second time. What was typed until the answer came is kept.
+          const text = textRef.current.trim()
+          const files = attachmentsRef.current
+          const sameFiles =
+            files.length === next.attachments.length &&
+            files.every((file) =>
+              next.attachments.some((other) => other.id === file.id),
+            )
+          if (changed || !sameFiles || text !== next.text.trim()) {
+            const edit = { text, attachments: files }
+            onAbandonQueuedRef.current?.(
+              target,
+              edit,
+              ...(changed ? ([false, true] as const) : []),
+            )
+          }
+          returnToDraft()
         })
       }
       return next.text
@@ -952,7 +1084,7 @@ export function Composer({
       setAttachments,
       onReserveQueued,
       onReleaseQueued,
-      dropBrowsed,
+      returnToDraft,
     ],
   )
 
@@ -971,9 +1103,8 @@ export function Composer({
     [queuedForEdit, browseId, loadHistoryTarget],
   )
 
-  // The queued strip's Edit: the same load as ↑, straight to that message,
-  // and only from an editor holding nothing of the person's own. A draft in
-  // progress keeps the focus and stays as it is.
+  // The queued strip's Edit: the same load as ↑, straight to that message. A
+  // draft in progress is set aside until the message has left the editor.
   const lastEditRequestRef = useRef(editQueuedRequest?.nonce)
   useEffect(() => {
     if (!editQueuedRequest) return
@@ -989,10 +1120,28 @@ export function Composer({
       attachmentsRef.current,
     )
     if (result.kind === 'load') {
-      loadEditorText(editor, loadHistoryTarget(result.target))
+      const { edit } = editQueuedRequest
+      loadEditorText(
+        editor,
+        loadHistoryTarget({ ...result.target, ...edit }, edit !== undefined),
+      )
+      // Nor an undo the draft into the queued message.
+      editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
     }
     editor.focus()
   }, [editQueuedRequest, queuedForEdit, browseId, loadHistoryTarget])
+
+  // The strip's Cancel: the message goes back as it was.
+  const lastCancelRef = useRef(cancelEditRequest)
+  useEffect(() => {
+    if (lastCancelRef.current === cancelEditRequest) return
+    lastCancelRef.current = cancelEditRequest
+    const id = browseIdRef.current
+    if (id === null) return
+    onReleaseQueued?.(id)
+    returnToDraft()
+    lexicalEditorRef.current?.focus()
+  }, [cancelEditRequest, onReleaseQueued, returnToDraft])
 
   // Every gesture-driven change goes through here so the host hears about it
   // exactly once, with its reason. Browsed queue chips are not the draft, so
@@ -1004,15 +1153,36 @@ export function Composer({
       setAttachments(next)
       setPending(null)
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
+      else reportEditRef.current()
     },
     [setAttachments, onAttachmentsChange, setPending],
   )
+
+  // The narrowest panes keep the model picker in the settings sheet only: a
+  // request to open it opens that.
+  const pickerRequestRef = useRef(modelPickerOpenRequest)
+  useEffect(() => {
+    if (pickerRequestRef.current === modelPickerOpenRequest) return
+    pickerRequestRef.current = modelPickerOpenRequest
+    const pickers = [
+      ...(shell.current?.querySelectorAll('.composer-mobile-model') ?? []),
+    ]
+    const hidden = pickers.some(
+      (picker) => getComputedStyle(picker).display === 'none',
+    )
+    const toolbar = shell.current?.querySelector('.composer-mobile-toolbar')
+    if (hidden && toolbar && getComputedStyle(toolbar).display !== 'none') {
+      setMobileSettingsOpen(true)
+    }
+  }, [modelPickerOpenRequest])
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
   const submitDisabled = inputDisabled || submitBlocked
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
+  // Unless messages wait that run on what is picked now.
+  const pickDisabled = (isStreaming && !picksForQueued) || blocked
 
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
@@ -1026,39 +1196,42 @@ export function Composer({
     onHeldDropped?.(failed ? 'failed' : 'blocked')
   }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
 
-  const handleSubmit = useCallback(() => {
-    if (submitDisabled) {
-      // A block that ends by itself, like a chat still loading: the send is
-      // held and goes the moment it can (the pending-send effect below), its
-      // text left in the editor until then.
-      if (
-        holdSubmit &&
-        (browseId !== null || textRef.current.trim() || attachments.length > 0)
-      ) {
-        // Not `textRef`: a restored draft can be spelled otherwise.
-        setPending({
-          text:
-            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-            textRef.current,
-          own: true,
-          behind: heldSendsRef.current.length,
-        })
-        onHeld?.()
+  const sendDraft = useCallback(
+    (opposite: boolean) => {
+      if (submitDisabled) {
+        // A block that ends by itself, like a chat still loading: the send is
+        // held and goes the moment it can (the pending-send effect below), its
+        // text left in the editor until then.
+        const written = textRef.current.trim() || attachments.length > 0
+        if (holdSubmit && (browseId !== null || written)) {
+          // Not `textRef`: a restored draft can be spelled otherwise.
+          setPending({
+            text:
+              lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+              textRef.current,
+            own: true,
+            behind: heldSendsRef.current.length,
+            opposite,
+            // An edit goes back to its place in the queue, wherever the chat is.
+            folder: browseId === null ? (workingDir ?? null) : null,
+          })
+          onHeld?.()
+        }
+        return
       }
-      return
-    }
-    setPending(null)
-    const text = textRef.current.trim()
-    const empty = !text && attachments.length === 0
-    // Each chip carries where it sits in the words, so the message keeps it.
-    const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
-    // Editing a queued message: send the edit (or remove the message when
-    // emptied) through the host, not as a fresh send. A blank live composer
-    // is a no-op.
-    if (browseId !== null) {
-      onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
-      setBrowse(null)
-    } else {
+      setPending(null)
+      const text = textRef.current.trim()
+      const empty = !text && attachments.length === 0
+      // Each chip carries where it sits in the words, so the message keeps it.
+      const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
+      // Editing a queued message: send the edit (or remove the message when
+      // emptied) through the host, not as a fresh send. A blank live composer
+      // is a no-op.
+      if (browseId !== null) {
+        onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
+        returnToDraft()
+        return
+      }
       if (empty) return
       // Where the words are now: the sent bubble forms out of this spot
       // (composer-handoff). The first block of the draft is the measure, so
@@ -1077,32 +1250,39 @@ export function Composer({
             }
           : null,
       )
-      onSubmit({ text, attachments: placed })
-    }
-    textRef.current = ''
-    setHasText(false)
-    // The submitted text is no longer a draft; report the clear even if the
-    // editor-clear update below is tag-filtered by the change plugin.
-    onTextChange?.('')
-    // Same for the chips — and say WHY they went, so the draft store does not
-    // mistake a send for the user throwing them away. `setBrowse(null)` above
-    // means this always reports (the browse gate below is open).
-    updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
-    setClearToken((t) => t + 1)
-  }, [
-    submitDisabled,
-    holdSubmit,
-    onHeld,
-    heldSendsRef,
-    attachments,
-    onSubmit,
-    browseId,
-    onEditQueued,
-    setBrowse,
-    onTextChange,
-    updateAttachments,
-    setPending,
-  ])
+      onSubmit({
+        text,
+        attachments: placed,
+        ...(opposite ? { opposite } : {}),
+      })
+      textRef.current = ''
+      setHasText(false)
+      // The submitted text is no longer a draft; report the clear even if the
+      // editor-clear update below is tag-filtered by the change plugin.
+      onTextChange?.('')
+      // Same for the chips — and say WHY they went, so the draft store does not
+      // mistake a send for the user throwing them away.
+      updateAttachments([], { reason: 'submit' })
+      setClearToken((t) => t + 1)
+    },
+    [
+      submitDisabled,
+      holdSubmit,
+      onHeld,
+      heldSendsRef,
+      attachments,
+      onSubmit,
+      browseId,
+      onEditQueued,
+      returnToDraft,
+      onTextChange,
+      updateAttachments,
+      workingDir,
+      setPending,
+    ],
+  )
+  const handleSubmit = useCallback(() => sendDraft(false), [sendDraft])
+  const submitOpposite = useCallback(() => sendDraft(true), [sendDraft])
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1456,23 +1636,47 @@ export function Composer({
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
+  const droppedRef = useRef(dropHeldSubmit)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: heldSent brings the next one's turn.
   useEffect(() => {
+    const waiting = pendingSubmitRef.current
+    const folder = waiting?.folder ?? null
+    const moved = folder !== null && folder !== (workingDir ?? null)
+    if (moved || droppedRef.current !== dropHeldSubmit) {
+      droppedRef.current = dropHeldSubmit
+      setPending(null)
+      if (moved && waiting?.own) onHeldDroppedRef.current?.('blocked')
+    }
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
-    const held = model ? heldSendsRef.current.splice(0) : []
-    for (const text of held.splice(0, pending?.behind ?? 0)) {
+    const behind = pending?.behind ?? 0
+    const text =
+      model && (pending === null || behind > 0)
+        ? heldSendsRef.current.shift()
+        : undefined
+    if (text !== undefined) {
+      if (pending) setPending({ ...pending, behind: behind - 1 })
       onSubmit({ text, attachments: [] })
-    }
-    // Without a model the person's own goes too: the chat says what is
-    // missing, as for any Enter then.
-    if (pending !== null && (model || pending.own)) {
+    } else if (pending !== null && (model || pending.own)) {
+      // Without a model the person's own goes too: the chat says what is
+      // missing, as for any Enter then.
       setPending(null)
-      handleSubmit()
-    }
-    for (const text of held) {
-      onSubmit({ text, attachments: [] })
-    }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])
+      sendDraft(pending.opposite === true)
+    } else return
+    // One at a time: a message with files keeps the chat from sending until they
+    // are ready, and the next one would overtake it.
+    setHeldSent((count) => count + 1)
+  }, [
+    heldSent,
+    dropHeldSubmit,
+    workingDir,
+    submitDisabled,
+    model,
+    onSubmit,
+    sendDraft,
+    heldSendsRef,
+    setPending,
+  ])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1497,7 +1701,7 @@ export function Composer({
   const permissionModeDecides =
     showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
   const cycleEffort = useCallback(() => {
-    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
+    if (!takesEffort || pickDisabled || modelLocked || lockedModel) return
     const levels = effortOptionsFor(selectedOption).filter(
       (option) => !option.disabled,
     )
@@ -1507,7 +1711,7 @@ export function Composer({
     if (next) onThinkingLevelChange(next.effort)
   }, [
     takesEffort,
-    optionsDisabled,
+    pickDisabled,
     modelLocked,
     lockedModel,
     selectedOption,
@@ -1522,7 +1726,7 @@ export function Composer({
   // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
   // True when it did: only then does the chord claim the key.
   const toggleFast = (): boolean => {
-    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
+    if (pickDisabled || modelLocked || lockedModel || !onSpeedChange)
       return false
     const next = toggledSpeed(selectedOption, speed)
     if (!next) return false
@@ -1559,6 +1763,20 @@ export function Composer({
   }, [])
 
   const reduceMotion = useReducedMotion()
+  const nothingWritten =
+    !hasText && attachments.length === 0 && browseId === null
+  const resumable = !!onResume && !isStreaming && !blocked
+  const showResume = resumable && nothingWritten
+  const sendLabel = !isStreaming
+    ? 'Send message'
+    : followUp === 'steer'
+      ? 'Send into the running turn'
+      : 'Queue message'
+  const { stopClicked, isForStop } = useStopLanded({
+    running: !!isStreaming,
+    resumable,
+    hasText: hasText || attachments.length > 0,
+  })
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
@@ -1573,7 +1791,9 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={(event) => {
-                if (!isForSend(event, sessionId)) onStop?.()
+                if (isForSend(event, sessionId)) return
+                stopClicked()
+                onStop?.()
               }}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
@@ -1603,27 +1823,41 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={(event) => {
+                if (isForStop(showResume)) return
+                // Resume starts the agent as Send does.
                 sendClicked(event, sessionId)
-                handleSubmit()
+                if (showResume) onResume?.()
+                else sendDraft(!!followUp && (event.metaKey || event.ctrlKey))
               }}
-              disabled={inputDisabled || (submitBlocked && !holdSubmit)}
-              aria-busy={waits || undefined}
+              // A click is held as an Enter is.
+              disabled={
+                (submitDisabled &&
+                  (inputDisabled || !holdSubmit || showResume)) ||
+                (resuming && nothingWritten)
+              }
+              aria-busy={resuming || waits || undefined}
               aria-label={
                 waits
                   ? 'waiting to send'
-                  : isStreaming
-                    ? 'queue message'
-                    : 'send message'
+                  : showResume
+                    ? 'resume'
+                    : isStreaming
+                      ? followUp === 'steer'
+                        ? 'steer message'
+                        : 'queue message'
+                      : 'send message'
               }
               className={cn(
                 actionButtonClass,
-                hasText || attachments.length > 0
+                showResume || hasText || attachments.length > 0
                   ? actionReadyClass
                   : actionIdleClass,
               )}
             >
-              {waits ? (
+              {waits || (resuming && nothingWritten) ? (
                 <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
+              ) : showResume ? (
+                <ResumeGlyph />
               ) : (
                 <SendGlyph />
               )}
@@ -1633,7 +1867,15 @@ export function Composer({
         <TooltipContent side="top">
           {waits
             ? WAITS_TO_SEND
-            : `${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}
+            : showResume
+              ? 'Resume'
+              : `${sendLabel} · ${sendShortcutLabel(sendBinding(sendKey))}`}
+          {!waits && !showResume && followUp ? (
+            <span className="block text-ink-faint">
+              {followUp === 'steer' ? 'Queue it' : 'Steer'} ·{' '}
+              {sendShortcutLabel(oppositeBinding(sendKey))}
+            </span>
+          ) : null}
         </TooltipContent>
       </Tooltip>
     )
@@ -1654,10 +1896,11 @@ export function Composer({
               text,
               chips > 0 ? chipPlaces(lexicalEditorRef.current) : undefined,
             )
-          }
+          } else reportEditRef.current()
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}
+        onSubmitOpposite={followUp ? submitOpposite : undefined}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1671,6 +1914,7 @@ export function Composer({
         disabled={inputDisabled}
         autoFocus={autoFocus}
         slashCompact={harnessControls.compact}
+        slashCommands={slashCommands}
         slashHarness={harness}
         externalInput={externalInput}
         composerId={composerId}
@@ -1851,7 +2095,7 @@ export function Composer({
                     onThinkingLevelChange={onThinkingLevelChange}
                     speed={speed}
                     onSpeedChange={onSpeedChange}
-                    disabled={optionsDisabled || modelLocked}
+                    disabled={pickDisabled || modelLocked}
                     loading={catalogLoading}
                     showRefresh={false}
                     showReasoningEffort={harnessControls.effort}
@@ -1985,7 +2229,7 @@ export function Composer({
                   onThinkingLevelChange={onThinkingLevelChange}
                   speed={speed}
                   onSpeedChange={onSpeedChange}
-                  disabled={optionsDisabled || modelLocked}
+                  disabled={pickDisabled || modelLocked}
                   loading={catalogLoading}
                   showRefresh={false}
                   showReasoningEffort={harnessControls.effort}
@@ -2052,7 +2296,10 @@ export function Composer({
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
-          modelLocked || lockedModel !== undefined || !harnessControls.model
+          pickDisabled ||
+          modelLocked ||
+          lockedModel !== undefined ||
+          !harnessControls.model
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}

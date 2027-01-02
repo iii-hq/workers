@@ -67,6 +67,7 @@ async fn cancel_sends_session_cancel_and_the_turn_ends_cancelled() {
     let completed = s.completed("s1", "t1").await;
     assert_eq!(completed["status"], "cancelled");
     assert!(completed.get("reason").is_none(), "{completed}");
+    assert!(completed.get("undelivered").is_none(), "{completed}");
     assert_eq!(
         logged(&s, "session/cancel"),
         [json!({"sessionId": "fake-1"})]

@@ -552,6 +552,13 @@
   async runtime, and saved as `launch.skip_seen`. A restart held while
   Claude Code is busy is said once in the Chat ("Claude Code is still
   working in the background; the new settings apply when it finishes.").
+- **`/clear`, `/reset` and `/new` never reach Claude Code.** It would start a
+  session in its own window that the chat doesn't follow. Alone they are
+  refused, with what to do instead; with words behind them they arrive as the
+  sentence they are.
+- **The chat says when Claude Code has read a message sent while it works.** Claude Code
+  reads it between two steps; until then the message says that it waits to be read. Needs a
+  harness that knows `read` in `harness::turn::report`; an older one leaves it out.
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
   carries `parent_session_id` (an iii agent's `harness::spawn` with
   `harness: "claude-code"`) marks the conversation delegated, saved in
@@ -572,6 +579,17 @@
   it with its links resolved). The description declares
   `capabilities.delegation: true`: the harness starts a sub-agent only in a
   harness that declares it.
+- **A new Claude Code session hears of the conversation it starts in.** The
+  first message it gets in a chat that has earlier ones comes with them, as the
+  harness renders them (`harness::handoff::render`): after a fresh start, only
+  what still runs. A first message that is a command goes alone, and the next
+  one brings them. When the harness can't render them, the chat says so and the
+  next message tries again. A message that is stopped before an answer, which
+  Claude Code takes out again, leaves them owed.
+- **Claude Code can let go of a conversation**, so that its next turn starts a
+  new session: `claude-code::harness::release`, internal, for the harness. It
+  answers busy while a turn, a sub-agent, a background command, a card or a
+  waiting message still needs the session, and deletes nothing on disk.
 - **Permission cards v2** (permission-requests, chat-harnesses H27–H29): a
   `PermissionRequest` opens a card whose request carries a `permission` object
   (kind, plain line, details, risk marks and level, choices) built from the
@@ -1119,6 +1137,12 @@
   stopped from the Chat, the worker adds a note for the model (`additionalContext`) that
   the person stopped it, it did not fail and it is not to be started again unless asked,
   and the Chat's line for that turn says the task was stopped from the Chat.
+- **A turn stopped before its message reached Claude says so.** Its end has
+  `undelivered: true`, as a failed one's, so Resume hands the message over again
+  instead of telling Claude Code to go on. That counts for a message Claude Code
+  took out of the conversation again too, as it does when it is stopped before
+  Claude answered. One the harness has no turn for (sent into a turn, or behind a
+  card) is typed again by the worker.
 - **Messages while Claude Code works** (chat-harnesses H24): the harness declares
   `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
   sends while a turn runs is typed into the session at once, as Claude Code's terminal
@@ -1256,6 +1280,10 @@
 - The stream proxy still signs a pinned conversation's Messages API
   requests with its account's token, now a safety net for the moments its
   folder does not hold that account.
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
+  held.
 - The attach command the harness shows (`claude-code::sessions::list`, the
   notice a start writes) names the folder:
   `env CLAUDE_CONFIG_DIR=<dir> claude attach <id>`.

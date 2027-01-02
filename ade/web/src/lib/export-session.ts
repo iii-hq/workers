@@ -73,7 +73,7 @@ function renderMessage(message: Message): string {
     case 'system': {
       const tone = message.tone ? ` — ${message.tone}` : ''
       const kind =
-        message.kind === 'compaction'
+        message.kind === 'compaction' && !message.cleared
           ? ' (compaction)'
           : message.kind === 'turn-failure'
             ? ' (turn failure)'

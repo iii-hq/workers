@@ -79,6 +79,11 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
             harness::surface::schema_value::<harness::accounts_facade::wire::ChangedEvent>(),
         ),
         (
+            harness::functions::harnesses::ON_CHANGED_FN,
+            harness::surface::schema_value::<harness::functions::harnesses::HarnessesChangedEvent>(
+            ),
+        ),
+        (
             harness::background::ON_CHANGED_ID,
             harness::surface::schema_value::<harness::background::Notice>(),
         ),

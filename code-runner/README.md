@@ -272,6 +272,8 @@ Nor does a guest reach into other conversations by their id:
 `harness::{observe,unobserve}` and `harness::observers::*` (a guest has
 `iii.observe`), `harness::side-chat::*`, `harness::spawn`,
 `harness::{unqueue,edit_queued,move_queued,teardown,agent-named,child-report,link,link-card,unlink}`,
+`harness::{stop_and_hold,resume_queued,send_queued,hold_queued,repick_queued}`
+(the person's queue), `harness::resume` and `harness::resume::get`,
 `harness::observer::deliver` and `harness::delete-session-tree*` are refused. So
 is every `session::*` function but the reads
 `session::{get,list,messages,messages-range,messages-tail,get-message,search,sizes}`,

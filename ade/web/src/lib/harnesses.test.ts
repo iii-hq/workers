@@ -95,11 +95,34 @@ describe('the harness catalogue (chat harnesses M2)', () => {
       switch_from: false,
       switch_to: false,
       background: false,
+      steer: false,
     })
     expect(catalog.harnesses[2].detail).toBe('Run beta login on this computer')
     // No worker named: the id stands in, as the describe contract defaults it.
     expect(catalog.harnesses[4].worker).toBe('delta')
     expect(catalog.harnesses[4].description).toBe('')
+  })
+
+  it('reads whether a message can join the running turn, false when absent', () => {
+    const steer = (capabilities: object) =>
+      parseHarnessCatalog({
+        harnesses: [{ id: 'a', name: 'A', state: 'ready', capabilities }],
+      }).harnesses[0].capabilities.steer
+    expect(steer({ steer: true })).toBe(true)
+    expect(steer({ stop: true })).toBe(false)
+    expect(steer({ steer: 'yes' })).toBe(false)
+  })
+
+  it('allows side chats where the harness consults the chat or copies it', () => {
+    const rows = [{ side_chats: true }, { fork: true }, { stop: true }]
+    const { harnesses } = parseHarnessCatalog({
+      harnesses: rows.map((capabilities, i) => ({ id: `h${i}`, capabilities })),
+    })
+    expect(harnesses.map((h) => h.capabilities.side_chats === true)).toEqual([
+      true,
+      true,
+      false,
+    ])
   })
 
   it('reads the two switch flags, false when absent, and never for iii', () => {

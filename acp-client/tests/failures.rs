@@ -122,6 +122,7 @@ async fn an_agent_that_exits_before_its_prompt_fails_with_its_stderr() {
     let completed = s.completed("s1", "t1").await;
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["error_kind"], "agent_exited");
+    assert_eq!(completed["undelivered"], true);
     assert_eq!(completed["reason"], "Fake exited (code 1): no API key");
     let assistant = entry(&s, "s1", "e_t1_1_assistant").unwrap();
     let reply = assistant["message"]["content"].to_string();

@@ -26,6 +26,7 @@
 //!   only while it is (P48).
 
 mod calls;
+pub(crate) use calls::is_absent;
 pub mod conversations;
 mod feed;
 mod handlers;

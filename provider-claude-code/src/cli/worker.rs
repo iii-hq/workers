@@ -203,6 +203,7 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.earlier = saved.earlier;
             s.limited = saved.limited;
             s.instructions = saved.instructions;
             s.said = saved.said;
@@ -221,6 +222,7 @@ impl Worker {
             s.prompt = saved.prompt;
             let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
             s.typed = saved.typed.or(command);
+            s.put_aside = saved.put_aside;
             s.pasted = saved.pasted;
             s.kept = Arc::new(saved.kept.into());
             s.stop_owed = saved.stop_owed;
@@ -243,6 +245,7 @@ impl Worker {
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
+                self.earlier_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
@@ -429,6 +432,7 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                earlier: s.earlier.clone(),
                 limited: s.limited,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
@@ -442,6 +446,7 @@ impl Worker {
                 prompt: s.prompt.clone(),
                 typed: s.typed.clone(),
                 shell: None,
+                put_aside: s.put_aside.clone(),
                 pasted: s.pasted,
                 kept: s.kept.load(Ordering::SeqCst),
                 stop_owed: s.stop_owed.clone(),
@@ -500,6 +505,7 @@ impl Worker {
                 attachment_mentions: true,
                 stop: true,
                 compact: self.config.compact,
+                clear: true,
                 // A conversation runs on its Claude Code account (the turn's
                 // `account`): Claude Code signed in as it (`folder.rs`), the
                 // stream proxy its safety net. Declared even with the proxy
@@ -956,6 +962,31 @@ fn register(worker: &Arc<Worker>) {
                 }
             }),
             surface::CANCEL_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::RELEASE_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ReleaseRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a release request: {e}")))?;
+                    // Never waits for the start's pick-up: the harness holds
+                    // the conversation's lock meanwhile.
+                    if !w.is_resumed() {
+                        let reason = surface::BusyReason::Turn;
+                        return Ok(surface::ReleaseResponse::Busy { reason });
+                    }
+                    w.on_release(&request.session_id)
+                        .await
+                        .map_err(Error::Handler)
+                }
+            }),
+            surface::RELEASE_ID,
         )
         .metadata(internal()),
     );
@@ -1455,8 +1486,12 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s engine calls are kept, each answered `{}`.
+    /// Nothing came before any conversation, unless [`reply`] says otherwise.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+        (w.replies.lock().unwrap())
+            .entry(crate::cli::earlier::RENDER_FN.into())
+            .or_insert_with(|| Arc::new(|_: &Value| Value::Null));
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
@@ -1498,7 +1533,9 @@ pub(crate) mod tests_support {
     pub fn turn_reports(w: &Worker) -> Vec<(String, String)> {
         calls(w)
             .into_iter()
-            .filter(|(function, _)| function == "harness::turn::report")
+            .filter(|(function, payload)| {
+                function == "harness::turn::report" && payload["kind"] == "completed"
+            })
             .map(|(_, payload)| {
                 (
                     payload["turn_id"].as_str().unwrap_or_default().to_string(),
@@ -1608,6 +1645,13 @@ mod tests {
         // The one taken while away is gone; the untyped one stays for the
         // start to say it was lost.
         assert_eq!(left(&again), ["e1", "e3"]);
+        // The harness hears that it was read, on the next tick.
+        let owed = again.with("s1", |s| s.due.clone()).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(
+            (&owed[0].payload["read"], owed[0].next_ms),
+            (&json!(["e2"]), 0)
+        );
         // The start (the harness runs no turn here: its answers are `{}`).
         super::tests_support::record_calls(&again);
         again.resume_turns().await;

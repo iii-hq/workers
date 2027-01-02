@@ -166,6 +166,10 @@
       "SendOptions": {
         "description": "Per-send options frozen onto the turn record (harness.md § `harness::send`).",
         "properties": {
+          "after_turn": {
+            "description": "While a turn runs, wait for its end instead of joining it: the message gets a turn of its own, and `harness::send_queued` sends it at once after all. In an idle session it changes nothing. Implies `hold_on_restart`. Only for a person's own message, not one said aloud.",
+            "type": "boolean"
+          },
           "agent": {
             "description": "Directory agent profile id (`directory::agents::*`) replacing the built-in identity; new sessions only, refused with a prompt field.",
             "type": [
@@ -227,6 +231,10 @@
             ],
             "description": "Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly)."
           },
+          "hold_on_restart": {
+            "description": "Hold this message when the harness starts again, or the person stops with `harness::stop_and_hold`, while it still waits in the queue: `harness::resume_queued` or the person's next message releases it. For a client that shows held messages (`harness::status` → `queued[].held`). Only for a person's own message, not one said aloud.",
+            "type": "boolean"
+          },
           "max_cost_usd": {
             "description": "Hard USD budget for the complete root-and-subagent session tree. Every model used by the tree must advertise catalog pricing.",
             "format": "double",
@@ -272,6 +280,10 @@
           },
           "metadata": {
             "description": "Tracing passthrough."
+          },
+          "model_follows": {
+            "description": "The model, provider, effort and provider options of this send are what the conversation is set to, not picked for this message. While it waits for a turn of its own, `harness::repick_queued` puts what is picked since in their place.",
+            "type": "boolean"
           },
           "output": {
             "anyOf": [
@@ -590,6 +602,13 @@
     "properties": {
       "accepted": {
         "type": "boolean"
+      },
+      "cleared": {
+        "description": "Set when the message was the `/clear` command, and no turn ran: true when a fresh session began, false when nothing was said since the last one.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "compaction": {
         "anyOf": [

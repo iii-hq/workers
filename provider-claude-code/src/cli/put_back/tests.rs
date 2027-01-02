@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::*;
+use crate::cli::earlier::{self, Owed, RENDER_FN};
 use crate::cli::owner::tests::fake_worker_with;
 use crate::cli::sess::Steer;
+use crate::cli::worker::tests_support::{calls, record_calls, reply};
 
 /// Claude Code's prompt (2.1.358), as a terminal of 200 columns drew it.
 fn shown(name: &str) -> vt100::Parser {
@@ -325,15 +327,16 @@ async fn what_ran_after_a_stop_is_followed_too() {
 /// `<root>/dialog` is there, that dialog has the keys unless words stand in the
 /// prompt, and with `<root>/hides` then too; what they chose in it is in
 /// `<root>/answered`. `<root>/next` becomes it with the next paste. With
-/// `<root>/late` the prompt is drawn a moment after the dialog went.
+/// `<root>/late` the prompt is drawn a moment after the dialog went, with
+/// `<root>/slow` what was erased stays drawn until something else is typed.
 fn worker(root: &Path) -> Arc<Worker> {
     let script = format!(
         r#"#!/bin/bash
 PATH=/usr/bin:/bin
 cd '{root}'
 case "$1" in
---bg) echo 'backgrounded · ab12cd34' ;;
-agents) echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
+--bg | --resume) rm -f gone; echo 'backgrounded · ab12cd34' ;;
+agents) [ -e gone ] && echo '[]' || echo '[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}}]' ;;
 attach)
   stty raw -echo 2>/dev/null; exec < <(exec cat)
   key() {{ k=; IFS= read -r -N1 -t $1 k; [ $? != 1 ] || exit 0; }}
@@ -360,7 +363,9 @@ attach)
       elif asks; then [ -n "$over" ] || draw
       else [ -z "$over" ] || draw; fi
       continue ;;
-    $'\177') case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac ;;
+    $'\177')
+      case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac
+      [ ! -e slow ] || {{ printf '%s' "$box" > box.new; mv box.new box; continue; }} ;;
     $'\r') if asks; then answer yes; elif [ -n "$box" ]; then last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent; fi ;;
     $'\033')
       key 0.5
@@ -393,6 +398,10 @@ esac
 /// Five lines, whose Enter leaves the time to draw them.
 fn long() -> String {
     format!("one\ntwo\nthree\nfour\n{}", "five ".repeat(2_000))
+}
+
+fn prompt_is(pane: &Pane, text: &str) -> bool {
+    pane.draft().is_some_and(|draft| draft.text == text)
 }
 
 struct Rig {
@@ -497,6 +506,54 @@ impl Rig {
         std::fs::rename(self.root.join("dialog.new"), self.root.join("dialog")).unwrap();
     }
 
+    /// Sends `message`, whose turn ends. Nothing says that it was read.
+    async fn sent_and_over(&mut self, message: &str) {
+        self.send(message).await;
+        self.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(self.w.with("c1", |s| s.typed.is_some()), Some(true));
+    }
+
+    async fn drawn(&self, text: &str) {
+        let pane = self.w.pane("c1").unwrap();
+        self.until("not drawn", |_| prompt_is(&pane, text)).await;
+    }
+
+    /// What happens once the next message's turn has looked at the prompt, and
+    /// before it looks again: the harness is asked there for what came before.
+    fn between_the_looks(&self, happens: impl Fn(&Worker) + Send + Sync + 'static) {
+        record_calls(&self.w);
+        let w = Arc::downgrade(&self.w);
+        reply(&self.w, RENDER_FN, move |_| {
+            happens(&w.upgrade().unwrap());
+            Value::Null
+        });
+        self.w.with("c1", |s| s.earlier = Some(Owed::default()));
+    }
+
+    /// "first" is back in the prompt, over a dialog the message "second" waits
+    /// for. Erased, the dialog has the keys again, unless "second" was there
+    /// before. It is sent either way, and nothing else is chosen.
+    async fn put_back_over_the_dialog(&self) {
+        self.until("waits for nothing", |rig| {
+            rig.w
+                .with("c1", |s| s.turn.as_ref().is_some_and(|t| t.dialog))
+                == Some(true)
+        })
+        .await;
+        std::fs::write(self.root.join("type"), "first").unwrap();
+        self.until("not typed", |rig| rig.read("box") == "first")
+            .await;
+        self.until("not erased", |rig| rig.read("box") != "first")
+            .await;
+        sleep_ms(1_000).await;
+        eprintln!("before the answer: sent {:?}", self.sent());
+        assert_eq!(self.read("answered"), "");
+        self.answered();
+        self.until("not sent", |rig| rig.sent() == ["first", "second"])
+            .await;
+        assert_eq!(self.read("answered"), "");
+    }
+
     /// The person answers it, in the Chat or in the terminal.
     fn answered(&self) {
         std::fs::remove_file(self.root.join("dialog")).unwrap();
@@ -565,6 +622,129 @@ async fn a_stopped_message_is_not_read_with_the_next() {
     rig.w.save_now().await.unwrap();
     let saved = std::fs::read_to_string(rig.w.config.state_file()).unwrap();
     assert!(!saved.contains("sleep 30"), "{saved}");
+}
+
+const EARLIER: &str = "<earlier_conversation>\nThe build is red.\n</earlier_conversation>";
+
+/// A session that starts with something before it, and its first message,
+/// `first`, which the transcript shows.
+async fn first_of_a_session() -> Rig {
+    let mut rig = Rig::new();
+    record_calls(&rig.w);
+    reply(&rig.w, RENDER_FN, move |_| json!({ "text": EARLIER }));
+    rig.w.with("c1", |s| s.earlier = Some(Owed::default()));
+    rig.send("first").await;
+    rig.shows(&format!("{EARLIER}\n\nfirst"));
+    rig
+}
+
+impl Rig {
+    /// The transcript's next line is the person's message `text`.
+    fn shows(&self, text: &str) {
+        let line = line("user", text);
+        self.w.with("c1", |s| {
+            follow(s, &line);
+            earlier::arrived(s);
+        });
+    }
+
+    /// Claude goes on from it.
+    fn answers(&self) {
+        self.w.with("c1", |s| follow(s, &line("assistant", "ok")));
+    }
+
+    fn earlier(&self) -> Option<Owed> {
+        self.w.with("c1", |s| s.earlier.clone()).flatten()
+    }
+
+    /// Whether each message sent brought what came before. `first` and that
+    /// are five lines, and shown as a paste; `second` alone is not.
+    fn brought(&self) -> Vec<bool> {
+        let sent = self.sent();
+        sent.iter()
+            .map(|text| text.starts_with("[Pasted"))
+            .collect()
+    }
+}
+
+// Prevents: a new session that never hears what came before it, because its
+// first message was stopped and Claude Code took it out with them; or one that
+// hears it twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_came_before_goes_with_the_message_after_a_stopped_one() {
+    // Once it is taken back, and right after the Stop.
+    for waits in [true, false] {
+        let mut rig = first_of_a_session().await;
+        rig.stop().await;
+        if waits {
+            rig.stopped().await;
+            rig.until("left there", |rig| rig.read("box").is_empty())
+                .await;
+        }
+        rig.send("second").await;
+        assert_eq!(rig.brought(), [true, true], "waits: {waits}");
+        rig.shows(&format!("{EARLIER}\n\nsecond"));
+        assert!(rig.earlier().is_some());
+        rig.answers();
+        assert_eq!(rig.earlier(), None, "waits: {waits}");
+    }
+}
+
+// Prevents: the same after an Escape in the terminal, whatever the person does
+// with the message that stands there then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_came_before_goes_with_the_message_after_an_escape_in_the_terminal() {
+    for emptied in [false, true] {
+        let mut rig = first_of_a_session().await;
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x1b").unwrap();
+        rig.until("not back", |rig| rig.read("box").starts_with("[Pasted"))
+            .await;
+        if emptied {
+            pane.write(&[0x7f; 2]).unwrap();
+            rig.until("not empty", |rig| rig.read("box").is_empty())
+                .await;
+        }
+        rig.w.with("c1", |s| s.turn = None);
+        rig.send("second").await;
+        assert_eq!(rig.brought(), [true, true], "emptied: {emptied}");
+        rig.shows(&format!("{EARLIER}\n\nsecond"));
+        rig.answers();
+        assert_eq!(rig.earlier(), None, "emptied: {emptied}");
+    }
+}
+
+// Prevents: what came before lost with a stopped message that is gone from the
+// prompt, because one sent into the turn is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_into_the_turn_does_not_stand_for_what_came_before() {
+    let rig = first_of_a_session().await;
+    rig.w.with("c1", |s| {
+        s.steers.push(Steer {
+            entry_id: "e2".into(),
+            turn_id: "t1".into(),
+            text: Some("one".into()),
+            typed: Some("one".into()),
+            held: false,
+        })
+    });
+    rig.shows("one");
+    rig.answers();
+    assert_eq!(rig.earlier().map(|owed| owed.sent), Some(false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_person_sends_instead_brings_it_or_not() {
+    let after = |text: String| async move {
+        let rig = first_of_a_session().await;
+        rig.w.with("c1", stopped);
+        rig.shows(&text);
+        rig.answers();
+        rig.earlier()
+    };
+    let owed = after("Something else.".into()).await.unwrap();
+    assert_eq!((owed.before.as_deref(), owed.sent), (Some("e1"), false));
+    assert_eq!(after(format!("{EARLIER}\n\nfirst, but better")).await, None);
 }
 
 // Prevents: the next message typed before the stopped one is back, and glued
@@ -953,10 +1133,19 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
         sleep_ms(500).await;
         assert_eq!(rig.read("box"), "and th", "{way}");
         assert_eq!(rig.sent(), ["first"], "{way}");
-        let ends: Vec<Value> = calls(&rig.w)
+        // What became of a message sent into the turn is told apart from its end.
+        let (told, ends): (Vec<Value>, Vec<Value>) = calls(&rig.w)
             .into_iter()
             .filter(|(function, _)| function == "harness::turn::report")
-            .map(|(_, end)| json!([end["status"], end["undelivered"], end["reason"] == again[0]]))
+            .map(|(_, report)| report)
+            .partition(|report| report["kind"] == "progress");
+        if way == "steered" {
+            let lost: Vec<&Value> = told.iter().map(|report| &report["lost"]).collect();
+            assert_eq!(lost, [&json!(["e9"])], "{way}");
+        }
+        let ends: Vec<Value> = ends
+            .iter()
+            .map(|end| json!([end["status"], end["undelivered"], end["reason"] == again[0]]))
             .collect();
         let wanted = match way {
             // The harness's retry hands it over again.
@@ -979,10 +1168,78 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
     rig.w.with("c1", |s| (s.steers.clear(), s.turn = None));
     assert_eq!(rig.w.with("c1", |s| s.typed.is_some()), Some(true));
     rig.start("second").await;
-    sleep_ms(1_000).await;
+    rig.put_back_over_the_dialog().await;
+}
+
+// Prevents: the next message that stays behind, when Claude Code puts the one
+// before it back in its prompt: here before the worker looks there first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_before_the_first_look_goes() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
     std::fs::write(rig.root.join("type"), "first").unwrap();
-    rig.until("not sent", |rig| rig.sent().len() == 2).await;
-    assert_eq!(rig.sent(), ["first", "second"]);
+    rig.drawn("first").await;
+    rig.start("second").await;
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: the same between its two looks, while the harness renders what
+// came before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_between_the_looks_goes() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
+    let (root, pane) = (rig.root.clone(), rig.w.pane("c1").unwrap());
+    rig.between_the_looks(move |_| {
+        std::fs::write(root.join("type"), "first").unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !prompt_is(&pane, "first") {
+            assert!(Instant::now() < end, "not drawn");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    rig.start("second").await;
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: what the first look erased taken for the person's words at the
+// second, where it is still drawn, in a turn that waited for a dialog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_and_still_drawn_is_not_theirs() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
+    std::fs::write(rig.root.join("type"), "first").unwrap();
+    rig.drawn("first").await;
+    std::fs::write(rig.root.join("slow"), "").unwrap();
+    let (root, pane) = (rig.root.clone(), rig.w.pane("c1").unwrap());
+    rig.between_the_looks(move |w| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read(root.join("box")).unwrap().is_empty() {
+            assert!(Instant::now() < end, "not erased");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(prompt_is(&pane, "first"));
+        w.with("c1", |s| s.turn.as_mut().unwrap().dialog = true);
+    });
+    rig.start("second").await;
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: the next message typed into a dialog that gets the keys back once
+// what was put back over it is erased, or gone when the person answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_over_a_dialog_goes_and_the_next_waits_for_the_answer() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
+    rig.ask();
+    let pane = rig.w.pane("c1").unwrap();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    rig.start("second").await;
+    rig.put_back_over_the_dialog().await;
 }
 
 // Prevents: their words sent by the message behind one that was kept from them,
@@ -1229,6 +1486,279 @@ async fn a_stop_pressed_later_takes_it_back_too() {
     rig.w.terminal_tick().await;
     rig.until("left there", |rig| rig.read("box").is_empty())
         .await;
+}
+
+impl Rig {
+    /// Whether the end of the last turn, once stopped, says that Claude never
+    /// got its message.
+    async fn undelivered(&self) -> bool {
+        self.stop().await;
+        self.stopped().await;
+        let turn = format!("t{}", self.turns);
+        let report = || {
+            let calls = crate::cli::worker::tests_support::calls(&self.w);
+            let mut reports = calls.into_iter().map(|(_, payload)| payload);
+            reports.find(|p| p["turn_id"] == turn.as_str() && p["kind"] == "completed")
+        };
+        self.until("no end", |_| report().is_some()).await;
+        let report = report().unwrap();
+        assert_eq!(report["status"], "cancelled");
+        report["undelivered"] == true
+    }
+
+    /// The person's Resume, as the harness hands it over: `entry`'s message
+    /// again when its turn's end said that Claude never got it.
+    async fn resume(&mut self, again: Option<(&str, &str)>) {
+        let before = self.sent().len();
+        self.turns += 1;
+        let mut payload = json!({
+            "session_id": "c1", "turn_id": format!("t{}", self.turns), "harness": "claude-code",
+            "cwd": self.root,
+        });
+        match again {
+            Some((entry, message)) => {
+                payload["message"] = json!({ "role": "user", "content": message });
+                payload["user_entry_id"] = json!(entry);
+            }
+            None => payload["retry"] = json!(true),
+        }
+        assert_eq!(self.w.on_turn(payload).await["accepted"], true);
+        self.until("not sent", |rig| rig.sent().len() > before)
+            .await;
+    }
+}
+
+// Prevents: Resume after a Stop that came before Claude answered anything telling
+// Claude to go on with a message it doesn't have, which the Chat shows as sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_claude_never_had_is_handed_over_again() {
+    let mut rig = Rig::new();
+    crate::cli::worker::tests_support::record_calls(&rig.w);
+    for message in ["first", "/plain a", &long()] {
+        rig.send(message).await;
+        let entry = format!("e{}", rig.turns);
+        assert!(rig.undelivered().await, "{message}");
+        rig.resume(Some((&entry, message))).await;
+        let sent = rig.sent();
+        let twice = &sent[sent.len() - 2..];
+        let lines = message.contains('\n');
+        assert!(lines || twice == [message; 2], "{twice:?}");
+        assert!(!lines || twice.iter().all(|t| t.ends_with(" +4 lines]")));
+        // Nor was it dropped by being stopped once more.
+        assert!(rig.undelivered().await, "{message}");
+    }
+    // The next message goes alone, and a retry has nothing of the stopped ones.
+    rig.send("next").await;
+    rig.w.end_turn("c1", "failed", json!({}), false).await;
+    rig.resume(None).await;
+    let sent = rig.sent();
+    assert_eq!(sent[sent.len() - 2..], ["next", "continue"]);
+}
+
+// Prevents: a command that ran for a while run a second time by Resume; or a
+// message handed over again that Claude Code kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_ran_or_was_kept_is_not_handed_over_again() {
+    let mut rig = Rig::new();
+    crate::cli::worker::tests_support::record_calls(&rig.w);
+    rig.send("!sleep 30").await;
+    assert!(!rig.undelivered().await);
+    rig.until("left there", |rig| rig.read("box").is_empty())
+        .await;
+    rig.resume(None).await;
+    assert_eq!(rig.sent(), ["!sleep 30", "continue"]);
+    rig.w.end_turn("c1", "completed", json!({}), false).await;
+
+    std::fs::write(rig.root.join("keeps"), "").unwrap();
+    rig.send("first").await;
+    rig.transcript(&[
+        line("user", "first"),
+        line("user", "[Request interrupted by user]"),
+    ]);
+    assert!(!rig.undelivered().await);
+}
+
+/// Where the message stands when the retry comes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Late {
+    /// Erased, its turn over before.
+    Erased,
+    /// Erased, and the worker started again.
+    Saved,
+    /// Still in the prompt, for a worker that started again.
+    InThePrompt,
+    /// Nowhere: Claude Code started again too.
+    Gone,
+}
+
+// Prevents: the same loss where no turn's end can say it: the message was back
+// after its turn was over, or the worker or Claude Code started again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_types_the_message_that_was_back_too_late() {
+    use Late::*;
+    for (late, then, sent) in [
+        (Erased, None, "first"),
+        (Saved, None, "first"),
+        (InThePrompt, None, "first"),
+        (Gone, None, "first"),
+        // The person's own word, and not the worker's.
+        (InThePrompt, Some("continue"), "continue"),
+        (Saved, Some("second"), "second"),
+    ] {
+        let mut rig = Rig::new();
+        rig.send("first").await;
+        rig.w.end_turn("c1", "cancelled", json!({}), false).await;
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x1b").unwrap();
+        rig.w.with("c1", stopped);
+        rig.until("not back", |rig| rig.read("box") == "first")
+            .await;
+        if matches!(late, Erased | Saved) {
+            // Drawn a moment after it is on the disk.
+            let end = Instant::now() + Duration::from_secs(20);
+            while !rig.w.take_back("c1", &pane, true).await {
+                assert!(Instant::now() < end, "{late:?}: not taken back");
+                sleep_ms(20).await;
+            }
+            rig.until("left there", |rig| rig.read("box").is_empty())
+                .await;
+        }
+        if late != Erased {
+            rig.w.save_now().await.unwrap();
+            let again = worker(&rig.root);
+            again.load_state().await;
+            pane.close();
+            if late == Gone {
+                std::fs::write(rig.root.join("box"), "").unwrap();
+                std::fs::write(rig.root.join("gone"), "").unwrap();
+            }
+            rig.w = again;
+        }
+        match then {
+            None => rig.resume(None).await,
+            Some(message) => rig.send(message).await,
+        }
+        assert_eq!(rig.sent(), ["first", sent], "{late:?} {then:?}");
+        rig.until("still kept", |rig| {
+            rig.w.with("c1", |s| s.put_aside.clone()) == Some(None)
+        })
+        .await;
+    }
+}
+
+// Prevents: a Stop that runs on for seconds, because the look at the terminal, once a
+// second, erased the message first: words, a command, or what was sent into the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_is_over_whoever_erases_the_message() {
+    for (message, sent_into_it) in [("first", false), ("!sleep 30", false), ("first", true)] {
+        let mut rig = Rig::new();
+        rig.send(message).await;
+        // The Stop itself never finds it.
+        std::fs::write(rig.root.join("keeps"), "").unwrap();
+        rig.stop().await;
+        rig.w.with("c1", |s| {
+            let mut typed = s.typed.take().unwrap();
+            typed.entry.take_if(|_| sent_into_it);
+            give_back(s, typed);
+        });
+        let erased = Instant::now();
+        rig.stopped().await;
+        // The Stop waits a second in tests.
+        let took = erased.elapsed();
+        assert!(took < Duration::from_millis(700), "{message}: {took:?}");
+    }
+}
+
+// Prevents: a new session that hears what came before it twice, in the message that is
+// typed again after a Stop and in front of it; or never, because Claude Code started
+// again without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_came_before_goes_once_with_the_message_typed_again() {
+    for starts_again in [false, true] {
+        let mut rig = first_of_a_session().await;
+        rig.w.end_turn("c1", "cancelled", json!({}), false).await;
+        let pane = rig.w.pane("c1").unwrap();
+        pane.write(b"\x1b").unwrap();
+        rig.w.with("c1", stopped);
+        rig.until("not back", |rig| rig.read("box").ends_with(" lines]"))
+            .await;
+        let end = Instant::now() + Duration::from_secs(20);
+        while !rig.w.take_back("c1", &pane, true).await {
+            assert!(Instant::now() < end, "not taken back");
+            sleep_ms(20).await;
+        }
+        assert_eq!(rig.earlier().map(|owed| owed.sent), Some(false));
+        if starts_again {
+            rig.w.save_now().await.unwrap();
+            let again = worker(&rig.root);
+            again.load_state().await;
+            record_calls(&again);
+            reply(&again, RENDER_FN, move |_| json!({ "text": EARLIER }));
+            pane.close();
+            std::fs::write(rig.root.join("box"), "").unwrap();
+            std::fs::write(rig.root.join("gone"), "").unwrap();
+            rig.w = again;
+        }
+        rig.resume(None).await;
+        // Its five lines, as the first time, and not nine.
+        let sent = rig.sent();
+        let five = |text: &String| text.ends_with(" +4 lines]");
+        assert!(sent.len() == 2 && sent.iter().all(five), "{sent:?}");
+        assert_eq!(rig.earlier().map(|owed| owed.sent), Some(true));
+    }
+}
+
+// Prevents: a file that was named earlier in the chat sent again with a message that is
+// typed again, or the person told that it is missing.
+#[tokio::test]
+async fn a_file_of_what_came_before_is_not_the_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = worker(dir.path());
+    record_calls(&w);
+    let token = "@attachment(id=\"a2\")";
+    let text = format!("<earlier_conversation>\nSee {token}.\n</earlier_conversation>\n\nGo.");
+    let message = crate::cli::turns::user_message(&text);
+    assert_eq!(w.prompt_for("c1", &message).await, text);
+    assert!(calls(&w).is_empty());
+}
+
+// Prevents: a stopped message lost that the harness has no turn for: one that
+// waited behind a card, or several sent into a turn, which are back together.
+#[tokio::test]
+async fn a_message_no_turn_names_is_put_aside() {
+    let stopped = |texts: &[&str], entry: Option<&str>| Typed {
+        texts: texts.iter().map(|text| text.to_string()).collect(),
+        stopped: Some(now_ms()),
+        entry: entry.map(str::to_string),
+        ..Typed::new("")
+    };
+    let aside = |typed: Typed, borrowed: bool, untyped: bool| {
+        let mut s = Sess::new("s1", "/work");
+        let mut turn = crate::cli::sess::Turn::new("t1", 1);
+        (turn.entry, turn.borrowed, turn.untyped) = (Some("e1".into()), borrowed, untyped);
+        s.turn = Some(turn);
+        s.typed_entry = Some("e1".into());
+        give_back(&mut s, typed);
+        let typed_again = s.typed_entry.is_none();
+        (s.put_aside, s.turn.unwrap().untyped, typed_again)
+    };
+    let own = stopped(&["one"], Some("e1"));
+    assert_eq!(aside(own.clone(), false, false), (None, true, true));
+    let kept = |text: &str| Some(text.to_string());
+    assert_eq!(aside(own, true, false), (kept("one"), false, true));
+    let two = stopped(&["one", "two"], None);
+    assert_eq!(
+        aside(two.clone(), false, false),
+        (kept("one\ntwo"), false, false)
+    );
+    // The next message is on its way: they are dropped.
+    assert_eq!(aside(two, false, true), (None, true, false));
+    // A command ran, whatever is behind it; and an Escape in the terminal is
+    // the person's.
+    let ran = stopped(&["!make", "two"], None);
+    assert_eq!(aside(ran, false, false), (None, false, false));
+    let theirs = Typed::new("one");
+    assert_eq!(aside(theirs, false, false), (None, false, false));
 }
 
 // Prevents: what the person wrote in the terminal erased with the message.

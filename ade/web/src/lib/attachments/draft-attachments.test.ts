@@ -269,7 +269,6 @@ describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
         remove,
       ),
     ).resolves.toEqual([])
-    await releaseRemovedDraftAttachments('s-1', [stored], [], 'edit', remove)
     await releaseRemovedDraftAttachments(
       's-1',
       [stored],

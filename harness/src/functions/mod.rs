@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hold_queued;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
@@ -25,11 +26,15 @@ pub mod observers_list;
 pub mod on_session_deleted;
 pub mod outside;
 pub mod projects;
+pub mod repick_queued;
+pub mod resume;
 pub mod send;
+pub mod send_queued;
 pub mod session_tree;
 pub mod spawn;
 pub mod status;
 pub mod stop;
+pub mod stop_and_hold;
 pub mod sweep_pending;
 pub mod switch;
 pub mod system_prompt;
@@ -134,6 +139,19 @@ pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked 
 
 pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
 pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
+
+pub const HOLD_QUEUED_ID: &str = "harness::hold_queued";
+pub const HOLD_QUEUED_DESC: &str = "Internal control-plane: `held: true` holds one still-parked queued message by entry_id at its place while the person edits it, `held: false` lets it go on.";
+pub const REPICK_QUEUED_ID: &str = "harness::repick_queued";
+pub const REPICK_QUEUED_DESC: &str = "Internal control-plane: the person picked another model, effort or speed for the conversation: puts it into the still-parked queued messages that follow the conversation's (`options.model_follows` of their send), held or not. Nothing else of them changes. `changed` says how many.";
+pub const SEND_QUEUED_ID: &str = "harness::send_queued";
+pub const SEND_QUEUED_DESC: &str = "Internal control-plane: send one still-parked queued message now by entry_id (the console's Send now): a running turn takes it in, an idle session starts a turn with it. `sent` says what became of it.";
+
+pub const STOP_AND_HOLD_ID: &str = "harness::stop_and_hold";
+pub const STOP_AND_HOLD_DESC: &str = "Internal control-plane: a person's Stop that holds the session's queued messages where they are instead of writing them to the transcript; harness::resume_queued or the person's next message sends them. Safe to repeat.";
+
+pub const RESUME_QUEUED_ID: &str = "harness::resume_queued";
+pub const RESUME_QUEUED_DESC: &str = "Internal control-plane: release the session's held queued messages (held since a restart or a Stop); an idle session starts a turn with them. Safe to repeat.";
 
 pub const FILESYSTEM_GRANT_ID: &str = "harness::filesystem::grant";
 pub const FILESYSTEM_GRANT_DESC: &str =
@@ -593,6 +611,56 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         MOVE_QUEUED_ID,
         MOVE_QUEUED_DESC,
         |d, r| async move { send::move_queued(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        RESUME_QUEUED_ID,
+        RESUME_QUEUED_DESC,
+        |d, r| async move { crate::held_queue::resume(&d, r).await },
+    );
+    // A stopped chat goes on: the person's Resume, and what it would do.
+    register_internal(
+        iii,
+        deps,
+        resume::GET_ID,
+        resume::GET_DESC,
+        |d, r| async move { resume::get(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        resume::RESUME_ID,
+        resume::RESUME_DESC,
+        |d, r| async move { resume::resume(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        SEND_QUEUED_ID,
+        SEND_QUEUED_DESC,
+        |d, r| async move { send_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        HOLD_QUEUED_ID,
+        HOLD_QUEUED_DESC,
+        |d, r| async move { hold_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        REPICK_QUEUED_ID,
+        REPICK_QUEUED_DESC,
+        |d, r| async move { repick_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        STOP_AND_HOLD_ID,
+        STOP_AND_HOLD_DESC,
+        |d, r| async move { stop_and_hold::handle(&d, r).await },
     );
     // The console's ask card records (and reads back) what became of each card.
     register_internal(
@@ -1249,6 +1317,8 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
+            "harness::resume",
+            "harness::resume::get",
             "harness::usage-limits::list",
             "harness::usage-limits::check",
             "harness::usage-limits::carry-on",

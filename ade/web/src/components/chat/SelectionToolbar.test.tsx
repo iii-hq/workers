@@ -70,9 +70,71 @@ describe('SelectionToolbar', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     expect(toolbar()).toBeNull()
+    picked = { ...quote, text: 'other' }
+    fire(document, 'selectionchange')
+    expect(toolbar()).not.toBeNull()
     picked = null
     fire(document, 'selectionchange')
     expect(toolbar()).toBeNull()
+  })
+
+  // What reaches the window unclaimed stops the running agent.
+  const pressEscape = (init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    })
+    act(() => {
+      container.dispatchEvent(event)
+    })
+    return event
+  }
+
+  it('claims the Escape that hides it, and no other', () => {
+    expect(pressEscape().defaultPrevented).toBe(false)
+    fire(document, 'selectionchange')
+    expect(pressEscape().defaultPrevented).toBe(true)
+    expect(toolbar()).toBeNull()
+    expect(pressEscape().defaultPrevented).toBe(false)
+  })
+
+  it('stays hidden while a streaming reply scrolls, so the next Escape is free', () => {
+    fire(document, 'selectionchange')
+    pressEscape()
+    fire(window, 'scroll')
+    fire(window, 'resize')
+    fire(document, 'selectionchange')
+    expect(toolbar()).toBeNull()
+    expect(pressEscape().defaultPrevented).toBe(false)
+    // Marking the same words again is a new wish.
+    const text = container.querySelector('p') as HTMLElement
+    fire(text, 'pointerdown')
+    fire(text, 'pointerup')
+    expect(toolbar()).not.toBeNull()
+  })
+
+  it('claims it before the window hears it, whoever listened first', () => {
+    const heard: boolean[] = []
+    const listener = (event: Event) => heard.push(event.defaultPrevented)
+    window.addEventListener('keydown', listener)
+    fire(document, 'selectionchange')
+    pressEscape()
+    pressEscape()
+    window.removeEventListener('keydown', listener)
+    expect(heard).toEqual([true, false])
+  })
+
+  it('leaves an Escape that something else answered, or an input method has', () => {
+    fire(document, 'selectionchange')
+    pressEscape({ isComposing: true })
+    pressEscape({ keyCode: 229 })
+    container.addEventListener('keydown', (event) => event.preventDefault(), {
+      once: true,
+    })
+    pressEscape()
+    expect(toolbar()).not.toBeNull()
   })
 
   it('waits for the press to end, and a press elsewhere does not bring it back', () => {

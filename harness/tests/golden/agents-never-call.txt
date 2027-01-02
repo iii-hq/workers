@@ -42,6 +42,7 @@ harness::function::call
 harness::function::resolve
 harness::handoff::later
 harness::handoff::render
+harness::hold_queued
 harness::limits::always
 harness::limits::check
 harness::limits::forget
@@ -57,11 +58,17 @@ harness::outside::feed
 harness::outside::judge
 harness::outside::on-event
 harness::regenerate-title
+harness::repick_queued
+harness::resume
+harness::resume::get
+harness::resume_queued
 harness::retry
+harness::send_queued
 harness::side-chat::said
 harness::state::compare-and-set
 harness::state::get
 harness::state::list
+harness::stop_and_hold
 harness::switch
 harness::teardown
 harness::turn::report

@@ -38,6 +38,7 @@ const HARNESS_CAPS = {
   switch_from: false,
   switch_to: false,
   background: false,
+  steer: false,
 }
 
 function harness(

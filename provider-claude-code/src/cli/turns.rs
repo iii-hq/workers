@@ -1235,6 +1235,9 @@ impl Worker {
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
+            if !has_transcript {
+                s.earlier = Some(Default::default());
+            }
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks,
@@ -1573,6 +1576,8 @@ impl Worker {
                 turn.wake = key.starts_with(WAKE_PREFIX);
                 if turn.wake {
                     s.waking = false;
+                } else {
+                    crate::cli::earlier::begins_at(s, entry_id);
                 }
                 let ended = std::mem::take(&mut s.ended_without_turn);
                 // Claude Code's sign-in error that came before a wake's
@@ -1612,6 +1617,13 @@ impl Worker {
             } else {
                 Plan::Run
             };
+            if payload["retry"] == true {
+                // Kept until it is typed.
+                let put_aside = s.put_aside.as_deref().map(user_message);
+                s.unsent = s.unsent.take().or(put_aside);
+            } else {
+                s.put_aside = None;
+            }
             let (message, delivers) =
                 turn_message(&payload, &plan, &mut s.unsent, s.typed_entry.as_deref());
             // What a Run types is the person's message unless it is a retry's
@@ -1770,15 +1782,15 @@ impl Worker {
         want: Want,
         restart: Option<SignInRestart>,
     ) {
-        let turn_id = match self
+        let (turn_id, started) = match self
             .ensure_claude_for(id, &want, Owner::Turn(turn_id), restart.as_ref())
             .await
         {
-            Ok(_) => turn_id.to_string(),
+            Ok(started) => (turn_id.to_string(), started),
             // The prompt goes in the turn the trust card's answer opened.
             Err(EnsureError::NotTrusted(_)) => {
                 match self.trust_then_start(id, turn_id, &want).await {
-                    Some(turn) => turn,
+                    Some(turn) => (turn, true),
                     None => return,
                 }
             }
@@ -1830,6 +1842,11 @@ impl Worker {
         // Stopped while Claude Code started or the files came: nothing is
         // typed, and the Stop's grace ends the turn as cancelled.
         let stopped = || !self.turn_runs(id, &turn_id);
+        let aside = match &restart {
+            None => self.still_there(id, &turn_id, started).await,
+            Some(_) => None,
+        };
+        let message = aside.as_ref().unwrap_or(message);
         let Some(said) = unless(stopped, self.prompt_for(id, message)).await else {
             return;
         };
@@ -1866,11 +1883,29 @@ impl Worker {
         }
         let mut prompt = text.clone();
         let trimmed = text.trim();
-        let slash = trimmed.starts_with('/')
+        let other_session = other_session(trimmed);
+        if matches!(other_session, Some(OtherSession::Command)) {
+            tracing::info!(turn = %turn_id, "nothing typed: Claude Code would start a session the Chat doesn't follow");
+            self.end_turn_of(
+                id,
+                Some(&turn_id),
+                "failed",
+                json!({ "reason": OTHER_SESSION }),
+                false,
+            )
+            .await;
+            return;
+        }
+        // Claude Code runs no command from it, so it is none.
+        let slash = other_session.is_none()
+            && trimmed.starts_with('/')
             && trimmed
                 .chars()
                 .nth(1)
                 .is_some_and(|c| c.is_ascii_alphabetic());
+        if let Some(OtherSession::Sentence(words)) = other_session {
+            prompt = words;
+        }
         if slash {
             // A slash command: it may answer in the transcript, run as a prompt, or open a screen.
             let rest = &trimmed[1..];
@@ -1884,13 +1919,31 @@ impl Worker {
                 }
             });
         }
+        // First: a message that is taken back leaves them owed again.
+        let mut waited = self.with(id, waited_for_dialog) == Some(true);
+        if let Some(pane) = self.pane(id) {
+            let stopped = || !self.turn_runs(id, &turn_id);
+            self.clear_prompt(id, &pane, waited, stopped).await;
+            if stopped() {
+                return;
+            }
+            // Words that kept it stay known. What was taken back can still be drawn,
+            // and is not the person's.
+            waited = false;
+        }
+        let earlier = self.earlier_for(id, &prompt, entry.as_deref()).await;
+        if !self.turn_runs(id, &turn_id) {
+            // Stopped while they were rendered: typed now, they could run into
+            // the next message.
+            self.with(id, crate::cli::earlier::not_sent);
+            return;
+        }
+        if let Some(earlier) = earlier {
+            prompt = format!("{earlier}\n\n{prompt}");
+        }
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let waited = self.with(id, |s| {
-                    let turn = s.turn.as_ref();
-                    turn.is_some_and(|t| t.dialog || t.waited.is_some())
-                }) == Some(true);
                 let clear = self.clear_prompt(id, &pane, waited, stopped).await;
                 if stopped() {
                     Ok(Entered::Stopped)
@@ -1898,7 +1951,8 @@ impl Worker {
                     Ok(Entered::Untyped)
                 } else {
                     // Known before the Enter: a short command is over at once.
-                    let message = Typed::new(&prompt);
+                    let mut message = Typed::new(&prompt);
+                    message.entry = entry.clone();
                     let paste = message.id.clone();
                     self.with(id, |s| s.typed = Some(message));
                     self.save_state();
@@ -1915,6 +1969,9 @@ impl Worker {
             }
             None => Err("no terminal attached".to_string()),
         };
+        if !matches!(typed, Ok(Entered::Pressed | Entered::Theirs)) {
+            self.with(id, crate::cli::earlier::not_sent);
+        }
         match typed {
             Ok(entered @ (Entered::Pressed | Entered::Theirs)) => {
                 // Handed over: a retry of this turn continues the conversation,
@@ -1923,6 +1980,7 @@ impl Worker {
                     if s.unsent.as_ref() == Some(message) {
                         s.unsent = None;
                     }
+                    s.put_aside = None;
                     if let Some(entry) = &entry {
                         s.typed_entry = Some(entry.clone());
                     }
@@ -1981,6 +2039,45 @@ impl Worker {
                 .await;
             }
         }
+    }
+
+    /// For a turn with no message of its own (a retry): the stopped one that
+    /// still stood in the prompt until now (the worker started again meanwhile,
+    /// say). The turn types it, where it would tell Claude to go on with what
+    /// Claude doesn't have. `started`: Claude Code just did, with a new prompt.
+    async fn still_there(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        started: bool,
+    ) -> Option<Value> {
+        let has_none = |s: &mut Sess| {
+            let turn = s.turn.as_ref().filter(|turn| turn.id == turn_id);
+            turn.is_some_and(|turn| !turn.untyped && !turn.stopping)
+        };
+        if self.with(id, has_none) != Some(true) {
+            return None;
+        }
+        let pane = self.pane(id)?;
+        // With the person's words there the turn stops at them by itself, before it types.
+        let waited = self.with(id, waited_for_dialog) == Some(true);
+        self.clear_prompt(id, &pane, waited, || !self.turn_runs(id, turn_id))
+            .await;
+        if started {
+            // What it kept before is in its transcript.
+            self.catch_up(id).await;
+        }
+        self.with(id, |s| {
+            if started && has_none(s) {
+                crate::cli::put_back::gone(s, &pane);
+            }
+            let turn = s.turn.as_mut().filter(|turn| turn.id == turn_id)?;
+            let message = user_message(s.put_aside.as_ref()?);
+            turn.untyped = true;
+            s.unsent = Some(message.clone());
+            Some(message)
+        })
+        .flatten()
     }
 
     /// The folder is not trusted yet: asks the person on a card, trusts it
@@ -2269,6 +2366,10 @@ impl Worker {
             expected
         };
         let mut dropped = false;
+        // For a cancelled end: the queue goes on after a switch of the account, and is
+        // held when somebody stopped Claude Code, in its terminal or with a card's
+        // Stop. For its own stops the harness does not look at this.
+        let mut stopped_by = "person";
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
@@ -2277,6 +2378,9 @@ impl Worker {
                 let turn = s.turn.take_if(|t| !left || (t.left && !t.stopping))?;
                 if turn.left {
                     s.left_ended = Some(turn.id.clone());
+                }
+                if turn.switched {
+                    stopped_by = "switch";
                 }
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
@@ -2413,7 +2517,11 @@ impl Worker {
                 tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
             }
         }
-        self.send_end(end_report(id, &turn, status, extra)).await;
+        let mut end = end_report(id, &turn, status, extra);
+        if status == "cancelled" {
+            end["stopped_by"] = json!(stopped_by);
+        }
+        self.send_end(end).await;
         // A name the harness did not take goes out again.
         self.queue_name(id, None);
     }
@@ -3079,6 +3187,11 @@ impl Worker {
                 if let Some(pane) = me.pane(&id)
                     && me.take_back(&id, &pane, true).await
                 {
+                    break;
+                }
+                // The look at the terminal, once a second, was faster.
+                let taken = |s: &mut Sess| s.turn.as_ref().is_some_and(|turn| turn.taken_back);
+                if me.with(&id, taken) == Some(true) {
                     break;
                 }
             }
@@ -4001,6 +4114,32 @@ enum Recovery {
     End { turn_id: String, cancelled: bool },
 }
 
+const OTHER_SESSION: &str = "Claude Code would start another session in its own window, which this chat doesn't follow, so nothing was sent. Send /clear on its own to start a fresh session here; it needs a harness worker that has it.";
+
+/// A message that Claude Code answers with another session in its window.
+#[derive(Debug, PartialEq)]
+enum OtherSession {
+    /// Its command and nothing else.
+    Command,
+    /// More words: the person wrote a sentence. This is how it goes in, its
+    /// first word in quotes: Claude Code runs a command behind a space or a
+    /// line break too (tried with 2.1.357).
+    Sentence(String),
+}
+
+/// `/clear` and its other names. The harness keeps a bare `/clear` to itself
+/// ([`crate::cli::release`]); an older one hands it over.
+fn other_session(text: &str) -> Option<OtherSession> {
+    let (name, rest) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
+    let known = ["/clear", "/reset", "/new"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known));
+    known.then(|| match rest.trim().is_empty() {
+        true => OtherSession::Command,
+        false => OtherSession::Sentence(format!("\"{name}\"{rest}")),
+    })
+}
+
 /// Whether `failure` is one the proxy saw (a usage limit, an account with no
 /// token): what a turn ends on rather than Claude Code's own error.
 fn proxy_failure(failure: Option<&crate::cli::accounts::Failure>) -> bool {
@@ -4133,9 +4272,9 @@ pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> V
             payload[k] = v;
         }
     }
-    if status == "failed" && turn.untyped && !turn.borrowed {
-        // Failed before Claude Code got the message: the harness's retry
-        // hands it over again, even after this worker restarts.
+    if matches!(status, "failed" | "cancelled") && turn.untyped && !turn.borrowed {
+        // Ended before Claude Code got the message: the harness's retry, or its
+        // resume after a stop, hands it over again, even after this worker restarts.
         payload["undelivered"] = json!(true);
     }
     payload
@@ -4197,8 +4336,18 @@ fn turn_message(
     }
 }
 
+/// Whether the turn's message waited for a dialog, or behind a card.
+fn waited_for_dialog(s: &mut Sess) -> bool {
+    let turn = s.turn.as_ref();
+    turn.is_some_and(|t| t.dialog || t.waited.is_some())
+}
+
 pub(crate) fn retry_message() -> Value {
-    json!({ "role": "user", "content": [{ "type": "text", "text": RETRY_PROMPT }] })
+    user_message(RETRY_PROMPT)
+}
+
+pub(crate) fn user_message(text: &str) -> Value {
+    json!({ "role": "user", "content": [{ "type": "text", "text": text }] })
 }
 
 /// One look at the session sitting idle, for the turn `expected`.
@@ -4479,14 +4628,16 @@ mod tests {
     // Claude Code got the person's message (no proxy for a pinned account,
     // Claude Code that did not start).
     #[test]
-    fn a_turn_that_failed_before_typing_its_message_reports_it_undelivered() {
+    fn a_turn_that_ended_before_typing_its_message_reports_it_undelivered() {
         let mut turn = Turn::new("t1", 1);
         turn.untyped = true;
         let failed = end_report("s1", &turn, "failed", json!({ "reason": "no proxy" }));
         assert_eq!(failed["undelivered"], true);
         assert_eq!(failed["reason"], "no proxy");
         let cancelled = end_report("s1", &turn, "cancelled", json!({}));
-        assert!(cancelled.get("undelivered").is_none());
+        assert_eq!(cancelled["undelivered"], true);
+        let completed = end_report("s1", &turn, "completed", json!({}));
+        assert!(completed.get("undelivered").is_none());
         turn.untyped = false;
         let typed = end_report("s1", &turn, "failed", json!({}));
         assert!(typed.get("undelivered").is_none());
@@ -4905,6 +5056,23 @@ esac
             "{why}"
         );
         assert!(!why.contains("CLAUDE_CONFIG_DIR"), "{why}");
+    }
+
+    #[test]
+    fn a_command_for_another_session_is_told_from_a_sentence() {
+        for text in ["/clear", "/Reset", "/new"] {
+            assert_eq!(other_session(text), Some(OtherSession::Command), "{text}");
+        }
+        for (text, words) in [
+            ("/clear the table", "\"/clear\" the table"),
+            ("/new\nroute for this", "\"/new\"\nroute for this"),
+        ] {
+            let sentence = OtherSession::Sentence(words.into());
+            assert_eq!(other_session(text), Some(sentence), "{text}");
+        }
+        for text in ["/clearance", "/news", "clear", "/", "", "/compact"] {
+            assert_eq!(other_session(text), None, "{text}");
+        }
     }
 
     #[test]

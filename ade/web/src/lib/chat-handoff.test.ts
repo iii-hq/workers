@@ -51,6 +51,23 @@ describe('handoffTranscript', () => {
     expect(text).not.toContain('hidden')
   })
 
+  // Prevents: a handover that brings back what /clear put away.
+  it('tells nothing from before a fresh session', () => {
+    const text = handoffTranscript([
+      ...transcript,
+      {
+        id: 'line',
+        role: 'system',
+        kind: 'compaction',
+        cleared: true,
+        content: 'New session',
+        createdAt: 9,
+      },
+      { id: 'u9', role: 'user', content: 'Start over.', createdAt: 10 },
+    ])
+    expect(text).toBe('Person: Start over.')
+  })
+
   it('keeps the newest part of a long chat', () => {
     const long = Array.from(
       { length: 400 },
@@ -110,12 +127,13 @@ describe('summarizeForHandoff', () => {
 describe('handoffMessage', () => {
   const from = { title: 'Fix the login bug', sessionId: 'sess-1' }
 
+  // Prevents, too: the new agent sent to read what /clear put away.
   it('names the earlier chat and how to read it, then asks to carry on', () => {
     expect(handoffMessage('  S  ', from)).toBe(
       [
         'Continuing from an earlier chat "Fix the login bug". Here is a summary of it:',
         'S',
-        'If you need more than this summary, read that chat with session::messages {"session_id":"sess-1"}. Carry on from where it left off.',
+        'If you need more than this summary, read that chat with session::messages {"session_id":"sess-1","include_custom":true,"custom_types":["compaction"]}. Where a compaction entry there has `cleared: true`, nothing above the last such entry is part of this work. Carry on from where it left off.',
       ].join('\n\n'),
     )
   })

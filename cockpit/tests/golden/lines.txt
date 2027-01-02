@@ -181,6 +181,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks
@@ -390,6 +391,7 @@ harness::handoff::render  asks
 harness::harnesses::commands  asks
 harness::harnesses::list  asks
 harness::harnesses::models  asks
+harness::harnesses::on-changed  asks
 harness::hook::on-post-call  asks
 harness::hook::on-post-generate  asks
 harness::hook::on-post-turn  asks
