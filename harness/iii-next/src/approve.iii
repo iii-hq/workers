@@ -14,8 +14,9 @@ fn allowed(c: Call, t: Talk): Pass {
     call = { ..c, arguments: heard.input.dig("call.arguments").or(c.arguments) }
     if heard.held_by != None && is_there(c) { return Holds { call, hold: { by: heard.held_by } } }
   }
-  const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
   const all = parts(call)
+  all.map(x => private_to(x)).compact().get(0) ?> { Some(why) => { return Stops(failed("${why} Nothing ran.", "policy_denied")) }, None => {} }
+  const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
   const words = all.map(x => word_on(p, x, t.always))
   all.indexed().find(x => words[x.index] == No) ?> { Some(x) => { return Stops(failed("`${x.value.function_id}` is not allowed in this conversation. Nothing ran.", "policy_denied")) }, None => {} }
   if c.hold != None || words.all(w => w == Yes) || !is_there(c) { return Runs(call) }
@@ -78,21 +79,18 @@ fn part(function_id: String, arguments: Json): Call = { id: "", function_id, arg
 fn typed(command: String): Call[] {
   const words = ["\"", "'", " ", "\\n", "\\t", "/", "\\", "(", ")", ";", "|", "&", "=", ",", "[", "]", "`", "$", "{", "}", "<", ">"].fold([command], (all, by) => all.flat_map(w => w.split(by)))
   if !words.contains("iii") { return [] }
-  return [part(UNREAD, {})].concat(words.filter(w => w.contains("::")).map(w => part(w, {})))
+  // A command that only looks for the name of an accessor does not call it.
+  const calls_it = ["call", "trigger", "t"].any(v => words.contains(v))
+  return [part(UNREAD, {})].concat(words.filter(w => w.contains("::") && (calls_it || !is_accessor(w))).map(w => part(w, {})))
 }
 fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says {
   const id = c.function_id
   if id == UNREAD { return AsksEach }
-  if named(PEOPLES, id) || named(p.deny, id) || is_private(c) { return No }
+  if named(PEOPLES, id) || named(p.deny, id) || private_to(c) != None { return No }
   if !named(reach(p), id) { return No }
   if named(p.ask_each, id) { return AsksEach }
   if named(p.allow, id) || always.contains({ function_id: id, namespace: c.namespace }) { return Yes }
   return Asks
-}
-/// What the harness and the approval gate keep is not for an agent to write.
-fn is_private(c: Call): Bool {
-  const scope = c.arguments.text_at("scope").or("")
-  return ["state::set", "state::update", "state::delete", "state::compare-and-set"].contains(c.function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_"))
 }
 
 // The card of a call.

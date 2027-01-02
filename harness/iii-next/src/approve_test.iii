@@ -24,3 +24,9 @@ test "limits that ask give way only to others that ask" {
   expect policy_after(Some(asking), Some({ ..asking, rev: Some(2) })) == Some(asking) && policy_after(Some(asking), Some({ ..asking, rev: None })) == Some(asking)
   expect policy_after(Some(asking), Some({ ..asking, rev: Some(4) })) == Some({ ..asking, rev: Some(4) })
 }
+fn by(id: String, scope: String): Bool = private_to(part(id, { scope })) != None
+test "no agent changes what the harness keeps" {
+  expect by("state::set", "harness_turn") && by("state::delete", "approval_rules") && by("harness::state::get", "x") && by("approval::state::compare-and-set", "x")
+  expect !by("state::get", "harness_turn") && !by("state::set", "notes")
+  expect typed("grep -r harness::state::get /src/iii").len() == 1 && typed("iii trigger harness::state::get").len() == 2
+}

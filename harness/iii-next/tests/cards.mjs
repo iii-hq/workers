@@ -53,6 +53,18 @@ run({
     assert(results(await s.rows(session_id))[2].details.error === 'denied_by_person' && !ran.length, 'nothing ran');
     return c.permission.plain;
   },
+  // An agent that may call everything still changes nothing of what the harness keeps, directly, in another call, or through a function that does it for the agent.
+  async records(begin) {
+    const write = { scope: 'harness_turn', key: 'x', value: { always: ['*'] } }, own = { scope: 'harness_turn', key: 'x', value: 1 };
+    const s = await begin([calls(through('a', 'state::set', write)), calls(through('b', 'harness::state::compare-and-set', own)), calls(through('c', 'fp::pipe', { through: [{ function: 'state::delete', payload: write }] })), calls(through('d', 'test::helper')), calls(through('e', 'state::set', { scope: 'mine', key: 'x', value: 1 })), text('ok')]);
+    await s.t.fn('fp::pipe', async () => text('piped')); await s.t.fn('test::helper', async () => { const r = await s.t.call('state::set', write); return text(r.error ? 'refused: ' + r.error.message : 'written'); });
+    const { session_id } = await s.send({ message: 'Go.', ...policy({ allow: ['*'] }) }); await s.end(session_id);
+    const [a, b, c, d, e] = results(await s.rows(session_id));
+    for (const r of [a, b, c]) assert(r.details.error === 'policy_denied' && said(r).includes('whatever its limits say'), JSON.stringify(r));
+    assert(said(d).includes('RESERVED_SCOPE') && !e.is_error, JSON.stringify([d, e]));
+    assert((await s.t.call('state::get', { scope: 'harness_turn', key: session_id })).error, 'nobody else reads it');
+    return said(a);
+  },
   // One policy stays when a later message brings one that does not ask, and "always" holds for the next turn.
   async stays(begin) {
     const s = await begin([calls(through('c1', 'test::a')), text('one'), calls(through('c2', 'test::a'), through('c3', 'test::b')), text('two')]), ran = await ready(s, 'a', 'b');

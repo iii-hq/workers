@@ -1,5 +1,6 @@
 // Ready once the steps have a queue: without one no turn would run.
 fn start() throws StartError {
+  claim_scopes()
   define_queue()?
   Ready.set("", now())
   on_ready("ready", now())

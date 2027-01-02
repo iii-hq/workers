@@ -48,7 +48,7 @@ export type Ask = {
 const ASK = "harness::ask"
 const WITHDRAW = "harness::ask::withdraw"
 const ASKS = "harness_ask"
-/// Cards with a time at which they expire, in the order of that time.
+/// Cards with a time at which they expire.
 const DUE = "harness_ask_due"
 
 /// A question waits on a person: the card as it is shown.
@@ -143,8 +143,10 @@ fn fault_of(r: AskRequest): String? {
 fn place(a: Ask): String = "${a.session_id}/${a.question_id}"
 /// Shows an open card. Nothing happens when it is shown already, or when it is over by now.
 fn show(a: Ask, t: Talk) {
-  a.expires_at ?> { Some(at) => { ask("state::set", { scope: DUE, key: "${at}/${place(a)}", value: { at, session_id: a.session_id, question_id: a.question_id } }) }, None => {} }
-  if ask("state::compare-and-set", { scope: ASKS, key: place(a), value: a }).bool_at("swapped") != Some(true) { return }
+  a.expires_at ?> { Some(at) => put(DUE, place(a), { at, session_id: a.session_id, question_id: a.question_id }), None => {} }
+  if kept(ASKS, place(a)) != null { return }
+  rewrite(ASKS, a.session_id, ids => if ids.items().contains(a.question_id) { ids } else { ids.items().concat([a.question_id]) })
+  if !swap(ASKS, place(a), null, a).swapped { return }
   on_ask(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.deliver_to, root_of(t))
 }
 /// Takes the cards that are over out of the record, shows them as they ended, and tells so. Who settles a card does it, and after a
@@ -152,7 +154,7 @@ fn show(a: Ask, t: Talk) {
 fn file_cards(session_id: String) execution { in_order } {
   const t = load(session_id) ?> { Some(t) => t, None => { return } }
   for a in t.cards.filter(a => !is_open(a)) {
-    ask("state::set", { scope: ASKS, key: place(a), value: a })
+    put(ASKS, place(a), a)
     let mine = false
     change(session_id, n => {
       mine = n.cards.any(c => c.question_id == a.question_id)
@@ -161,7 +163,7 @@ fn file_cards(session_id: String) execution { in_order } {
     if mine { on_ask_settled(a.session_id, a.question_id, a.turn_id, a.questions, a.about, a.asked_at, a.asked_by, a.state, a.on_expiry, a.expires_in_min, a.expires_at, a.permission, a.deliver_to, root_of(t), a.answers, a.answer_text, a.by, a.outcome, a.settled_at, a.withdraw) }
   }
 }
-fn filed(session_id: String, question_id: String): Ask? = ask("state::get", { scope: ASKS, key: "${session_id}/${question_id}" }).read<Ask>()
+fn filed(session_id: String, question_id: String): Ask? = kept(ASKS, "${session_id}/${question_id}").read<Ask>()
 
 /// The cards of a conversation, or of all, also those that are over.
 export fn ask_list as "ask::list"(
@@ -169,22 +171,25 @@ export fn ask_list as "ask::list"(
   /// The last key returned by the previous page (exclusive).
   cursor: String?,
 ): { entries: Ask[], cursor: String? } {
-  const most = max(1, min(limit.or(100), 200))
+  const most = limit.or(100).clamp(1, 200)
   let found: Ask[] = []
-  let after = cursor
-  while true {
-    const q: Json = { scope: ASKS, limit: most }
-    const page = ask("state::entries", q.also("prefix", session_id.map(s => "${s}/")).also("cursor", after))
-    for e in page.items_at("entries") {
-      after = e.text_at("key")
-      const a = e.get("value").then(v => v.read<Ask>()) ?> { Some(a) => a, None => { continue } }
-      if state != None && state != Some(a.state) { continue }
-      found.push(a)
-      if found.len() == most { return { entries: found, cursor: after } }
-    }
-    if page.text_at("next_cursor") == None { return { entries: found } }
+  if session_id == None {
+    const all = all_kept(ASKS).map(v => v.read<Ask>()).compact().filter(a => state == None || state == Some(a.state)).sorted_by(a => place(a))
+    found = all.filter(a => cursor.map(c => place(a) > c).or(true)).take(most + 1)
   }
+  for s in [session_id].compact() {
+    const ids = ids_of(s)
+    const from = cursor.then(c => ids.indexed().find(i => "${s}/${i.value}" == c)).map(i => i.index + 1).or(0)
+    for some in ids.skip(from).chunks(32) {
+      found = found.concat(some.map(id => spawn filed(s, id)).map(f => f.join()).compact().filter(a => state == None || state == Some(a.state)))
+      if found.len() > most { break }
+    }
+  }
+  const page = found.take(most)
+  return { entries: page, cursor: if found.len() > most { page.get(most - 1).map(a => place(a)) } else { None } }
 }
+/// The cards of a conversation in the order in which they were asked, so that nobody has to go over those of all others.
+fn ids_of(session_id: String): String[] = kept(ASKS, session_id).items().map(i => i.string()).compact()
 
 // What a person does with a card.
 
@@ -323,12 +328,11 @@ fn is_person(key: String?): Bool = key != None && baggage("iii.session.id") == N
 cron::on-tick { expression: "0 * * * * *" } ~> () => { expire() }
 
 fn expire() execution { in_order } {
-  const page = ask("state::entries", { scope: DUE, limit: 100 })
-  for e in page.items_at("entries") {
-    const v = e.get("value").or({})
-    if v.int_at("at").or(0) > now() { return }
-    expire_card(v.text_at("session_id").or(""), v.text_at("question_id").or(""))
-    ask("state::delete", { scope: DUE, key: e.text_at("key") })
+  for v in all_kept(DUE).filter(v => v.int_at("at").or(0) <= now()).sorted_by(v => v.int_at("at").or(0)) {
+    const session_id = v.text_at("session_id").or("")
+    const question_id = v.text_at("question_id").or("")
+    expire_card(session_id, question_id)
+    swap(DUE, "${session_id}/${question_id}", v, null)
   }
 }
 fn expire_card(session_id: String, question_id: String) {
@@ -347,6 +351,7 @@ fn expire_card(session_id: String, question_id: String) {
 }
 /// The card stays open for a late answer, and is shown as expired as long as nobody gave one.
 fn show_expired(session_id: String, question_id: String) {
-  const was = ask("state::get", { scope: ASKS, key: "${session_id}/${question_id}" })
-  if was.text_at("state") == Some("open") { ask("state::compare-and-set", { scope: ASKS, key: "${session_id}/${question_id}", expected: was, value: was.and("state", "expired") }) }
+  const key = "${session_id}/${question_id}"
+  const was = kept(ASKS, key)
+  if was.text_at("state") == Some("open") { swap(ASKS, key, was, was.and("state", "expired")) }
 }

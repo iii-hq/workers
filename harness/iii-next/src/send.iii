@@ -39,7 +39,7 @@ export fn send(
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
   const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key))?
-  idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+  idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
   return sent
 }
 /// What a send with this key gave before. The first one claims the key, so that another process can not send the same meanwhile. A claim
@@ -48,12 +48,12 @@ const CLAIM = 15000
 type Claim = { claimed: Int }
 fn sent_before(key: String, id: String): Sent? {
   const claim: Json = { claimed: now() }
-  const first = call("state::compare-and-set", { scope: SENT, key, value: claim })
-  if first.bool_at("swapped") == Some(true) { return None }
+  const first = swap(SENT, key, null, claim)
+  if first.swapped { return None }
   for _ in 0..40 {
-    const there = call("state::get", { scope: SENT, key })
+    const there = kept(SENT, key)
     there.read<Sent>() ?> { Some(s) => { return Some(s) }, None => {} }
-    if now() - there.int_at("claimed").or(0) > CLAIM && call("state::compare-and-set", { scope: SENT, key, expected: there, value: claim }).bool_at("swapped") == Some(true) { return None }
+    if now() - there.int_at("claimed").or(0) > CLAIM && swap(SENT, key, there, claim).swapped { return None }
     sleep(250)
   }
   return Some({ session_id: id, turn_id: "" })
