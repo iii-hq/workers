@@ -500,6 +500,10 @@ interface ChatViewProps {
   }
   /** The pane edge the side panel hugs: opposite the conversation list. */
   asideSide?: 'left' | 'right'
+  /** False for a chat that opens by itself while somebody writes elsewhere. */
+  takesCaret?: boolean
+  /** Somebody has written, attached or sent something here. */
+  onUsed?: () => void
 }
 
 /** The Judge row while no judge worker's picker is registered. */
@@ -589,6 +593,8 @@ export function ChatView({
   onCompactConversation,
   side,
   asideSide = 'right',
+  takesCaret = true,
+  onUsed,
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
@@ -1171,7 +1177,7 @@ export function ChatView({
   ])
   // This view is keyed by conversation, so mounting IS opening a session:
   // the caret belongs in the composer, on the devices where that is free.
-  const focusComposerOnOpen = useMediaQuery(DESKTOP_POINTER_QUERY)
+  const focusComposerOnOpen = useMediaQuery(DESKTOP_POINTER_QUERY) && takesCaret
 
   /* What the model on the other end can do with a picture, read at send time
  rather than closed over: the send and edit-queued callbacks are built
@@ -2735,9 +2741,12 @@ export function ChatView({
     : conversation.draftText
   const handleComposerTextChange = useCallback(
     (text: string, places?: DraftPlaces) => {
+      // The composer reports only what somebody changed, never the draft it
+      // was opened with.
+      onUsed?.()
       conversationsCtx?.setDraftText(conversation.id, text, places)
     },
-    [conversationsCtx, conversation.id],
+    [conversationsCtx, conversation.id, onUsed],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -2753,6 +2762,7 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
+      if (change.reason !== 'hydrate') onUsed?.()
       if (composerGeneration === composerGenerationRef.current) {
         conversationsCtx?.setDraftAttachments(
           conversation.id,
@@ -2769,7 +2779,7 @@ export function ChatView({
       conversationsCtx?.setDraftAttachments(conversation.id, all, change)
       for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
-    [conversationsCtx, conversation.id, composerGeneration],
+    [conversationsCtx, conversation.id, composerGeneration, onUsed],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -2860,6 +2870,8 @@ export function ChatView({
   const beginFirstSend = conversationsCtx?.beginFirstSend
   const submit = useCallback(
     async (submitted: ComposerSubmitPayload) => {
+      // Also for a send that is refused: its message comes back into this chat.
+      onUsed?.()
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
       const conversationId = conversation.id
@@ -3876,6 +3888,7 @@ export function ChatView({
       harnessSwitch.followMove,
       beginFirstSend,
       conversation.draft,
+      onUsed,
     ],
   )
 
@@ -5771,6 +5784,7 @@ export function ChatView({
                 insertsWait={preparing > 0}
                 dropHeld={failedSwitches}
                 onHeldDropped={tellNotSent}
+                onHeld={onUsed}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

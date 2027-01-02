@@ -638,6 +638,23 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --target x86_64-unknown-linux-musl
 
+      # This runner's disk cannot clone files, and cloning is another call on
+      # Linux than on a Mac: the fast checkout's tests get a disk that can.
+      - name: Fast checkout on Btrfs (ide)
+        if: matrix.worker == 'ide'
+        env:
+          III_TEST_MUST_CLONE: "1"
+        run: |
+          sudo apt-get install -y btrfs-progs \
+            || { sudo apt-get update && sudo apt-get install -y btrfs-progs; }
+          truncate -s 3G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir /mnt/btrfs
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/btrfs
+          sudo chmod 1777 /mnt/btrfs
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --test worktree_fast_checkout
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --lib -- worktree::
+
       # Boots the worker against a live engine as the registry publish does.
       # Voice boots its release archive instead (interface-smoke below).
       - name: Interface boot smoke
@@ -835,7 +852,10 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      # This disk can clone files, so the fast checkout's tests must not skip.
       - name: Run tests
+        env:
+          III_TEST_MUST_CLONE: "1"
         run: cargo test --locked --all-features
 
   sandbox-libkrun-vm-linux:

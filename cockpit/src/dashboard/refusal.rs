@@ -26,6 +26,16 @@ pub const HARNESS_UNAVAILABLE: &str = "COCKPIT_HARNESS_UNAVAILABLE";
 pub const TALK_MISSING: &str = "COCKPIT_TALK_MISSING";
 pub const TALK_OLD: &str = "COCKPIT_TALK_OLD";
 
+/// Not for whoever calls, whatever they ask.
+pub const FORBIDDEN: &str = "COCKPIT_FORBIDDEN";
+/// `cockpit::open`: the address is none, or names what is not there.
+pub const BAD_ADDRESS: &str = "COCKPIT_BAD_ADDRESS";
+pub const UNKNOWN_WORKER: &str = "COCKPIT_UNKNOWN_WORKER";
+pub const UNKNOWN_CHAT: &str = "COCKPIT_UNKNOWN_CHAT";
+pub const UNKNOWN_DEVICE: &str = "COCKPIT_UNKNOWN_DEVICE";
+/// The app in front does not know how to open that.
+pub const APP_TOO_OLD: &str = "COCKPIT_APP_TOO_OLD";
+
 /// Characters in a message: the names of 24 views fit in it.
 const MAX_MESSAGE: usize = 2_000;
 
