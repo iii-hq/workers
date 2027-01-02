@@ -68,7 +68,12 @@ fn row(m: &Model) -> Value {
     let mut row = json!({"id":m.id,"name":m.name,"contextWindow":m.window,"maxTokens":m.room(),
                        "supportsTools":true,"input":input,"reasoning":!m.efforts.is_empty()});
     if !m.efforts.is_empty() {
-        row["thinking"] = json!({"mode":"effort","efforts":m.efforts});
+        // Else omp turns the level into a number of tokens for Messages.
+        let mode = match m.speaks {
+            Speaks::Messages => "anthropic-adaptive",
+            _ => "effort",
+        };
+        row["thinking"] = json!({"mode":mode,"efforts":m.efforts});
     }
     if m.speaks == Speaks::Chat {
         row["compat"] =
@@ -152,7 +157,12 @@ mod tests {
         (START.kind.launch)(&mut env, "home".into(), &model, "http://127.0.0.1:9");
         assert_eq!(env["PI_NO_TITLE"], "1");
         model.efforts.push("none".into());
-        let rows = prepare(folder.path(), &Env::new(), "http://127.0.0.1:9", &[model]).unwrap();
+        let messages = Model {
+            speaks: Speaks::Messages,
+            ..model.clone()
+        };
+        let models = [model, messages];
+        let rows = prepare(folder.path(), &Env::new(), "http://127.0.0.1:9", &models).unwrap();
         assert_eq!((START.kind.acp_id)(&rows[0]), "iii-chat/maker/example");
         let file = std::fs::read(folder.path().join("models.yml")).unwrap();
         let list: Value = serde_json::from_slice(&file).unwrap();
@@ -160,13 +170,21 @@ mod tests {
         assert_eq!(chat["apiKey"], WORD);
         assert!(chat.get("discovery").is_none());
         let model = &chat["models"][0];
-        assert_eq!(model["thinking"]["efforts"], json!(["low", "high"]));
+        assert_eq!(
+            model["thinking"],
+            json!({"mode":"effort","efforts":["low","high"]})
+        );
+        let messages = &list["providers"]["iii-messages"]["models"][0];
+        assert_eq!(messages["thinking"]["mode"], "anthropic-adaptive");
         assert_eq!(model["compat"]["thinkingFormat"], "openai");
         assert_eq!(model["maxTokens"], 8000);
         let config: Value =
             serde_json::from_slice(&std::fs::read(folder.path().join("config.yml")).unwrap())
                 .unwrap();
-        assert_eq!(config["enabledModels"], json!(["iii-chat/maker/example"]));
+        assert_eq!(
+            config["enabledModels"],
+            json!(["iii-chat/maker/example", "iii-messages/maker/example"])
+        );
         assert!(
             config["disabledProviders"]
                 .as_array()
