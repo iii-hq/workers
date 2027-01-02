@@ -1732,6 +1732,10 @@
               "null"
             ]
           },
+          "follow_folder": {
+            "description": "`cwd` is the conversation's own folder: its agent goes on there, also when it started in another one. Not said of a default, nor of a sub-agent's folder.",
+            "type": "boolean"
+          },
           "instructions": {
             "description": "`options.system_prompt`, for a harness that declares `instructions`: what its agent is told beside its own system prompt. The conversation's later turns keep it until a send brings another (chat-harnesses H47).",
             "type": [

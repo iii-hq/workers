@@ -13,6 +13,8 @@ mod line;
 mod sender;
 #[path = "stop_stopper_tests.rs"]
 mod stopper;
+#[path = "spawn_worktree_turn_tests.rs"]
+mod worktree;
 
 const NO_REPLY: &str = "__no_reply__";
 
@@ -75,6 +77,8 @@ struct Data {
     stored_prompt: Option<&'static str>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// What a function answers, before anything else here is asked.
+    answers: BTreeMap<&'static str, Value>,
 }
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
@@ -113,6 +117,9 @@ impl Data {
                 return Err("queue unavailable".into());
             }
             return Ok(json!({"message_receipt_id":"inert"}));
+        }
+        if let Some(answer) = self.answers.get(function) {
+            return Ok(answer.clone());
         }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();

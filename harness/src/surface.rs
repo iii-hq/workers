@@ -109,6 +109,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::background::STOP_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<
+            crate::functions::move_to_worktree::MoveRequest,
+            crate::functions::move_to_worktree::MoveResponse,
+        >(crate::functions::move_to_worktree::ID),
         spec::<linked_items::LinkRequest, linked_items::LinkResponse>(linked_items::LINK_ID),
         spec::<linked_items::UnlinkRequest, linked_items::LinksResponse>(linked_items::UNLINK_ID),
         spec::<linked_items::LinksRequest, linked_items::LinksResponse>(linked_items::LINKS_ID),

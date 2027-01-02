@@ -15,6 +15,8 @@ fn project(id: &str, name: &str, autocompact: Value) -> Project {
         accounts: Value::Null,
         autocompact,
         skip_permissions: crate::skip_permissions::default_project_setting(),
+        worktree: crate::project_worktrees::default_worktree(),
+        scripts: Vec::new(),
         created_at_ms: 1,
         updated_at_ms: 1,
         extra: Map::new(),

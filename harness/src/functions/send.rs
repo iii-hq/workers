@@ -328,6 +328,11 @@ pub struct SendResponse {
     /// What `options.reasoning` resolved to; absent when the send named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ResolvedReasoning>,
+    /// Set when the send named another folder than the one the chat has: the
+    /// message runs in this one, the chat's own. Only a person's own message takes a
+    /// chat in Claude Code, Codex or another agent to another folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays_in: Option<String>,
     /// Set when the message was the `/compact` command: nothing was appended
     /// and no turn ran. The compaction runs in the background; its start and
     /// outcome reach every client through the transcript and
@@ -467,6 +472,12 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 12] = [
     "workflow",
 ];
 
+/// Whether a call is no person's own: made for a session ([`for_a_session`]),
+/// or by one of an [`AUTOMATED_SENDERS`] worker.
+pub(crate) fn is_automated(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
+    ctx.is_some_and(|ctx| for_a_session(ctx) || called_by(ctx, &AUTOMATED_SENDERS))
+}
+
 /// Whether a send is a person's own message to an existing session
 /// ([`written_by_a_person`]): not `/compact`.
 fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
@@ -482,12 +493,11 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, or a
 /// custom row.
 fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| for_a_session(ctx) || called_by(ctx, &AUTOMATED_SENDERS));
     let written = match &req.message {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
     };
-    !automated && written && req.idempotency_key.is_some()
+    !is_automated(ctx) && written && req.idempotency_key.is_some()
 }
 
 /// What a person writes with. The engine says who calls, and a caller that is
@@ -698,6 +708,7 @@ async fn handle_with_delivery_lock(
         queued: out.queued.then_some(true),
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
+        stays_in: None,
         compaction: None,
     })
 }
@@ -877,6 +888,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            stays_in: None,
             compaction: None,
         });
     }
@@ -924,6 +936,7 @@ async fn start_compaction(
             queued: None,
             deduplicated: Some(true),
             reasoning: None,
+            stays_in: None,
             compaction: None,
         });
     }
@@ -992,6 +1005,7 @@ async fn start_compaction(
         queued: None,
         deduplicated: None,
         reasoning: None,
+        stays_in: None,
         compaction: Some(CompactionStarted {
             compaction_id,
             entry_id,
@@ -2422,6 +2436,10 @@ pub(crate) async fn deliver(
     options: TurnOptions,
     d: Delivery<'_>,
 ) -> Result<(StartOutcome, String), HarnessError> {
+    // A running turn names its old folder until the message is merged into it.
+    let _arriving = options
+        .filesystem_root()
+        .map(|root| deps.arriving.enter(root));
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if d.skills_explicit {
         let active = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)

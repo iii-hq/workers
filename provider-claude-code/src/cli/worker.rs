@@ -531,6 +531,8 @@ impl Worker {
                 instructions: !crate::cli::turns::has_prompt_file(&self.config.claude_args),
                 // Its gate asks `harness::limits::check` (`limited.rs`).
                 limits: self.hooks_on.load(Ordering::SeqCst),
+                // `goes_to.rs`.
+                follows_folder: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -674,9 +676,17 @@ pub fn transcript_file(config_dir: &Path, cwd: &str, uuid: &str) -> Option<PathB
         .find(|p| p.exists())
 }
 
+/// How Claude Code names the folder of a project's transcripts. It counts as
+/// JavaScript does: an emoji is two dashes.
 pub fn slug_for(cwd: &str) -> String {
-    cwd.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    let plain = |unit: &u8| unit.is_ascii_alphanumeric();
+    cwd.encode_utf16()
+        .map(|unit| {
+            u8::try_from(unit)
+                .ok()
+                .filter(plain)
+                .map_or('-', char::from)
+        })
         .collect()
 }
 

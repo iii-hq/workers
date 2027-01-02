@@ -501,6 +501,9 @@ pub struct Capabilities {
     /// its turns) are held to them: `harness::limits::check` judges each
     /// shell command that calls one (chat-harnesses Part 9, H53).
     pub limits: bool,
+    /// A conversation goes on in the folder a turn names, also when that is
+    /// another one than it started in (`cli/goes_to.rs`).
+    pub follows_folder: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -530,6 +533,10 @@ pub struct TurnRequest {
     /// The conversation's folder.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Claude Code goes on in `cwd`, also when it started elsewhere. Without it
+    /// the conversation stays where it is (`cli/goes_to.rs`).
+    #[serde(default)]
+    pub follow_folder: bool,
     /// The Claude Code account the harness resolved for the turn.
     #[serde(default)]
     pub account: Option<SessAccount>,

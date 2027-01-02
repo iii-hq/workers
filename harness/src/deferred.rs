@@ -463,6 +463,12 @@ async fn resolve_unboxed(
                 });
             };
             let info_raw = (function_id == "engine::functions::info").then(|| raw.clone());
+            let went = crate::functions::move_to_worktree::folder_of(
+                &function_id,
+                namespace == implicit,
+                &raw,
+            )
+            .map(|folder| (folder, raw.clone()));
             let post_outcome = deps
                 .hooks
                 .run_post_call(
@@ -486,6 +492,10 @@ async fn resolve_unboxed(
                     held_by,
                     annotations: _,
                 } => {
+                    // The worktree is made, whatever is said about the answer.
+                    let moved_from = went.and_then(|(folder, mut answer)| {
+                        crate::turn_loop::adopt_moved_root(&mut record, &mut answer, Some(folder))
+                    });
                     if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
                         cp.state = CallState::Pending;
                         cp.held_by = Some(held_by);
@@ -495,6 +505,9 @@ async fn resolve_unboxed(
                     record.status = TurnStatus::AwaitingFunctions;
                     record.updated_at = AgentMessage::now_ms();
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    if let Some(from) = moved_from {
+                        crate::turn_loop::mirror_moved_root(&session, &record, &from).await;
+                    }
                     crate::session_status::write_phase(
                         deps,
                         &record,
@@ -546,7 +559,15 @@ async fn resolve_unboxed(
                 crate::reconcile::contract_in_context(&record, &namespace, &function_id),
             )
             .await;
+            // What the call itself said: a hook can have rewritten the answer.
+            let moved_root = moved_root.or_else(|| went.map(|(folder, _)| folder));
             let moved_from = crate::turn_loop::adopt_moved_root(&mut record, &mut data, moved_root);
+            if let Some(from) = moved_from {
+                // Before the answer that says so: a restart between the two would
+                // go on in the old folder.
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                crate::turn_loop::mirror_moved_root(&session, &record, &from).await;
+            }
             // A released file call feeds the read ledger (chat-ux W2.2).
             let file_result = (namespace == implicit
                 && crate::context_items::files::file_function(&function_id).is_some())
@@ -591,13 +612,7 @@ async fn resolve_unboxed(
                 cp.state = CallState::Done;
                 cp.entry_id = Some(entry_id);
             }
-            // Mirror before the `?`: the result is already in the transcript,
-            // and a retried resolve skips a call that is no longer pending.
-            let resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await;
-            if let Some(from) = moved_from {
-                crate::turn_loop::mirror_moved_root(&session, &record, &from).await;
-            }
-            let turn_resumed = resumed?;
+            let turn_resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await?;
             Ok(FunctionResolveResponse {
                 resolved: true,
                 turn_resumed,

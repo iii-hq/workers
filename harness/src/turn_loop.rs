@@ -364,6 +364,23 @@ async fn mirror_moved_root_inner(session: &SessionClient, record: &TurnRecord, m
     let Some(root) = record.options.filesystem_root() else {
         return;
     };
+    if let Err(error) = name_folder(session, &record.session_id, root, moved_from).await {
+        tracing::warn!(
+            session_id = %record.session_id,
+            %error,
+            "could not mirror the moved working directory into session metadata"
+        );
+    }
+}
+
+/// Makes `root` the folder in a session's metadata, which every later turn runs
+/// in. `moved_from`: see [`mirror_moved_root`].
+pub(crate) async fn name_folder(
+    session: &SessionClient,
+    session_id: &str,
+    root: &str,
+    moved_from: &str,
+) -> Result<(), HarnessError> {
     // shortcut: best effort. A failed write, or a crash after the call's
     // checkpoint (it is already Done, so nothing retries), drops this mirror,
     // and a client that resends its old root then moves the session back;
@@ -372,13 +389,7 @@ async fn mirror_moved_root_inner(session: &SessionClient, record: &TurnRecord, m
         crate::types::turn::FS_SCOPE_KEY,
         json!({ "root": root, "moved_from": moved_from }),
     );
-    if let Err(error) = session.patch_meta(&record.session_id, &mirror).await {
-        tracing::warn!(
-            session_id = %record.session_id,
-            %error,
-            "could not mirror the moved working directory into session metadata"
-        );
-    }
+    session.patch_meta(session_id, &mirror).await.map(|_| ())
 }
 
 fn origin_with(turn_id: &str, annotations: &serde_json::Map<String, Value>) -> Value {
@@ -3220,6 +3231,14 @@ async fn finish_step(
             // Guard failures skip post_call.
             if call.function_id == crate::functions::SPAWN_ID && namespace == implicit {
                 let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
+                Box::pin(crate::spawn_worktree::checkpoint(
+                    deps,
+                    cfg.session_timeout_ms,
+                    &mut record,
+                    call,
+                    &eff_args,
+                ))
+                .await?;
                 // Not held: no person approved it (a sub-agent in another
                 // harness needs that where approval-gate runs,
                 // `delegation::admit`).
@@ -3325,6 +3344,12 @@ async fn finish_step(
                 }
             };
             let info_raw = (call.function_id == "engine::functions::info").then(|| raw.clone());
+            let went = crate::functions::move_to_worktree::folder_of(
+                &call.function_id,
+                namespace == implicit,
+                &raw,
+            )
+            .map(|folder| (folder, raw.clone()));
             let post_outcome = deps
                 .hooks
                 .run_post_call(
@@ -3359,8 +3384,16 @@ async fn finish_step(
                         child_session_id: None,
                         child_turn_id: None,
                     };
+                    // The worktree is made, whatever is said about the answer.
+                    let moved_from = went.and_then(|(folder, mut answer)| {
+                        adopt_moved_root(&mut record, &mut answer, Some(folder))
+                    });
                     checkpoint_pending(&mut record, &call.id, call, &info);
                     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    if let Some(from) = moved_from {
+                        filesystem_root = record.options.filesystem_root().map(str::to_string);
+                        mirror_moved_root(&session, &record, &from).await;
+                    }
                     continue;
                 }
             };
@@ -3394,9 +3427,15 @@ async fn finish_step(
                 crate::reconcile::contract_in_context(&record, &namespace, &call.function_id),
             )
             .await;
+            // What the call itself said: a hook can have rewritten the answer.
+            let moved_root = moved_root.or_else(|| went.map(|(folder, _)| folder));
             let moved_from = adopt_moved_root(&mut record, &mut data, moved_root);
-            if moved_from.is_some() {
+            if let Some(from) = moved_from {
                 filesystem_root = record.options.filesystem_root().map(str::to_string);
+                // Before the answer that says so: a restart between the two would
+                // go on in the old folder.
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                mirror_moved_root(&session, &record, &from).await;
             }
             let entry_origin = origin_with(&record.turn_id, &annotations);
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
@@ -3421,9 +3460,6 @@ async fn finish_step(
             );
             mark_done(&mut record, &call.id, &entry_id);
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-            if let Some(from) = moved_from {
-                mirror_moved_root(&session, &record, &from).await;
-            }
         }
     }
 
@@ -4363,6 +4399,7 @@ async fn finalize_completed_unboxed(
         _ => "completed",
     };
     crate::usage_report::report(deps, record, outcome, None).await;
+    crate::titles::after_turn(deps, record);
     // Sub-agent turns resolve the parent's pending call with their result.
     if let Some(parent) = record.parent.clone() {
         if parent_resolution_is_cancelled(

@@ -116,6 +116,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "iii::background::read",
             "iii::background::stop",
             "harness::link-card",
+            "harness::move-to-worktree",
             "harness::link",
             "harness::unlink",
             "harness::links",

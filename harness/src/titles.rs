@@ -16,6 +16,12 @@
 //! (`title_writing_at_ms`), so that every client can show it. A rename at any
 //! moment wins: the title is written only over the one it was made for
 //! (`expected_title`).
+//!
+//! A chat in a git worktree of its own works on a branch nobody has named yet
+//! (`chat-1a2b3c4d`). Once the turn has ended and the chat has a title, whichever
+//! comes last, the `ide` worker is asked to name the branch after the title
+//! (`shell::worktree::name`). While the agent works it may still use the old
+//! name. That worker knows which branch may be renamed; most chats have none.
 
 pub mod conversation;
 pub mod regenerate;
@@ -23,6 +29,7 @@ pub mod regenerate;
 use serde_json::{Value, json};
 
 use crate::calling_chat::without_private_values;
+use crate::chat_folders::{absent, call};
 use crate::clients::session::{
     FIRST_MESSAGES, LoadedEntry, MetaPatch, SessionClient, SessionSummary,
 };
@@ -59,6 +66,11 @@ const CHAT_MENTION: &str = "@session(id=\"";
 const MAX_CHATS: usize = 5;
 /// `router::title` answers within 100 seconds.
 const WRITE_TIMEOUT_MS: u64 = 120_000;
+
+const NAME_BRANCH_FN: &str = "shell::worktree::name";
+const NAME_BRANCH_TIMEOUT_MS: u64 = 60_000;
+/// Metadata key: the folder whose branch the `ide` worker was asked about last.
+const BRANCH_NAMED: &str = "branch_named";
 
 /// How the job ended: for logs and tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,17 +281,109 @@ fn is_mention(text: &str) -> bool {
 /// After an accepted send: name the conversation in the background when it
 /// still wants a title. One job per conversation at a time.
 pub fn after_send(deps: &Deps, session_id: &str) {
+    if let Some(job) = title_job(deps, session_id) {
+        tokio::spawn(job);
+    }
+}
+
+fn title_job(deps: &Deps, session_id: &str) -> Option<impl Future<Output = ()> + Send + 'static> {
     if deps.titling.contains(session_id) {
-        return;
+        return None;
     }
     let running = deps.titling.enter(session_id);
     let (deps, session_id) = (deps.clone(), session_id.to_string());
-    tokio::spawn(async move {
-        let _running = running;
+    Some(async move {
         if let Outcome::Failed(error) = run(&deps, &session_id).await {
             tracing::warn!(session_id, %error, "no title for the conversation yet");
         }
-    });
+        // Let the turn's end schedule its own check before we look for it.
+        drop(running);
+        name_branch(&deps, &session_id).await;
+    })
+}
+
+/// A turn can move to another worktree, or have JSON output and skip automatic titles.
+pub(crate) fn after_turn(deps: &Deps, record: &crate::types::turn::TurnRecord) {
+    if record.depth == 0 && record.parent.is_none() && record.display_parent_session_id.is_none() {
+        schedule_branch(deps, &record.session_id);
+    }
+}
+
+pub(crate) async fn after_foreign_turn(deps: &Deps, session_id: &str) {
+    let known = deps.functions().await;
+    if known.generation == 0 || crate::discovery::known_absent(&known, NAME_BRANCH_FN) {
+        return;
+    }
+    schedule_branch(deps, session_id);
+}
+
+fn schedule_branch(deps: &Deps, session_id: &str) {
+    if deps.titling.contains(session_id) {
+        return;
+    }
+    let (deps, session_id) = (deps.clone(), session_id.to_string());
+    tokio::spawn(async move { name_branch(&deps, &session_id).await });
+}
+
+/// Only a known end lets us rename. A turn waiting for approval is still running.
+async fn turn_ended(deps: &Deps, session_id: &str, harness: Option<&str>) -> bool {
+    use crate::functions::{ext_turn, harnesses::III};
+
+    if let Some(other) = harness.filter(|h| !h.is_empty() && *h != III) {
+        matches!(ext_turn::get_record(deps, session_id).await,
+            Ok(Some(turn)) if turn.harness == other && turn.status.is_terminal())
+    } else {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        matches!(crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await,
+            Ok(Some(turn)) if turn.status.is_terminal())
+    }
+}
+
+/// Best effort: a branch that keeps its first name works just as well.
+async fn name_branch(deps: &Deps, session_id: &str) {
+    if deps.function_known_absent(NAME_BRANCH_FN).await {
+        return;
+    }
+    let _guard = deps.naming_branches.guard(session_id).await;
+    let session = deps.session().await;
+    let Ok(Some(summary)) = session.summary(session_id).await else {
+        return;
+    };
+    let known = |key: &str| summary.metadata.as_ref().and_then(|m| m.get(key));
+    let title = summary.title.trim();
+    // A provisional one is only the beginning of the first message.
+    let for_now = is_provisional(&summary) && known("title_manual") != Some(&json!(true));
+    // A sub-agent and a side chat work in their chat's folder, or in a worktree
+    // named for them.
+    let own = crate::functions::projects::is_root(&summary);
+    let folder = crate::functions::projects::session_root(&summary);
+    let Some(folder) = folder.filter(|_| own && !title.is_empty() && !for_now) else {
+        return;
+    };
+    if known(BRANCH_NAMED).and_then(Value::as_str) == Some(folder)
+        || !turn_ended(deps, session_id, summary.harness.as_deref()).await
+    {
+        return;
+    }
+    let request = json!({ "path": folder, "title": title });
+    match call(deps, NAME_BRANCH_FN, request, NAME_BRANCH_TIMEOUT_MS).await {
+        Ok(answer) if answer["renamed"] == json!(true) => {
+            let branch = answer["branch"].as_str().unwrap_or_default();
+            tracing::info!(%session_id, %branch, "the chat's branch has its title now");
+        }
+        Ok(_) => {}
+        // In no worktree of that worker's: most chats.
+        Err(iii_sdk::errors::Error::Remote { code, .. }) if code.starts_with('S') => {}
+        Err(error) if absent(&error) => return,
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "the chat's branch keeps its first name for now");
+            return;
+        }
+    }
+    let patch = MetaPatch::set(BRANCH_NAMED, json!(folder)).quiet();
+    if let Err(error) = session.patch_meta(session_id, &patch).await {
+        tracing::warn!(%session_id, %error, "that a branch was named could not be stored");
+    }
 }
 
 /// The whole job, awaited.

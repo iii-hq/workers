@@ -83,6 +83,11 @@ pub struct TurnOpts {
     /// The session's working folder (`options.metadata.fs_scope.root`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// `cwd` is the conversation's own folder: its agent goes on there, also
+    /// when it started in another one. Not said of a default, nor of a sub-agent's
+    /// folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_folder: bool,
     /// The iii session an agent started this conversation from
     /// (`harness::spawn { harness }`, chat-harnesses H32): the turn's end
     /// reports to it, and the worker runs the turn as a delegated one, never
@@ -158,6 +163,22 @@ impl TurnOpts {
         self.limits = in_force(last.limits.as_ref(), self.limits.as_ref()).cloned();
     }
 
+    /// A turn meant for its chat's own folder, or for the one the chat has just
+    /// left (`turn_loop::name_folder`), goes on where the chat is now, however
+    /// often it moved meanwhile. One for any other folder stays as it was sent.
+    fn go_along(&mut self, stored: Option<&StoredSession>) {
+        let scope = stored.and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY));
+        let named = |key: &str| scope?.get(key)?.as_str();
+        let Some(root) = named(crate::types::turn::FS_SCOPE_ROOT_KEY) else {
+            return;
+        };
+        let left = named("moved_from").is_some_and(|left| self.cwd.as_deref() == Some(left));
+        if (left || self.follow_folder) && self.parent_session_id.is_none() {
+            self.cwd = Some(root.to_string());
+            self.follow_folder = true;
+        }
+    }
+
     /// As the worker gets them.
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
@@ -217,6 +238,9 @@ pub struct ExtTurnRecord {
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// [`TurnOpts::follow_folder`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_folder: bool,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -328,6 +352,7 @@ impl ExtTurnRecord {
             provider: self.provider.clone(),
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
+            follow_folder: self.follow_folder,
             parent_session_id: self.parent_session_id.clone(),
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
@@ -367,6 +392,7 @@ impl ExtTurnRecord {
             instructions: false,
             limits: false,
             limits_detail: None,
+            follows_folder: false,
         }
     }
 }
@@ -742,7 +768,7 @@ pub async fn send(
     deps: &Deps,
     req: SendRequest,
     target: ForeignTarget,
-    stored: Option<StoredSession>,
+    mut stored: Option<StoredSession>,
     person: bool,
     asked_by: Option<&str>,
     sender: Option<Sender>,
@@ -763,6 +789,13 @@ pub async fn send(
         Some(id) => Some(deps.locks.guard(id).await),
         None => None,
     };
+    // Another message can have taken the chat to another folder during the wait.
+    if let Some(id) = req.session_id.as_deref().filter(|_| stored.is_some())
+        && let Some(now) = deps.session().await.stored(id).await?
+    {
+        super::send::ensure_writable(&now.metadata, id)?;
+        stored = Some(now);
+    }
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
@@ -798,6 +831,11 @@ pub async fn send(
                 .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY)),
         )
     };
+    // Before a session is made, or anything is written in one.
+    let mut last = match req.session_id.as_deref() {
+        Some(id) => get_record(deps, id).await?,
+        None => None,
+    };
     let mut init = req.session.unwrap_or_default();
     let init_root = root(
         init.metadata
@@ -807,17 +845,39 @@ pub async fn send(
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
     let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
+    // A conversation that has a folder, or has begun in one, goes to another only
+    // with the person's own message: its agent would go on there with all that
+    // folder sets up.
+    let has_folder = stored.is_some() && (last.is_some() || stored_root().is_some());
+    let asked = sent_root.or(init_root);
+    let named = asked.clone().filter(|_| person || !has_folder);
+    let ignored = asked.filter(|_| named.is_none());
+    // Kept in the chat below, so that a message without a folder follows it there.
+    let picked = named
+        .clone()
+        .filter(|named| stored.is_some() && stored_root().as_ref() != Some(named));
+    let left = stored_root().or_else(|| last.as_ref().and_then(|last| last.cwd.clone()));
+    let own = named.or_else(stored_root);
+    let last_turns = last.as_ref().filter(|_| own.is_none());
+    let follow_folder =
+        own.is_some() || last_turns.is_some_and(|last| last.cwd.is_some() && last.follow_folder);
     // With no folder anywhere, the default an iii chat gets, so a new ADE
     // chat without a folder works on any harness.
-    let cwd = sent_root
-        .or(init_root)
-        .or_else(stored_root)
+    let cwd = own
+        .or_else(|| last_turns.and_then(|last| last.cwd.clone()))
         .or_else(|| cfg.resolved_default_filesystem_root());
+    // Who named a folder that doesn't count hears where the message runs.
+    let stays_in = ignored
+        .filter(|asked| cwd.as_ref() != Some(asked))
+        .and_then(|_| cwd.clone());
+    // Until its turn is stored, or its place in the queue.
+    let _arriving = cwd.as_deref().map(|cwd| deps.arriving.enter(cwd));
     let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
+        follow_folder,
         parent_session_id: None,
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
@@ -827,11 +887,6 @@ pub async fn send(
         carry_on_at: (options.carry_on.unwrap_or_default()).then(AgentMessage::now_ms),
         already_runs: from_own_worker(&target),
         asked_now: false,
-    };
-    // Before a session is made, or anything is written in one.
-    let mut last = match req.session_id.as_deref() {
-        Some(id) => get_record(deps, id).await?,
-        None => None,
     };
     if !opts.already_runs {
         let kept = last.as_ref().and_then(|last| last.limits.as_ref());
@@ -937,6 +992,10 @@ pub async fn send(
         stamp_root,
     )
     .await;
+    if let Some(picked) = &picked {
+        let left = left.as_deref().unwrap_or_default();
+        crate::turn_loop::name_folder(&session, &session_id, picked, left).await?;
+    }
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.
@@ -992,7 +1051,7 @@ pub async fn send(
         }
         None => None,
     };
-    let (response, entry_id) = match (behind, steered) {
+    let (mut response, entry_id) = match (behind, steered) {
         (Some(live_turn_id), Some(entry_id)) => {
             let mut response = accepted(session_id.clone(), live_turn_id);
             response.merged = Some(true);
@@ -1061,6 +1120,7 @@ pub async fn send(
         let _ = crate::state::put_idem(&deps.iii, key, &first, cfg.session_timeout_ms).await;
     }
     drop(guard);
+    response.stays_in = stays_in;
     Ok(response)
 }
 
@@ -1193,7 +1253,12 @@ pub(crate) async fn inject(
     let entry_id = entry_id
         .map(str::to_string)
         .unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
-    let opts = previous.map(|record| record.opts()).unwrap_or_else(|| {
+    let opts = previous.map(|record| {
+        let mut opts = record.opts();
+        opts.go_along(stored.as_ref());
+        opts
+    });
+    let opts = opts.unwrap_or_else(|| {
         let root = stored
             .as_ref()
             .and_then(|s| s.metadata.get(crate::types::turn::FS_SCOPE_KEY))
@@ -1430,6 +1495,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         queued: None,
         deduplicated: None,
         reasoning: None,
+        stays_in: None,
         compaction: None,
     }
 }
@@ -1660,6 +1726,7 @@ async fn launch(
         provider: opts.provider.clone(),
         thinking_level: opts.thinking_level,
         cwd: opts.cwd.clone(),
+        follow_folder: opts.follow_folder,
         reason: None,
         result_error: None,
         accounts: target.accounts,
@@ -2211,6 +2278,12 @@ pub(crate) async fn finalize_locked(
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
+    if queued.is_empty()
+        && finished.status == TurnStatus::Completed
+        && finished.parent_session_id.is_none()
+    {
+        crate::titles::after_foreign_turn(deps, session_id).await;
+    }
     let started = Box::pin(start_queued(deps, session_id, &finished, queued)).await;
     if started.is_err()
         && let Ok(Some(last)) = get_record(deps, session_id).await
@@ -2249,6 +2322,9 @@ async fn start_queued(
     // fails settles here and the next message goes on.
     while !queued.is_empty() {
         let row = queued.remove(0);
+        // The agent can have moved its chat while this one waited. Read before the
+        // row goes, so that one that can't be read keeps the message.
+        let stored = deps.session().await.stored(session_id).await?;
         // Appended before the row goes, so a failed append keeps the message.
         append_user(
             deps,
@@ -2264,6 +2340,7 @@ async fn start_queued(
         .await?;
         crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
         let mut opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+        opts.go_along(stored.as_ref());
         opts.carry_on_at = carry_on_asked_at(&row);
         // Nobody sits in front of news.
         if row.channel == Some(DeliveryChannel::Notification) {
@@ -2595,8 +2672,10 @@ async fn relaunch_locked(
     start: Relaunch,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, id, sender)| (message, id.as_str(), sender.as_ref()));
+    // The chat can have moved since that turn failed.
+    let stored = deps.session().await.stored(session_id).await?;
     let by = start.by;
-    let opts = TurnOpts {
+    let mut opts = TurnOpts {
         person: failed.person,
         carry_on: start.carry_on,
         news: start.carry_on && failed.news,
@@ -2604,6 +2683,7 @@ async fn relaunch_locked(
         asked_now: start.asked_now,
         ..failed.opts()
     };
+    opts.go_along(stored.as_ref());
     let (turn_id, refused) = launch(deps, target, session_id, message, opts, by).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;

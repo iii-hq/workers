@@ -51,6 +51,10 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
+    pub(crate) fn session_id(&self) -> &str {
+        &self.key.1
+    }
+
     /// The turn of a stored `record` that doesn't parse here.
     pub(crate) fn unparsed(kind: Kind, session_id: &str, record: &Value) -> Self {
         let account = record.pointer("/account/id").and_then(Value::as_str);

@@ -46,6 +46,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "follows_folder": {
+            "default": false,
+            "description": "Its agent works in the folder each turn names (`cwd`). Without it a conversation stays in the folder of its first turn, so a client does not offer to move it.",
+            "type": "boolean"
+          },
           "instructions": {
             "default": false,
             "description": "A send's `options.system_prompt` reaches its agent beside the agent's own system prompt, as the turn's `instructions` (chat-harnesses H47), and stays with the conversation. Without it the option is dropped.",

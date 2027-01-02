@@ -531,6 +531,14 @@ pub(crate) async fn invoke_for(
                 intercept_unobserve(deps, arguments, session_id).await,
                 false,
             ),
+            crate::functions::move_to_worktree::ID => (
+                // Boxed: it is far larger than its neighbours.
+                Box::pin(crate::functions::move_to_worktree::answer(
+                    deps, arguments, session_id,
+                ))
+                .await,
+                false,
+            ),
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
@@ -599,6 +607,10 @@ pub(crate) async fn invoke_for(
     }
     // Before the cap: a value cut in half would not be recognised.
     let result = Box::pin(crate::private_form::clean(deps, reader, result)).await;
+    // It fits already, and the turn needs the folder it names.
+    if function_id == crate::functions::move_to_worktree::ID && !result.is_error {
+        return result;
+    }
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 
@@ -635,6 +647,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
             | crate::functions::ASK_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
+            | crate::functions::move_to_worktree::ID
             | crate::tell::TELL_ID
             | crate::tell::peers::PEERS_ID
             | OBSERVE_ID
@@ -2642,7 +2655,7 @@ fn source_namespace_candidates(own: Option<&str>, compose: Option<&str>) -> Vec<
     namespaces
 }
 
-fn ok_result<T: Serialize>(value: &T) -> ResultData {
+pub(super) fn ok_result<T: Serialize>(value: &T) -> ResultData {
     let details = serde_json::to_value(value).unwrap_or(Value::Null);
     ResultData {
         content: vec![ContentBlock::text(
@@ -2653,7 +2666,7 @@ fn ok_result<T: Serialize>(value: &T) -> ResultData {
     }
 }
 
-fn error_result(msg: String) -> ResultData {
+pub(super) fn error_result(msg: String) -> ResultData {
     ResultData {
         content: vec![ContentBlock::text(msg.clone())],
         is_error: true,

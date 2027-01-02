@@ -227,6 +227,11 @@ pub struct WorkerConfig {
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
 
+    /// [`ChatEntry::worktrees`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub worktrees: WorktreesConfig,
+
     /// [`ChatEntry::limits`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
@@ -277,6 +282,12 @@ pub struct ChatEntry {
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
 
+    /// Whether new chats get a git worktree of their own, for every project
+    /// that inherits it. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "WorktreesConfig::is_default")]
+    pub worktrees: WorktreesConfig,
+
     /// What a conversation does at its provider's usage limit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left out
     /// while it is the default.
@@ -295,6 +306,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            worktrees: WorktreesConfig::default(),
             limits: LimitsConfig::default(),
         }
     }
@@ -346,6 +358,15 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("worktrees") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<WorktreesConfig>(stored.clone()) {
+                Ok(worktrees) => entry.worktrees = worktrees,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable worktrees in the harness chat entry; using the default");
+                }
+            },
+        }
         match map.get("limits") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
@@ -364,6 +385,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            worktrees: cfg.worktrees.clone(),
             limits: cfg.limits.clone(),
         }
     }
@@ -374,6 +396,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.worktrees = self.worktrees;
         cfg.limits = self.limits;
     }
 
@@ -460,6 +483,58 @@ pub enum ClaudeAutoCompact {
 }
 
 impl ClaudeCodeConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::worktrees`]. Read leniently, as [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct WorktreesConfig {
+    /// A new chat in a git repository gets a worktree and a branch of its
+    /// own. Off by default. A project's `worktree` overrides it.
+    #[serde(default)]
+    pub new_chats: bool,
+    /// The base branch is fetched first, so that the worktree starts from the
+    /// remote's newest commit. On by default. Holds for every project whose
+    /// `worktree` names no `from_remote`, also one with `mode: "on"`.
+    #[serde(default = "default_true")]
+    pub from_remote: bool,
+    /// Worktrees made for chats that nobody used for this many days are
+    /// removed, once a day, when nothing gets lost with them. A whole number
+    /// from 1 to 365; `null`, the default, removes none.
+    #[serde(default, deserialize_with = "tidy_days")]
+    #[schemars(range(min = 1, max = 365))]
+    pub tidy_after_days: Option<u16>,
+}
+
+/// What [`WorktreesConfig::tidy_after_days`] can be.
+pub const TIDY_DAYS: std::ops::RangeInclusive<u16> = 1..=365;
+
+fn tidy_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    match Option::<u16>::deserialize(d)? {
+        Some(days) if !TIDY_DAYS.contains(&days) => Err(serde::de::Error::custom(
+            "tidy_after_days is a whole number from 1 to 365",
+        )),
+        days => Ok(days),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for WorktreesConfig {
+    fn default() -> Self {
+        Self {
+            new_chats: false,
+            from_remote: true,
+            tidy_after_days: None,
+        }
+    }
+}
+
+impl WorktreesConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -788,6 +863,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            worktrees: WorktreesConfig::default(),
             limits: LimitsConfig::default(),
         }
     }

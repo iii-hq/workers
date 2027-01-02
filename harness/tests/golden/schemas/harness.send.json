@@ -637,6 +637,13 @@
       "session_id": {
         "type": "string"
       },
+      "stays_in": {
+        "description": "Set when the send named another folder than the one the chat has: the message runs in this one, the chat's own. Only a person's own message takes a chat in Claude Code, Codex or another agent to another folder.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "turn_id": {
         "type": "string"
       }

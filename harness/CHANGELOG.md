@@ -90,6 +90,20 @@
   Scripts can't call `harness::regenerate-title` either; it belongs to the person.
 - Scripts can't call or observe `harness::chat-key::*`, as agents can't. A test compares the
   two lists from now on.
+- **A project says whether its new chats get a git worktree, and holds its
+  scripts.** `harness::projects::create|update` take `worktree {mode: "inherit"
+  | "on" | "off", base?, from_remote?}` and `scripts` (at most 50 `{id, name,
+  command, icon?, on_worktree_create?, wait?, on_done?}`), refused with
+  `bad_setting`. Projects that inherit follow `new_chats` of the new Chat
+  setting `worktrees {new_chats, from_remote}` (`harness::chat-settings::get|
+  set`), off by default. A project without a `from_remote` of its own follows
+  that setting's, whatever its mode. The harness only stores them: the console makes the worktree.
+- **An agent takes its chat to a git worktree of its own.**
+  `harness::move-to-worktree { branch? }` makes one from the commit the chat has
+  checked out and goes on there in the same turn. Changes that are not committed
+  stay in the old folder, and the answer names them. Only for the agent of a chat
+  in iii's own harness, in a project's folder. Needs an IDE worker with
+  `shell::worktree::create`.
 - **A schedule's message survives a provider that is away.** With `options.carry_on` on
   `harness::send`, a turn that fails at a usage limit, because the provider gives no
   answer or because it wants a new sign-in runs again by itself, with no second message:
@@ -169,6 +183,26 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
+- **A sub-agent can have a git worktree of its own.** `harness::spawn` takes
+  `options.isolation: "shared" | "worktree"` (default `shared`), in every
+  harness. With `worktree` the child works on a new branch in a new worktree,
+  made from the commit its parent has checked out; uncommitted changes stay
+  out. The answer (`worktree {branch, folder, note?}`) and the notification of
+  the child's end name both. No worktree, no child: the spawn is refused
+  (`no_worktree`). Needs an `ide` worker with `shell::worktree::create`.
+- **A chat's branch is called after its title.** Once the turn has ended and
+  the chat has a title, the harness asks the `ide` worker (`shell::worktree::name`)
+  to rename the branch it made for the chat, `chat-1a2b3c4d`. One that was pushed or named stays.
+- **Old worktrees can go by themselves.** The Chat setting `worktrees` takes
+  `tidy_after_days` (1 to 365, or `null`, the default: never). Once a day the
+  harness has the `ide` worker remove the worktrees it made that nobody used for
+  that long and that hold nothing to lose, and never one a chat still works in.
+  The harness takes the number of days from the console and the person's other
+  apps, not from an agent (`person_only`). Needs an `ide` worker with
+  `shell::worktree::sweep`.
+- **A worktree that has to stay gives back its packages and builds.** The daily
+  clean-up asks the `ide` worker for it (`shell::worktree::free`) when nobody used
+  the worktree for the days that are set. Unsaved files, `.env` and commits stay.
 - **A message remembers which chat sent it.** When a chat's agent calls
   `harness::send`, the message carries `sender { kind: "session", session_id,
   title }`: in the transcript entry, on `harness::status` as
@@ -309,6 +343,18 @@
   begin an exchange. A last exchange too large to keep whole is cut as before. A forced
   `/compact` of a conversation with one exchange answers that there is nothing to compact,
   notices or not. An older context-manager ignores the list and cuts as before.
+- **Only your own message picks another folder for a chat in Claude Code, Codex or
+  another agent.** A message an agent, an observer or a program sends into a chat that
+  is there runs in the folder the chat has, whatever folder it names; the answer of
+  `harness::send` names it then, in `stays_in`. A chat that
+  never stored one stays in the folder of its last turn, and one that has not begun
+  takes the folder its first message names.
+  The turn says that the folder is the chat's own (`follow_folder`), so that its
+  agent can go on there.
+- **"Try again" runs in the folder the chat has now.** It went back to the folder of the
+  turn that failed, also when that one was gone or you had picked another since. A chat
+  that is held to its folder stays there.
+- **A sub-agent that made its own worktree stays there when you retry a later task.**
 - **What you asked for last goes along when a chat moves to another agent.** A long chat is
   shortened for the new agent, to your first message and the newest items. Several long
   results after your last message pushed that message out. It is kept now, before what is newest.

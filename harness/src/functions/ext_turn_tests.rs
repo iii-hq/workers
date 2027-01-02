@@ -96,6 +96,8 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// What a function answers, before anything else here is asked.
+    pub(crate) answers: BTreeMap<String, Value>,
     /// The connected workers `engine::workers::info` knows, by name: the
     /// connection's id and the functions it registered.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
@@ -125,6 +127,19 @@ impl Data {
                 return Err("queue unavailable".into());
             }
             return Ok(json!({"message_receipt_id":"inert"}));
+        }
+        if let Some(answer) = self.answers.get(function) {
+            return Ok(answer.clone());
+        }
+        // `shell::exec status`: only a call with that word among its `args`.
+        let args = p["args"].as_array().into_iter().flatten();
+        let args: Vec<&str> = args.filter_map(Value::as_str).collect();
+        let to_args = self.answers.iter().find(|(id, _)| {
+            let id = id.split_once(' ');
+            id.is_some_and(|(id, word)| id == function && args.contains(&word))
+        });
+        if let Some((_, answer)) = to_args {
+            return Ok(answer.clone());
         }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
@@ -617,8 +632,9 @@ pub(crate) fn foreign_session(stack: &Stack) {
 async fn a_foreign_send_appends_records_and_calls_the_worker() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
 
-    let response = handle(
+    let response = crate::functions::send::handle_call(
         &stack.deps,
         request(json!({
             "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
@@ -650,13 +666,150 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work", "follow_folder": true
         })]
     );
     assert_eq!(
         stack.calls("session::set-status"),
         vec![json!({"session_id":"s1","status":"working","reason":"waiting for Fake"})]
     );
+}
+
+// Prevents: an agent of another chat, or a program, that takes the person's
+// conversation to a folder of its choice, where its agent goes on with all that
+// folder sets up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_own_message_picks_another_folder() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
+    stack.data.lock().unwrap().metadata = json!({ "fs_scope": { "root": "/work" } });
+    let elsewhere = json!({ "metadata": { "fs_scope": { "root": "/elsewhere" } } });
+    let send = |key: Option<&str>| {
+        request(
+            json!({ "session_id": "s1", "message": "hello", "options": elsewhere,
+            "session": elsewhere, "idempotency_key": key }),
+        )
+    };
+    // Where its agent goes on.
+    let went = || {
+        let turns = stack.calls("acp-fake::harness::turn");
+        let turn = turns.last().unwrap();
+        assert_eq!(turn["follow_folder"], true);
+        turn["cwd"].clone()
+    };
+    let done = async || {
+        let turn = stack.record("s1").await.turn_id;
+        let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+        report(&stack.deps, report_req(ended)).await.unwrap();
+    };
+    // No person's: it has no key, as from the CLI or a worker.
+    let said = crate::functions::send::handle_call(&stack.deps, send(None)).await;
+    assert_eq!(went(), "/work");
+    // It hears that the folder it named doesn't count.
+    assert_eq!(said.unwrap().stays_in.as_deref(), Some("/work"));
+    done().await;
+    let said = crate::functions::send::handle_call(&stack.deps, send(Some("k1"))).await;
+    assert_eq!(went(), "/elsewhere");
+    assert_eq!(said.unwrap().stays_in, None);
+    done().await;
+    // The chat keeps that folder, so what names none goes there too.
+    let kept = stack.calls("session::patch-meta");
+    let kept = kept
+        .iter()
+        .rev()
+        .find_map(|call| call["set"].get("fs_scope"));
+    let scope = json!({ "root": "/elsewhere", "moved_from": "/work" });
+    assert_eq!(kept, Some(&scope));
+    let plain = request(json!({ "session_id": "s1", "message": "and now?" }));
+    handle(&stack.deps, plain).await.unwrap();
+    assert_eq!(went(), "/elsewhere");
+    done().await;
+    // Nor does a conversation without a stored folder leave the one it is in.
+    stack.data.lock().unwrap().metadata = json!({});
+    crate::functions::send::handle_call(&stack.deps, send(None))
+        .await
+        .unwrap();
+    assert_eq!(went(), "/elsewhere");
+}
+
+// Prevents: a program's first message that runs in the default folder instead of
+// the one it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_folder_begins_where_its_first_message_says() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
+    stack.data.lock().unwrap().metadata = json!({});
+    let first = json!({ "session_id": "s1", "message": "hello",
+        "options": { "metadata": { "fs_scope": { "root": "/picked" } } } });
+    crate::functions::send::handle_call(&stack.deps, request(first))
+        .await
+        .unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns[0]["cwd"], "/picked");
+    assert_eq!(turns[0]["follow_folder"], true);
+}
+
+// Prevents: a chat of another agent whose branch keeps `chat-1a2b3c4d`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_agents_chat_has_its_branch_named_too() {
+    const NAME: &str = "shell::worktree::name";
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let chat = json!({ "meta": { "session_id": "s1", "title": "Retry delays", "harness": "acp-fake",
+        "metadata": { "title_by": "agent", "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } } });
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.answers.insert("session::get".into(), chat);
+        data.answers.insert(
+            NAME.into(),
+            json!({ "renamed": true, "branch": "retry-delays" }),
+        );
+    }
+    let mut known = crate::discovery::snapshot_of(Vec::new());
+    known.generation = 1;
+    known.internal_ids.insert(NAME.into());
+    *stack.deps.functions.write().await = Arc::new(known);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+    report(&stack.deps, report_req(ended)).await.unwrap();
+    for _ in 0..200 {
+        if !stack.calls(NAME).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let asked = json!({ "path": "/w/shop.chat-1a2b3c4d", "title": "Retry delays" });
+    assert_eq!(stack.calls(NAME), [asked]);
+}
+
+// Prevents: a message that waited through two moves and starts in the folder
+// before both.
+#[test]
+fn a_message_goes_along_however_often_its_chat_moved() {
+    let stored = StoredSession {
+        harness: None,
+        metadata: serde_json::from_value(
+            json!({ "fs_scope": { "root": "/w/c", "moved_from": "/w/b" } }),
+        )
+        .unwrap(),
+    };
+    let goes = |cwd: &str, follow_folder: bool, parent: Option<&str>| {
+        let mut opts = TurnOpts {
+            cwd: Some(cwd.into()),
+            follow_folder,
+            parent_session_id: parent.map(str::to_string),
+            ..Default::default()
+        };
+        opts.go_along(Some(&stored));
+        opts.cwd.unwrap()
+    };
+    assert_eq!(goes("/w/a", true, None), "/w/c");
+    assert_eq!(goes("/w/b", false, None), "/w/c");
+    // Not the chat's own: a default folder, and a sub-agent's.
+    assert_eq!(goes("/w/a", false, None), "/w/a");
+    assert_eq!(goes("/w/a", true, Some("s0")), "/w/a");
 }
 
 // Prevents: the hole where a send without `harness` to a foreign session
@@ -1072,6 +1225,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         instructions: false,
         limits: false,
         limits_detail: None,
+        follows_folder: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -1132,6 +1286,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -1277,6 +1432,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -2112,6 +2268,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
@@ -3217,7 +3374,7 @@ async fn a_direct_spawns_child_report_notifies_a_foreign_parent_once() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
+    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader", None)
         .await
         .unwrap();
     assert_eq!(
@@ -3491,6 +3648,8 @@ async fn codex_project(stack: &Stack, account: &str) -> String {
         account: None,
         autocompact: None,
         skip_permissions: None,
+        worktree: None,
+        scripts: None,
     };
     let id = projects.create(&path, new, None).await.unwrap().project.id;
     let pin = json!({"mode":"pinned","account_id":account});
@@ -4140,6 +4299,34 @@ async fn a_retry_hands_over_the_message_a_failed_start_never_delivered() {
     assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
 }
 
+// Prevents: a message handed over again in the folder its chat has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_runs_where_the_chat_is_now() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.metadata = json!({ "fs_scope": { "root": "/w/shop" } });
+        data.fail_turn = true;
+    }
+    let sent = request(json!({ "session_id": "s1", "message": "hello" }));
+    handle(&stack.deps, sent).await.unwrap();
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Failed);
+    {
+        let mut data = stack.data.lock().unwrap();
+        let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
+        data.metadata = json!({ "fs_scope": scope });
+        data.fail_turn = false;
+    }
+    let again = crate::accounts::RetryRequest {
+        session_id: "s1".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry(&stack.deps, again).await.unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    let folders: Vec<_> = turns.iter().map(|turn| turn["cwd"].clone()).collect();
+    assert_eq!(folders, ["/w/shop", "/w/shop.fix"]);
+}
+
 // Prevents: the first of two queued messages lost when accounts cannot be
 // read: the second's turn took the record, so the retry handed over only
 // the second.
@@ -4617,6 +4804,8 @@ async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": mode })),
+                worktree: None,
+                scripts: None,
             },
             None,
         )

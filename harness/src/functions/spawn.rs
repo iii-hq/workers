@@ -12,6 +12,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::MessageInput;
 use crate::prompt::SystemPromptStrategy;
+use crate::spawn_worktree::SpawnWorktree;
 use crate::types::model::ThinkingLevel;
 use crate::types::output::OutputContract;
 use crate::types::turn::FunctionPolicy;
@@ -89,6 +90,14 @@ fn lenient_icon<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Subagen
         .and_then(|t| serde_json::from_value(serde_json::Value::String(t)).ok()))
 }
 
+/// Whose folder a child works in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Isolation {
+    Shared,
+    Worktree,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SpawnOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +139,16 @@ pub struct SpawnOptions {
     /// parent's (a reused child keeps its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filesystem_root: Option<String>,
+    /// `shared` (default): the child works in your folder. `worktree`: in a
+    /// new git worktree on a branch of its own, so children never write into
+    /// each other's files. It starts from the commit you have checked out;
+    /// your uncommitted changes are NOT in it, so commit what the child needs
+    /// first. The answer and the child's report name its branch and folder:
+    /// tell the child to commit, and merge its branch. The spawn fails when no
+    /// worktree can be made. From your turn only, never with
+    /// `filesystem_root`; a reused child keeps the folder it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<Isolation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -168,10 +187,10 @@ pub struct SpawnRequest {
     /// "claude-code"}` (omit it for Claude Code's default). Such a child takes
     /// only `task`, `display`, `model`, `provider`, `session_id` (a child you
     /// started there) and `options.thinking_level` / `options.filesystem_root`
-    /// (a folder inside yours, on its first spawn); where the approval gate
-    /// runs, the person approves each such spawn, and the task cannot start
-    /// with `!`, `/`, `&` or `#`. It
-    /// works in your folder with its own tools, its permission questions go to
+    /// (a folder inside yours, on its first spawn) / `options.isolation`; where
+    /// the approval gate runs, the person approves each such spawn, and the
+    /// task cannot start with `!`, `/`, `&` or `#`. It works in your folder (or
+    /// its own worktree) with its own tools, its permission questions go to
     /// the person, never to you, and its end notifies you like any child's. From
     /// your turn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +215,9 @@ pub struct SpawnResponse {
     /// whose last turn was stopped), or the task joined a running turn that
     /// reports to another parent.
     pub report: String,
+    /// The child's own git worktree, when it has one (`options.isolation`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<SpawnWorktree>,
 }
 
 /// Direct-call entry (a consumer starting a linked child). Dispatched from a
@@ -210,6 +232,7 @@ pub async fn handle(deps: &Deps, req: SpawnRequest) -> Result<SpawnResponse, Har
         child_turn_id: ids.turn_id,
         reused: ids.reused,
         report: ids.report.as_str().into(),
+        worktree: ids.worktree,
     })
 }
 

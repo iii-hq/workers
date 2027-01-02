@@ -1715,8 +1715,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1788,6 +1788,17 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `worktree` is `{ mode: "inherit" }` (the default: the Chat settings'
+`worktrees.new_chats`), `{ mode: "on" }` or `{ mode: "off" }`: whether a new
+chat in the project gets a git worktree of its own. `base` names the branch
+it starts from (the repository's default branch when absent). `from_remote`
+says whether that branch is fetched first; a project that leaves it out
+follows the Chat settings' `worktrees.from_remote`, with `on` as with
+`inherit`. Its `scripts` are at most 50
+`{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
+as a whole list; one of them can run in each new worktree (`wait` holds the
+agent until it ends) and one when the chat is done. The harness stores both
+and runs neither.
 
 **Titles.** A conversation is named once, from the person's first message,
 whichever harness runs it. After an accepted `harness::send`, in the
@@ -1838,7 +1849,8 @@ A project can have its own rules for titles: both calls send
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions, auto_compact }, limits: { carry_on } }`
+claude_code: { skip_permissions, auto_compact }, limits: { carry_on },
+worktrees: { new_chats, from_remote, tidy_after_days } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations; `descriptions.agent_writes` is always
 `false`, for older apps that read it: agents no longer write descriptions);
@@ -1876,6 +1888,65 @@ carries on by itself (see [At a usage limit](#at-a-usage-limit)), `false` until
 someone turns it on. It is always in the answer, and is set, reset and refused
 as `claude_code.skip_permissions` is, with `field` `limits`, `limits.<key>` or
 `limits.carry_on`.
+
+`worktrees` is `{ new_chats, from_remote, tidy_after_days }`: whether new
+chats get a git worktree of their own in the projects that inherit it (`false`
+until someone turns it on; the client that starts the chat makes it, the
+harness does not apply it to sends), whether its base branch is fetched first (`true`),
+and after how many days without use a worktree is removed (a whole number from
+1 to 365; `null`, the default: never). It is stored in `harness-chat` and
+always in the answer, like `claude_code`.
+
+The harness takes the number of days from the console and the person's other
+apps, not from an agent (`person_only`). Turning it off (`null`) is open to every
+caller that may change the Chat settings; an agent may not. The log names the app
+that set it.
+
+**The branch of a chat's worktree.** Once a chat has a title, the harness asks the
+`ide` worker after a completed turn to call the chat's branch after it
+(`shell::worktree::name`): `chat-1a2b3c4d` becomes `fix-the-login-button`. That
+worker only does it for a branch it named itself and that is on no remote. The
+session's metadata has the folder it was asked about in `branch_named`, also when
+the branch kept its name, so it is asked once for each folder the chat works in. Chats
+in other harnesses have it too; sub-agents and side chats don't. A renamed branch has
+the chat's title in its name, which goes out with a push.
+
+**Old worktrees.** With `tidy_after_days` set, the harness has the `ide` worker
+clean up each repository the projects' folders are in, once a day, with the
+pending sweep's cron run (`sweep_expression`; one that runs less often cleans
+up less often). `shell::worktree::sweep` names the worktrees that worker made,
+last used longer ago than that, with nothing to lose. The harness then removes
+each by itself (`shell::worktree::remove`), right after another look at the
+chats and the projects, as one can come back meanwhile. While a session that
+runs no turn got a message or another change in the last two minutes, nothing
+goes: a turn may be about to start, in a folder nobody knows yet. The harness
+waits and looks again, three times at most in a clean-up; after that such a
+worktree stays for the day. The folders still in use stay whatever their age:
+of every session that is not archived, sub-agents and side chats included, of
+every running turn, of every message queued or on its way, and the projects' own.
+A chat archived in the last 24 hours still counts as open. A chat that works in a
+folder above the worktrees (the home folder, say) keeps none of them.
+
+A worktree that nobody used for that long but that has to stay, for unsaved files
+say, gives back what a build makes again (`shell::worktree::free`): each
+`node_modules`, and each folder a build tool tagged as its cache. The same look
+at the chats comes first, and less than 50 MB is left alone. Whoever takes such a
+chat out of the archive installs the packages again; the project's script for new
+worktrees can be run by hand for that. An `ide` worker without that function leaves them as they are.
+
+When the sessions, the turns or the queue can't be read whole, nothing more is
+removed. One turn is enough that another version of the harness wrote and that
+names no folder, until its chat runs again or is deleted; the log names the chat.
+A message that waits in the queue keeps its folder until it runs or is taken back.
+Turning `tidy_after_days` off, or changing it, ends a clean-up that is under
+way. The log names each worktree that went, with the days that were set and the
+branch that went with it, if one did. A worktree whose removal failed, or wasn't
+answered in time, is named too: it can be gone all the same. One line says how
+many went and how many stayed, with the reasons counted; a failure, or an `ide`
+worker that is absent or too old, is one line too, and the next try is a day
+later. Harnesses that share a projects file share the day's run
+(`harness_worktree_tidy/<digest of its path>`); two that don't may both sweep a
+repository, which does no harm.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -2510,8 +2581,10 @@ with the same user message (no second one is appended), on the session's
 current options and a newly resolved account, so a client that wrote
 `claude_account` first ("Continue in …") runs it there. The options are
 those a send naming nothing would take: the last turn's model, provider,
-reasoning, prompt, skills and policy, the configured per-turn limits, and its
-working folder but none of its send's own metadata, except what marks a turn of
+reasoning, prompt, skills and policy and the configured per-turn limits. It runs
+in the folder the session has now (`metadata.fs_scope.root`), else in the last
+turn's, where one held to its folder always stays. None of that send's own
+metadata comes along, except what marks a turn of
 a side chat of another harness's conversation or one that answers words said
 aloud; the failed turn's output contract stays. A sub-agent's account resolves
 from its parent's current turn. A turn that had streamed part of an answer continues with the
@@ -3347,7 +3420,10 @@ idempotency, the queue, `harness::status`, `harness::stop` and the turn
 events; the owning worker runs the agent, writes what it says to the
 transcript and ends the turn with `harness::turn::report`. A send without
 `options` runs in the session's `metadata.fs_scope.root`; with no folder in
-either, in `default_filesystem_root`, as an iii chat does. A session such a
+either, in `default_filesystem_root`, as an iii chat does. In a session that
+is there, only a message the person wrote picks another folder; any other runs in
+the session's own, and its answer names that one in `stays_in`. The turn says
+`follow_folder: true` where `cwd` is the session's own folder and not a default. A session such a
 send creates stores its folder there.
 
 A send while such a turn runs is queued for after it (`queued: true`),
@@ -3503,7 +3579,7 @@ knows the turn is an agent's sub-agent, the `model` and `provider` it named,
 caller's folder or `options.filesystem_root` when that folder lies inside
 it, with its links resolved (the path checked is the path used; the worker
 refuses to start where a link has moved it since). The answer is
-`{ child_session_id, child_turn_id, reused, report }`, and the child's end
+`{ child_session_id, child_turn_id, reused, report, worktree? }`, and the child's end
 notifies the parent like an iii child's: `[notification] child <name> finished:
 …`, then the last reply the child's agent wrote, quoted between
 `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
@@ -3582,6 +3658,71 @@ stays the one it started in. A spawn of this kind is refused,
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
+
+### A sub-agent in its own git worktree
+
+`options.isolation: "worktree"` on an agent's `harness::spawn` gives the child
+a new git worktree, on a branch of its own, in whichever harness it runs:
+
+```json
+{ "task": "Fix the flaky test and commit it", "display": { "name": "Fixer" },
+  "options": { "isolation": "worktree" } }
+```
+
+The harness makes it with the `ide` worker's `shell::worktree::create` before
+the child starts, from the commit the parent has checked out, never from the
+remote. The parent's uncommitted changes are not in it. The child's folder is
+that worktree (the subfolder the parent works in, where it has one) and
+nothing else: it gets no copy of the parent's folder grants, and the child of a
+session held to its folder is held to the worktree.
+
+The answer names it, `worktree { branch, folder, note? }`, and so do the
+notification of the child's end and the child's session metadata (`worktree {
+branch, folder }`). The parent takes the work over by merging the branch.
+Another spawn into the child's `session_id` finds it in the same worktree, also
+after a task that named another folder or a move of its own; when its folder
+there is gone, it is refused (`no_worktree`). The harness removes one only as
+**Old worktrees** says: the person turned that on, and the child or its chat is
+archived or deleted.
+
+A spawn makes at most one worktree: it is stored as dispatched first, so after
+a restart in between it answers `interrupted`. It is made after everything else
+about the spawn was checked; one that fails after that leaves the worktree
+behind, named in the harness's log. Refused, `harness/rejected`, with nothing
+started:
+
+- `no_worktree`: none could be made (no git repository, no commit yet, no
+  `ide` worker that can), or the reused session has none of its own, or its
+  folder there is gone. Also when
+  the parent is held to a subfolder that the commit does not have: the child
+  would see the whole repository. The child never runs in the parent's folder
+  instead.
+- `isolation_names_folder`: `options.filesystem_root` is set too.
+- `isolation_outside_turn`: a direct call, which has no folder and commit to
+  start from. Call `shell::worktree::create` and pass its folder as
+  `options.filesystem_root`.
+- `parent_stopping` `{ turn_id }`: the parent was stopped meanwhile.
+
+### A chat's own agent moves to a worktree (`harness::move-to-worktree`)
+
+`harness::move-to-worktree { branch? }` makes a git worktree from the commit the
+calling chat has checked out and takes the chat there: the running turn works in
+it from its next call on, and so does every later one. It is for iii's own agent:
+the agent of a chat in Claude Code, Codex or an ACP agent can't call it.
+
+```json
+{ "folder": "/work/shop.fix-login", "branch": "fix-login",
+  "after_this_turn": false, "left_behind": ["src/login.rs"], "left_behind_count": 1 }
+```
+
+- Changes that are not committed stay in the old folder, and so do files git
+  ignores. `left_behind` names the first 20 of the changed ones.
+- Commands and terminals that were started before go on in the old folder.
+- The chat is always the calling one, and the call names no folder.
+- A project's scripts do not run.
+- Refused with `not_moved` and the reason: for a sub-agent or a side chat, in a
+  folder outside every project or git repository, in a worktree already, and
+  while another call of the turn waits for approval.
 
 ### Switching a chat's harness
 

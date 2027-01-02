@@ -63,7 +63,7 @@ pub async fn handle(
             "A title is already being written.",
         ));
     }
-    let _running = deps.titling.enter(id);
+    let running = deps.titling.enter(id);
     let entries = session.messages_without_images(id).await.map_err(broken)?;
     let Some(text) = conversation::text_of(&entries) else {
         return Err(refused(
@@ -87,6 +87,8 @@ pub async fn handle(
     if !matches!(status, Ok(Status::Renamed | Status::Unchanged)) {
         forget(&session, id).await;
     }
+    drop(running);
+    super::schedule_branch(deps, id);
     status.map(|status| RegenerateTitleResponse { status })
 }
 

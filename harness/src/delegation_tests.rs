@@ -9,6 +9,9 @@ use crate::functions::ext_turn::{ExtTurnRecord, ReportKind, ReportStatus, TurnRe
 use crate::types::turn::TurnStatus;
 use serde_json::json;
 
+#[path = "delegation_worktree_tests.rs"]
+mod worktree;
+
 const REGISTRY: [&str; 4] = [
     "cc::harness::describe",
     "cc::harness::turn",

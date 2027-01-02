@@ -1,0 +1,64 @@
+{
+  "function_id": "harness::move-to-worktree",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "branch": {
+        "default": null,
+        "description": "The new branch's name, after the work it is for. Left out, it is `chat-` and a few letters.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "MoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "after_this_turn": {
+        "description": "This turn stays in the old folder: the next message starts in the new.",
+        "type": "boolean"
+      },
+      "branch": {
+        "type": "string"
+      },
+      "folder": {
+        "description": "Where the chat works from now on.",
+        "type": "string"
+      },
+      "left_behind": {
+        "description": "What has changes that are not committed, up to 20 names: files, and folders in which all is new. They are in the old folder only.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "left_behind_count": {
+        "description": "How many there are.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "note": {
+        "description": "Something about the new worktree worth knowing, in one sentence.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "after_this_turn",
+      "branch",
+      "folder",
+      "left_behind",
+      "left_behind_count"
+    ],
+    "title": "MoveResponse",
+    "type": "object"
+  }
+}

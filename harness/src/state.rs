@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 20] = [
+const PRIVATE_SCOPES: [&str; 21] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1052,6 +1052,8 @@ const PRIVATE_SCOPES: [&str; 20] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // When the last clean-up began: an agent could put clean-ups off.
+    crate::worktree_tidy::SCOPE,
     // A public state write could start a chat the person stopped.
     crate::limit_wait::SCOPE,
     // A public write could point a key at another chat.
@@ -1978,6 +1980,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::worktree_tidy::SCOPE,
             crate::limit_wait::SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,

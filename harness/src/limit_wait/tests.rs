@@ -629,7 +629,7 @@ async fn the_chat_above_hears_once_when_the_sub_agent_no_longer_waits() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
+    crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader", None)
         .await
         .unwrap();
     let mut child = failed_at_limit("c1", "t_c1");

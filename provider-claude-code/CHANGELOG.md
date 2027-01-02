@@ -255,6 +255,12 @@
   printed nothing." A very long output is its start and the path of the whole.
   It is not a tool call: the person ran the command, not Claude. A command run in
   the terminal's shell mode is named above its output.
+- **A new folder picked in a chat that has started counts for Claude Code too.** It
+  stayed in the folder of the first message, while the chat showed the new one. Now
+  the next message that finds it idle starts it again there, with everything said
+  before, and asks first whether to trust the folder. Until then the chat says that
+  it still works in the old one.
+  Needs a harness that names the folder (`follow_folder`).
 - **The message after a stopped one is read alone.** Claude Code puts a message
   that was stopped before Claude answered back in its prompt, and a `!` command
   that was not over, still for the shell. The next message was typed behind it:

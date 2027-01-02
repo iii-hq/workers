@@ -1,7 +1,7 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `autocompact` in its own (`configuration::get|set {id: "harness"}`),
-//! `default_model`, `claude_code` and `limits` in its chat entry (`{id:
+//! `default_model`, `claude_code`, `limits` and `worktrees` in its chat entry (`{id:
 //! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{
     AutocompactConfig, ChatEntry, ClaudeAutoCompact, ClaudeCodeConfig, DefaultModel, LimitsConfig,
-    WorkerConfig,
+    TIDY_DAYS, WorkerConfig, WorktreesConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -24,7 +24,7 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions, \
-     auto_compact }, limits: { carry_on } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     auto_compact }, limits: { carry_on }, worktrees: { new_chats, from_remote, tidy_after_days } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation from its first message (`title_by: \"harness\"`) unless the person \
      or the agent named it, and replaces a client's provisional title (`title_by: \"client\"`). \
@@ -35,12 +35,19 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      unless the person's Claude Code settings name a size) or \"model_limit\"; `claude_code` is always \
      there on a harness that has it. `limits.carry_on` (false by default) makes a conversation that hit \
      its provider's usage limit carry on by itself when the limit is back; `limits` is always there on a \
-     harness that has it. `descriptions.agent_writes` is always false, kept for older apps.";
+     harness that has it. `descriptions.agent_writes` is always false, kept for older apps. \
+     `worktrees.new_chats` (false by default) asks for a git worktree of its own for each new chat, in every \
+     project that inherits it, from the remote's newest commit unless `from_remote` is false; the client \
+     that starts the chat makes it (the harness does not apply it to sends: a chat that an agent, a script \
+     or another worker starts with one gets none). \
+     `worktrees.tidy_after_days` (null by default: never) removes worktrees made for chats that nobody \
+     used for that many days, when nothing gets lost with them.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { \
      autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
      | null, claude_code: { skip_permissions: true | false | null, auto_compact: \"default\" | \
-     \"model_limit\" | null }, limits: { carry_on: true | false | null } } }, merged into the harness \
+     \"model_limit\" | null }, limits: { carry_on: true | false | null }, \
+     worktrees: { new_chats, from_remote, tidy_after_days } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; null resets a claude_code or limits field to its default). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
@@ -48,7 +55,8 @@ pub const SET_DESC: &str = "Internal control-plane: change the Chat settings wit
      or limits that is not an object, holds another key or a value the field does not take; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). An older app's `descriptions: { agent_writes }` is accepted and changes nothing. \
-     Answers { settings }.";
+     tidy_after_days is 1 to 365, or null for never (`bad_setting` otherwise); a \
+     number is taken from the console and the person's other apps, not from an agent (`person_only`). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
 pub const ON_CHANGED_DESC: &str =
     "The Chat settings changed (from any device, or the harness configuration): { settings }.";
@@ -78,6 +86,11 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// Whether new chats get a git worktree of their own, for the projects
+    /// that inherit it. Always in the answer: clients hide its controls on a
+    /// harness whose answer has no `worktrees`.
+    #[serde(default)]
+    pub worktrees: WorktreesConfig,
     /// What a conversation does at its provider's usage limit: `carry_on`,
     /// false by default. Always in the answer: clients hide its control on a
     /// harness whose answer has no `limits`, which reads here as the default.
@@ -110,6 +123,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            worktrees: cfg.worktrees.clone(),
             limits: cfg.limits.clone(),
         }
     }
@@ -189,7 +203,7 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`, `limits`.
+    /// The chat entry: `default_model`, `claude_code`, `limits`, `worktrees`.
     pub chat: Value,
 }
 
@@ -266,6 +280,48 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
         chat.remove("claude_code");
     } else {
         chat.insert("claude_code".into(), Value::Object(claude_code));
+    }
+    Ok(())
+}
+
+/// Merge a `worktrees` patch into the chat entry: `new_chats` and
+/// `from_remote` take a boolean, `tidy_after_days` a number of [`TIDY_DAYS`];
+/// `null` resets one, any other key is refused.
+/// The default is left out of the entry; a later harness's key stays.
+fn merge_worktrees(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = || {
+        HarnessError::rejected(
+            "bad_setting",
+            "The worktree settings are { new_chats, from_remote }, each true or false, and \
+             tidy_after_days, a whole number from 1 to 365 or null.",
+            json!({ "field": "worktrees", "value": value }),
+        )
+    };
+    let changes = value.as_object().ok_or_else(refuse)?;
+    let mut worktrees = chat
+        .get("worktrees")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (field, value) in changes {
+        let days = || u16::try_from(value.as_u64()?).ok();
+        let is_default = match (field.as_str(), value) {
+            ("new_chats" | "from_remote" | "tidy_after_days", Value::Null) => true,
+            ("new_chats", Value::Bool(on)) => !on,
+            ("from_remote", Value::Bool(on)) => *on,
+            ("tidy_after_days", _) if days().is_some_and(|n| TIDY_DAYS.contains(&n)) => false,
+            _ => return Err(refuse()),
+        };
+        if is_default {
+            worktrees.remove(field);
+        } else {
+            worktrees.insert(field.clone(), value.clone());
+        }
+    }
+    if worktrees.is_empty() {
+        chat.remove("worktrees");
+    } else {
+        chat.insert("worktrees".into(), Value::Object(worktrees));
     }
     Ok(())
 }
@@ -399,11 +455,12 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "worktrees" => merge_worktrees(&mut chat, value)?,
             "limits" => merge_limits(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: autocompact, \
-                     default_model, claude_code, limits"
+                     default_model, claude_code, limits, worktrees"
                 )));
             }
         }
@@ -423,6 +480,13 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
     })
 }
 
+/// Whether a patch turns the clean-up of worktrees on, or changes its days.
+/// Off is off, whoever asks for it.
+fn sets_tidy_days(patch: &Value) -> bool {
+    let days = patch.pointer("/worktrees/tidy_after_days");
+    days.is_some_and(|days| !days.is_null())
+}
+
 /// One `set` at a time in this process: read, merge and write the entries.
 static SET_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -430,6 +494,16 @@ pub async fn set(
     deps: &Deps,
     request: ChatSettingsSetRequest,
 ) -> Result<ChatSettingsSetResponse, HarnessError> {
+    let client = crate::persons_client::name();
+    if client.is_none() && sets_tidy_days(&request.patch) {
+        return Err(HarnessError::rejected(
+            "person_only",
+            "Only a person sets after how many days unused worktrees are removed: this call comes \
+             from an agent's turn, a program or a command. It is in the console, under Settings, \
+             Chat.",
+            json!({ "field": "worktrees.tidy_after_days" }),
+        ));
+    }
     let _gate = SET_GATE.lock().await;
     let stored = StoredSettings {
         harness: crate::configuration::read_stored(&deps.iii)
@@ -451,6 +525,7 @@ pub async fn set(
     let ChatEntry {
         claude_code,
         limits,
+        worktrees,
         ..
     } = ChatEntry::from_stored(&merged.chat);
     let carried_on = ChatEntry::from_stored(&stored.chat).limits.carry_on;
@@ -463,6 +538,10 @@ pub async fn set(
         crate::configuration::write_stored_chat(&deps.iii, merged.chat)
             .await
             .map_err(HarnessError::Dependency)?;
+    }
+    if let Some(days) = request.patch.pointer("/worktrees/tidy_after_days") {
+        let client = client.as_deref().unwrap_or("no client of the person's");
+        tracing::info!(%client, %days, "the days until unused worktrees are removed were set");
     }
     // Also when it was so already: a set that failed here is sent again.
     if limits.carry_on != carried_on || request.patch.get("limits").is_some() {
@@ -483,6 +562,7 @@ pub async fn set(
             titles: Titles::Harness,
             claude_code,
             limits,
+            worktrees,
         },
     })
 }
@@ -536,7 +616,9 @@ mod tests {
                 json!({ "descriptions": { "agent_writes": false }, "autocompact": { "mode": "off" },
                         "default_model": null, "titles": "harness",
                         "claude_code": { "skip_permissions": false, "auto_compact": "default" },
-                        "limits": { "carry_on": false } }),
+                        "limits": { "carry_on": false },
+                        "worktrees": { "new_chats": false, "from_remote": true,
+                            "tidy_after_days": null } }),
                 "{stored}"
             );
         }
@@ -571,6 +653,80 @@ mod tests {
             json!({ "descriptions": { "agent_writes": true },
                     "autocompact": { "mode": "tokens", "tokens": 160_000 } })
         );
+    }
+
+    #[test]
+    fn set_merges_the_worktree_settings_into_the_chat_entry() {
+        let on = merge_chat(&Value::Null, &json!({ "worktrees": { "new_chats": true } })).unwrap();
+        assert_eq!(on, json!({ "worktrees": { "new_chats": true } }));
+        let read = with_chat(&on).worktrees;
+        assert!(read.new_chats && read.from_remote);
+        let local = merge_chat(&on, &json!({ "worktrees": { "from_remote": false } })).unwrap();
+        assert!(!with_chat(&local).worktrees.from_remote);
+        let reset = json!({ "worktrees": { "new_chats": false, "from_remote": null } });
+        assert_eq!(merge_chat(&local, &reset).unwrap(), json!({}));
+        for bad in [
+            json!(true),
+            json!({ "new_chats": "yes" }),
+            json!({ "branch": true }),
+            json!({ "tidy_after_days": 0 }),
+            json!({ "tidy_after_days": 366 }),
+            json!({ "tidy_after_days": 7.5 }),
+            json!({ "tidy_after_days": "7" }),
+            json!({ "tidy_after_days": true }),
+            json!({ "new_chats": 7 }),
+        ] {
+            let error = merge_chat(&on, &json!({ "worktrees": bad })).unwrap_err();
+            assert_eq!(
+                error.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+        }
+    }
+
+    // Prevents: worktrees that go because an agent, a worker or a command turned
+    // that on in the person's place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_person_says_after_how_many_days_worktrees_go() {
+        use crate::persons_client::tests::{PAGE, call_by};
+        let stack = crate::functions::ext_turn::tests::Stack::new().await;
+        let code = async |who: &str, stamp: Option<Value>, worktrees: Value| {
+            let request = ChatSettingsSetRequest {
+                patch: json!({ "worktrees": worktrees }),
+            };
+            let answer = iii_sdk::scope(call_by(Some(who), stamp), set(&stack.deps, request)).await;
+            answer.err().and_then(|error| error.rejected_code())
+        };
+        let person_only = Some("person_only".to_string());
+        let days = || json!({ "tidy_after_days": 1 });
+        let turn = Some(crate::clients::engine::session_stamp("s1"));
+        assert_eq!(code(PAGE, turn, days()).await, person_only);
+        for other in ["iii-cli:call", "some-worker"] {
+            assert_eq!(code(other, None, days()).await, person_only, "{other}");
+            // Off is off, and the rest is as before.
+            for free in [
+                json!({ "tidy_after_days": null }),
+                json!({ "new_chats": true }),
+            ] {
+                assert_ne!(code(other, None, free).await, person_only, "{other}");
+            }
+        }
+        assert_ne!(code(PAGE, None, days()).await, person_only);
+    }
+
+    #[test]
+    fn set_says_after_how_many_days_old_worktrees_go() {
+        let days = |n: Value| json!({ "worktrees": { "tidy_after_days": n } });
+        let on = merge_chat(&Value::Null, &days(json!(365))).unwrap();
+        assert_eq!(on, days(json!(365)));
+        assert_eq!(with_chat(&on).worktrees.tidy_after_days, Some(365));
+        assert_eq!(merge_chat(&on, &days(Value::Null)).unwrap(), json!({}));
+        // Written by hand: as with its neighbours, the default counts.
+        for unreadable in [json!(0), json!(400), json!("soon")] {
+            let read = with_chat(&days(unreadable)).worktrees;
+            assert_eq!(read, WorktreesConfig::default());
+        }
     }
 
     /// The merge happens on the server: every other key of the entry stays,

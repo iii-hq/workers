@@ -24,7 +24,7 @@ async fn report_owed(stack: &Stack) -> String {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
+    child_report::add_report(&stack.deps, &link, None, "c1", "Reader", None)
         .await
         .unwrap();
     crate::ids::child_report_binding_id("e_spawn_1", "c1")

@@ -408,6 +408,7 @@ harness::links  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks
+harness::move-to-worktree  asks
 harness::needs-you::list  asks
 harness::observe  each time
 harness::observers::dispose  asks

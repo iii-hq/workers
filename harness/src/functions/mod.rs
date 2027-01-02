@@ -19,6 +19,7 @@ pub mod harnesses;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
+pub mod move_to_worktree;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
@@ -71,7 +72,9 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
      is running is partial. Children are leaves unless options.orchestrator is true. To run \
      the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
      `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
-     person approves each such spawn, and its permission questions go to the person, never to you.";
+     person approves each such spawn, and its permission questions go to the person, never to you. To give \
+     the child a git worktree and branch of its own, pass `options.isolation: \"worktree\"`; it starts from the \
+     commit you have checked out, without your uncommitted changes.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -424,6 +427,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         link_card::ID,
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        move_to_worktree::ID,
+        move_to_worktree::DESC,
+        |_d, r| async move { move_to_worktree::direct_handle(r).await },
     );
     register(
         iii,
@@ -1318,6 +1328,7 @@ mod tests {
                 "harness::linked-chats",
                 "harness::links",
                 "harness::metrics",
+                "harness::move-to-worktree",
                 "harness::observe",
                 "harness::observers::dispose",
                 "harness::observers::list",
@@ -1346,7 +1357,9 @@ mod tests {
              is running is partial. Children are leaves unless options.orchestrator is true. To run \
              the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
              `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
-             person approves each such spawn, and its permission questions go to the person, never to you."
+             person approves each such spawn, and its permission questions go to the person, never to you. To give \
+             the child a git worktree and branch of its own, pass `options.isolation: \"worktree\"`; it starts from the \
+             commit you have checked out, without your uncommitted changes."
         );
     }
 }

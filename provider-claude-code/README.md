@@ -298,6 +298,17 @@ has opened it yet; they still come the first time the person does. Claude Code
 trusts the home folder for one session at a time, so a conversation cannot run
 there: give it a folder of its own.
 
+A chat can get another folder after it has started. Claude Code
+never leaves the folder it started in, so the next turn that finds it idle ends
+it and starts it again there: the same session, with its transcript and its
+sub-agents' copied to the new folder's place under `projects`. Its background
+shells and monitors end with it. While it works or waits for the person, the
+message goes to it where it is, the Chat says so once, and it moves later. A new folder's trust is asked
+as above, and a folder that is not there fails the turn before anything ends. An
+iii agent's sub-agent never moves. That needs a
+harness that says whose folder it is (`follow_folder` in the turn): with an older one a
+conversation stays where it started. The description declares `follows_folder`.
+
 What the Chat gets:
 
 - **Streaming.** A local proxy (127.0.0.1 only, with its own certificate
