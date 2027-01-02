@@ -1185,4 +1185,20 @@ async fn what_a_turn_that_asks_first_writes_is_read_in_one_that_asks_too() {
     let refused = deliver(&stack.deps, "api", &message, "direct", None).await;
     let code = refused.unwrap_err().rejected_code();
     assert_eq!(code.as_deref(), Some("limits_not_held"));
+    // Nor is the person asked first about what comes to nothing.
+    let chat = |id: &str| Chat {
+        session_id: id.into(),
+        harness: "cc-steer".into(),
+        ..Chat::default()
+    };
+    let from = Caller {
+        chat: chat("shop"),
+        turn_id: "t".into(),
+        verified: true,
+        at_most: Some(AtMost::Ask),
+    };
+    let refused = route(&stack.deps, &from, &chat("docs"), message).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    assert!(cards(&stack).await.is_empty());
 }
