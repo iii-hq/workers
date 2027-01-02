@@ -1,0 +1,334 @@
+// A command line as bash and zsh read it: its commands with their words, also those in `$(…)`, in a group or behind `do`. It is read and never
+// run, so what only the shell knows is marked as open.
+
+/// `open`: a part of it is known only when it runs. `splits`: that part can become several words. `plain`: nothing in it but letters, quotes and what they hold.
+type ShellWord = { text: String, open: Bool = false, splits: Bool = false, plain: Bool = true }
+/// `given` are the texts that it reads: here-documents and here-strings. `piped`: it reads what another command says.
+type ShellCommand = { words: ShellWord[], given: String[] = [], piped: Bool = false }
+/// `mixed`: there is more than words and blanks. `defines`: it gives a name to commands of its own.
+type ShellLine = { commands: ShellCommand[], mixed: Bool, defines: Bool }
+enum Unread { TooDeep, Unfinished }
+
+type ShellText = { c: String[], at: Int = 0, depth: Int, commands: ShellCommand[] = [], late: ShellCommand[] = [], mixed: Bool = false, defines: Bool = false, body_from: Int = -1, body_end: Int = -1 }
+const DEEPEST_SHELL = 16
+const LONGEST_SHELL = 100000
+/// Words that only lead to a command.
+const LEADING = ["if", "then", "elif", "else", "fi", "do", "done", "while", "until", "esac", "{", "}", "!", "coproc"]
+
+fn line_read(text: String, depth: Int = 0): ShellLine throws Unread {
+  if depth > DEEPEST_SHELL || text.len() > LONGEST_SHELL { throw TooDeep }
+  let s = ShellText { c: text.chars(), depth }
+  commands_in(mut s, false)?
+  return { commands: s.commands, mixed: s.mixed, defines: s.defines }
+}
+fn here(s: ShellText): String = s.c.get(s.at).or("")
+fn ahead(s: ShellText, text: String): Bool = s.c.slice(s.at, min(s.at + text.len(), s.c.len())).join("") == text
+
+/// Reads commands to the end, or to the `)` that closes them.
+fn commands_in(mut s: ShellText, inner: Bool) throws Unread {
+  s.depth += 1
+  if s.depth > DEEPEST_SHELL { throw TooDeep }
+  let words: ShellWord[] = []
+  let given: String[] = []
+  let piped = false
+  let groups = 0
+  while true {
+    const c = here(s)
+    const testing = words.find(w => !LEADING.contains(w.text)).map(w => w.text) == Some("[[") && words.last().map(w => w.text) != Some("]]")
+    if c == "" {
+      if inner || groups > 0 || testing { throw Unfinished }
+      command_over(mut s, mut words, mut given, piped)
+      break
+    }
+    if c == " " || c == "\t" || c == "\r" { s.at += 1; continue }
+    if testing && "()&|<>\n".contains(c) { s.at += 1; continue }
+    if c == "\\" && s.c.get(s.at + 1) == Some("\n") { s.mixed = true; s.at += 2; continue }
+    if c == "\n" {
+      command_over(mut s, mut words, mut given, piped)
+      piped = false
+      s.at = if s.at == s.body_from { s.body_end } else { s.at + 1 }
+      continue
+    }
+    if c == "#" {
+      s.mixed = true
+      while !["", "\n"].contains(here(s)) { s.at += 1 }
+      continue
+    }
+    if c == "<" || c == ">" || ahead(s, "&>") { redirect(mut s, mut words, mut given)?; continue }
+    if c == ";" || c == "&" || c == "|" {
+      s.mixed = true
+      command_over(mut s, mut words, mut given, piped)
+      piped = c == "|" && !ahead(s, "||")
+      const pattern = ahead(s, ";;")
+      while here(s) == c { s.at += 1 }
+      if pattern { skip_pattern(mut s)? }
+      continue
+    }
+    if c == ")" {
+      s.mixed = true
+      command_over(mut s, mut words, mut given, piped)
+      piped = false
+      s.at += 1
+      if groups > 0 { groups -= 1; continue }
+      if inner { break }
+      throw Unfinished
+    }
+    if c == "(" {
+      s.mixed = true
+      if ahead(s, "((") && words.all(w => LEADING.contains(w.text)) { s.at += 2; arithmetic(mut s)?; continue }
+      if words.all(w => LEADING.contains(w.text)) { groups += 1; s.at += 1; continue }
+      if words.len() != 1 || !ahead(s, "()") { throw Unfinished }
+    }
+    const from = s.at
+    const w = word(mut s)?
+    if s.defines && ahead(s, "()") { s.at += 2; words = []; continue }
+    // `2>` is a part of the redirect.
+    if (here(s) == "<" || here(s) == ">") && s.c.slice(from, s.at).join("").matches("^[0-9]+$") { continue }
+    words.push(w)
+    if words.len() == 3 && words[0].text == "case" && w.text == "in" { words = []; skip_pattern(mut s)? }
+  }
+  s.depth -= 1
+}
+/// A command is complete. What leads to it goes, and the list of a `for` stays as words that are only said.
+fn command_over(mut s: ShellText, mut words: ShellWord[], mut given: String[], piped: Bool) {
+  let rest = words
+  while rest.first().map(w => w.plain && LEADING.contains(w.text) || ["{", "}", "!"].contains(w.text)).or(false) { rest = rest.skip(1) }
+  if rest.first().map(w => ["for", "select", "function"].contains(w.text)).or(false) { rest = [ShellWord { text: ":" }].concat(rest.skip(1)) }
+  if !rest.is_empty() || !given.is_empty() { s.commands.push({ words: rest, given, piped }) }
+  s.commands = s.commands.concat(s.late)
+  s.late = []
+  words = []
+  given = []
+}
+/// The pattern of a `case` runs nothing, up to its `)`.
+fn skip_pattern(mut s: ShellText) throws Unread {
+  while [" ", "\t", "\n"].contains(here(s)) { s.at += 1 }
+  if ahead(s, "esac") { return }
+  while here(s) != ")" {
+    const q = here(s)
+    s.at += 1
+    if q == "" { throw Unfinished }
+    if q == "'" || q == "\"" { while here(s) != q { if here(s) == "" { throw Unfinished }; s.at += 1 }; s.at += 1 }
+  }
+  s.at += 1
+}
+
+fn redirect(mut s: ShellText, mut words: ShellWord[], mut given: String[]) throws Unread {
+  s.mixed = true
+  const into = ahead(s, ">(")
+  if into || ahead(s, "<(") {
+    s.at += 2
+    // What is written to runs after who writes.
+    const before = s.commands
+    if into { s.commands = [] }
+    commands_in(mut s, true)?
+    if into { s.late = s.late.concat(s.commands); s.commands = before }
+    words.push({ text: "$()", open: true, plain: false })
+    return
+  }
+  const text = ahead(s, "<<<")
+  const document = !text && ahead(s, "<<")
+  while ["<", ">", "&", "|"].contains(here(s)) && !ahead(s, "<(") && !ahead(s, ">(") { s.at += 1 }
+  if document && here(s) == "-" { s.at += 1 }
+  while here(s) == " " || here(s) == "\t" { s.at += 1 }
+  if ahead(s, "<(") || ahead(s, ">(") { return }
+  const from = s.at
+  const w = word(mut s)?
+  if text { given.push(w.text) }
+  if document { given.push(body(mut s, w.text, s.c.slice(from, s.at).any(c => "'\"\\".contains(c)))?) }
+}
+/// The lines of a here-document. They begin behind this line, or behind the one before.
+fn body(mut s: ShellText, end: String, literal: Bool): String throws Unread {
+  let at = s.at
+  if s.body_from > s.at { at = s.body_end } else {
+    while at < s.c.len() && s.c[at] != "\n" { at += 1 }
+    s.body_from = at
+    at += 1
+  }
+  let lines: String[] = []
+  let line = ""
+  while at <= s.c.len() {
+    const c = s.c.get(at).or("\n")
+    at += 1
+    if c != "\n" { line += c; continue }
+    if line.replace_match("^\t+", _ => "") == end { break }
+    lines.push(line)
+    line = ""
+  }
+  s.body_end = min(at, s.c.len())
+  const all = lines.join("\n")
+  if literal { return all }
+  let inside = ShellText { c: all.chars(), depth: s.depth }
+  let out = ""
+  while here(inside) != "" { out += quoted_part(mut inside)?.text }
+  s.commands = s.commands.concat(inside.commands)
+  return out
+}
+
+fn word(mut s: ShellText): ShellWord throws Unread {
+  let w = ShellWord { text: "" }
+  let closed = false
+  while true {
+    const c = here(s)
+    if ["", " ", "\t", "\r", "\n", ";", "&", "|", "<", ">", ")"].contains(c) { break }
+    if c == "(" {
+      if w.text.ends_with("=") { s.at += 1; w = { ..array(mut s, w)?, plain: false }; continue }
+      // `name()` gives commands a name. Anything else is a pattern of zsh, which can run some.
+      if ahead(s, "()") && w.text != "" { s.defines = true; break }
+      throw Unfinished
+    }
+    if c == "'" {
+      s.at += 1
+      const from = s.at
+      while here(s) != "'" { if here(s) == "" { throw Unfinished }; s.at += 1 }
+      w = { ..w, text: w.text + s.c.slice(from, s.at).join("") }
+      closed = true
+      s.at += 1
+      continue
+    }
+    if c == "\"" || ahead(s, "$\"") {
+      if c == "$" { s.at += 1 }
+      s.at += 1
+      let parts: String[] = []
+      while here(s) != "\"" {
+        if here(s) == "" { throw Unfinished }
+        const p = quoted_part(mut s)?
+        parts.push(p.text)
+        w = { ..w, open: w.open || p.open, plain: w.plain && p.plain }
+      }
+      w = { ..w, text: w.text + parts.join("") }
+      closed = true
+      s.at += 1
+      continue
+    }
+    if ahead(s, "$'") { w = { ..w, text: w.text + escapes(mut s)?, plain: false }; closed = true; continue }
+    if c == "$" || c == "`" {
+      const p = quoted_part(mut s)?
+      w = { text: w.text + p.text, open: w.open || p.open, splits: w.splits || p.open, plain: false }
+      continue
+    }
+    if c == "\\" {
+      const next = s.c.get(s.at + 1).or("")
+      w = { ..w, text: w.text + (if next == "\n" { "" } else { next }), plain: false }
+      s.at += 2
+      continue
+    }
+    const choice = c == "{" && s.c.slice(s.at, min(s.at + 400, s.c.len())).join("").matches(r"^\{[^\s{}]*(?:,|\.\.)[^\s]*\}")
+    const globs = choice || ["*", "?", "["].contains(c)
+    w = { text: w.text + c, open: w.open || globs, splits: w.splits || globs, plain: w.plain && c.matches(r"^[\p{L}\p{N}_@%+=:,./-]$") }
+    s.at += 1
+  }
+  return if !closed && ["[", "[["].contains(w.text) { { text: w.text } } else { w }
+}
+fn array(mut s: ShellText, w: ShellWord): ShellWord throws Unread {
+  let out = w
+  while here(s) != ")" {
+    if here(s) == "" { throw Unfinished }
+    if [" ", "\t", "\n"].contains(here(s)) { s.at += 1; continue }
+    const from = s.at
+    const one = word(mut s)?
+    if s.at == from { throw Unfinished }
+    out = { ..out, text: "${out.text} ${one.text}", open: out.open || one.open }
+  }
+  s.at += 1
+  return out
+}
+/// One piece of what double quotes or a here-document hold.
+fn quoted_part(mut s: ShellText): ShellWord throws Unread {
+  const c = here(s)
+  if c == "$" { return expansion(mut s)? }
+  s.at += 1
+  if c == "`" {
+    let inner = ""
+    while here(s) != "`" {
+      if here(s) == "" { throw Unfinished }
+      if here(s) == "\\" && "`\\$".contains(s.c.get(s.at + 1).or(" ")) { s.at += 1 }
+      inner += here(s)
+      s.at += 1
+    }
+    s.at += 1
+    const l = line_read(inner, s.depth + 1)?
+    s.commands = s.commands.concat(l.commands)
+    s.defines = s.defines || l.defines
+    return { text: "$()", open: true, plain: false }
+  }
+  if c == "\\" && "\"$`\\\n".contains(here(s)) && here(s) != "" {
+    const next = here(s)
+    s.at += 1
+    return { text: if next == "\n" { "" } else { next }, plain: next != "\n" }
+  }
+  return { text: c }
+}
+/// What follows a `$`.
+fn expansion(mut s: ShellText): ShellWord throws Unread {
+  s.at += 1
+  if ahead(s, "((") { s.at += 2; arithmetic(mut s)?; return { text: "$()", open: true, plain: false } }
+  if here(s) == "(" { s.at += 1; commands_in(mut s, true)?; return { text: "$()", open: true, plain: false } }
+  if here(s) == "{" {
+    const from = s.at
+    s.depth += 1
+    if s.depth > DEEPEST_SHELL { throw TooDeep }
+    while here(s) != "}" {
+      if here(s) == "" { throw Unfinished }
+      if here(s) == "$" || here(s) == "`" { quoted_part(mut s)? } else { s.at += if here(s) == "\\" { 2 } else { 1 } }
+    }
+    s.depth -= 1
+    s.at += 1
+    const text = s.c.slice(from, min(s.at, s.c.len())).join("")
+    // `${x@P}` runs what is in x.
+    if text.ends_with("@P}") { throw Unfinished }
+    return { text: "$${text}", open: true, plain: false }
+  }
+  const name = s.c.slice(s.at, min(s.at + 200, s.c.len())).join("").find_match(r"^(?:=?[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9-])").map(m => m.text).or("")
+  s.at += name.chars().len()
+  return { text: "$${name}", open: name != "", plain: false }
+}
+fn arithmetic(mut s: ShellText) throws Unread {
+  s.depth += 1
+  if s.depth > DEEPEST_SHELL { throw TooDeep }
+  let groups = 0
+  while groups > 0 || !ahead(s, "))") {
+    const c = here(s)
+    if c == "" { throw Unfinished }
+    if c == "$" || c == "`" { quoted_part(mut s)?; continue }
+    groups += if c == "(" { 1 } else if c == ")" { -1 } else { 0 }
+    s.at += 1
+  }
+  s.at += 2
+  s.depth -= 1
+}
+/// `$'…'`, with its escapes.
+fn escapes(mut s: ShellText): String throws Unread {
+  s.at += 2
+  let raw = ""
+  while here(s) != "'" {
+    if here(s) == "" { throw Unfinished }
+    if here(s) == "\\" { raw += "\\"; s.at += 1 }
+    raw += here(s)
+    s.at += 1
+  }
+  s.at += 1
+  return raw.replace_match(r"(?s)\\(?:x(?P<hex>[0-9a-fA-F]{1,2})|u(?P<wide>[0-9a-fA-F]{1,4})|(?P<oct>[0-7]{1,3})|(?P<one>.))", m =>
+      either(m.hex, m.wide) ?> {
+        Some(h) => char_of(number_in(h, 16))
+        None => m.oct ?> { Some(o) => char_of(number_in(o, 8)), None => m.one ?> { Some("n") => "\n", Some("t") => "\t", Some("r") => "\r", Some(x) => x, None => "" } }
+  })
+}
+fn char_of(n: Int): String {
+  const hex = [n / 4096, n / 256, n / 16, n].map(d => "0123456789abcdef".chars()[d % 16]).join("")
+  return "\"\\u${hex}\"".json().then(j => j.string()).or("")
+}
+fn number_in(digits: String, base: Int): Int = digits.lower().chars().fold(0, (n, d) => n * base + "0123456789abcdef".index_of(d).or(0))
+
+test "a command line, read" {
+  expect read_as("a 'b c' \"d $e\" f\\ g") == "a|b c|d $e|f g"
+  expect read_as("x=1 y | z && (w; v) # u") == "x=1|y;z;w;v"
+  expect read_as("if a; then b; else c; fi; for i in 1 2; do d; done") == "a;b;c;:|i|in|1|2;d"
+  expect read_as("case x in a|b) c;; *) d;; esac") == "c;d"
+  expect read_as("echo \"$(a \"$(b)\")\" `c`") == "b;a|$();c;echo|$()|$()"
+  expect read_as("cat <<'E' | b\n$(c)\nE\nd") == "cat;b;d" && read_as("cat <<E\n$(c)\nE\nd") == "c;cat;d"
+  expect read_as("a 2>&1 > f <<< g") == "a" && read_as("f() { a; }; b") == "a;b" && read_as("a $'\\x69\\n'") == "a|i\n"
+  expect line_read("a '") throws Unfinished
+  expect line_read("$(".repeat(50)) throws TooDeep
+}
+fn read_as(text: String): String throws Unread = line_read(text)?.commands.map(c => c.words.map(w => w.text).join("|")).join(";")

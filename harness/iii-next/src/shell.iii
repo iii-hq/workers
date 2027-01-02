@@ -1,0 +1,294 @@
+// What a command line does with the command line of iii. One plain `iii call` is the function that it names, and is judged as that. A call in any
+// other way is refused, and told how to write it. Whatever else may be iii is for the person. What is certain to be something else is nobody's
+// concern here: the rules of the agent's own harness judge it.
+
+enum Reading {
+  /// `iii call x::y …`, alone and plain.
+  Single { call: Call }
+  /// A call, but not written like that.
+  Tangled
+  /// Another use of iii, or something that may be iii. `open`: the name of a command is known only when it runs.
+  Unsure { open: Bool }
+  Help
+  Elsewhere
+}
+/// What is known so far of a line. `spoken`: a text that says how iii is used was written somewhere, and a later program may run it.
+/// `renamed`: names of programs no longer say what they are.
+type LineSeen = { spoken: Bool = false, renamed: Bool = false, unsure: Bool = false, open: Bool = false, tangled: Bool = false, names: Bool }
+
+fn shell_reading(command: String): Reading {
+  const names = command.matches(r"[\w-](?:::|：：)[\w-]")
+  const line = line_read(command) ?> {
+    Ok(l) => l
+    Err(_) => { return if !command.matches(r"(?i)iii|[$\x60*?\[]") { Elsewhere } else if names && command.matches(r"(?i)iii\W+(?:call|trigger|t)\b") { Tangled } else { Unsure { open: !command.matches(r"(?i)iii") } } }
+  }
+  if line.commands.len() == 1 && !line.mixed && line.commands[0].words.all(w => w.plain) && line.commands[0].words.first().map(w => w.text) == Some("iii") {
+    const given = line.commands[0].words.skip(1).map(w => w.text)
+    return if asks_help(given) { Help } else { single_call(given) ?> { Some(call) => Single { call }, None => Unsure { open: false } } }
+  }
+  let seen = LineSeen { names, renamed: line.defines }
+  look_at(mut seen, line.commands, 0) ?> { Ok(_) => {}, Err(_) => { seen.unsure = true } }
+  // Without `iii` in the line it can only come from what the shell puts in.
+  const late = seen.open || !command.matches(r"(?i)iii") && command.matches(r"[$\x60*?\[{]")
+  return if seen.tangled { Tangled } else if seen.unsure { Unsure { open: late } } else { Elsewhere }
+}
+fn asks_help(given: String[]): Bool = given.first() == Some("help") || given.len() == 1 && ["-v", "--version"].contains(given[0]) || given.any(g => g == "--help" || g == "-h")
+
+// ── one plain call
+
+const VERBS = ["call", "trigger", "t"]
+/// The call as the command line itself would make it. None when it would refuse it, or when it goes to another engine.
+fn single_call(given: String[]): Call? {
+  if !VERBS.contains(given.first().or("")) { return None }
+  let set: Map<String, String> = map()
+  let words: String[] = []
+  let i = 1
+  while i < given.len() {
+    const g = given[i]
+    i += 1
+    if !g.starts_with("-") { words.push(g); continue }
+    const at = g.index_of("=").or(g.len())
+    const name = if g == "-n" { "--namespace" } else { g.take(at) }
+    const flag = ["--no-follow", "--print-result"].contains(g)
+    if !flag && !["--namespace", "--json", "--timeout-ms"].contains(name) || set.get(name) != None { return None }
+    if flag { set.set(name, ""); continue }
+    if at < g.len() { set.set(name, g.slice(at + 1, g.len())); continue }
+    const value = given.get(i).filter(v => !v.starts_with("--"))?
+    set.set(name, value)
+    i += 1
+  }
+  const function_id = words.first().filter(f => f.matches(r"^[\w.-]+(?:::[\w.-]+)+$"))?
+  const pairs = words.skip(1)
+  if !pairs.all(p => p.matches(r"(?s)^[^=]+=")) { return None }
+  return Call { id: "", function_id, namespace: set.get("--namespace"), arguments: payload_of(set.get("--json"), pairs).or(null) }
+}
+/// None when the command line would refuse it.
+fn payload_of(json: String?, pairs: String[]): Json? {
+  let all = json ?> { Some(j) => j.json()?, None => { {} } }
+  if !pairs.is_empty() && !all.is_object() { return None }
+  for p in pairs {
+    const at = p.index_of("=").or(0)
+    const value = p.slice(at + 1, p.len())
+    all = all.and(p.take(at), value.json().or(value))
+  }
+  return Some(all)
+}
+
+// ── every other line
+
+/// Programs that run nothing of what they are given: they read it, write it or look for it.
+const TEXT_PROGRAMS = [
+  ":", "true", "false", "echo", "printf", "cat", "tac", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "wc", "sort", "uniq", "cut", "tr", "nl", "rev", "paste", "join", "column", "fold", "fmt", "comm", "diff", "cmp", "strings", "od", "xxd", "hexdump", "jq", "tee", "ls", "tree", "stat", "file", "du", "df", "pwd", "cd", "pushd", "popd", "mkdir",
+  "rmdir", "touch", "rm", "cp", "mv", "ln", "chmod", "chown", "basename", "dirname", "realpath", "readlink", "date", "sleep", "seq", "which", "type", "whereis", "whoami", "id", "uname", "hostname", "printenv", "ps", "pgrep", "kill", "pkill", "test", "[", "[[", "read", "set", "unset", "shift", "return", "exit", "break", "continue", "wait", "jobs", "let", "git", "gh", "md5sum", "sha256sum", "base64",
+]
+const SETTERS = ["export", "declare", "typeset", "local", "readonly"]
+/// In the index of an array these run what `$(…)` in a text says.
+const COUNTING = ["[", "[[", "test", "printf", "let", "read", "unset", "export", "declare", "typeset", "local", "readonly"]
+const SHELL_PROGRAMS = ["sh", "bash", "zsh", "dash", "ksh", "ash", "fish"]
+/// Programs that run the command behind them. `takes` are the options that have a value of their own, and `first` is how many words come before the command.
+type Carrier = { name: String, takes: String = "", longs: String[] = [], first: Int = 0 }
+const RUNNERS = [
+  Carrier { name: "env", takes: "uC", longs: ["--unset", "--chdir"] }, Carrier { name: "sudo", takes: "ughpCTUDRrt", longs: ["--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--chroot", "--other-user", "--close-from", "--command-timeout"] },
+  Carrier { name: "doas", takes: "uC" }, Carrier { name: "timeout", takes: "sk", longs: ["--signal", "--kill-after"], first: 1 }, Carrier { name: "gtimeout", takes: "sk", longs: ["--signal", "--kill-after"], first: 1 }, Carrier { name: "nice", takes: "n", longs: ["--adjustment"] }, Carrier { name: "ionice", takes: "cnpPu", longs: ["--class", "--classdata"] },
+  Carrier { name: "stdbuf", takes: "ioe", longs: ["--input", "--output", "--error"] }, Carrier { name: "time", takes: "fo", longs: ["--format", "--output"] }, Carrier { name: "exec", takes: "a" }, Carrier { name: "strace", takes: "aeEIoOpPsSuUX" }, Carrier { name: "chroot", longs: ["--userspec", "--groups"], first: 1 }, Carrier { name: "flock", takes: "wE", longs: ["--timeout", "--wait", "--conflict-exit-code"], first: 1 },
+  Carrier { name: "nohup" }, Carrier { name: "setsid" }, Carrier { name: "command" }, Carrier { name: "builtin" }, Carrier { name: "caffeinate", takes: "tw" }, Carrier { name: "nsenter", takes: "tSG" }, Carrier { name: "unshare", takes: "SGRw" },
+  Carrier { name: "xargs", takes: "InPLsdEa", longs: ["--replace", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--eof", "--arg-file"] }, Carrier { name: "parallel", takes: "jNIa", longs: ["--jobs", "--arg-file"] },
+  Carrier { name: "ssh", takes: "pilJoFLRDWbcEmQSweB", first: 1 }, Carrier { name: "watch", takes: "nq", longs: ["--interval", "--equexit"] },
+]
+const GIT_TEXT = ["add", "blame", "branch", "checkout", "cherry-pick", "clean", "commit", "describe", "diff", "fetch", "grep", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge", "mv", "notes", "pull", "push", "remote", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "stash", "status", "switch", "tag", "worktree"]
+
+fn look_at(mut seen: LineSeen, all: ShellCommand[], depth: Int) throws Unread {
+  if depth > DEEPEST_SHELL { throw TooDeep }
+  for c in all { look_at_one(mut seen, c, depth)? }
+}
+fn look_into(mut seen: LineSeen, text: String, depth: Int) throws Unread {
+  const l = line_read(text, depth + 1)?
+  seen.renamed = seen.renamed || l.defines
+  look_at(mut seen, l.commands, depth + 1)?
+}
+fn base_of(path: String): String = path.split("/").last().or(path)
+fn is_iii(text: String): Bool = base_of(text).matches(r"(?i)^i{3,}(?:[^\w-]|$)")
+/// The line of iii may be another engine's.
+fn names_engine(name: String): Bool = name.starts_with("III_") && name != "III_WORKER_NAME"
+
+fn look_at_one(mut seen: LineSeen, c: ShellCommand, depth: Int) throws Unread {
+  if depth > DEEPEST_SHELL { throw TooDeep }
+  const sets = c.words.take(c.words.find_index(w => !w.text.matches(r"^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")).or(c.words.len()))
+  const rest = c.words.skip(sets.len())
+  const engine = sets.any(w => names_engine(w.text.split("=")[0]))
+  for w in sets { name_given(mut seen, w, !rest.is_empty()) }
+  if rest.is_empty() { return }
+  const args = rest.skip(1)
+  const program = rest[0]
+  const texts = args.map(a => a.text).concat(c.given)
+  if program.text.starts_with("=") { seen.unsure = true; return }
+  if program.open {
+    if seen.names && args.any(a => VERBS.contains(a.text)) { seen.tangled = true } else { seen.unsure = true; seen.open = seen.open || !program.text.matches(r"(?i)iii") }
+    return
+  }
+  if is_iii(program.text) { uses_iii(mut seen, args, engine); return }
+  const own = !seen.renamed && program.text.matches(r"^(?:/usr)?(?:/bin/)?[^/]+$")
+  const name = base_of(program.text)
+  if own && SETTERS.contains(name) { for a in args { name_given(mut seen, a, false) } }
+  if own && (TEXT_PROGRAMS.contains(name) || SETTERS.contains(name)) && !(texts.any(t => speaks(t)) && may_run(name, args.map(a => a.text), texts)) {
+    seen.spoken = seen.spoken || texts.any(t => speaks(t))
+    return
+  }
+  if SHELL_PROGRAMS.contains(name) || name == "." || name == "source" { return runs_script(mut seen, name, args, c, depth)? }
+  if name == "eval" || name == "trap" { return look_into(mut seen, (if name == "eval" { args } else { args.take(1) }).map(a => a.text).join(" "), depth)? }
+  if name == "alias" { seen.renamed = true; seen.unsure = seen.unsure || texts.any(t => speaks(t)); return }
+  if name == "find" { return finds(mut seen, args, depth)? }
+  const option = if ["su", "runuser"].contains(name) { command_option(args, "c", "--c") } else if name == "flock" { command_option(args.take(3), "c", "--c").filter(_ => !args.take(2).any(a => is_iii(a.text) && !a.text.contains(" "))) } else if ["mapfile", "readarray"].contains(name) { command_option(args, "C", "--C") } else { None }
+  option ?> {
+    Some(script) => { look_into(mut seen, script, depth)?; for t in c.given { if speaks(t) { seen.unsure = true } }; return }
+    None => {}
+  }
+  if ["mapfile", "readarray"].contains(name) { seen.spoken = seen.spoken || texts.any(t => speaks(t)); return }
+  if ["su", "runuser"].contains(name) { seen.unsure = seen.unsure || args.any(a => a.splits); return }
+  if name == "command" && args.first().map(a => a.text.matches("^-[pvV]*[vV]")).or(false) { return }
+  RUNNERS.find(r => r.name == name) ?> { Some(r) => { return carries(mut seen, r, args, c, depth)? }, None => {} }
+  // Whatever it is, it may run what it is given, and what was written before.
+  if seen.spoken || texts.any(t => speaks(t)) || says_iii(args) || program.text.contains("=") && args.any(a => is_iii(a.text)) || program.text.contains("/") && VERBS.contains(args.first().map(a => a.text).or("")) { seen.unsure = true }
+}
+/// A variable gets a value. `goes`: it goes along to a program.
+fn name_given(mut seen: LineSeen, w: ShellWord, goes: Bool) {
+  const at = w.text.index_of("=").or(w.text.len())
+  const name = w.text.take(at)
+  if names_engine(name) && at < w.text.len() || w.splits && at == w.text.len() && w.text.starts_with("$") && goes { seen.unsure = true }
+  if name == "PATH" { seen.renamed = true }
+  if speaks(w.text.slice(at, w.text.len())) { if goes { seen.unsure = true } else { seen.spoken = true } }
+}
+fn uses_iii(mut seen: LineSeen, args: ShellWord[], engine: Bool) {
+  const closed = args.all(a => !a.open)
+  if closed && asks_help(args.map(a => a.text)) && args.len() < 3 && !args.any(a => a.text == "--version" && args.len() > 1) && !VERBS.contains(args[0].text) { return }
+  const verb = args.find_index(a => a.open || VERBS.contains(a.text)).filter(i => !args[i].open)
+  const calls = verb.map(i => args.skip(i + 1).any(a => a.open) || seen.names && !(engine && closed)).or(false)
+  if calls { seen.tangled = true } else { seen.unsure = true }
+}
+/// A shell, or `source`: its script is an option, a file or what it reads.
+fn runs_script(mut seen: LineSeen, name: String, args: ShellWord[], c: ShellCommand, depth: Int) throws Unread {
+  const shell = SHELL_PROGRAMS.contains(name)
+  let i = 0
+  let inline_ = false
+  while i < args.len() {
+    const a = args[i]
+    if a.open && !a.text.matches(r"^.+/[\w.-]+$") { seen.unsure = true; seen.open = true; return }
+    if !shell || !a.text.matches("^[-+].") { break }
+    if a.text.matches("^-[A-Za-z]*c$") { inline_ = true }
+    i += if ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"].contains(a.text) { 2 } else { 1 }
+  }
+  const first = args.get(i).map(a => a.text)
+  if inline_ { first ?> { Some(script) => { look_into(mut seen, script, depth)? }, None => {} }; return }
+  if first.filter(f => !["-", "/dev/stdin", "/dev/fd/0"].contains(f)) != None {
+    if seen.spoken || args.any(a => speaks(a.text)) || says_iii(args) || c.given.any(t => speaks(t)) { seen.unsure = true }
+    return
+  }
+  for t in c.given { look_into(mut seen, t, depth)? }
+  if (shell || c.piped) && c.given.is_empty() { seen.unsure = true }
+}
+fn finds(mut seen: LineSeen, args: ShellWord[], depth: Int) throws Unread {
+  if args.any(a => a.splits && a.text.starts_with("$")) { seen.unsure = true; return }
+  let i = 0
+  while i < args.len() {
+    i += 1
+    if !["-exec", "-execdir", "-ok", "-okdir"].contains(args[i - 1].text) { continue }
+    const end = args.skip(i).find_index(a => a.text == ";" || a.text == "+").map(n => i + n).or(args.len())
+    look_at_one(mut seen, { words: args.slice(i, end).map(a => if a.text.contains("{}") { { ..a, open: true } } else { a }) }, depth + 1)?
+    i = end
+  }
+}
+/// The command that an option of a program holds: `-c 'x'`, `-nc 'x'`, `-c'x'`, `--command=x`.
+fn command_option(args: ShellWord[], letter: String, long: String): String? {
+  for i in 0..args.len() {
+    const a = args[i].text
+    const at = a.index_of("=")
+    if a.starts_with(long) { return at ?> { Some(n) => Some(a.slice(n + 1, a.len())), None => args.get(i + 1).map(w => w.text) } }
+    const n = if a.matches("^-[A-Za-z]") { a.index_of(letter) } else { None }
+    if n != None { return Some(a.slice(n.or(0) + 1, a.len())).filter(s => s != "") ?> { Some(s) => Some(s), None => args.get(i + 1).map(w => w.text) } }
+  }
+  return None
+}
+/// A program that runs the command behind its own options.
+fn carries(mut seen: LineSeen, r: Carrier, args: ShellWord[], c: ShellCommand, depth: Int) throws Unread {
+  let rest = args
+  let unknown = false
+  let stands = if r.name == "xargs" { None } else { Some("") }
+  while rest.first().map(a => a.text.starts_with("-") && a.text != "-").or(false) {
+    const a = rest[0]
+    rest = rest.skip(1)
+    if a.splits { seen.unsure = true; seen.open = true; return }
+    if a.text == "--" { break }
+    // `env -S` cuts a text into words.
+    if r.name == "env" {
+      const cut = a.text.find_match(r"(?s)^(?:-[iv0]*S(?P<short>.*)|--s[a-z-]*(?:=(?P<long>.*))?)$")
+      cut ?> {
+        Some(m) => {
+          const own = either(m.short.filter(s => s != ""), m.long)
+          const text = own.or(rest.first().map(w => w.text).or("")).replace_match(r"[\r\x0b\x0c]", _ => " ")
+          const words = line_read(text, depth + 1)?.commands.flat_map(c => c.words)
+          rest = words.concat(if own == None { rest.skip(1) } else { rest })
+          continue
+        }
+        None => {}
+      }
+    }
+    const long = a.text.starts_with("--")
+    const at = if long { None } else { a.text.chars().skip(1).find_index(l => r.takes.contains(l)) }
+    const takes = if long { !a.text.contains("=") && r.longs.any(l => l.starts_with(a.text)) } else { at == Some(a.text.chars().len() - 2) }
+    if long && !a.text.contains("=") && !takes { unknown = true }
+    if takes && rest.first().map(v => v.splits).or(false) { seen.unsure = true; seen.open = true; return }
+    const value = if takes { rest.first().map(v => v.text) } else { at.map(n => a.text.chars().skip(n + 2).join("")) }
+    if r.name == "xargs" && (a.text.starts_with("-I") || a.text.starts_with("--replace")) { stands = either(value, Some("{}")) }
+    if takes { rest = rest.skip(1) }
+  }
+  if unknown && rest.any(a => is_iii(a.text)) { seen.unsure = true; return }
+  const first = rest.take(r.first)
+  if first.any(a => a.splits || a.open && r.name != "ssh") { seen.unsure = true; seen.open = !args.any(a => a.text.contains("iii")); return }
+  rest = rest.skip(r.first)
+  if r.name == "env" {
+    while rest.first().map(a => a.text.contains("=") || a.splits && !a.text.contains("/")).or(false) {
+      if rest[0].splits || rest[0].text.starts_with("=") { seen.unsure = true; return }
+      name_given(mut seen, rest[0], true)
+      rest = rest.skip(1)
+    }
+  }
+  if r.name == "ssh" || r.name == "watch" { return look_into(mut seen, rest.map(a => a.text).join(" "), depth)? }
+  if r.name == "xargs" || r.name == "parallel" {
+    const mark = stands.or("")
+    if mark != "" { rest = rest.map(a => if a.text.contains(mark) { { ..a, text: a.text.replace(mark, "$_"), open: true } } else { a }) }
+    // A program that only leads to another one gets that from what is read.
+    if rest.first().map(a => leads_on(a.text, rest.skip(1))).or(false) { seen.unsure = true; seen.open = true; return }
+  }
+  if !rest.is_empty() { look_at_one(mut seen, { ..c, words: rest }, depth + 1)? }
+}
+fn leads_on(program: String, args: ShellWord[]): Bool = (SHELL_PROGRAMS.contains(program) || RUNNERS.any(r => r.name == program)) && args.all(a => a.text.starts_with("-"))
+/// A text program with an option or a setting of its own that runs something.
+fn may_run(name: String, args: String[], texts: String[]): Bool {
+  if COUNTING.contains(name) && texts.any(t => t.matches(r"\[[^\]]*(?:\$\(|\x60)")) { return true }
+  if name == "git" {
+    let i = 0
+    while i < args.len() && args[i].starts_with("-") {
+      if args[i].starts_with("--exec-path") || args[i] == "-c" && speaks(args.get(i + 1).or("")) { return true }
+      i += if ["-c", "-C", "--git-dir", "--work-tree", "--namespace"].contains(args[i]) { 2 } else { 1 }
+    }
+    return !GIT_TEXT.contains(args.get(i).or("")) || args.skip(i).any(a => a.matches(r"^(?:--exec|--receive-pack|--upload-pack|-O|--open|--ext-diff|--textconv)"))
+  }
+  if name == "gh" { return ["alias", "extension"].contains(args.first().or("")) }
+  return ["rg", "sort", "grep"].contains(name) && args.any(a => a.matches(r"^--(?:pre|hostname-bin|compress-program|filter)"))
+}
+
+// ── what a text says
+
+const USE = r"^(?:call|trigger|t|observe|build|cloud|project|compose|registry|ps|kill|update|start|worker|sandbox|gen-cli-docs)$"
+/// `iii` and how it is used, in a text that another program may run: `iii ps`, `["iii", "ps"]`, `iii $C`.
+const SAYS_III = r"(?m)(?:^-?[A-Za-z]?|[^\w.-]|\\[nrt])iii[ \t\x22'\x60,\\]+(?:(?:call|trigger|t|observe|build|cloud|project|compose|registry|ps|kill|update|start|worker|sandbox|gen-cli-docs)\b|[\w-]*[*?{\[]|\$|--?\w)"
+/// A name that another shell puts in, and a use of iii behind it: `$T compose down`. `$1` is a field of awk.
+const SAYS_OPEN = r"(?m)(?:\$=?[A-Za-z_]\w*(?:\[\w+\])?|\$\{[^}]*\}|\$\([^()]*(?:\([^()]*\)[^()]*)*\)|\$[@*]|\x60[^\x60\n]*\s[^\x60\n]*\x60)[ \t\x22'\\]+(?:\n[ \t]*)?(?:--?[\w-]+(?:[ =][^\s-]\S*)?[ \t]+)*(?:call|trigger|t|observe|build|cloud|project|compose|registry|ps|kill|update|start|worker|sandbox|gen-cli-docs)\b"
+fn speaks(text: String): Bool = text.matches(SAYS_III) || text.matches(SAYS_OPEN)
+/// The same over several words: `tmux send-keys iii Space ps Enter`, `./run $T ps`. What an option is given is no program.
+fn says_iii(args: ShellWord[]): Bool = args.indexed().any(a => {
+  const behind_option = a.index > 0 && args[a.index - 1].text.matches("^-.*[^-]")
+  const next = args.skip(a.index + 1).filter(n => n.text != "Space")
+  const use = next.filter(n => !n.text.starts_with("-")).any(n => n.text.matches(USE))
+  return !behind_option && (is_iii(a.value.text) && use || a.value.open && a.value.text.matches(r"^\$") && next.first().map(n => n.text.matches(USE)).or(false))
+})
