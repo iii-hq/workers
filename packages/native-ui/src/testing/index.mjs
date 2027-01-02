@@ -8,14 +8,16 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { badAccept } from '../files.mjs'
 import { MessageRule } from '../messages.mjs'
 import { inOrder } from '../mosaic.mjs'
 import { placeTiles } from '../parts.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
+import { FieldActs } from './message-field.mjs'
 import { Microphone, RATE, tone } from './microphone.mjs'
-import { badAccept, PersonFiles } from './person-files.mjs'
+import { PersonFiles } from './person-files.mjs'
 import { PRELUDE } from './prelude.mjs'
 import {
   catalog,
@@ -117,6 +119,9 @@ const NO_TOUCH = {
   change: new Set(['TextField', 'Slider', 'Dial']),
   select: new Set(['Scroll', 'Lanes']),
   end: new Set(['Countdown']),
+  // Nothing a MessageField says is one: files come into it by a paste too, and its keys are typed.
+  drop: new Set(['MessageField']),
+  shortcut: new Set(['MessageField']),
 }
 /** The answers that are one too, as given: presses on words the script chose, as a button of its page is. */
 const PRESSED = {
@@ -528,6 +533,8 @@ class TestHost {
     }
     if (this.catalog < 7) delete env.hinge
     if (this.catalog < 12) delete env.sendsFiles
+    // Never an older one's, nor its own: what it draws before its turn.
+    if (env.draws) env.draws = env.draws.filter((version) => version > this.catalog)
     return {
       catalog: this.catalog,
       features: [...catalog.features],
@@ -620,9 +627,21 @@ class TestHost {
     this.queue.push({ text, key })
   }
 
+  /** A MessageField's text entry, if there is one to say (`{count, text, caret}`): it takes the place of its last one. */
+  _saysText(id, said) {
+    if (said) this._enqueue([4, id, said.count, said.text, said.caret], `text:${id}`)
+  }
+
   /** The script is told `event` of node `id`, drawn where node `place` is (itself, or the List of its row): is it a touch? */
   _acted(place, id, event, args) {
+    const field = this.model.nodes.get(id)?.field
+    // What was typed is told before what is done with it: no later text takes the place of that one.
+    if (field) for (const q of this.queue) if (q.key === `text:${id}`) q.key = undefined
     if (!TOUCHES.has(event)) return
+    // A press on something else ends what is being composed, and keeps it.
+    if (!field) {
+      for (const n of this.model.nodes.values()) if (n.field?.composing) this._saysText(n.id, n.field.composed())
+    }
     const { name } = eventsByTag.get(event)
     if (NO_TOUCH[name]?.has(typesByTag.get(this.model.nodes.get(id)?.type)?.name)) return
     const touch = { at: this.clock, inst: this._instanceOf(place) }
@@ -715,7 +734,9 @@ class TestHost {
   _receive(message) {
     // Edits the person made while the VM ran reach the host before this message.
     for (const { id, text } of this.busyEdits.splice(0)) {
-      this._enqueue([4, id, this.model.edit(id, text), text], `text:${id}`)
+      const { field } = this.model.nodes.get(id)
+      if (field) this._saysText(id, field.edit(text))
+      else this._enqueue([4, id, this.model.edit(id, text), text], `text:${id}`)
     }
     this.messages.push(message)
     this.transcript.push({ dir: 'fromVm', message })
@@ -876,7 +897,7 @@ class TestHost {
     const ns = this.ns
     const ui = this.uiAnswers
     const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_11_METHODS.has(name) ? 11 : 1
-    if (this.catalog < since) {
+    if (this.catalog < since && !this.envState.draws?.includes(since)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
     // An older host reads no file: the SDK refuses it before this.
@@ -1654,6 +1675,10 @@ class TestHost {
     return this.model.roots
   }
 
+  get droppedLooks() {
+    return this.model.droppedLooks
+  }
+
   get droppedWrites() {
     return this.model.droppedWrites
   }
@@ -1739,10 +1764,15 @@ class TestHost {
   /** The person types: each string of `texts` is one edit; the edits of one turn coalesce into one `text` entry. */
   async type(target, texts) {
     const { id, type } = this.find(target)
-    if (type !== 'TextField') throw new Error(`type: node ${id} is a ${type}`)
+    if (type !== 'TextField' && type !== 'MessageField') throw new Error(`type: node ${id} is a ${type}`)
     this._touchable('type', id)
     this._subscribed(id, 'change')
+    const { field } = this.model.nodes.get(id)
     for (const text of Array.isArray(texts) ? texts : [texts]) {
+      if (field) {
+        this._saysText(id, field.edit(text))
+        continue
+      }
       const count = this.model.edit(id, text)
       this._enqueue([4, id, count, text], `text:${id}`)
     }
@@ -1757,14 +1787,26 @@ class TestHost {
    */
   typeWhileBusy(target, text) {
     const { id, type } = this.find(target)
-    if (type !== 'TextField') throw new Error(`typeWhileBusy: node ${id} is a ${type}`)
+    if (type !== 'TextField' && type !== 'MessageField') throw new Error(`typeWhileBusy: node ${id} is a ${type}`)
     this._subscribed(id, 'change')
     this.busyEdits.push({ id, text })
   }
 
-  /** The IME action (or Enter) on a TextField: `submit` with the host's text. */
+  /** What a person does in a MessageField (catalogue 13). */
+  field(target) {
+    const { id, type } = this.find(target)
+    if (type !== 'MessageField') throw new Error(`field: node ${id} is a ${type}`)
+    return new FieldActs(this, id)
+  }
+
+  /** The IME action (or Enter) on a TextField, Enter in a MessageField: `submit` with the host's text. */
   async submit(target) {
     const node = this.find(target)
+    if (node.type === 'MessageField') {
+      const did = await this.field(node.id).key('enter')
+      if (did !== 'send') throw new Error(`submit: Enter in MessageField ${node.id} is ${did}, not send`)
+      return
+    }
     this._touchable('submit', node.id)
     await this.emit(node.id, 'submit', [node.props?.value ?? ''])
   }
@@ -2690,7 +2732,8 @@ class TestHost {
   prop(target, name) {
     const node = this.find(target)
     const spec = propByName(typesByName.get(node.type)?.tag, name)
-    if (!spec) throw new Error(`${node.type} has no prop ${name}`)
+    if (!spec && !(node.type === 'MessageField' && name === 'caret'))
+      throw new Error(`${node.type} has no prop ${name}`)
     return node.props?.[name]
   }
 

@@ -1,0 +1,185 @@
+{
+  "above": [
+    {
+      "name": "a list as wide as its field",
+      "page": {
+        "width": 1000,
+        "top": 56,
+        "bottom": 800
+      },
+      "box": [120, 690, 760, 94],
+      "wants": [null, 200],
+      "place": [120, 482, 760, 200]
+    },
+    {
+      "name": "a panel with a width of its own, at its button",
+      "page": {
+        "width": 1000,
+        "top": 56,
+        "bottom": 800
+      },
+      "box": [132, 740, 36, 36],
+      "wants": [392, 270],
+      "place": [132, 462, 392, 270]
+    },
+    {
+      "name": "one that would go past the end moves in",
+      "page": {
+        "width": 1000,
+        "top": 56,
+        "bottom": 800
+      },
+      "box": [800, 740, 36, 36],
+      "wants": [392, 270],
+      "place": [600, 462, 392, 270]
+    },
+    {
+      "name": "one wider than the page",
+      "page": {
+        "width": 390,
+        "top": 100,
+        "bottom": 500
+      },
+      "box": [12, 420, 366, 80],
+      "wants": [480, 120],
+      "place": [8, 292, 374, 120]
+    },
+    {
+      "name": "a Box from edge to edge",
+      "page": {
+        "width": 390,
+        "top": 100,
+        "bottom": 500
+      },
+      "box": [0, 420, 390, 80],
+      "wants": [null, 120],
+      "place": [8, 292, 374, 120]
+    },
+    {
+      "name": "taller than the room: up to 8 under the title",
+      "page": {
+        "width": 390,
+        "top": 100,
+        "bottom": 500
+      },
+      "box": [12, 420, 366, 80],
+      "wants": [null, 900],
+      "place": [12, 108, 366, 304]
+    },
+    {
+      "name": "no room over it, and more under it",
+      "page": {
+        "width": 1000,
+        "top": 56,
+        "bottom": 800
+      },
+      "box": [132, 80, 36, 36],
+      "wants": [300, 200],
+      "place": [132, 124, 300, 200]
+    },
+    {
+      "name": "little room over it, and less under it",
+      "page": {
+        "width": 390,
+        "top": 100,
+        "bottom": 260
+      },
+      "box": [12, 200, 366, 50],
+      "wants": [null, 200],
+      "place": [12, 108, 366, 84]
+    },
+    {
+      "name": "exactly the least there may be",
+      "page": {
+        "width": 1000,
+        "top": 56,
+        "bottom": 800
+      },
+      "box": [12, 192, 366, 80],
+      "wants": [null, 300],
+      "place": [12, 64, 366, 120]
+    }
+  ],
+  "hover": [
+    {
+      "name": "over the rows before it",
+      "box": [0, 400, 760, 60],
+      "view": 56,
+      "top": 384
+    },
+    {
+      "name": "the first row of a list",
+      "box": [0, 60, 760, 60],
+      "view": 56,
+      "top": 56
+    },
+    {
+      "name": "a row whose top is out of sight",
+      "box": [0, 20, 760, 300],
+      "view": 56,
+      "top": 56
+    }
+  ],
+  "inks": [
+    {
+      "name": "orange",
+      "fill": "#F68D1F",
+      "ink": "#0A0A0A"
+    },
+    {
+      "name": "lower case",
+      "fill": "#929cff",
+      "ink": "#0A0A0A"
+    },
+    {
+      "name": "green",
+      "fill": "#4CC76F",
+      "ink": "#0A0A0A"
+    },
+    {
+      "name": "a deep blue",
+      "fill": "#1D3A8A",
+      "ink": "#FAFAFA"
+    },
+    {
+      "name": "white",
+      "fill": "#FFFFFF",
+      "ink": "#0A0A0A"
+    },
+    {
+      "name": "black",
+      "fill": "#000000",
+      "ink": "#FAFAFA"
+    },
+    {
+      "name": "the last grey with light ink",
+      "fill": "#757575",
+      "ink": "#FAFAFA"
+    },
+    {
+      "name": "the first grey with dark ink",
+      "fill": "#767676",
+      "ink": "#0A0A0A"
+    },
+    {
+      "name": "three digits are no colour",
+      "fill": "#FFF",
+      "ink": null
+    },
+    {
+      "name": "nor is a name",
+      "fill": "teal",
+      "ink": null
+    },
+    {
+      "name": "nor are eight",
+      "fill": "#F68D1FFF",
+      "ink": null
+    },
+    {
+      "name": "none",
+      "fill": null,
+      "ink": null
+    }
+  ]
+}

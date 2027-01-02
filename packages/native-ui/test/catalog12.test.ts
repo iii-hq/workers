@@ -17,7 +17,7 @@ describe('what catalogue 12 adds to the schema', () => {
     expect(catalog.catalogVersion).toBeGreaterThanOrEqual(12)
     expect(['Mosaic', 'FileView', 'FileFace'].map((n) => type(n).tag)).toEqual([37, 63, 69])
     expect(catalog.events.at(-1)).toMatchObject({ tag: 30, name: 'step', args: ['by'] })
-    expect(type('Band').props.at(-1)).toMatchObject({ tag: 19, name: 'ground', default: 0 })
+    expect(type('Band').props.find((p: { tag: number }) => p.tag === 19)).toMatchObject({ name: 'ground', default: 0 })
     expect(type('Page').slots.at(-1)).toMatchObject({ slot: 5, name: 'titleEnd' })
     expect(catalog.enums.bandGround).toEqual(['worker', 'black'])
   })

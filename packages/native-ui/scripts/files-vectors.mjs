@@ -1,6 +1,6 @@
 /**
  * vectors/files.json (gen-vectors.mjs says what each list holds): media.files and media.pieces of catalogue 11. Each case
- * says what comes in and, written by hand, what must come out; the rules as the test host has them (src/testing/person-files.mjs)
+ * says what comes in and, written by hand, what must come out; the rules as the test host has them (src/files.mjs)
  * must find the same, or nothing is written.
  */
 import { isDeepStrictEqual } from 'node:util'
@@ -16,7 +16,7 @@ import {
   pieceLength,
   piecesIn,
   valuesOf,
-} from '../src/testing/person-files.mjs'
+} from '../src/files.mjs'
 
 const PIECE = 786_432
 const MIB = 1_048_576

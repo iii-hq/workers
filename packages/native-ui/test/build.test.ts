@@ -563,6 +563,22 @@ defineApp({ pages: { root: () => <Button testTag="go" text="Go" onPress={() => {
       expect(await picks(source)).toEqual(['filesPick'])
     })
 
+    it('are there for a message field that takes them, and not for one that doesn’t', async () => {
+      const field = (more: string) =>
+        `import { defineApp, MessageField } from '@iii-dev/native-ui'
+defineApp({ catalog: 13, pages: { root: () => <MessageField testTag="field" ${more} /> } })\n`
+      const takes = await built(
+        'files-field',
+        field('takesFiles onFiles={([one]) => void one.sendTo({ fn: "demo::add", args: { data: "$data" } })}'),
+      )
+      const h = await createTestHost({ bundle: takes.source, ns: 'demo', calls: { 'demo::add': () => null } })
+      await h.mount('root')
+      expect(await h.field('field').paste({ files: [{ name: 'a.txt', bytes: 'hello' }] })).toBe('files')
+      expect(h.requests.map((r) => r.method)).toEqual(['filesSend'])
+      const none = await built('files-field-none', field('onSubmit={() => {}}'))
+      expect([has(takes.source), has(none.source)]).toEqual([true, false])
+    })
+
     it('are not there for words that only a comment has', async () => {
       const { source } = await built('files-said', page('void iii.storage.keys()', '/* files to pick */'))
       expect(has(source)).toBe(false)

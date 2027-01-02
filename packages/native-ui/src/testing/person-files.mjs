@@ -1,148 +1,29 @@
 /**
- * The person's own files in the test host (catalog.json › media.files and
- * media.pieces): the rules themselves, which vectors/files.json is made
- * with, and what the host keeps of the files the test says were chosen,
- * whose pieces go to the functions of `calls`.
+ * The person's own files in the test host: what it keeps of the files the
+ * test says were chosen, pasted or dropped, and whose pieces go to the
+ * functions of `calls`. The rules are files.mjs's.
  */
 
 import { Buffer } from 'node:buffer'
+import {
+  begins,
+  choose,
+  fill,
+  goesOn,
+  isObject,
+  mimeOf,
+  nameOf,
+  pieceLength,
+  piecesIn,
+  small,
+  valuesOf,
+} from '../files.mjs'
 import { catalog } from './protocol.mjs'
 
-const { fileChunkBytes, maxFileBytes, maxFilePreviewBytes, maxFilesKept, maxFilesKeptBytes, maxFilesPicked } =
-  catalog.limits
-
-const UNKNOWN = 'application/octet-stream'
-const MAX_NAME = 255
-/** How many refused files the script is told of. */
-const MAX_REFUSED = 100
-/** How long a request goes on, how long a piece may take, and how many files of a worker go at a time. */
-const TURN_MS = 1_000
+const { maxFilePreviewBytes } = catalog.limits
+/** How long a piece may take, and how many files of a worker go at a time. */
 const PIECE_MS = 60_000
 const AT_A_TIME = 2
-
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
-
-// ── The rules ───────────────────────────────────────────────────────────────
-
-const PART = '[a-z0-9!#$&^_.+-]+'
-/** A type, a kind or an ending. */
-const ENTRY = new RegExp(String.raw`^(?:${PART}/(?:${PART}|\*)|\.${PART})$`, 'i')
-/** Capital letters count as small ones: A to Z, no other, whatever the language. */
-const small = (text) => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
-
-/** What is wrong with an `accept`, or null. */
-export function badAccept(accept) {
-  if (accept === undefined || accept === null) return null
-  if (!Array.isArray(accept) || accept.length > 50) return 'accept is a list of at most 50 types, kinds and endings'
-  const bad = accept.find((entry) => typeof entry !== 'string' || entry.length > 100 || !ENTRY.test(entry))
-  return bad === undefined ? null : `accept: ${JSON.stringify(bad)} is no type, kind (image/*) nor ending (.pdf)`
-}
-
-/** Whether a file of this name and type may be chosen. */
-export function fits(accept, { name, mime }) {
-  if (!accept?.length) return true
-  return accept.map(small).some((entry) => {
-    if (entry.startsWith('.')) return small(name).endsWith(entry)
-    return entry.endsWith('/*') ? mime.startsWith(entry.slice(0, -1)) : mime === entry
-  })
-}
-
-/** The type the script is told: `said` by the system, `byEnding` what it has for the name's ending. */
-export function mimeOf(said, byEnding) {
-  const plain = (type) => small((type ?? '').split(';')[0].trim())
-  return [said, byEnding].map(plain).find((type) => type.includes('/') && type !== UNKNOWN) ?? UNKNOWN
-}
-
-/** What a type ends in, where systems don't say the same. */
-const ENDINGS = { 'image/jpeg': 'jpg', 'video/quicktime': 'mov', [UNKNOWN]: null }
-
-/**
- * The name the script is told. `given`: as the system says it; `at`: when it was chosen, `2026-12-30T14:05:09` in the
- * device's time; `ending`: what the system has for the type, for a file without a name; `before`: the names of those
- * chosen before it.
- */
-export function nameOf(given, mime, at, ending = null, before = []) {
-  const name = (given ?? '').replace(/\p{Cc}/gu, '').replace(/^.*[/\\]/s, '')
-  if (/^\p{White_Space}*$/u.test(name) || name === '.' || name === '..') {
-    const kind = { image: 'Photo', video: 'Video' }[mime.split('/')[0]] ?? 'File'
-    const [day, time] = at.split('T')
-    const last = Object.hasOwn(ENDINGS, mime) ? ENDINGS[mime] : ending
-    const called = (n) =>
-      `${kind} ${day} at ${time.replaceAll(':', '.')}${n > 1 ? ` (${n})` : ''}${last ? `.${last}` : ''}`
-    let n = 1
-    while (before.includes(called(n))) n++
-    return called(n)
-  }
-  const letters = [...name]
-  if (letters.length <= MAX_NAME) return name
-  const kept = [...(/(?<=.)\.[^.\p{White_Space}]{1,15}$/su.exec(name)?.[0] ?? '')]
-  return [...letters.slice(0, MAX_NAME - kept.length), ...kept].join('')
-}
-
-/** A whole number inside `min` to `max`, or `missing`. */
-const within = (v, min, max, missing) => (Number.isInteger(v) ? Math.min(max, Math.max(min, v)) : missing)
-
-/**
- * What a pick says of the files that were chosen, `[{name, mime, size, unreadable?}]` as the script is told of them:
- * `{files, refused}`, or null when the worker would have too many with those it has (`kept`, `{files, bytes}`).
- */
-export function choose({ accept, max, maxBytes }, chosen, kept = { files: 0, bytes: 0 }) {
-  const many = within(max, 1, maxFilesPicked, 1)
-  const large = within(maxBytes, 1, maxFileBytes, maxFileBytes)
-  const files = []
-  const refused = []
-  for (const [i, file] of chosen.entries()) {
-    let why = null
-    if (i >= many) why = 'too_many'
-    else if (!fits(accept, file)) why = 'type'
-    else if (file.size > large) why = 'too_big'
-    else if (file.unreadable) why = 'unreadable'
-    if (why === null) files.push(file)
-    else if (refused.length < MAX_REFUSED) refused.push({ name: file.name, why })
-  }
-  const bytes = files.reduce((sum, file) => sum + file.size, kept.bytes)
-  return kept.files + files.length > maxFilesKept || bytes > maxFilesKeptBytes ? null : { files, refused }
-}
-
-/**
- * The args of a call: a string equal to one of `values` becomes its value, at any depth. One whose value is undefined
- * drops its key, and is null in a list.
- */
-export function fill(template, values) {
-  const marked = (v) => typeof v === 'string' && Object.hasOwn(values, v)
-  if (marked(template)) return values[template] ?? null
-  if (Array.isArray(template)) return template.map((v) => fill(v, values))
-  if (!isObject(template)) return template
-  const there = Object.entries(template).filter(([, v]) => !marked(v) || values[v] !== undefined)
-  return Object.fromEntries(there.map(([k, v]) => [k, fill(v, values)]))
-}
-
-/** How often `$data` stands in the args of a file: more than once is invalid. */
-export function piecesIn(args) {
-  if (args === '$data') return 1
-  if (args === null || typeof args !== 'object') return 0
-  return Object.values(args).reduce((sum, v) => sum + piecesIn(v), 0)
-}
-
-/** Whether a piece can begin at `offset`. */
-export const begins = (size, offset) => Number.isInteger(offset) && offset >= 0 && (offset < size || offset === 0)
-
-/** How long the piece at `offset` is. */
-export const pieceLength = (size, offset) => Math.min(fileChunkBytes, size - offset)
-
-/** What a piece puts in the places of `to.args`. */
-export function valuesOf({ name, mime, size, width, height }, offset, data) {
-  const last = offset + pieceLength(size, offset) >= size
-  return {
-    ...{ $data: data, $offset: offset, $more: !last, $last: last },
-    ...{ $name: name, $mime: mime, $size: size, $width: width, $height: height },
-  }
-}
-
-/** Whether a request goes on with another piece, `waited` ms after it came. */
-export const goesOn = (waited) => waited < TURN_MS
-
-// ── The host ────────────────────────────────────────────────────────────────
 
 /** What this system has for an ending. */
 const TYPES = {
@@ -259,19 +140,38 @@ export class PersonFiles {
   }
 
   #chosen(reqId, args, files) {
+    const answer = this.#taken(args, files)
+    if (answer) return this.#host._respond(reqId, true, answer)
+    this.#host._error(reqId, 'quota', 'the app keeps too many files of this worker: send or drop them')
+  }
+
+  /** Files that came into a MessageField (field.files): with too many kept none is taken, and each is refused for it. */
+  _come(args, files) {
+    const all = files.map(given)
+    const answer = this.#taken(args, all)
+    if (answer) return answer
+    return { files: [], refused: this.#named(all).map(({ name }) => ({ name, why: 'too_many' })) }
+  }
+
+  /** The files as the script is told of them, each with its name and its type. */
+  #named(files) {
     const host = this.#host
     const at = moment(host.clock, host.envState.timeZone)
     const names = []
-    const seen = files.map((file) => {
+    return files.map((file) => {
       const mime = mimeOf(file.mime, TYPES[/\.(\w+)$/.exec(small(file.name ?? ''))?.[1]])
       const name = nameOf(file.name, mime, at, endingOf(mime), names)
       names.push(name)
       return { ...file, mime, name }
     })
+  }
+
+  /** Those of `files` that `args` lets through are kept: what the script is told, or null when they are too many. */
+  #taken(args, files) {
     const all = [...this.#kept.values()]
     const kept = { files: all.length, bytes: all.reduce((sum, { told }) => sum + told.size, 0) }
-    const answer = choose(args, seen, kept)
-    if (!answer) return host._error(reqId, 'quota', 'the app keeps too many files of this worker: send or drop them')
+    const answer = choose(args, this.#named(files), kept)
+    if (!answer) return null
     const told = answer.files.map(({ name, mime, size, width, height, preview, content }) => {
       const picture = mime.startsWith('image/') ? { width, height, ...(args.preview === true && { preview }) } : {}
       const there = Object.entries(picture).filter(([, v]) => v !== undefined)
@@ -279,7 +179,7 @@ export class PersonFiles {
       this.#kept.set(file.id, { told: file, content, sent: 0, changed: false, request: null })
       return file
     })
-    host._respond(reqId, true, { files: told, refused: answer.refused })
+    return { files: told, refused: answer.refused }
   }
 
   /** `byItself`: why one that a message begins by itself doesn't go. */

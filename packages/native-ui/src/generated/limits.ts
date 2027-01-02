@@ -95,3 +95,6 @@ export const maxCrew = 48
 export const maxMessageTextChars = 500
 export const maxMessageValueChars = 8192
 export const maxCoverBytes = 6291456
+export const maxFieldChars = 40000
+export const maxFieldRuns = 500
+export const maxFieldLines = 40

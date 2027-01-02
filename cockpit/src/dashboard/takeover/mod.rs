@@ -6,6 +6,8 @@
 //! nobody has those ids it registers them, moves what `home` kept
 //! ([`records`]), registers its own and opens. From then on its own are there
 //! whoever else runs; those of before are, as long as nobody else has them.
+//! Before the move it waits a while for the older one to come back, unless
+//! [`MOVED_FN`] is there.
 
 pub mod records;
 
@@ -24,10 +26,15 @@ use crate::dashboard::bus::{Bus, EngineBus, Outgoing};
 use crate::dashboard::functions::{self, APPLY_FN, Home};
 use crate::dashboard::records::{TIMEOUT, Unavailable};
 use crate::dashboard::served::Names;
+use crate::identity;
 use records::{Found, Inheritance};
 
-/// The worker's name.
-const OWN: &str = "cockpit";
+/// What only a `home` of 0.3 or later has, which serves nothing. The engine has
+/// one worker of a name, so no older one can be on its way back. Neither the
+/// version that the engine says, which may be of the one before, nor a `home`
+/// without functions, as an older one is while it starts, tells as much.
+pub const MOVED_FN: &str = "home::moved";
+const OLDER: &str = "home";
 /// An older `home` that is away for less is starting, or coming back.
 const QUIET: Duration = Duration::from_secs(10);
 /// After the engine or State did not answer, and while something is to be done.
@@ -74,6 +81,8 @@ pub struct Takeover {
     ids: Arc<Ids>,
     /// Since when nobody else has the ids of before.
     free: Option<Instant>,
+    /// Whether functions came since the engine last heard of this worker.
+    came: bool,
 }
 
 /// Who serves each of the ids of before that somebody serves.
@@ -89,13 +98,14 @@ impl Takeover {
             bus,
             ids,
             free: None,
+            came: false,
         }
     }
 
     /// Does not end: an older `home` may come after the move too.
     pub async fn tend(mut self, changed: Arc<Notify>) {
         loop {
-            let wait = match self.step().await {
+            let mut wait = match self.step().await {
                 Ok(wait) => wait,
                 Err(error) => {
                     tracing::debug!(why = %error.why, "the Dashboard of `home` is not moved yet");
@@ -105,6 +115,15 @@ impl Takeover {
                     RETRY
                 }
             };
+            if self.came {
+                match identity::again(&self.iii, identity::metadata()).await {
+                    Ok(()) => self.came = false,
+                    Err(error) => {
+                        tracing::debug!(%error, "the apps are not told yet of the functions that came");
+                        wait = wait.min(RETRY);
+                    }
+                }
+            }
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = changed.notified() => tokio::time::sleep(TOGETHER).await,
@@ -121,8 +140,9 @@ impl Takeover {
                 return Err(error);
             }
         };
+        let own = identity::name();
         let apply = before(APPLY_FN);
-        let older = served.get(&apply).is_some_and(|worker| worker != OWN);
+        let older = served.get(&apply).is_some_and(|worker| *worker != own);
         let free = match older {
             true => None,
             false => self.free.or_else(|| Some(Instant::now())),
@@ -140,15 +160,19 @@ impl Takeover {
             return Ok(SETTLED);
         }
 
-        let quiet = free.map_or(QUIET, |since| QUIET.saturating_sub(since.elapsed()));
+        let none_comes_back = served.get(MOVED_FN).is_some_and(|one| one == OLDER);
+        let quiet = match none_comes_back {
+            true => Duration::ZERO,
+            false => free.map_or(QUIET, |since| QUIET.saturating_sub(since.elapsed())),
+        };
         let at_once = ours || matches!(found, Ok(Found::Nothing));
         if !older && (at_once || quiet.is_zero()) && self.lacks(&served) {
             withdraw(&self.ids.before);
             self.register(Names::Before);
             served = self.served().await?;
         }
-        let has = served.get(&apply).is_some_and(|worker| worker == OWN);
-        let held = served.into_iter().filter(|(_, worker)| worker == OWN);
+        let has = served.get(&apply).is_some_and(|worker| *worker == own);
+        let held = served.into_iter().filter(|(_, worker)| *worker == own);
         self.bus
             .tells_before(held.map(|(function_id, _)| function_id).collect());
 
@@ -187,7 +211,7 @@ impl Takeover {
         functions.is_empty() || functions.iter().any(|one| !served.contains_key(&one.id))
     }
 
-    fn register(&self, names: Names) {
+    fn register(&mut self, names: Names) {
         let functions = match names {
             Names::Now => &self.ids.now,
             Names::Before => &self.ids.before,
@@ -195,6 +219,7 @@ impl Takeover {
         let mut functions = functions.lock().unwrap_or_else(PoisonError::into_inner);
         if functions.is_empty() {
             *functions = functions::register(&self.iii, &self.home, names);
+            self.came = true;
             if names == Names::Now {
                 self.ids.here.send_replace(true);
             }

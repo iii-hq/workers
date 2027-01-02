@@ -35,6 +35,8 @@ export interface TypeSpec {
   events: string[]
   slots: SlotSpec[]
   data?: string
+  /** What the SDK calls the handler of an event, where that isn't `on` and its name. */
+  handlers?: Record<string, string>
 }
 
 export interface EventSpec {
@@ -183,6 +185,7 @@ export function isBinding(value: unknown): value is { [BINDING_KEY]: string } {
 export function checkValue(prop: PropSpec, value: Json): string | null {
   if (value === null || isBinding(value)) return null
   const isInt = (v: unknown) => Number.isInteger(v) && (v as number) >= -2147483648 && (v as number) <= 2147483647
+  const isStretch = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every(isInt)
   switch (prop.type) {
     case 'bool':
       return typeof value === 'boolean' ? null : 'not a bool'
@@ -208,9 +211,20 @@ export function checkValue(prop: PropSpec, value: Json): string | null {
         ? null
         : `not an index of ${prop.enum}`
     case 'textWrite':
-      return Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && isInt(value[1])
+      return Array.isArray(value) &&
+        (value.length === 2 || (value.length === 3 && isStretch(value[2]))) &&
+        typeof value[0] === 'string' &&
+        isInt(value[1])
         ? null
-        : 'not [text, count]'
+        : 'not [text, count] or [text, count, [from, to]]'
+    case 'lookWrite':
+      return Array.isArray(value) &&
+        value.length === 2 &&
+        Array.isArray(value[0]) &&
+        value[0].every((run) => Array.isArray(run) && run.length === 3 && run.every(isInt)) &&
+        isInt(value[1])
+        ? null
+        : 'not [[[from, to, look], …], count]'
     default:
       return null
   }

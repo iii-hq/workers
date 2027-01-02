@@ -20,6 +20,7 @@ import {
   subscribed,
   TopCardContext,
   toneColor,
+  useFire,
   useHost,
   usePress,
   WideContext,
@@ -38,6 +39,7 @@ function TopBar({
   modal,
   leading,
   actions,
+  onPress,
 }: {
   title: string
   subtitle: string | null
@@ -46,7 +48,19 @@ function TopBar({
   modal: boolean
   leading: ReactNode
   actions: ReactNode
+  /** The title and the subtitle are a button. */
+  onPress: (() => void) | null
 }): ReactNode {
+  const titles = (
+    <>
+      <h2 className="nui-t-heading nui-one-line nui-top-title">{title}</h2>
+      {subtitle !== null ? (
+        <span className={subtitleMono ? 'nui-t-idSmall nui-one-line nui-faint' : 'nui-t-small nui-one-line nui-faint'}>
+          {subtitle}
+        </span>
+      ) : null}
+    </>
+  )
   return (
     <header className="nui-top-bar" data-back={onBack ? true : undefined}>
       {onBack ? (
@@ -65,14 +79,13 @@ function TopBar({
       ) : null}
       {leading ? <div className="nui-top-leading">{leading}</div> : null}
       <div className="nui-top-titles">
-        <h2 className="nui-t-heading nui-one-line nui-top-title">{title}</h2>
-        {subtitle !== null ? (
-          <span
-            className={subtitleMono ? 'nui-t-idSmall nui-one-line nui-faint' : 'nui-t-small nui-one-line nui-faint'}
-          >
-            {subtitle}
-          </span>
-        ) : null}
+        {onPress ? (
+          <button type="button" className="nui-top-press" onClick={onPress}>
+            {titles}
+          </button>
+        ) : (
+          titles
+        )}
       </div>
       {actions ? <div className="nui-top-actions">{actions}</div> : null}
     </header>
@@ -80,6 +93,7 @@ function TopBar({
 }
 
 function Page({ p, parent }: NodeProps): ReactNode {
+  const fire = useFire()
   const frame = useContext(PageFrameContext)
   const scope = useContext(ItemContext)
   const node = p.node
@@ -106,6 +120,7 @@ function Page({ p, parent }: NodeProps): ReactNode {
             modal={frame.modal}
             leading={has(4) ? <Children node={node} slot={4} parent="row" /> : null}
             actions={has(1) ? <Children node={node} slot={1} parent="row" /> : null}
+            onPress={subscribed(p, 'press') ? () => fire(node, 'press') : null}
           />
         ) : null}
         {has(2) ? (
@@ -168,11 +183,15 @@ function ListDetail({ p, parent }: NodeProps): ReactNode {
     )
   }
 
-  // Wide: the list (360 px, or the whole width with listFill and no detail) | a hairline | the detail.
+  // Wide: the list (360 px or its listWidth, or the whole width with listFill and no detail) | a hairline | the detail.
+  const own = p.num('listWidth')
+  const width = own === null || fill ? undefined : Math.min(480, Math.max(200, own))
   const closable = detail !== undefined && p.bool('listFill') && subscribed(p, 'dismiss') && !scope
   return (
     <div {...attrs} data-mode="wide" data-fill={fill || undefined}>
-      <div className="nui-list-detail-list nui-stretch">{list}</div>
+      <div className="nui-list-detail-list nui-stretch" style={width ? { width, flexBasis: width } : undefined}>
+        {list}
+      </div>
       {fill ? null : (
         <div className="nui-list-detail-detail nui-stretch">
           {detail !== undefined ? (

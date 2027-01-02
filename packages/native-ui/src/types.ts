@@ -13,6 +13,7 @@ import type {
   SpineMark,
   StepState,
   SummaryKind,
+  TextLook,
   TextRole,
   Tone,
   ValueKind,
@@ -707,6 +708,22 @@ export interface PageStop {
 
 /** CodeView lines to mark, counted from `startLine`: `[12, [20, 24]]` marks 12 and 20 to 24. */
 export type LineMarks = readonly (number | readonly [number, number])[]
+
+/** A stretch of a text, or a caret (`from` = `to`), in the units of a string's `length` (catalogue 13). */
+export type TextRange = readonly [from: number, to: number]
+
+/** What a MessageField is given: a text, and where the caret goes with it (the end when that is missing). */
+export interface MessageText {
+  text: string
+  caret?: TextRange
+}
+
+/** How a part of a MessageField's text looks. Several may lie over each other: `strong` in `quote`. */
+export interface LookRun {
+  from: number
+  to: number
+  as: TextLook
+}
 
 /** All sides, `[vertical, horizontal]` or `[top, end, bottom, start]`, in dp. */
 export type Padding = number | readonly [number, number] | readonly [number, number, number, number]

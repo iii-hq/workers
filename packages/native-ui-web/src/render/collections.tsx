@@ -27,6 +27,7 @@ import { type Json, propByName, typeTag } from '../host/catalog'
 import type { WebHost } from '../host/host'
 import type { HostNode, JsonObjectItem } from '../host/tree'
 import { itemPath } from '../host/tree'
+import { WEIGHTS } from './content'
 import {
   common,
   hueColor,
@@ -44,6 +45,7 @@ import {
   useFire,
   useHost,
   usePress,
+  WideContext,
 } from './core'
 import { RefreshRow, usePullToRefresh } from './layout'
 import { Children, type NodeComponent, type NodeProps, NodeView } from './node'
@@ -419,6 +421,7 @@ function RowTime(props: { at: number; zone: string | null; tone: string; height?
 
 function ListRow({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
+  const wide = useContext(WideContext)
   const node = p.node
   const enabled = p.bool('enabled')
   const subtitle = p.str('subtitle')
@@ -436,10 +439,16 @@ function ListRow({ p, parent }: NodeProps): ReactNode {
   const opens = p.bool('expandable') && time === null
   const expanded = p.bool('expanded')
   const subtitleTone = p.en('subtitleTone')
-  const style: CSSProperties = { minHeight: subtitle !== null ? 56 : 48 }
+  const compact = p.bool('compact') && wide
+  const [short, tall] = compact ? [36, 48] : [48, 56]
+  const style: CSSProperties = { minHeight: subtitle !== null ? tall : short }
+  const titleWeight = p.en('titleWeight')
   // The time and the chevron stay where they are in a row of one line, however many the title takes.
   const first = lines > 1 ? (style.minHeight as number) : undefined
-  if (paddingIsZero(p.raw('padding'))) style.paddingInline = 14
+  if (paddingIsZero(p.raw('padding'))) {
+    style.paddingInline = compact ? 10 : 14
+    if (compact) style.marginInline = 8
+  }
   const attrs = common(p, parent, press || long ? 'nui-list-row nui-pressable' : 'nui-list-row', style)
   const under = {
     className: `${p.bool('subtitleMono') ? 'nui-t-idSmall' : 'nui-t-small'} nui-faint`,
@@ -453,6 +462,7 @@ function ListRow({ p, parent }: NodeProps): ReactNode {
       data-selected={p.bool('selected') || undefined}
       data-disabled={!enabled || undefined}
       data-lines={lines > 1 ? lines : undefined}
+      data-compact={compact || undefined}
       aria-disabled={!enabled || undefined}
     >
       {time !== null ? (
@@ -478,7 +488,11 @@ function ListRow({ p, parent }: NodeProps): ReactNode {
       <div className="nui-list-row-text">
         <span
           className={lines > 1 ? 'nui-t-strong nui-clamp' : 'nui-t-strong nui-one-line'}
-          style={{ color: toneColor(p.en('tone')), WebkitLineClamp: lines > 1 ? lines : undefined }}
+          style={{
+            color: toneColor(p.en('tone')),
+            fontWeight: titleWeight ? WEIGHTS[titleWeight] : undefined,
+            WebkitLineClamp: lines > 1 ? lines : undefined,
+          }}
         >
           {p.text('title')}
         </span>
@@ -507,6 +521,14 @@ function ListRow({ p, parent }: NodeProps): ReactNode {
 
 // ── Card ─────────────────────────────────────────────────────────────────────
 
+/** What a Card of each kind stands on; the raised one on what a menu has. */
+const GROUNDS: Record<string, string> = {
+  card: 'var(--nui-card)',
+  quiet: 'var(--nui-nav-active)',
+  raised: 'var(--nui-popover)',
+  plain: 'transparent',
+}
+
 function Card({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
   const node = p.node
@@ -514,17 +536,26 @@ function Card({ p, parent }: NodeProps): ReactNode {
   const long = subscribed(p, 'longPress') ? () => fire(node, 'longPress') : null
   const handlers = usePress(press, long, { role: press ? 'button' : undefined })
   const tone = p.en('tone') ?? 'default'
-  const base = p.bool('selected') ? 'var(--nui-elevated)' : 'var(--nui-card)'
+  const kind = p.en('kind') ?? 'card'
+  const base = p.bool('selected') ? 'var(--nui-elevated)' : GROUNDS[kind]
   const tint = tone === 'default' ? null : toneColor(tone)
   const style: CSSProperties = {
     gap: p.num('gap') ?? 8,
-    background: tint ? `color-mix(in srgb, ${tint} 6%, ${base})` : base,
+    // A plain one has its ground from the style sheet, which gives it another one under the pointer.
+    background: tint ? `color-mix(in srgb, ${tint} 6%, ${base})` : base === GROUNDS.plain ? undefined : base,
   }
   if (tint) style.borderColor = mix(tint, 45)
-  if (paddingIsZero(p.raw('padding'))) style.padding = 14
+  const bare = kind === 'raised' || kind === 'plain' || p.bool('flush')
+  if (paddingIsZero(p.raw('padding')) && !bare) style.padding = kind === 'quiet' ? '7px 11px' : 14
   const attrs = common(p, parent, press || long ? 'nui-card nui-stretch nui-pressable' : 'nui-card nui-stretch', style)
   return (
-    <div {...attrs} {...handlers} data-selected={p.bool('selected') || undefined}>
+    <div
+      {...attrs}
+      {...handlers}
+      data-selected={p.bool('selected') || undefined}
+      data-kind={kind}
+      data-flush={p.bool('flush') || undefined}
+    >
       <Children node={node} slot={0} parent="column" />
     </div>
   )

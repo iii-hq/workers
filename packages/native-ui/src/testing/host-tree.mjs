@@ -6,9 +6,12 @@
  * only in templates), and gives the tree back in named form.
  */
 
+import { Field, LOOKS } from '../field.mjs'
 import { catalog, checkValue, propOf, readableValue, slotName, slotSpec, typesByName, typesByTag } from './protocol.mjs'
 
 const TEXT_FIELD = typesByName.get('TextField').tag
+const MESSAGE_FIELD = typesByName.get('MessageField').tag
+const LOOK = 19
 const LIST = typesByName.get('List').tag
 const DATA_GRID = typesByName.get('DataGrid').tag
 const MOSAIC = typesByName.get('Mosaic').tag
@@ -19,12 +22,14 @@ export class HostTree {
   /** @param {(problem: string) => void} violation */
   constructor(violation) {
     this.violation = violation
-    /** id → { id, type, props: Map, slots: Map<slot, id[]>, parent: {id, slot} | null, items?, text?, count? } */
+    /** id → { id, type, props: Map, slots: Map<slot, id[]>, parent: {id, slot} | null, items?, text?, count?, field? } */
     this.nodes = new Map()
     /** page instance → root id */
     this.roots = new Map()
-    /** Writes into a TextField the host dropped (the person typed after the script's count). */
+    /** Writes into a TextField or a MessageField the host dropped (the person typed after the script's count). */
     this.droppedWrites = []
+    /** Looks of a MessageField the host dropped: they were for another text (field.look). */
+    this.droppedLooks = []
     this.touched = new Set()
     /** The ids of the Countdown nodes there are: what the fake clock has to watch. */
     this.countdowns = new Set()
@@ -48,6 +53,7 @@ export class HostTree {
           n.text = ''
           n.count = 0
         }
+        if (type === MESSAGE_FIELD) n.field = new Field()
         if (type === LIST || type === DATA_GRID || type === MOSAIC) n.items = []
         if (type === COUNTDOWN) this.countdowns.add(id)
         this.nodes.set(id, n)
@@ -63,7 +69,8 @@ export class HostTree {
         if (value === undefined) return this.violation(`set: no value for ${prop.name} of node ${id}`)
         const problem = checkValue(prop, value)
         if (problem) return this.violation(`set: ${prop.name} of node ${id} is ${problem}: ${JSON.stringify(value)}`)
-        if (n.type === TEXT_FIELD && tag === 16) return this.writeText(n, value)
+        if ((n.type === TEXT_FIELD || n.field) && tag === 16) return this.writeText(n, value)
+        if (n.field && tag === LOOK) return this.look(n, value)
         if (value === null) n.props.delete(tag)
         else n.props.set(tag, value)
         if (value && typeof value === 'object' && !Array.isArray(value) && BINDING in value) this.touched.add(id)
@@ -238,8 +245,17 @@ export class HostTree {
 
   writeText(n, value) {
     const [text, count] = value
-    if (count === n.count) n.text = text
+    if (n.field) {
+      const { field } = n
+      if (field.write(value)) return
+      this.droppedWrites.push({ node: n.id, text, count, hostCount: field.count, hostText: field.text })
+    } else if (count === n.count) n.text = text
     else this.droppedWrites.push({ node: n.id, text, count, hostCount: n.count, hostText: n.text })
+  }
+
+  look(n, value) {
+    if (n.field.look(value)) return
+    this.droppedLooks.push({ node: n.id, count: value[1], hostCount: n.field.count, hostText: n.field.text })
   }
 
   /** The person typed `text` into a TextField: the host's count goes up. */
@@ -315,6 +331,12 @@ export class HostTree {
       props[prop?.name ?? tag] = readableValue(prop, value)
     }
     if (n.type === TEXT_FIELD) props.value = n.text
+    if (n.field) {
+      // What the host has, and not what was written: the caret is no prop, but a test asks for it as one.
+      props.value = n.field.text
+      props.caret = [...n.field.caret]
+      props.look = n.field.runs.map(([from, to, look]) => ({ from, to, as: LOOKS[look] }))
+    }
     if (Object.keys(props).length) out.props = props
     const slots = {}
     for (const [slot, list] of [...n.slots].sort((a, b) => a[0] - b[0])) {

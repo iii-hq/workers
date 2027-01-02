@@ -423,6 +423,24 @@
   min-width: 0;
 }
 
+.nui-root .nui-badge-solid {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 20px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--nui-on-solid);
+  font-family: var(--nui-font-sans);
+  font-size: 11px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+  white-space: nowrap;
+}
+
 .nui-root .nui-pill {
   display: inline-flex;
   align-items: center;
@@ -879,6 +897,17 @@
     border-color 120ms;
 }
 
+.nui-root .nui-chip-count {
+  margin-left: 1px;
+  font-family: var(--nui-font-mono);
+  font-size: 12px;
+  font-weight: var(--font-weight-normal);
+  line-height: 16px;
+}
+.nui-root .nui-chip-count[data-selected] {
+  font-weight: var(--font-weight-semibold);
+}
+
 .nui-root button.nui-chip:not(:disabled):hover {
   filter: brightness(1.1);
 }
@@ -1078,6 +1107,10 @@
   opacity: 0.5;
 }
 
+.nui-root .nui-list-row[data-compact] {
+  gap: 11px;
+  border-radius: 9px;
+}
 .nui-root .nui-list-row-text {
   display: flex;
   flex-direction: column;
@@ -1085,6 +1118,9 @@
   flex: 1 1 0;
   min-width: 0;
   padding: 6px 0;
+}
+.nui-root .nui-list-row[data-compact] .nui-list-row-text {
+  padding: 5px 0;
 }
 
 /* In the middle of the row, or of its first line when the title may take more (they are given a height then). */
@@ -1152,6 +1188,30 @@
     border-color 120ms;
 }
 
+.nui-root .nui-card[data-kind="quiet"] {
+  border: 0;
+  border-radius: 9px;
+}
+.nui-root .nui-card[data-kind="raised"] {
+  /* What is selected in it: the fill of a page is the ground of a menu in a dark theme. */
+  --nui-nav-active: var(--nui-elevated);
+  border-radius: 18px;
+  box-shadow: var(--nui-shadow-floating);
+  overflow: hidden;
+}
+
+.nui-root .nui-card[data-kind="plain"] {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+}
+.nui-root .nui-card[data-flush] {
+  overflow: hidden;
+}
+
+.nui-root .nui-card[data-kind="plain"].nui-pressable:hover {
+  background: color-mix(in srgb, var(--nui-text) 4%, transparent);
+}
 .nui-root .nui-card.nui-pressable:hover {
   border-color: color-mix(in srgb, var(--nui-text) 18%, var(--nui-hairline));
 }
@@ -1320,6 +1380,13 @@
 
 .nui-root .nui-top-title {
   color: var(--nui-text);
+}
+.nui-root .nui-top-press {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  text-align: start;
+  cursor: pointer;
 }
 
 .nui-root .nui-top-actions {
@@ -1569,6 +1636,27 @@
   }
 }
 
+/* What a Box has over the page (layer.tsx): over every page, under sheets and menus. */
+.nui-root .nui-above,
+.nui-root .nui-hover {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+}
+
+.nui-root .nui-above {
+  flex-direction: column;
+  /* The shadow of a raised Card goes past it. */
+  overflow: clip;
+  overflow-clip-margin: 40px;
+}
+
+.nui-root .nui-above-in {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
 .nui-root .nui-sheet-layer,
 .nui-root .nui-dialog-layer {
   position: absolute;
@@ -1709,6 +1797,7 @@
 }
 
 .nui-root .nui-menu-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1716,6 +1805,17 @@
   padding: 0 10px;
   border-radius: var(--nui-radius-md);
   color: var(--nui-text);
+}
+
+.nui-root .nui-menu-item[data-divider] {
+  margin-top: 9px;
+}
+.nui-root .nui-menu-item[data-divider]::before {
+  content: "";
+  position: absolute;
+  inset: -5px 6px auto;
+  height: 1px;
+  background: var(--nui-hairline);
 }
 
 .nui-root .nui-menu-item .nui-icon {

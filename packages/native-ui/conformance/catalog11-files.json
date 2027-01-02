@@ -6,7 +6,7 @@
   "app": "conformance/apps/catalog11-files.tsx",
   "ns": "demo",
   "toVm": [
-    "[[1,{\"catalog\":12,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[1,{\"catalog\":13,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
     "[[2,4,1,[]]]",
     "[[8,1,1,{\"files\":[{\"id\":1,\"name\":\"IMG_0042.jpg\",\"mime\":\"image/jpeg\",\"size\":700000,\"width\":4032,\"height\":3024,\"preview\":\"data:image/jpeg;base64,YSBzbWFsbCBwaWN0dXJl\"},{\"id\":2,\"name\":\"first take.mp4\",\"mime\":\"video/mp4\",\"size\":3145828},{\"id\":3,\"name\":\"plan.pdf\",\"mime\":\"application/pdf\",\"size\":2000000}],\"refused\":[{\"name\":\"notes.txt\",\"why\":\"type\"},{\"name\":\"talk.mp4\",\"why\":\"too_big\"},{\"name\":\"tickets.pdf\",\"why\":\"too_many\"}]}]]",
     "[[2,9,1,[]]]",

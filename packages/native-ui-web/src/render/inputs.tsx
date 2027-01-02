@@ -8,6 +8,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -252,11 +253,17 @@ function Chip({ p, parent }: NodeProps): ReactNode {
   const long = subscribed(p, 'longPress') ? () => fire(node, 'longPress') : null
   const handlers = usePress(press, long, { enabled })
   const attrs = common(p, parent, 'nui-chip nui-natural', { color: fg, borderColor: edge, background: fill })
+  const count = p.str('count')
   const icon = p.str('icon')
   const content = (
     <>
       {icon ? <Icon name={icon} size={14} /> : null}
       <span className="nui-t-smallStrong nui-one-line">{p.text('text')}</span>
+      {count ? (
+        <span className="nui-chip-count" data-selected={selected || undefined}>
+          {count}
+        </span>
+      ) : null}
     </>
   )
   if (!press && !long) return <span {...attrs}>{content}</span>
@@ -355,9 +362,41 @@ const ENTER_HINT: Record<string, 'go' | 'search' | 'send' | 'done' | 'next' | un
   next: 'next',
 }
 
-function TextField({ p, parent }: NodeProps): ReactNode {
+/** The focus of a field: what `iii.ui.focus` asks for, and `autofocus`. */
+export function useFieldFocus(
+  id: number,
+  autofocus: boolean,
+  ref: RefObject<HTMLInputElement | HTMLTextAreaElement | null>,
+): void {
   const host = useHost()
   const top = useContext(TopCardContext)
+
+  // ui.focus: each request once, then forgotten; only on the top card.
+  useEffect(() => {
+    const apply = () => {
+      const want = host.focusRequests.get(id)
+      if (want === undefined) return
+      host.focusRequests.delete(id)
+      const el = ref.current
+      if (!el || !top) return
+      if (want) el.focus()
+      else el.blur()
+    }
+    apply()
+    return host.subscribeNode(id, apply)
+  }, [host, id, top, ref])
+
+  // autofocus: once, when it first shows on the top card.
+  const autofocused = useRef(false)
+  useEffect(() => {
+    if (!autofocus || autofocused.current || !top) return
+    autofocused.current = true
+    ref.current?.focus({ preventScroll: true })
+  }, [autofocus, top, ref])
+}
+
+function TextField({ p, parent }: NodeProps): ReactNode {
+  const host = useHost()
   const node = p.node
   const id = node.id
   const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
@@ -378,29 +417,7 @@ function TextField({ p, parent }: NodeProps): ReactNode {
   // One line with no action of its own: Enter submits (Done), as the keyboard's key says.
   if (action === 'default' && single && keyboard !== 'search') action = 'done'
 
-  // ui.focus: each request once, then forgotten; only on the top card.
-  useEffect(() => {
-    const apply = () => {
-      const want = host.focusRequests.get(id)
-      if (want === undefined) return
-      host.focusRequests.delete(id)
-      const el = ref.current
-      if (!el || !top) return
-      if (want) el.focus()
-      else el.blur()
-    }
-    apply()
-    return host.subscribeNode(id, apply)
-  }, [host, id, top])
-
-  // autofocus: once, when it first shows on the top card.
-  const autofocused = useRef(false)
-  const autofocus = p.bool('autofocus')
-  useEffect(() => {
-    if (!autofocus || autofocused.current || !top) return
-    autofocused.current = true
-    ref.current?.focus({ preventScroll: true })
-  }, [autofocus, top])
+  useFieldFocus(id, p.bool('autofocus'), ref)
 
   // A multi-line field grows with its text, from `lines` lines to eight, and scrolls from there on, as in the apps.
   useLayoutEffect(() => {

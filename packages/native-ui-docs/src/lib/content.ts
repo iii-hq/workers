@@ -251,7 +251,7 @@ api-nav
 - \`iii.ui.toast(text, { kind?, action })\` (catalogue 3): a toast with a button, which is a question: it resolves \`true\` when the person taps the action (Undo), \`false\` when the toast goes away.
 - \`iii.ui.actionMenu(anchor, { title?, subtitle?, actions })\`: an action sheet on a phone, a menu at the \`anchor\` node (a \`ref\`) on a desktop; each action has a \`label\` and optionally an \`icon\`, \`hint\`, \`checked\` or \`destructive\`. Resolves with the index tapped, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page.
 - \`iii.ui.confirm({ title, message?, confirm, destructive? })\` resolves \`true\` or \`false\`; \`iii.ui.prompt({ title, message?, initial?, placeholder?, confirm, keyboard?, mono? })\` with the text, or \`null\`.
-- \`iii.ui.focus(ref, focused?)\` gives a TextField the focus (or takes it away).
+- \`iii.ui.focus(ref, focused?)\` gives a TextField or a MessageField the focus (or takes it away).
 - **A question listens once the hand has rested.** \`confirm\`, \`prompt\`, \`actionMenu\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` (which asks on a computer only) and the app's own question about the microphone come at once, over a Sheet too, which stays as it was, but take no press and no key until 500 ms have gone by with none. Until then their buttons are dimmed. So the second tap of a double tap, or a Return meant for a field, answers nothing. It is so from the iii app that draws catalogue 6 on, for a worker's app of any catalogue, and the script does nothing for it.
 
 \`\`\`tsx
@@ -318,6 +318,7 @@ for (const file of files) {
 - Nothing chosen is no error: both lists are empty. \`refused\` says of each file that can't be taken \`why\`: \`too_many\`, \`type\`, \`too_big\` or \`unreadable\`.
 - In \`args\`, \`$data\` is the piece (base64 of at most ${catalog.limits.fileChunkBytes / 1024} KiB), \`$offset\` where it begins, \`$more\` whether another follows, \`$last\` whether it is the last, and \`$name\`, \`$mime\`, \`$size\`, \`$width\` and \`$height\` the file's. \`sendTo\` resolves with what the function answered to the last piece.
 - After a lost connection it goes on by itself, three times in a row at most; then the next \`sendTo\` to the same \`fn\` and \`args\` goes on from where it was. **A piece may come twice**: the function writes it at its \`$offset\`, or passes over what it has.
+- Files pasted into a [MessageField](/message-field) or dropped on it come the same way, with no \`pick\` and no touch (catalogue 13).
 - \`file.drop()\` lets one go, also while it is sent (\`cancelled\`). The app keeps ${catalog.limits.maxFilesKept} files or ${catalog.limits.maxFilesKeptBytes / 1024 / 1024 / 1024} GiB for a worker at most, then \`pick\` is \`quota\`.
 
 **Files dropped on a page** are another thing. \`filesTo\` (catalogue 12), on any node, says where they go, and the iii app sends them with its own upload for Storage: whole folders, files over 100 MB, a question for each name that is there, and it goes on after the page is closed. So the address is one of Storage's, \`iii://storage/<bucket>/<folder>/\`, and \`iii.env.sendsFiles\` says whether this worker has it here. Every other worker uses \`iii.files\`.

@@ -31,6 +31,8 @@ export interface TypeSpec {
   consoleUi: string | null
   props: PropSpec[]
   events: string[]
+  /** Handlers whose name isn't `on<Event>` here: `{ shortcut: 'onKey' }`. */
+  handlers?: Record<string, string>
   slots: SlotSpec[]
 }
 
@@ -236,6 +238,23 @@ export const SINCE: Readonly<Record<string, number>> = {
   FileView: 12,
   Mosaic: 12,
   'Page.titleEnd': 12,
+  MessageField: 13,
+  'Text.fontWeight': 13,
+  'Badge.solid': 13,
+  'Avatar.solid': 13,
+  'Chip.count': 13,
+  'Markdown.size': 13,
+  'Markdown.names': 13,
+  'ListRow.compact': 13,
+  'ListRow.titleWeight': 13,
+  'Card.kind': 13,
+  'Card.flush': 13,
+  'ListDetail.listWidth': 13,
+  'Page.onPress': 13,
+  'Box.above': 13,
+  'Box.hover': 13,
+  'Box.onDismiss': 13,
+  'Band.fill': 13,
 }
 
 export function sinceOf(key: string): number {
@@ -316,10 +335,16 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     added:
       'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. FileView, one file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
   },
+  {
+    version: 13,
+    title: 'Where a message is written',
+    added:
+      'MessageField, a text that grows with its words, in which marks, names and code look as they will once it is sent: the script gives the looks, hears the caret and the keys it asked for, writes over a part of the text, and takes files that are pasted or dropped. For a conversation around it: Text.fontWeight, and Text.size from 10 on; Badge.solid and Avatar.solid, a whole hue; Chip.count; Markdown.size and Markdown.names; ListRow.compact on a wide window and titleWeight; Card.kind, quiet, raised or plain, and Card.flush for a picture from edge to edge; a List with anchor bottom whose few items stand at its bottom; ListDetail.listWidth; a line between the groups of an action menu; Page.onPress, a press on its title; Box.above, a layer over the page on top of a Box, which goes with onDismiss, and Box.hover, buttons while a pointer is over it; Band.fill, a colour of your own with its ink. drawsCatalog(n) asks what the app draws, also before its turn. Five icons: folder-search, message-square-quote, message-square-text, smile, square-pen.',
+  },
 ]
 
 /** The newest catalogue the web preview runs (@iii-dev/native-ui-web). */
-export const WEB_CATALOG = 8
+export const WEB_CATALOG = 13
 
 /** The types it has no drawing of: each has its source and its reference here, and no live preview. */
 export const WEB_MISSING = [
@@ -375,6 +400,7 @@ export const GROUPS: { id: string; title: string; types: string[] }[] = [
       'Button',
       'IconButton',
       'TextField',
+      'MessageField',
       'Switch',
       'Segmented',
       'Chip',
@@ -432,6 +458,8 @@ export const SUMMARY: Record<string, string> = {
   IconButton: 'A square button with one icon and a label for screen readers, in a tone, optionally active.',
   TextField:
     'A text input whose text belongs to the host: edits arrive as onChange, writes land per the text handshake.',
+  MessageField:
+    'Where a message is written: a text that grows with its words and shows its marks and names as they will look, with files pasted or dropped on it.',
   Switch: 'An on/off toggle, with an optional label that toggles too; the change shows at once.',
   Segmented: 'A row of exclusive options, with optional icons; the choice shows at once.',
   Chip: 'A compact pill for filters and choices: selected or not, in a tone or a hue.',
@@ -517,7 +545,7 @@ export const CHILDREN_AS_TEXT: Record<string, string> = {
 }
 
 /** A prop's type as TSX takes it. */
-export function tsType(p: PropSpec): string {
+export function tsType(p: PropSpec, owner?: string): string {
   switch (p.type) {
     case 'bool':
       return 'boolean'
@@ -532,7 +560,9 @@ export function tsType(p: PropSpec): string {
     case 'icon':
       return 'IconName'
     case 'textWrite':
-      return 'string'
+      return owner === 'MessageField' ? 'string | { text, caret? }' : 'string'
+    case 'lookWrite':
+      return '{ from, to, as }[]'
     case 'padding':
       return 'number | [v, h] | [top, end, bottom, start]'
     case 'enum':
@@ -559,9 +589,9 @@ export function eventSpec(name: string): EventSpec | undefined {
   return catalog.events.find((e) => e.name === name)
 }
 
-/** `press` → `onPress`. */
-export function handlerName(event: string): string {
-  return `on${event[0].toUpperCase()}${event.slice(1)}`
+/** `press` → `onPress`, or the name the type gives it. */
+export function handlerName(event: string, type?: TypeSpec): string {
+  return type?.handlers?.[event] ?? `on${event[0].toUpperCase()}${event.slice(1)}`
 }
 
 /** An event's arguments for a type (`select` is `[line]` on a CodeView). */

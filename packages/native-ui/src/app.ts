@@ -35,7 +35,7 @@ import {
 } from './runtime/tree'
 import { widgetSupport } from './runtime/widget-support'
 import { isVmStop, onEntry, onFlush, push, reportError, run } from './runtime/wire'
-import type { JsonObject } from './types'
+import type { JsonObject, TextRange } from './types'
 import { SDK_VERSION } from './version'
 import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
 
@@ -366,7 +366,7 @@ onEntry(IN.itemEvent, ([, listId, key, id, event, args]) => {
   tell(node, event, Array.isArray(args) ? args : [], { list, key })
 })
 
-onEntry(IN.text, ([, id, count, text]) => {
+onEntry(IN.text, ([, id, count, text, caret]) => {
   const node = nodeById(id)
-  if (node?.onText) run(() => node.onText?.(count as number, String(text ?? '')))
+  if (node?.onText) run(() => node.onText?.(count as number, String(text ?? ''), caret as TextRange | undefined))
 })

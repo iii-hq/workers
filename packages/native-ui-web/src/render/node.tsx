@@ -44,7 +44,8 @@ export const NodeView = memo(function NodeView({ id }: { id: number }): ReactNod
   return <C p={p} parent={parent} />
 })
 
-const NEWER = /^Catalogue [56]\b/
+/** What this host may lack: catalogues 5, 6, 9 and 10 on. Of 13 it draws all. */
+const NEWER = /^Catalogue (?:5|6|9|1[0-2])\b/
 /** The props of those that are drawn here, by type; HtmlView, all of catalogue 6, is too, and so is Timeline. */
 const DRAWN: Record<string, string[]> = {
   Chart: ['tones', 'zeros'],
@@ -56,7 +57,7 @@ const DRAWN: Record<string, string[]> = {
   Button: ['keys'],
   ListRow: ['time', 'zone', 'timeTone', 'hue', 'depth', 'expandable', 'expanded', 'subtitleTone', 'titleLines'],
 }
-/** What catalogues 5 and 6 added to a type this host draws, by type and prop (or slot), and it doesn't draw. */
+/** What those added to a type this host draws, by type and prop (or slot), and it doesn't draw. */
 const NOT_DRAWN = new Map(
   catalog.types.map((t) => [
     t.tag,
@@ -89,7 +90,16 @@ function noteNewer(host: ReturnType<typeof useHost>, node: HostNode, name: strin
 }
 
 /** Types a list template can't hold (design §5.5): one node draws every row, and these keep state of their own. */
-const NOT_IN_TEMPLATES = new Set(['TextField', 'List', 'RemoteScreen', 'Sheet', 'Lanes', 'Tiles', 'Spine'])
+const NOT_IN_TEMPLATES = new Set([
+  'TextField',
+  'MessageField',
+  'List',
+  'RemoteScreen',
+  'Sheet',
+  'Lanes',
+  'Tiles',
+  'Spine',
+])
 
 function Placeholder({ p, parent, why }: NodeProps & { why: string }): ReactNode {
   return (
@@ -117,7 +127,7 @@ export function slotIds(node: HostNode, slot: number): number[] {
   return node.slots.get(slot) ?? []
 }
 
-/** A type this host doesn't draw (most of what catalogues 5 and 6 added) or doesn't know: its name in its place. */
+/** A type this host doesn't draw (much of what catalogues 5 and 6 added) or doesn't know: its name in its place. */
 function Unknown({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
   const name = typesByTag.get(p.node.type)?.name

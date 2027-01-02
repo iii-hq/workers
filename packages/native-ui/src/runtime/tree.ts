@@ -26,7 +26,7 @@ import {
 } from '../generated/catalog'
 import { EVENT_PROPS } from '../generated/events'
 import * as LIMITS from '../generated/limits'
-import type { NodeRef } from '../types'
+import type { NodeRef, TextRange } from '../types'
 import { dropLastEntry, ids, lastEntry, onFlush, push, schedule } from './wire'
 
 export const ELEMENT = 1
@@ -89,8 +89,8 @@ export class ElementNode implements NodeRef {
 
   /** List: its data. */
   list: ListData | null = null
-  /** TextField: a `text` entry from the host. */
-  onText: ((count: number, text: string) => void) | null = null
+  /** TextField, MessageField: a `text` entry from the host; `caret` is a MessageField's. */
+  onText: ((count: number, text: string, caret?: TextRange) => void) | null = null
   /** After a handler ran for an event of this node (Switch and Segmented re-sync their value). */
   afterEvent: ((event: number, args: unknown[]) => void) | null = null
   /** Right after `create` and the props went out: a List sends its items. */

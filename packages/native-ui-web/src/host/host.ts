@@ -17,8 +17,11 @@
  * overlays, the status) and `subscribeNode`/`node` (one node and its version).
  */
 
+import type { Field, TextSaid } from '@iii-dev/native-ui/field'
+import { type Asked, badAccept } from '@iii-dev/native-ui/files'
 import { catalog, eventsByName, type Json, type JsonObject, propByName, requestsByMethod, typesByTag } from './catalog'
 import { asPng, FileError, type FileUse, fileId, type HostFile, isFile, type ReadFile, readFile, textOf } from './files'
+import { openDialog as openFileDialog, PersonFiles } from './person-files'
 import { HostTree } from './tree'
 import { createWorkerVm, type VmFactory, type VmMessage, type VmTransport } from './vm'
 
@@ -181,6 +184,7 @@ export interface MenuAction {
   destructive?: boolean
   hint?: string
   checked?: boolean
+  divider?: boolean
 }
 
 export type Dialog =
@@ -237,13 +241,14 @@ export class HostError extends Error {
 export const HOST_VERSION = '0.1.0'
 /**
  * The catalogue this host runs, which `init` says: catalog.json may be newer. A bundle that needs more
- * fails to load as on an older iii app ("Needs a newer iii app").
+ * fails to load as on an older iii app ("Needs a newer iii app"). A preview doesn't draw all of it, and says so once
+ * for each thing (node.tsx).
  */
-export const HOST_CATALOG = 8
+export const HOST_CATALOG = 13
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 const URL_SCHEMES = /^(https?|mailto):/i
 /** The requests that ask the person something: Home draws none, so no widget may (catalog.json › confirm). */
-const QUESTIONS = new Set(['actionMenu', 'confirm', 'prompt', 'openUrl', 'share', 'saveFile'])
+const QUESTIONS = new Set(['actionMenu', 'confirm', 'prompt', 'openUrl', 'share', 'saveFile', 'filesPick'])
 const TOAST_MS = 4000
 const TOAST_ACTION_MS = 6000
 
@@ -256,7 +261,10 @@ const TOUCHES = new Set([
   ...['link', 'open', 'play', 'sort', 'filter', 'check', 'end'],
 ])
 const NO_TOUCH: Record<string, string[]> = {
+  // Nothing a MessageField says is a touch: files come into it by a paste too, and its keys are typed.
   change: ['TextField', 'Slider', 'Dial'],
+  drop: ['MessageField'],
+  shortcut: ['MessageField'],
   select: ['Scroll', 'Lanes'],
   end: ['Countdown'],
 }
@@ -268,6 +276,7 @@ const PRESSED: Record<string, (answer: JsonObject | null) => boolean> = {
   toast: (answer) => answer?.action === true,
 }
 const FILE_MS = 60_000
+const TOUCH_MS = 5_000
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
@@ -470,6 +479,7 @@ export class WebHost {
     this.toastReq.clear()
     this.focusRequests.clear()
     this.files.clear()
+    this.person.clear()
     this.nextInst = 1
     this.setState({
       status: 'loading',
@@ -710,7 +720,16 @@ export class WebHost {
   private heldTouch = { at: Number.NEGATIVE_INFINITY, node: -1 }
 
   private acted(id: number, event: string, args: Json[]): void {
-    const type = this.typeName(this.tree.nodes.get(id)?.type ?? -1)
+    const node = this.tree.nodes.get(id)
+    if (node?.field) {
+      this.inField(id, (field) => field.composed())
+      // What was typed is told before what is done with it: no later text takes the place of that one.
+      for (const q of this.queue) if (q.key === `text:${id}`) q.key = undefined
+    } else if (TOUCHES.has(event) || event === 'hold') {
+      // A press on something else ends what is being composed, and keeps it.
+      for (const n of this.tree.nodes.values()) if (n.field?.composing) this.inField(n.id, (field) => field.composed())
+    }
+    const type = this.typeName(node?.type ?? -1)
     // With no page open it is a widget's.
     if (!this.state.deck.length) return
     if (event === 'hold' && args[0] === 'start') {
@@ -738,6 +757,24 @@ export class WebHost {
     const count = this.tree.edit(id, text)
     this.notifyNodes(this.tree.takeChanged().nodes)
     if (this.subscribed(id, 'change')) this.enqueue([4, id, count, text], `text:${id}`)
+  }
+
+  /** Something the person did in a MessageField, by its rules: the text entry they ask for goes out. */
+  inField(id: number, act: (field: Field) => TextSaid | null): void {
+    const field = this.tree.nodes.get(id)?.field
+    if (!field) return
+    const said = act(field)
+    this.tree.touch(id)
+    this.notifyNodes(this.tree.takeChanged().nodes)
+    if (said && this.subscribed(id, 'change')) {
+      this.enqueue([4, id, said.count, said.text, said.caret], `text:${id}`)
+    }
+  }
+
+  /** Files that were pasted into a MessageField or dropped on it: the script is told of them once they were looked at. */
+  async filesInto(id: number, asked: Asked & { preview?: boolean }, files: readonly File[]): Promise<void> {
+    const { files: taken, refused } = await this.person.come(asked, files)
+    this.emit(id, 'drop', [taken as unknown as Json, refused])
   }
 
   /** IME composition: the script's writes into this field are dropped meanwhile. */
@@ -895,11 +932,6 @@ export class WebHost {
           this.error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
           return
         }
-        const handler = this.options.calls?.[args.fn as string]
-        if (handler === undefined) {
-          this.error(reqId, 'function_not_found', `Function ${args.fn} not found`)
-          return
-        }
         const limits = catalog.limits
         const asked = Number.isInteger(args.timeoutMs) ? (args.timeoutMs as number) : limits.callTimeoutMsDefault
         const ms = Math.min(Math.max(asked, 1), limits.callTimeoutMsMax)
@@ -907,7 +939,7 @@ export class WebHost {
           reqId,
           setTimeout(() => this.error(reqId, 'timeout', "The engine didn't answer in time"), ms),
         )
-        this.answer(reqId, () => handler((args.payload ?? null) as Json, { host: this, ns }))
+        this.answer(reqId, () => this.invoke(args.fn as string, (args.payload ?? null) as Json))
         return
       }
       case 'on': {
@@ -1107,6 +1139,21 @@ export class WebHost {
         this.answer(reqId, async () => this.save(given(args)))
         return
       }
+      case 'filesPick': {
+        const why = badAccept(args.accept)
+        if (why) this.error(reqId, 'invalid', why)
+        else if (Date.now() - this.pageTouch > TOUCH_MS) {
+          this.error(reqId, 'forbidden', 'the person chooses files right after a press on a page of the app')
+        } else this.answer(reqId, this.pickFiles(args as Asked))
+        return
+      }
+      case 'filesSend':
+        this.answer(reqId, this.person.send(args))
+        return
+      case 'filesDrop':
+        this.person.drop(args.id as number)
+        this.respond(reqId, true, null)
+        return
       case 'storageGet':
         this.respond(reqId, true, {
           value: this.storage.has(args.key as string) ? (this.storage.get(args.key as string) ?? null) : null,
@@ -1150,6 +1197,19 @@ export class WebHost {
     }
   }
 
+  /** A function of the caller's, as the worker's own would answer. */
+  private async invoke(fn: string, payload: Json): Promise<unknown> {
+    const handler = this.options.calls?.[fn]
+    if (handler === undefined) throw new HostError('function_not_found', `Function ${fn} not found`)
+    return handler(payload, { host: this, ns: this.ns })
+  }
+
+  private async pickFiles(asked: Asked): Promise<Json> {
+    const answer = await this.person.take(asked, await openFileDialog(asked))
+    if (!answer) throw new HostError('quota', 'the app keeps too many files of this worker: send or drop them')
+    return answer as unknown as Json
+  }
+
   /** What the storage holds now. */
   storageSnapshot(): Record<string, Json> {
     return Object.fromEntries(this.storage)
@@ -1172,6 +1232,12 @@ export class WebHost {
   // ── Files of the worker (catalogue 7) ────────────────────────────────────
 
   private readonly files = new Map<string, Promise<ReadFile>>()
+
+  /** The person's own files that the app was told of. */
+  private readonly person = new PersonFiles(async (fn, args) => {
+    if (!this.allowed(fn)) throw new HostError('forbidden', `${this.ns} may only call ${this.ns}::… functions`)
+    return this.invoke(fn, args)
+  })
   /** Stops the file on its way to the clipboard: another copy takes its place. */
   private copying: (() => void) | null = null
 

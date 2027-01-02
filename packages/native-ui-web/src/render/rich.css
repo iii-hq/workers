@@ -191,14 +191,14 @@
 
 .nui-root .nui-md {
   --nui-md-gap: 12px;
-  --nui-md-code: 13px;
-  --nui-md-code-line: 20px;
+  --nui-md-code: calc(13px * var(--nui-md-k, 1));
+  --nui-md-code-line: calc(20px * var(--nui-md-k, 1));
   min-width: 0;
   max-width: 100%;
   color: var(--nui-text);
   font-family: var(--nui-font-sans);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14px * var(--nui-md-k, 1));
+  line-height: calc(20px * var(--nui-md-k, 1));
   overflow-wrap: anywhere;
   user-select: none;
   -webkit-user-select: none;
@@ -206,10 +206,10 @@
 
 .nui-root .nui-md.nui-md-dense {
   --nui-md-gap: 8px;
-  --nui-md-code: 12px;
-  --nui-md-code-line: 18px;
-  font-size: 12px;
-  line-height: 16px;
+  --nui-md-code: calc(12px * var(--nui-md-k, 1));
+  --nui-md-code-line: calc(18px * var(--nui-md-k, 1));
+  font-size: calc(12px * var(--nui-md-k, 1));
+  line-height: calc(16px * var(--nui-md-k, 1));
 }
 
 .nui-root .nui-md :where(p, h1, h2, h3, h4, h5, h6, ul, ol, li, pre, blockquote, table, hr) {
@@ -241,32 +241,32 @@
   letter-spacing: -0.01em;
 }
 .nui-root .nui-md-h[data-level="1"] {
-  font-size: 20px;
-  line-height: 28px;
+  font-size: calc(20px * var(--nui-md-k, 1));
+  line-height: calc(28px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md-h[data-level="2"] {
-  font-size: 18px;
-  line-height: 24px;
+  font-size: calc(18px * var(--nui-md-k, 1));
+  line-height: calc(24px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md-h[data-level="3"] {
-  font-size: 16px;
-  line-height: 22px;
+  font-size: calc(16px * var(--nui-md-k, 1));
+  line-height: calc(22px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md-h:is([data-level="4"], [data-level="5"], [data-level="6"]) {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14px * var(--nui-md-k, 1));
+  line-height: calc(20px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md-dense .nui-md-h[data-level="1"] {
-  font-size: 16px;
-  line-height: 22px;
+  font-size: calc(16px * var(--nui-md-k, 1));
+  line-height: calc(22px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md-dense .nui-md-h[data-level="2"] {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: calc(14px * var(--nui-md-k, 1));
+  line-height: calc(20px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md-dense .nui-md-h:is([data-level="3"], [data-level="4"], [data-level="5"], [data-level="6"]) {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--nui-md-k, 1));
+  line-height: calc(16px * var(--nui-md-k, 1));
 }
 .nui-root .nui-md > .nui-md-h:not(:first-child) {
   margin-top: calc(var(--nui-md-gap) + 6px);
@@ -438,8 +438,8 @@
 
 .nui-root .nui-md-note {
   color: var(--nui-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: calc(12px * var(--nui-md-k, 1));
+  line-height: calc(16px * var(--nui-md-k, 1));
 }
 
 .nui-root .nui-md[data-selectable],
