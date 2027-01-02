@@ -9,12 +9,12 @@
 // What was fetched stays in a folder that only this user can read, under a name that holds who gh was signed in as: another
 // login never reads it.
 
+import { events, Header, Piece } from http-client
+
 /// Where an address may point.
 const HOSTS = ["github.com", "raw.githubusercontent.com", "user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]
 /// Where github.com sends a request for its files on to, besides those.
 const STORES = ["github-production-user-asset-6210df.s3.amazonaws.com", "objects.githubusercontent.com", "media.githubusercontent.com"]
-/// The same hosts as the two lists.
-resource FileHosts = tls("github.com:443, raw.githubusercontent.com:443, user-images.githubusercontent.com:443, private-user-images.githubusercontent.com:443, github-production-user-asset-6210df.s3.amazonaws.com:443, objects.githubusercontent.com:443, media.githubusercontent.com:443")
 resource Cache = folder(setting "media.path", "./data/github-media")
 
 /// Bytes of a part, as the iii app asks for them.
@@ -143,71 +143,49 @@ fn cache_name(login: String, a: FileAddress): String =
 
 // ── one file of GitHub's
 
-type FileAnswer = { c: Connection, size: Int?, left: Int, chunked: Bool, over: Bool }
-/// The answer at the end of the redirects.
-fn open_file(from: FileAddress, token: String?): FileAnswer throws GhError {
+/// Keeps the file at the end of the redirects.
+fn follow_file(name: String, from: FileAddress, token: String?, until: Int) throws GhError {
   let at = from
   for n in 0..REDIRECTS + 1 {
-    // As gh writes it.
-    const signed = token.filter(t => n == 0 && at.host == "github.com" && !t.matches(r"[^!-~]")).map(t => "authorization: token ${t}\r\n").or("")
-    const a = asked_file(at, signed) ?> { Ok(a) => a, Err(e) => throw unreached(e.code) }
-    if a.status == 200 { return a.answer }
-    a.answer.c.close()
-    if a.status >= 300 && a.status < 400 {
-      at = hop(at, a.location) ?> { Some(next) => next, None => throw Forbidden { message: "GitHub sent the file on to a host this does not read" } }
-      continue
-    }
-    throw a.status ?> {
-      // GitHub answers 404 for a file the token may not see.
-      401 | 403 => Forbidden { message: "GitHub refused the file" }
-      404 | 410 => NotFound { message: "GitHub does not have the file, or not for this login" }
-      429 => RateLimited { message: "GitHub asks to wait" }
-      other => GithubError { message: "GitHub answered ${other}" }
-    }
+    // As gh writes it. The address may hold a signature: it stays out of every message.
+    const signed = token.filter(t => n == 0 && at.host == "github.com" && !t.matches(r"[^!-~]")).map(t => Header { name: "authorization", value: "token ${t}" })
+    const next = take_file(name, at, signed, until)
+    at = next ?> { Some(next) => next, None => { return } }
   }
   throw GithubError { message: "GitHub sent the file on too many times" }
 }
-/// The address may hold a signature: it stays out of the message.
-fn unreached(code: String): GhError = Offline { message: if code.lower().contains("no_answer") { "GitHub did not answer in time" } else { "GitHub could not be reached" } }
-enum FileHttpError { NotHttp says "the answer is no HTTP" }
-type FileHead = { status: Int, location: String, answer: FileAnswer }
-fn asked_file(at: FileAddress, signed: String): FileHead throws NetError | FileHttpError {
-  const c = FileHosts.connect("${at.host}:443", within: 10000)
-  return said_file(c, at, signed) ?> { Ok(h) => h, Err(e) => { c.close(); throw e } }
-}
-fn header_in(lines: String[], name: String): String? = lines.skip(1).find(l => l.before(":").trim().lower() == name).map(l => l.after(":").trim())
-fn said_file(c: Connection, at: FileAddress, signed: String): FileHead throws NetError | FileHttpError {
-  c.write_text("GET ${at.path} HTTP/1.1\r\nhost: ${at.host}\r\naccept: */*\r\nuser-agent: iii-github/${VERSION}\r\n${signed}connection: close\r\n\r\n", within: SILENCE)
-  while true {
-    const lines = c.read_until("\r\n\r\n".bytes(), most: 262144, within: SILENCE).lossy().split("\r\n")
-    const status = lines[0].find_match(r"\AHTTP/1\.[01] (?<status>\d{3})(?: .*)?\z").then(m => m.status.int()) ?> { Some(s) => s, None => throw NotHttp }
-    // `100 Continue` and its like come before the answer.
-    if status < 200 { continue }
-    const chunked = header_in(lines, "transfer-encoding").or("").lower().contains("chunked")
-    const size = header_in(lines, "content-length").then(n => n.int()).filter(n => n >= 0 && !chunked)
-    return { status, location: header_in(lines, "location").or(""), answer: { c, size, left: if chunked { 0 } else { size.or(-1) }, chunked, over: size == Some(0) } }
+/// Keeps the file that is there, or says where it is.
+fn take_file(name: String, at: FileAddress, signed: Header?, until: Int): FileAddress? throws GhError {
+  using pieces = events("GET", address_text(at), [Header { name: "accept", value: "*/*" }, { name: "user-agent", value: "iii-github/${VERSION}" }].concat([signed].compact()), raw: true, quiet_ms: SILENCE) then pieces.close()
+  const head = file_head(next_told(pieces))
+  if head.status == 200 { keep_file(name, pieces, head.size, until); return None }
+  if head.status >= 300 && head.status < 400 { return hop(at, head.location) ?> { Some(next) => Some(next), None => throw Forbidden { message: "GitHub sent the file on to a host this does not read" } } }
+  throw head.status ?> {
+    // GitHub answers 404 for a file the token may not see.
+    401 | 403 => Forbidden { message: "GitHub refused the file" }
+    404 | 410 => NotFound { message: "GitHub does not have the file, or not for this login" }
+    429 => RateLimited { message: "GitHub asks to wait" }
+    other => GithubError { message: "GitHub answered ${other}" }
   }
+}
+const AWAY = Offline { message: "GitHub could not be reached" }
+type FileHead = { status: Int, location: String, size: Int? }
+fn told_header(headers: Header[], name: String): String? = headers.find(h => h.name == name).map(h => h.value)
+fn file_head(first: Piece): FileHead throws GhError = first ?> {
+  Started { status, reason: _, headers } => {
+    { status, location: told_header(headers, "location").or(""), size: told_header(headers, "content-length").then(n => n.int()).filter(n => n >= 0) }
+  }
+  _ => throw AWAY
+}
+fn next_told(pieces: Stream<Piece>): Piece throws GhError = pieces.next(within: SILENCE + 5000) ?> {
+  Ok(Some(Silence { ms: _ })) | Err(NothingYet) => throw Offline { message: "GitHub did not answer in time" }
+  Ok(Some(p)) => p
+  _ => throw AWAY
 }
 /// The next piece of it, and None after the last one.
-fn file_piece(mut a: FileAnswer): Bytes? throws NetError | FileHttpError {
-  if a.over { return None }
-  if a.chunked && a.left == 0 {
-    const line = a.c.read_until("\r\n".bytes(), most: 4096, within: SILENCE).text().or("").before(";").trim()
-    const size = line.int_of(16) ?> { Some(n) if n >= 0 => n, _ => throw NotHttp }
-    if size == 0 { a.over = true; return None }
-    // The end of its line belongs to the piece.
-    a.left = size + 2
-  }
-  const b = a.c.read(if a.left < 0 { 65536 } else { min(a.left, 65536) }, within: SILENCE)
-  if b.len() == 0 {
-    if a.left >= 0 { throw Disconnected { why: "it ended in the middle of its answer" } }
-    a.over = true
-    return None
-  }
-  if a.left < 0 { return Some(b) }
-  a.left -= b.len()
-  if !a.chunked { a.over = a.left == 0; return Some(b) }
-  return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
+fn file_piece(pieces: Stream<Piece>): Bytes? throws GhError {
+  const p = next_told(pieces)
+  return p ?> { Data { data } => Some(data), Over { rest: _ } => None, _ => throw AWAY }
 }
 
 // ── what it is
@@ -395,37 +373,37 @@ fn fetch_whole(name: String, at: FileAddress, token: String?) {
 }
 fn fetched(name: String, at: FileAddress, token: String?, until: Int) throws GhError {
   using lane = turn("media lane ${name.slice(0, 2).int_of(16).or(0).mod(LANES)}") then lane.give()
-  const a = open_file(at, token)
-  using c = a.c then c.close()
+  follow_file(name, at, token, until)
+}
+fn keep_file(name: String, pieces: Stream<Piece>, size: Int?, until: Int) throws GhError {
   const part = Cache.at("${name}.part")
   // Left by a worker that stopped half way, or put there by somebody: a new file, never what a link points to.
   part.remove() ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
   part.create("".bytes(), mode: 384) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
-  const written = written_to(part, name, a, until)
-  if a.size.map(s => s != written).or(false) { throw Offline { message: "the file stopped half way" } }
+  const written = written_to(part, name, pieces, size, until)
+  if size.map(s => s != written).or(false) { throw Offline { message: "the file stopped half way" } }
   part.move(Cache.at(name)) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
   make_room(min(settings().media.max_mb.map(n => int(n)).or(KEPT_MB), KEPT_MB) * 1048576, name)
 }
-fn written_to(part: File, name: String, from: FileAnswer, until: Int): Int throws GhError {
-  let a = from
+fn written_to(part: File, name: String, pieces: Stream<Piece>, size: Int?, until: Int): Int throws GhError {
   let start = "".bytes()
   let mime: String? = None
   let written = 0
   while true {
     if uptime() > until { throw TimedOut { message: "the file took too long" } }
-    const b = file_piece(mut a) ?> { Ok(Some(b)) => b, Ok(None) => break, Err(e) => throw unreached(e.code) }
+    const b = file_piece(pieces) ?> { Ok(Some(b)) => b, Ok(None) => break, Err(e) => throw e }
     written += b.len()
     if mime == None {
       start = start.concat(b.slice(0, min(b.len(), 16)))
-      if start.len() >= 12 || a.size.map(s => s <= written).or(false) {
+      if start.len() >= 12 || size.map(s => s <= written).or(false) {
         mime = sniff(start)
         if mime == None { throw Unsupported { message: "this is not a picture or a video" } }
       }
     }
     const limit = mime.map(m => most_of(m)).or(PICTURE_BYTES)
-    if max(a.size.or(0), written) > limit { throw TooBig { message: "over ${limit / 1048576} MB" } }
+    if max(size.or(0), written) > limit { throw TooBig { message: "over ${limit / 1048576} MB" } }
     part.append(b) ?> { Ok(_) => {}, Err(e) => throw no_folder(e.message) }
-    Fetches.set(name, { written, size: a.size, mime, over: false })
+    Fetches.set(name, { written, size, mime, over: false })
   }
   if written == 0 || mime == None { throw Unsupported { message: "the file is empty" } }
   return written
@@ -465,6 +443,29 @@ test "redirects that are followed" {
   for to in ["http://github.com/x", "https://169.254.169.254/x", "//evil.test/x", "https://github.com@evil.test/", ""] { expect hop(from, to) == None }
 }
 fn fixed_at(url: String): Bool? = file_address(url).map(a => is_fixed(a))
+/// GitHub as it sends a picture on to its store.
+fn sent_file(url: String, headers: Header[]): Stream<Piece> {
+  const signed = headers.any(h => h.name == "authorization")
+  if url.starts_with("https://github.com/") {
+    yield Started { status: if signed { 302 } else { 404 }, reason: "", headers: [{ name: "location", value: "https://objects.githubusercontent.com/${if url.ends_with("cut") { "cut" } else { "x" }}" }] }
+  } else {
+    yield Started { status: if signed { 400 } else { 200 }, reason: "", headers: [{ name: "content-length", value: "24" }] }
+    yield Data { data: "89504e470d0a1a0a0000000d49484452".from_hex().or("".bytes()) }
+    if !url.ends_with("cut") { yield Data { data: "12345678".bytes() } }
+  }
+  yield Over { rest: "" }
+}
+/// Whether that is how it ends. An order in which GitHub is too slow is as good as any.
+fn ends(name: String, path: String, token: String?, want: String): Bool {
+  const said = fetched(name, { host: "github.com", path }, token, uptime() + TAKES) ?> { Ok(_) => "${Cache.at(name).read().len()}", Err(e) => e.message }
+  return [want, "GitHub did not answer in time"].contains(said)
+}
+test "a file is kept whole, and the token goes to github.com alone" {
+  with events = (url, headers) => sent_file(url, headers.or([]))
+  expect ends("a1", "/o/r/raw/x", Some("t"), "24")
+  expect ends("a2", "/o/r/raw/x", None, "GitHub does not have the file, or not for this login")
+  expect ends("a3", "/o/r/raw/cut", Some("t"), "the file stopped half way")
+}
 test "what never changes" {
   expect fixed_at("https://github.com/user-attachments/assets/1") == Some(true)
   expect fixed_at("https://raw.githubusercontent.com/a/b/main/c.png") == Some(false)

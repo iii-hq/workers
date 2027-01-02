@@ -9,6 +9,7 @@ scripts:
   build: iiic build .
   start: ./build/iii-cloud
 dependencies:
+  http-client: "latest"
   configuration: "latest"
   secrets: "latest"
   harness: "latest"

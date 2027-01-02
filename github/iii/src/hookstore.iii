@@ -232,16 +232,16 @@ fn save_row(table: String, id: String, value: Json?): Stmt[] = value ?> {
   None => [stmt("DELETE FROM ${table} WHERE id=?1", [id])]
 }
 fn save_rows(old: Data, new: Data, at: Int): Stmt[] = [
-    changed_ids(old.jobs, new.jobs).flat_map(id => save_row("jobs", id, new.jobs.get(id).map(v => { const j: Json = v; return j }))),
-    changed_ids(old.event_history, new.event_history).flat_map(id => save_row("event_history", id, new.event_history.get(id).map(v => { const j: Json = v; return j }))),
-    changed_ids(old.notification_state, new.notification_state).flat_map(id => save_row("notification_state", id, new.notification_state.get(id).map(v => { const j: Json = v; return j }))),
-    changed_ids(old.repos, new.repos).flat_map(id => save_row("repos", id, new.repos.get(id).map(h => bare_hook(h)))),
-    changed_ids(old.subscribers, new.subscribers).flat_map(id => save_row("subscribers", id, new.subscribers.get(id).map(v => { const j: Json = v; return j }))),
-    changed_ids(old.publications, new.publications).flat_map(id => save_row("publications", id, new.publications.get(id).map(v => { const j: Json = v; return j }))),
-    new.deliveries.list().filter(k => !old.deliveries.has(k)).map(id => stmt("INSERT OR IGNORE INTO deliveries VALUES(?1,?2)", [id, at])),
-    old.deliveries.list().filter(k => !new.deliveries.has(k)).map(id => stmt("DELETE FROM deliveries WHERE id=?1", [id])),
-    changed_ids(old.watches, new.watches).flat_map(id => save_watch(id, old.watches.get(id), new.watches.get(id), at)),
-  ].flat_map(l => l)
+  changed_ids(old.jobs, new.jobs).flat_map(id => save_row("jobs", id, new.jobs.get(id).map(v => { const j: Json = v; return j }))),
+  changed_ids(old.event_history, new.event_history).flat_map(id => save_row("event_history", id, new.event_history.get(id).map(v => { const j: Json = v; return j }))),
+  changed_ids(old.notification_state, new.notification_state).flat_map(id => save_row("notification_state", id, new.notification_state.get(id).map(v => { const j: Json = v; return j }))),
+  changed_ids(old.repos, new.repos).flat_map(id => save_row("repos", id, new.repos.get(id).map(h => bare_hook(h)))),
+  changed_ids(old.subscribers, new.subscribers).flat_map(id => save_row("subscribers", id, new.subscribers.get(id).map(v => { const j: Json = v; return j }))),
+  changed_ids(old.publications, new.publications).flat_map(id => save_row("publications", id, new.publications.get(id).map(v => { const j: Json = v; return j }))),
+  new.deliveries.list().filter(k => !old.deliveries.has(k)).map(id => stmt("INSERT OR IGNORE INTO deliveries VALUES(?1,?2)", [id, at])),
+  old.deliveries.list().filter(k => !new.deliveries.has(k)).map(id => stmt("DELETE FROM deliveries WHERE id=?1", [id])),
+  changed_ids(old.watches, new.watches).flat_map(id => save_watch(id, old.watches.get(id), new.watches.get(id), at)),
+].flat_map(l => l)
 fn save_watch(id: String, old: Watch?, new: Watch?, at: Int): Stmt[] {
   const w = new ?> { Some(w) => w, None => { return forget_watch(id) } }
   const bare: Json = Watch { ..w, seen: [] }

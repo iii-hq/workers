@@ -11,6 +11,7 @@ scripts:
 # tunnel is intentionally NOT a dependency: it is only needed for PR webhooks, and the GitHub page installs it on demand
 # (github::setup::webhooks-status lists every webhook prerequisite and how to satisfy it).
 dependencies:
+  http-client: "latest"
   configuration: "latest"
   http: "latest"
   queue: "latest"

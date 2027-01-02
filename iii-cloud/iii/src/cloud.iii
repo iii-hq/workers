@@ -1,10 +1,8 @@
 // GET, POST, PUT, PATCH and DELETE to iii cloud at `cloud_url`, and to nobody else. The API key or session goes in no log and no
 // error.
 
-/// The host that `cloud_url` names.
-resource Cloud = tls(setting "cloud_url", "https://cloud.iii.dev:443")
-/// An iii cloud without TLS, on this machine or in its network.
-resource PlainCloud = tcp(setting "cloud_url", "https://cloud.iii.dev:443")
+import { fetch, Header } from http-client
+
 /// The credential in use, so that not every call asks the vault.
 resource Cred = memory<Credential>() aside
 const AGENT_NAME = "iii-cloud-worker/0.2.22"
@@ -16,84 +14,34 @@ const ERROR_PAGE = "iii cloud answered with an error page. Try again in a moment
 
 type Credential = { method: SignInWith, token: String }
 enum Verb { Get "GET", Post "POST", Put "PUT", Patch "PATCH", Delete "DELETE" }
-type Param = { name: String, value: String }
 type Req = { verb: Verb, path: String, query: Param[], body: Json?, if_match: String?, idempotency_key: String? }
 fn get(path: String, query: Param[] = []): Req = { verb: Get, path, query, body: None, if_match: None, idempotency_key: None }
 type Answer = { status: Int, body: Json }
-type Place = { secure: Bool, host: String, port: Int, path: String }
 
-fn place_of(url: String): Place? {
-  const m = url.find_match(r"^(?<scheme>https?)://(?<host>\[[0-9a-fA-F:.]+\]|[^/?#:@\s\[\]]+)(:(?<port>\d{1,5}))?(?<path>/[^?#\s]*)?$")?
-  const secure = m.scheme == "https"
-  const port = m.port ?> { Some(p) => p.int()?, None => if secure { 443 } else { 80 } }
-  return Some({ secure, host: m.host.lower(), port, path: m.path.or("").split_match("/+$").first().or("") })
-}
+/// Where iii cloud is, without a `/` at its end.
+fn cloud_at(url: String): String? = url.trim().url().filter(u => (u.scheme == "https" || u.scheme == "http") && !u.has_login() && u.query == None && u.fragment == None).map(u => u.text().replace_match("/+$", ""))
 /// What a request line can't carry as it is. `/./` is the same place as `/`, and is sent as that.
 fn sent_path(path: String): String = path.split("/").filter(p => p != ".").join("/").replace_match(r"[^A-Za-z0-9/%!$&'()*+,;=:@_.~-]+", m => m.text.url_encode())
-fn query_text(params: Param[]): String = if params.is_empty() { "" } else { "?${params.map(p => "${p.name.url_encode()}=${p.value.url_encode()}").join("&")}" }
 fn unreachable(why: String): No = no(trouble("CLOUD_UNREACHABLE", "iii cloud is unreachable: ${cut(why, 200)}"))
 fn cloud_fault(message: String, status: Int? = None): No = no(trouble("CLOUD_ERROR", message, status))
 
 /// An answer of any status. `token`: None before anybody signed in.
 fn ask(req: Req, token: String?, within: Int = WITHIN): Answer throws No {
-  const at = place_of(config.cloud_url) ?> { Some(p) => p, None => throw unreachable("cloud_url is no address") }
+  const base = cloud_at(config.cloud_url) ?> { Some(b) => b, None => throw unreachable("cloud_url is no address") }
   const key = if req.verb == Get { None } else { Some(req.idempotency_key.or_else(() => uuid())) }
-  const given = [named("authorization", token.map(t => "Bearer ${t}")), named("if-match", req.if_match), named("idempotency-key", key)]
-  if given.any(h => h.trim_end().matches(r"[\p{Cc}]")) { throw unreachable("a header can't carry a control character") }
-  const line = "${at.path}/api/v1${sent_path(req.path)}${query_text(req.query)}"
-  const until = uptime() + within
-  const raw = exchange(at, req.verb, line, given.join(""), req.body, until) ?> { Ok(r) => r, Err(CloudSaid { t, said }) => throw CloudSaid { t, said }, Err(CloudAway { t, said }) => throw CloudAway { t, said }, Err(e) => throw unreachable(e.message) }
-  return { status: raw.status, body: read_body(raw.status, raw.body) }
+  const given = [named("authorization", token.map(t => "Bearer ${t}")), named("if-match", req.if_match), named("idempotency-key", key), named("content-type", req.body.map(_ => "application/json"))].compact()
+  const query = if req.query.is_empty() { "" } else { "?${params_text(req.query)}" }
+  const a = fetch("${req.verb}", "${base}/api/v1${sent_path(req.path)}${query}", [Header { name: "user-agent", value: AGENT_NAME }, { name: "accept", value: "*/*" }].concat(given), body: req.body.map(b => b.text().bytes()), timeout_ms: within, most_bytes: MOST_ANSWER) with { timeout: within + 5000 } ?> { Ok(a) => a, Err(e) => throw unreachable(e.message) }
+  if !a.whole { throw if a.body.len() >= MOST_ANSWER { cloud_fault(TOO_LONG) } else { unreachable("the answer broke off") } }
+  return { status: a.status, body: read_body(a.status, a.body) }
 }
-fn named(name: String, value: String?): String = value.map(v => "${name}: ${v}\r\n").or("")
+fn named(name: String, value: String?): Header? = value.map(v => Header { name, value: v })
 fn read_body(status: Int, body: Bytes): Json throws No {
   const text = body.text()
   text.then(t => t.json()) ?> { Some(j) => { return j }, None => {} }
   if text.map(t => t.trim() == "").or(false) { return null }
   if status >= 200 && status < 300 { throw cloud_fault(NOT_READ, Some(status)) }
   return { message: if status >= 400 { ERROR_PAGE } else { cut(text.or("").trim(), 200) } }
-}
-fn exchange(at: Place, verb: Verb, line: String, headers: String, body: Json?, until: Int): { status: Int, body: Bytes } throws NetError | No {
-  const there = "${at.host}:${at.port}"
-  const connect = min(max(until - uptime(), 1), 10000)
-  using c = (if at.secure { Cloud.connect(there, connect) } else { PlainCloud.connect(there, connect) }) then c.close()
-  const host = if at.port == (if at.secure { 443 } else { 80 }) { at.host } else { there }
-  const text = body.map(b => b.text())
-  const more = text.map(t => "content-type: application/json\r\ncontent-length: ${t.bytes().len()}\r\n").or(if verb == Get { "" } else { "content-length: 0\r\n" })
-  c.write_text("${verb} ${line} HTTP/1.1\r\nhost: ${host}\r\nuser-agent: ${AGENT_NAME}\r\naccept: */*\r\n${headers}${more}connection: close\r\n\r\n${text.or("")}")
-  const head = c.read_until("\r\n\r\n".bytes(), most: 262144, within: max(until - uptime(), 1)).text().or("").lower()
-  const status = head.find_match(r"^http/1\.[01] (?<status>\d{3})").then(m => m.status.int()) ?> { Some(s) => s, None => throw unreachable("the answer is no HTTP") }
-  const length = head.find_match(r"\r\ncontent-length:\s*(?<n>\d+)").then(m => m.n.int())
-  if verb != Get && status == 204 { return { status, body: "".bytes() } }
-  return { status, body: if head.matches(r"\r\ntransfer-encoding:[^\r]*chunked") { chunks(c, until) } else { rest(c, length, until) } }
-}
-fn rest(c: Connection, length: Int?, until: Int): Bytes throws NetError | No {
-  let all: Bytes[] = []
-  let left = length.or(MOST_ANSWER + 1)
-  if length.map(n => n > MOST_ANSWER).or(false) { throw cloud_fault(TOO_LONG) }
-  while left > 0 {
-    const b = c.read(min(left, 65536), within: max(until - uptime(), 1))
-    if b.len() == 0 { break }
-    all.push(b)
-    left -= b.len()
-  }
-  if length == None && left <= 0 { throw cloud_fault(TOO_LONG) }
-  if length != None && left > 0 { throw unreachable("the answer broke off") }
-  return all.joined()
-}
-fn chunks(c: Connection, until: Int): Bytes throws NetError | No {
-  let all: Bytes[] = []
-  let total = 0
-  while true {
-    const line = c.read_until("\r\n".bytes(), most: 4096, within: max(until - uptime(), 1)).text().or("").before(";").trim()
-    const size = line.int_of(16).or(-1)
-    if size < 0 { throw unreachable("the answer is no HTTP") }
-    if size == 0 { return all.joined() }
-    total += size
-    if total > MOST_ANSWER { throw cloud_fault(TOO_LONG) }
-    all.push(rest(c, Some(size), until))
-    c.read_until("\r\n".bytes(), most: 2, within: max(until - uptime(), 1))
-  }
 }
 
 fn cloud_trouble(status: Int, body: Json): WorkerError {
@@ -154,9 +102,9 @@ fn read_cloud(req: Req, within: Int = WITHIN): Json throws No {
 }
 
 test "an address of iii cloud" {
-  expect place_of("https://cloud.iii.dev/") == Some({ secure: true, host: "cloud.iii.dev", port: 443, path: "" })
-  expect place_of("http://localhost:8080/x/").map(p => p.path) == Some("/x") && place_of("ftp://a") == None && place_of("https://a@b") == None
-  expect sent_path("/teams/./a b\"c") == "/teams/a%20b%22c" && query_text([{ name: "q", value: "a&b=c" }]) == "?q=a%26b%3Dc"
+  expect cloud_at("https://cloud.iii.dev/") == Some("https://cloud.iii.dev") && cloud_at("http://localhost:8080/x/") == Some("http://localhost:8080/x")
+  for bad in ["ftp://a", "https://a@b", "https://a/?x", ""] { expect cloud_at(bad) == None }
+  expect sent_path("/teams/./a b\"c") == "/teams/a%20b%22c"
 }
 test "iii cloud's own code is in the message" {
   const t = cloud_trouble(409, { code: "MOVED", message: "It moved.", fix: "Read it again." })

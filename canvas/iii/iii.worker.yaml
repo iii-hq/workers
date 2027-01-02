@@ -6,6 +6,7 @@ license: Apache-2.0
 tags: [canvas, design, prototype, screens, agents]
 description: Screens an agent draws, kept in folders — a person plays them in the iii app, writes notes on them, and gets the next round.
 dependencies:
+  http-client: "latest"
   configuration: "latest"
   # It draws the pages, for their pictures and for what looks wrong in them.
   browser: "latest"

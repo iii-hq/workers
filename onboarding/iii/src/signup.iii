@@ -1,6 +1,8 @@
 // Product updates: an address goes to iii's own list, which writes to it first and asks. The address is never stored here, and never
 // in the log.
 
+import { fetch } from http-client
+
 const SIGNUP = "https://iii.dev/api/subscribe"
 /// The list knows the console by this name, and refuses one that it doesn't know.
 const SIGNUP_SOURCE = "ade"
@@ -11,24 +13,11 @@ const IDENTIFY_TOPIC = "email:signup"
 const MOST_EMAIL = 254
 const MOST_ANSWER = 1048576
 
-resource List = tls(env "III_LEARN_III_SIGNUP_URL", "https://iii.dev:443")
-/// A stand-in on this machine, for tests.
-resource Here = tcp(env "III_LEARN_III_SIGNUP_URL", "http://127.0.0.1:80")
-
 /// One `@` and a dot after it: it stops a slip, or a pasted text. The list does the rest.
 fn is_email(email: String): Bool = email.len() <= MOST_EMAIL && email.matches(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
-type Address = { secure: Bool, host: String, port: Int, path: String }
 /// Where an address may go: `https` anywhere, and `http` to this machine, where it doesn't leave it.
-fn signup_address(url: String): Address? {
-  const m = url.trim().find_match(r"^(?<scheme>[a-zA-Z]+)://(?<host>\[[0-9a-fA-F:.]+\]|[^/?#:@\s\[\]]+)(:(?<port>\d{1,5}))?(?<path>[/?][^#\s]*)?(#\S*)?$")?
-  const secure = m.scheme.lower() ?> { "https" => true, "http" => false, _ => { return None } }
-  const host = m.host.lower()
-  if !secure && !["127.0.0.1", "localhost", "[::1]"].contains(host) { return None }
-  const port = m.port.then(p => p.int()).or(if secure { 443 } else { 80 })
-  const path = m.path.or("/")
-  return Some({ secure, host, port, path: if path.starts_with("/") { path } else { "/${path}" } })
-}
+fn signup_address(url: String): Url? = url.trim().url().filter(u => !u.has_login() && (u.scheme == "https" || u.scheme == "http" && u.is_here()))
 fn own_signup_url(): String = env("III_LEARN_III_SIGNUP_URL").or(SIGNUP)
 enum SignupError { NotAllowed "invocation_failed" { url: String } says "III_LEARN_III_SIGNUP_URL must be an https URL, or http to this machine: ${url}" }
 /// The worker doesn't start with an address that would show what a person wrote to who is in between.
@@ -44,47 +33,11 @@ fn outcome_of(status: Int, error: String?): Outcome = if status >= 200 && status
 type Said = { status: Int, error: String? }
 /// The `error` of a body like `{ "error": "invalid_email" }`.
 fn error_in(body: String): String? = body.json().then(j => j.get("error")).then(e => e.string())
-/// Status and body of an answer that came whole. Another place that it names isn't asked: nobody has looked at it.
-fn read_answer(raw: String): Said? {
-  const status = raw.find_match(r"^HTTP/1\.[01] [0-9]{3}").then(m => m.text.slice(9, 12).int())?
-  if status >= 300 && status < 400 { return None }
-  const head = raw.before("\r\n\r\n").lower()
-  const body = raw.after("\r\n\r\n")
-  const whole = if head.matches(r"\ntransfer-encoding:[^\n]*chunked") { unchunked(body) } else { body }
-  return Some({ status, error: error_in(whole) })
-}
-fn unchunked(body: String): String {
-  let rest = body
-  let all: String[] = []
-  while true {
-    const size = rest.before("\r\n").before(";").trim().int_of(16).or(0)
-    if size <= 0 { break }
-    const from = rest.after("\r\n").bytes()
-    all.push(from.slice(0, min(size, from.len())).text().or(""))
-    rest = from.slice(min(size + 2, from.len()), from.len()).text().or("")
-  }
-  return all.join("")
-}
-fn sent(a: Address, body: String): String throws NetError {
-  const until = uptime() + SIGNUP_WITHIN
-  const there = "${a.host}:${a.port}"
-  using c = (if a.secure { List.connect(there, within: SIGNUP_WITHIN) } else { Here.connect(there, within: SIGNUP_WITHIN) }) then c.close()
-  const host = if a.port == (if a.secure { 443 } else { 80 }) { a.host } else { there }
-  c.write_text("POST ${a.path} HTTP/1.1\r\nhost: ${host}\r\ncontent-type: application/json\r\naccept: */*\r\ncontent-length: ${body.bytes().len()}\r\nconnection: close\r\n\r\n${body}")
-  let all = "".bytes()
-  while all.len() < MOST_ANSWER {
-    const b = c.read(65536, within: max(until - uptime(), 0))
-    if b.len() == 0 { break }
-    all = all.concat(b)
-  }
-  return all.text().or("")
-}
 /// A list that can't be reached is asked another time, like any other one that is down.
 fn post_signup(email: String): Outcome {
   const address = signup_address(own_signup_url()) ?> { Some(a) => a, None => { return RetryLater } }
   const body: Json = { email, source: SIGNUP_SOURCE }
-  const raw = sent(address, body.text()) ?> { Ok(t) => t, Err(e) => { log.error("the signup API could not be reached", { why: e.message }); return RetryLater } }
-  const said = read_answer(raw) ?> { Some(s) => s, None => { log.error("the signup API could not be reached", { why: raw.before("\r\n").take(100) }); return RetryLater } }
+  const said = fetch("POST", address.text(), [{ name: "content-type", value: "application/json" }], body: Some(body.text().bytes()), timeout_ms: SIGNUP_WITHIN, most_bytes: MOST_ANSWER) with { timeout: SIGNUP_WITHIN + 5000 } ?> { Ok(a) => Said { status: a.status, error: a.body.text().then(t => error_in(t)) }, Err(e) => { log.error("the signup API could not be reached", { why: e.message }); return RetryLater } }
   log.info("signup API answered", { status: said.status, error: said.error })
   return outcome_of(said.status, said.error)
 }
@@ -106,13 +59,12 @@ test "one address, and nothing else, goes out" {
   for bad in ["", "nope", "someone@example", "someone.example.com", "two addresses@example.com, other@example.com", "someone@exam ple.com", "${"a".repeat(MOST_EMAIL)}@example.com"] { expect !is_email(bad) }
 }
 test "only where nobody listens in between" {
-  expect signup_address(SIGNUP) == Some({ secure: true, host: "iii.dev", port: 443, path: "/api/subscribe" })
-  expect signup_address("http://localhost:8080/x").map(a => a.port) == Some(8080)
+  expect signup_address(SIGNUP).map(u => u.text()) == Some(SIGNUP)
+  expect signup_address("http://localhost:8080/x") != None
   expect signup_address("http://[::1]:8080/x") != None
   for bad in ["http://iii.dev/api", "http://127.0.0.1.evil.test/", "http://127.0.0.1@evil.test/", "ftp://localhost/", "nope", ""] { expect signup_address(bad) == None }
 }
 test "what the list answers" {
-  expect read_answer("HTTP/1.1 400 Bad Request\r\nTransfer-Encoding: chunked\r\n\r\n19\r\n{\"error\":\"invalid_email\"}\r\n0\r\n\r\n") == Some({ status: 400, error: "invalid_email" })
-  expect read_answer("HTTP/1.1 302 Found\r\nlocation: https://evil.test\r\n\r\n") == None
+  expect error_in("{\"error\":\"invalid_email\"}") == Some("invalid_email") && error_in("no") == None
   expect [outcome_of(200, None), outcome_of(204, None), outcome_of(400, "invalid_email"), outcome_of(400, "x"), outcome_of(403, None), outcome_of(429, None), outcome_of(503, None)] == [Subscribed, Subscribed, InvalidEmail, RetryLater, RetryLater, RetryLater, RetryLater]
 }

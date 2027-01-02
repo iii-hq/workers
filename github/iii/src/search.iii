@@ -1,8 +1,8 @@
 // The search of GitHub.
 
 fn search_args(kind: String, fields: String, query: String, limit: U32?): String[] =
-  // After `--` nothing is a flag: a query may start with a negative qualifier, such as `-label:bug`.
-  ["search", kind, "--json", fields].concat(opt_count("--limit", limit)).concat(["--", query])
+// After `--` nothing is a flag: a query may start with a negative qualifier, such as `-label:bug`.
+["search", kind, "--json", fields].concat(opt_count("--limit", limit)).concat(["--", query])
 
 /// Search GitHub for repositories matching a query. GitHub search syntax (e.g. "language:rust stars:>100 topic:cli").
 export fn search_repos as "search::repos"(

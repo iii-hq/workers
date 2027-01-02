@@ -1,12 +1,14 @@
 // Google's fonts, the only addresses that this worker ever fetches. A style is kept in `assets/fonts/` as it came, and of the files
 // that it names only those whose letters the page has.
 
+import { fetch } from http-client
+
 const FONTS = "assets/fonts"
 const MOST_STYLE = 1048576
 const MOST_FONT = 5242880
+const FONT_WITHIN = 15000
 /// Google answers by the browser that asks: this one is given woff2.
 const BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
-resource Google = tls("fonts.googleapis.com:443, fonts.gstatic.com:443")
 
 /// The path of an address on one host, without what is behind `#`. Written with another port or a name in it, it is another place.
 fn path_on(host: String, address: String): String? {
@@ -58,38 +60,16 @@ fn serves(f: Face, letters: Int[]): Bool = f.letters.is_empty() || f.letters.any
 /// The bytes at an address of Google's, so many at most.
 fn fetch_font(address: String, most: Int): Bytes throws Refusal {
   const known = [font_style(address), font_file(address)].compact().first() ?> { Some(a) => a, None => throw Bad { why: "${address} is not one of Google's fonts" } }
-  const path = known.slice(8, known.len())
-  const host = path.before("/")
-  return fetched(host, path.slice(host.len(), path.len()), address, most) ?> {
-    Ok(b) => b
-    Err(NoAnswer) => throw Offline { why: "${host} did not answer in time" }
-    Err(Unreachable { address, why }) => throw Offline { why: "${address} can't be reached: ${why}" }
-    Err(NotFound { why }) => throw NotFound { why }
-    Err(TooBig { why }) => throw TooBig { why }
-    Err(e) => throw Offline { why: e.message }
+  const host = known.slice(8, known.len()).before("/")
+  const a = fetch("GET", known, [{ name: "user-agent", value: BROWSER }, { name: "accept", value: "*/*" }], timeout_ms: FONT_WITHIN, most_bytes: most) with { timeout: FONT_WITHIN + 5000 } ?> {
+    Ok(a) => a
+    Err(HttpClientTimeout) => throw Offline { why: "${host} did not answer in time" }
+    Err(e) => throw Offline { why: "${host} can't be reached: ${e.message}" }
   }
-}
-/// As HTTP/1.0, so the answer comes whole and then ends.
-fn fetched(host: String, path: String, address: String, most: Int): Bytes throws Refusal | NetError {
-  const until = uptime() + 15000
-  using c = Google.connect("${host}:443", within: 5000) then c.close()
-  c.write_text("GET ${path} HTTP/1.0\r\nhost: ${host}\r\nuser-agent: ${BROWSER}\r\naccept: */*\r\nconnection: close\r\n\r\n")
-  const head = c.read_until("\r\n\r\n".bytes(), most: 65536, within: 10000).text().or("")
-  const status = head.find_match(r"^HTTP/1\.[01] [0-9]{3}").then(m => m.text.slice(9, 12).int()).or(0)
-  if status == 400 || status == 404 { throw NotFound { why: "Google has no such font" } }
-  if status < 200 || status > 299 { throw Offline { why: "Google answered ${status}" } }
-  const length = head.lower().find_match(r"\ncontent-length:\s*[0-9]+").then(m => m.text.after(":").trim().int())
-  let all: Bytes[] = []
-  let size = 0
-  while true {
-    const b = c.read(65536, within: max(until - uptime(), 0))
-    if b.len() == 0 { break }
-    size += b.len()
-    if size > most { throw TooBig { why: "${address} is over ${most} bytes" } }
-    all.push(b)
-  }
-  if length != None && length != Some(size) { throw Offline { why: "Google's answer broke off" } }
-  return all.joined()
+  if a.status == 400 || a.status == 404 { throw NotFound { why: "Google has no such font" } }
+  if a.status < 200 || a.status > 299 { throw Offline { why: "Google answered ${a.status}" } }
+  if !a.whole { throw if a.body.len() >= most { TooBig { why: "${address} is over ${most} bytes" } } else { Offline { why: "Google's answer broke off" } } }
+  return a.body
 }
 
 const INTER = "/* cyrillic */\n@font-face {\n  font-family: 'Inter';\n  src: url(https://fonts.gstatic.com/s/inter/v20/cyr.woff2) format('woff2');\n  unicode-range: U+0301, U+0400-045F, U+2116;\n}\n@font-face {\n  font-family: 'Inter';\n  src: url(https://fonts.gstatic.com/s/inter/v20/lat.woff2) format('woff2');\n  unicode-range: U+0000-00FF, U+20AC;\n}"
