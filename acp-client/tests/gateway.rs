@@ -9,7 +9,7 @@ mod support;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
@@ -38,6 +38,10 @@ fn gateway_while(up: Arc<AtomicBool>) -> Value {
 }
 
 fn gateway_models(up: Arc<AtomicBool>, multiple: bool) -> Value {
+    gateway_reply(up, multiple, None)
+}
+
+fn gateway_reply(up: Arc<AtomicBool>, multiple: bool, used: Option<Arc<AtomicUsize>>) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -50,7 +54,8 @@ fn gateway_models(up: Arc<AtomicBool>, multiple: bool) -> Value {
             if !up.load(Ordering::SeqCst) {
                 continue;
             }
-            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = (&mut reader).lines();
             let head: Vec<String> = lines
                 .by_ref()
                 .map_while(Result::ok)
@@ -58,6 +63,24 @@ fn gateway_models(up: Arc<AtomicBool>, multiple: bool) -> Value {
                 .collect();
             let head = head.join("\n").to_ascii_lowercase();
             assert!(head.contains("authorization: bearer acp-client"), "{head}");
+            if head.starts_with("post ")
+                && let Some(count) = &used
+            {
+                use std::io::Read;
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"error":{"message":"The daily allowance is used up."}}"#;
+                write!(stream,
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 36000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+                continue;
+            }
             let mut body = match head.contains("client_version=") {
                 true => {
                     json!({"models": [model("gpt-6.3-astra", "list"), model("gpt-image", "hide")]})
@@ -453,4 +476,53 @@ async fn pi_starts_with_the_models_beside_its_own_folder() {
         })
     })
     .await;
+}
+
+/// The agent is still waiting when the gateway says to come back in ten hours.
+#[tokio::test]
+async fn a_long_wait_ends_the_turn_with_the_gateways_words_and_time() {
+    let mut script = opencode_2();
+    script["prompts"] = json!([{"then":"stall"}]);
+    script["answers"]["session/new"]["result"]["configOptions"][0]["currentValue"] = json!(ASTRA);
+    let count = Arc::new(AtomicUsize::new(0));
+    let gate = gateway_reply(Arc::new(AtomicBool::new(true)), false, Some(count.clone()));
+    let (_dir, s) = opencode(script, json!({"gateway":gate}), "full").await;
+    s.turn("s1", "t1", json!({"model":ASTRA})).await.unwrap();
+    eventually("the agent got the prompt", || async {
+        s.log().iter().any(|f| f["method"] == "session/prompt")
+    })
+    .await;
+    let env = chat_env(&s);
+    let given = settings(&env);
+    let base = given["providers"]["iii-gateway"]["settings"]["baseURL"]
+        .as_str()
+        .unwrap();
+    let word = env[WORD].as_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = || {
+        client
+            .post(format!("{base}/responses"))
+            .bearer_auth(word)
+            .json(&json!({"model":"gpt-6.3-astra"}))
+            .send()
+    };
+    let _ = ask().await;
+    let report = tokio::time::timeout(Duration::from_secs(5), s.completed("s1", "t1"))
+        .await
+        .unwrap();
+    assert_eq!(report["status"], "failed");
+    let reason = report["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("The daily allowance is used up.") && reason.contains("GMT"),
+        "{reason}"
+    );
+    assert!(
+        s.host
+            .transcript("s1")
+            .iter()
+            .any(|e| e.to_string().contains("The daily allowance is used up."))
+    );
+    assert_eq!(ask().await.unwrap().status(), 401);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    s.manager.shutdown().await;
 }

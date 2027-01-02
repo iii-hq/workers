@@ -130,6 +130,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   pick an `iii-gateway/` model to use a separate fx profile that keeps the
   session across gateway model changes, idle stops and worker restarts.
   Your own sign-ins and settings stay where they are.
+- **A long wait for the gateway ends the turn.** When a 429 asks for more
+  than a minute, the chat shows the gateway's message and when to try again.
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and

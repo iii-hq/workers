@@ -116,7 +116,7 @@ pub(crate) struct Offer {
 
 /// What one start of an agent was given; its files and its word go with this.
 pub(crate) struct Handed {
-    _pass: Pass,
+    pass: Pass,
     _folder: Option<TempDir>,
     /// By the names the agent lists the models under.
     windows: Vec<(String, u64)>,
@@ -125,6 +125,17 @@ pub(crate) struct Handed {
 }
 
 impl Handed {
+    /// One process serves one chat. Its next process gets a fresh word.
+    pub(crate) fn limit(&self) -> Option<String> {
+        self.pass.limit.borrow().clone()
+    }
+
+    pub(crate) async fn wait_for_limit(&self) -> Option<String> {
+        let mut limit = self.pass.limit.clone();
+        let message = limit.wait_for(Option::is_some).await.ok()?;
+        message.clone()
+    }
+
     /// Tells `cache` the windows of the models the agent took.
     pub(crate) fn tell_windows(&self, cache: &mut AgentCache) {
         let took = cache.model().map(|m| m.values).unwrap_or_default();
@@ -276,7 +287,7 @@ impl Offer {
 fn handed(pass: Pass, folder: Option<TempDir>, models: &[Model]) -> Handed {
     let window = |model: &Model| (format!("{PROVIDER}/{}", model.id), model.window);
     Handed {
-        _pass: pass,
+        pass,
         _folder: folder,
         windows: models.iter().map(window).collect(),
         fx_providers: BTreeMap::new(),

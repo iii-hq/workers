@@ -161,6 +161,7 @@ enum Ended {
     Closed,
     /// The agent sent nothing for the turn-idle timeout.
     Quiet,
+    Gateway(String),
     Removed(String),
 }
 
@@ -721,6 +722,7 @@ impl Turn {
             // Two agents can share a launch, hence a fingerprint.
             left.key == self.entry.key
                 && left.fingerprint == self.launch()
+                && left.gateway.as_ref().is_none_or(|g| g.limit().is_none())
                 && self.fx_model.as_ref().is_none_or(|id| Self::fx_provider(left, id).is_ok())
                 && left.builtin == self.entry.builtin
                 && left.app_server == self.manager.app_server_of(&self.entry)
@@ -2439,6 +2441,8 @@ impl Turn {
             let release = sleep_until(cancel_at.unwrap_or_else(Instant::now));
             let quiet = sleep_until(last_inbound + silent_for);
             tokio::select! {
+                Some(reason) = async {live.gateway.as_ref()?.wait_for_limit().await},
+                    if live.gateway.is_some() && kill_at.is_none() => break Ended::Gateway(reason),
                 Some(message) = live.inbound.recv(), if preparing.is_none() => {
                     last_inbound = Instant::now();
                     begun = begun || habits::begun(&message, &acp_session_id);
@@ -2599,6 +2603,16 @@ impl Turn {
                 }
             }
         };
+        // The agent can answer in the same instant the relay tells us.
+        // Its generic error must not replace the gateway's sentence.
+        let ended = if kill_at.is_none()
+            && !matches!(ended, Ended::Removed(_) | Ended::Gateway(_))
+            && let Some(why) = live.gateway.as_ref().and_then(|g| g.limit())
+        {
+            Ended::Gateway(why)
+        } else {
+            ended
+        };
         // The turn ended while it was held: the agent still hears of the
         // stop, unless it answered and has nothing left to cancel.
         if cancel_at.is_some() && !matches!(ended, Ended::Answer(_)) {
@@ -2683,6 +2697,11 @@ impl Turn {
                     message,
                     kind: ErrorKind::AgentStalled,
                 });
+            }
+            Ended::Gateway(why) => {
+                cancel();
+                self.stop_live(slot).await;
+                return Err(Failure::Other(why));
             }
             Ended::Removed(why) => {
                 self.stop_live(slot).await;
