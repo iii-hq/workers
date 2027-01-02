@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { useEffect } from 'react'
+import { type ComponentProps, useEffect } from 'react'
 import { SpawnActivityCard } from '@/components/chat/harness/SpawnView'
 import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
+import { ConversationsContext } from '@/lib/conversations-context'
 import { registerExtRenderer } from '@/lib/ui-slots'
 import { coderFixtures } from '@/stories/fixtures/coder-fixtures'
 import { directoryFixtures } from '@/stories/fixtures/directory-fixtures'
@@ -318,6 +319,33 @@ export const SubagentLiveStates: Story = {
       </div>
     )
   },
+}
+
+const CHATS = {
+  conversations: [
+    {
+      id: 'child',
+      parentId: 'parent',
+      title: 'Look into the tests',
+      model: null,
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ],
+} as unknown as ComponentProps<typeof ConversationsContext.Provider>['value']
+
+/** A sub-agent's held call in the chat that started it. */
+export const PendingOfASubagent: Story = {
+  name: 'pending, asked by a sub-agent',
+  args: { message: fcallPendingSingle, askedBy: 'child' },
+  decorators: [
+    (Story) => (
+      <ConversationsContext.Provider value={CHATS}>
+        <Story />
+      </ConversationsContext.Provider>
+    ),
+  ],
 }
 
 export const ObserverAddedWidget: Story = {

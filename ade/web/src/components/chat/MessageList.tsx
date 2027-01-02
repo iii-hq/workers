@@ -1750,6 +1750,7 @@ export function MessageList({
             onResolveFilesystemAccess={onResolveFilesystemAccess}
             onManageFilesystemAccess={onManageFilesystemAccess}
             workingDir={workingDir}
+            sessionId={sessionId}
             agentName={agentName}
           />
         </LiveTimelineRow>
@@ -2084,6 +2085,7 @@ interface FunctionCallGroupProps {
   onResolveFilesystemAccess?: MessageListProps['onResolveFilesystemAccess']
   onManageFilesystemAccess?: MessageListProps['onManageFilesystemAccess']
   workingDir?: string | null
+  sessionId?: string
   agentName?: string
   /** External landing target — a hidden matching item expands the group. */
   focusMessageId?: string | null
@@ -2190,6 +2192,7 @@ function FunctionCallGroup({
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   workingDir,
+  sessionId,
   agentName,
   focusMessageId,
   awaitingQuestionIds,
@@ -2414,6 +2417,7 @@ function FunctionCallGroup({
       >
         <Message
           message={message}
+          sessionId={sessionId}
           agentName={agentName}
           observerNotification={notification}
           registration={

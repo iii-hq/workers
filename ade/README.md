@@ -161,7 +161,7 @@ Use **Import conversations** in the chat sidebar to discover, preview, and selec
 - Native readers support Codex 0.154.0 completed-item events and Claude Code's main conversation branch (checked against Claude Agent SDK 0.3.173). Older Codex histories without completed-item events and rewound Codex histories are unsupported; discovery reports skipped histories.
 - Discovery is paginated and reads files incrementally. Preview shows the last 50 messages; import copies the full history. What a Claude Code session said before it was compacted is part of it. A line of the file that was cut in the middle of a write is left out, and the preview says how many were, as it says when a message follows one that is not in the file. A history that cannot be listed is counted under the list, with the reason (`skipped_histories` in the answer of `ade::conversations::discover`). The search finds a title, a folder, or an id by its first eight characters or more.
 
-Deploy the matching ADE and Harness changes so a plain import (a session with imported history and no prior turn) requires its initial ADE model and working directory; a continued or attached chat already has its harness and folder. Sessions that explicitly carry `read_only: true` remain protected.
+Deploy the matching ADE and Harness changes so a plain import (a session with imported history and no prior turn) requires its initial ADE model and working directory; a continued or attached chat already has its harness and folder. Sessions that explicitly carry `read_only: true` remain protected: in place of the composer, a sub-agent's chat names the chat to write to and links to it.
 
 ### Mentions
 

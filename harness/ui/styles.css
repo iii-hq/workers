@@ -1042,6 +1042,23 @@
   line-height: 1.5;
   color: var(--color-ink-faint);
 }
+/* The sub-agent that asks: a long name ends in an ellipsis. */
+[data-iii-ui="harness"] .harness-ui-ask-by {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-iii-ui="harness"] .harness-ui-ask-by > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  font-size: inherit;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+[data-iii-ui="harness"] .harness-ui-ask-by > button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 /* The "Choose one." line with the Skip toggle at its end. */
 [data-iii-ui="harness"] .harness-ui-ask-row {
   display: flex;
@@ -1330,6 +1347,11 @@
   [data-iii-ui="harness"] .harness-ui-ask-more,
   [data-iii-ui="harness"] .harness-ui-ask-foot button {
     min-height: 44px;
+  }
+  /* The name's touch target reaches into the space around its line. */
+  [data-iii-ui="harness"] .harness-ui-ask-by {
+    position: relative;
+    margin-block: -12px;
   }
 }
 

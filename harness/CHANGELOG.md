@@ -131,6 +131,9 @@
   sub-agent doesn't start by itself while its parent is archived, unless a person
   told that sub-agent to carry on. A side chat that
   consults another harness's conversation only says when the limit is back.
+- **A permission card names the sub-agent that asks.** Claude Code asks for its sub-agents in the
+  chat that started them. The card now says "Look into the tests asks", and the name opens the
+  sub-agent's chat.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

@@ -1443,9 +1443,7 @@ impl App {
             ('n' | 'o', None) => self.new_chat(),
             ('r', None) | ('c', Some('w')) => {
                 if let Some(session_id) = self.sidebar_id() {
-                    let mut input = Composer::default();
-                    input.set(&self.session_title(&session_id));
-                    self.popup = Some(Popup::Rename { input, session_id });
+                    self.open_rename_for(session_id);
                 }
             }
             ('d', Some('d')) | ('x', None) => {
@@ -1728,11 +1726,13 @@ impl App {
             Popup::Rename {
                 mut input,
                 session_id,
+                original,
             } => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
                     let title = input.text().trim().to_string();
-                    if !title.is_empty() {
+                    // The list can refresh while the dialog is open.
+                    if !title.is_empty() && title != original.trim() {
                         if let Some(meta) = self
                             .sessions
                             .rows_mut()
@@ -1757,7 +1757,11 @@ impl App {
                         KeyCode::End => input.end(),
                         _ => {}
                     }
-                    self.popup = Some(Popup::Rename { input, session_id });
+                    self.popup = Some(Popup::Rename {
+                        input,
+                        session_id,
+                        original,
+                    });
                 }
             },
         }
