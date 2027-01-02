@@ -255,7 +255,7 @@ fn view(
             let start = start
                 .and_then(|start| modes.value(Some(&option), &start))
                 .or_else(|| option.current.clone());
-            let chat = setting_mode(chat, setting, set_before).filter(|_| theirs);
+            let chat = session_mode(chat, setting, row).filter(|_| theirs);
             let by_chat = chat.and_then(|chat| modes.given(chat, &option, start.as_ref()));
             // On `full` too, where the session is in the mode it started in.
             let manual = modes.given(ChatMode::Manual, &option, start.as_ref());
@@ -311,6 +311,9 @@ fn view(
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) enum ChatMode {
     Manual,
+    /// Manual in a session that keeps the mode it got for it before
+    /// ([`SessionRow::asks_edits`]).
+    ManualKept,
     Auto,
     Full,
 }
@@ -393,6 +396,20 @@ pub(crate) fn setting_mode(
 ) -> Option<ChatMode> {
     let chat = chat.or(set_before.then_some(ChatMode::Manual));
     chat.filter(|_| setting.chat_sets_mode())
+}
+
+/// `setting_mode` for the agent session of `row`.
+pub(crate) fn session_mode(
+    chat: Option<ChatMode>,
+    setting: AutoAllow,
+    row: Option<&SessionRow>,
+) -> Option<ChatMode> {
+    let set_before = row.is_some_and(|row| row.mode_by_chat);
+    let keeps = set_before && row.is_some_and(|row| !row.asks_edits);
+    match setting_mode(chat, setting, set_before)? {
+        ChatMode::Manual if keeps => Some(ChatMode::ManualKept),
+        mode => Some(mode),
+    }
 }
 
 /// What a turn gave an agent whose mode the chat's sets, and why.

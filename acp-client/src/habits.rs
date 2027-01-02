@@ -71,17 +71,21 @@ pub(crate) struct Modes {
     steps: &'static [&'static str],
     /// The step a chat on Auto gives.
     auto: usize,
+    /// An option that offers these has these modes.
+    told_by: [&'static str; 2],
     /// The agent's `mode` says nothing about what it asks: it is a list of
     /// agents, and switching to one sets that agent's own model.
     pub(crate) mode_is_other: bool,
 }
 
-/// `workspace-write` asks the person before it leaves the workspace, `agent`
-/// asks a second model.
+/// `read-only` asks the person before it changes a file, `workspace-write`
+/// before it leaves the workspace, and `agent` asks a second model. An
+/// organisation's rules can take `read-only` out of the list.
 const CODEX: Modes = Modes {
     option: None,
-    steps: &["workspace-write", "agent", "agent-full-access"],
-    auto: 1,
+    steps: &["read-only", "workspace-write", "agent", "agent-full-access"],
+    auto: 2,
+    told_by: ["workspace-write", "agent"],
     mode_is_other: false,
 };
 
@@ -94,6 +98,7 @@ const AUTOPILOT: Modes = Modes {
     option: Some("autopilot"),
     steps: &["off", "on"],
     auto: 0,
+    told_by: ["off", "on"],
     mode_is_other: false,
 };
 
@@ -129,6 +134,8 @@ const FX: Habits = Habits {
     // `code` has fx review its own calls.
     modes: Modes {
         steps: &["ask", "code"],
+        auto: 1,
+        told_by: ["ask", "code"],
         ..CODEX
     },
     ..NONE
@@ -143,6 +150,7 @@ const GOOSE: Habits = Habits {
     modes: Modes {
         steps: &["approve", "auto", "smart_approve"],
         auto: 0,
+        told_by: ["approve", "auto"],
         ..CODEX
     },
     ..NONE
@@ -272,7 +280,7 @@ impl Habits {
         self.start_mode?;
         match chat? {
             ChatMode::Auto if self.is_goose() => self.keeps_mode.first().copied(),
-            ChatMode::Manual => self.keeps_mode.first().copied(),
+            ChatMode::Manual | ChatMode::ManualKept => self.keeps_mode.first().copied(),
             ChatMode::Auto => {
                 let less = saved.is_some() && !self.asks_enough(ChatMode::Auto, saved);
                 self.keeps_mode.last().copied().filter(|_| less)
@@ -289,7 +297,7 @@ impl Habits {
     /// as a chat on `chat` shows. One it doesn't name counts as asking less.
     pub(crate) fn asks_enough(&self, chat: ChatMode, mode: Option<&str>) -> bool {
         let most = match chat {
-            ChatMode::Manual => 1,
+            ChatMode::Manual | ChatMode::ManualKept => 1,
             ChatMode::Auto => 2,
             ChatMode::Full => return true,
         };
@@ -328,8 +336,8 @@ impl Modes {
 
     /// The mode a chat on `chat` gives an agent whose session started in
     /// `start`. It only ever makes an agent ask more, so it takes the place
-    /// of a start mode known to ask less and of no other, such as Codex's
-    /// `read-only` or a permission profile of the person's.
+    /// of a start mode known to ask less and of no other, such as a permission
+    /// profile of the person's. Manual gives the strictest one on offer.
     pub(crate) fn given(
         &self,
         chat: ChatMode,
@@ -337,7 +345,11 @@ impl Modes {
         start: Option<&OptionValue>,
     ) -> Option<OptionValue> {
         let step = match chat {
-            ChatMode::Manual => 0,
+            ChatMode::Manual => (0..self.auto)
+                .find(|step| self.step(option, *step).is_some())
+                .unwrap_or(self.auto),
+            // The loosest that still asks the person.
+            ChatMode::ManualKept => self.auto.saturating_sub(1),
             ChatMode::Auto => self.auto,
             // iii allows every request there, so the agent keeps its own.
             ChatMode::Full => return None,
@@ -347,9 +359,10 @@ impl Modes {
             .filter(|_| replaces && self.fit(option))
     }
 
-    /// True for an option that has these modes: at least the first two steps.
+    /// True for an option that has these modes.
     pub(crate) fn fit(&self, option: &AgentOption) -> bool {
-        self.step(option, 0).is_some() && self.step(option, 1).is_some()
+        let told_by = |mode| offered(option, mode).is_some();
+        self.told_by.into_iter().all(told_by)
     }
 
     fn step(&self, option: &AgentOption, step: usize) -> Option<OptionValue> {
@@ -565,7 +578,7 @@ mod tests {
         // A later fx would save what it is given as the person's own mode.
         let later = option("mode", select(&["auto", "ask", "full-access"]));
         assert!(!FX.modes.fit(&later));
-        // Codex's third step is looser than its second.
+        // Codex's last step is looser than the one before it.
         let codex = select(&["read-only", "workspace-write", "agent", "agent-full-access"]);
         let codex = option("mode", codex);
         let full = text("agent-full-access");
@@ -574,7 +587,17 @@ mod tests {
             Some(text("agent"))
         );
         let strict = text("read-only");
-        assert_eq!(CODEX.given(ChatMode::Manual, &codex, Some(&strict)), None);
+        for start in ["workspace-write", "agent", "agent-full-access"].map(text) {
+            let given = CODEX.given(ChatMode::Manual, &codex, Some(&start));
+            assert_eq!(given.as_ref(), Some(&strict));
+        }
+        assert_eq!(CODEX.given(ChatMode::Auto, &codex, Some(&strict)), None);
+        // Where an organisation allows no `read-only`, the next one still asks.
+        let without = option("mode", select(&["workspace-write", "agent"]));
+        assert_eq!(
+            CODEX.given(ChatMode::Manual, &without, Some(&text("agent"))),
+            Some(text("workspace-write"))
+        );
         // Kilo's `ask` answers questions: not a mode like these.
         let kilo = option("mode", select(&["code", "ask", "architect"]));
         assert!(!habits("kilo").modes.fit(&kilo));

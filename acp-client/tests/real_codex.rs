@@ -53,6 +53,8 @@ enum Step {
     Say(&'static str),
     /// Runs a command outside the sandbox, which Codex asks about first.
     Run(String),
+    /// Adds a file to the chat's folder as Codex's models do.
+    Add(&'static str),
 }
 
 /// A model on this machine that follows a plan and keeps what it was sent.
@@ -129,7 +131,7 @@ impl Model {
                 "type": "message", "id": format!("msg_{id}"), "role": "assistant", "status": "completed",
                 "content": [{"type": "output_text", "annotations": [], "text": text}],
             }),
-            Step::Run(command) => {
+            step @ (Step::Run(_) | Step::Add(_)) => {
                 let tools = request["tools"].as_array().unwrap();
                 let named = |name: &str| tools.iter().any(|tool| tool["name"] == name);
                 let (tool, key) = match named("exec_command") {
@@ -140,9 +142,15 @@ impl Model {
                     named(tool),
                     "Codex offers no shell the test knows: {tools:?}"
                 );
-                let arguments = json!({
-                    key: command, "sandbox_permissions": "require_escalated", "justification": "May I?",
-                });
+                let arguments = match step {
+                    Step::Add(name) => json!({key: format!(
+                        "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: {name}\n+one\n*** End Patch\nEOF"
+                    )}),
+                    Step::Run(command) => json!({
+                        key: command, "sandbox_permissions": "require_escalated", "justification": "May I?",
+                    }),
+                    Step::Say(_) => unreachable!("said above"),
+                };
                 json!({
                     "type": "function_call", "id": format!("fc_{id}"), "call_id": format!("call_{id}"),
                     "name": tool, "status": "completed", "arguments": arguments.to_string(),
@@ -390,6 +398,36 @@ async fn a_command_runs_after_a_yes_and_never_after_a_no() {
     );
 
     lab.model.will([Step::Run("echo it-ran > no.txt".into())]);
+    lab.start("t2", "and this").await;
+    lab.answer("t2", NO).await;
+    lab.ended("t2").await;
+    assert!(!lab.folder.join("no.txt").exists());
+    lab.end().await;
+}
+
+/// Prevents: a chat on Manual whose Codex changes a file with no card.
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn on_manual_a_file_changes_after_a_yes_and_never_after_a_no() {
+    let lab = Lab::new("").await;
+    let follows = json!({"agents": {}, "codex_app_server": true});
+    lab.manager
+        .apply_config(RawConfig::from_value(&follows))
+        .await;
+    let manual = json!({"settings": {"mode": "manual"}, "source": "stored"});
+    lab.host.answer("approval::get-settings", manual);
+    lab.model
+        .will([Step::Add("yes.txt"), Step::Say("all done")]);
+    lab.start("t1", "do it").await;
+    let card = lab.answer("t1", YES).await;
+    assert!(card.to_string().contains("yes.txt"), "{card}");
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    assert!(lab.folder.join("yes.txt").exists());
+    let turns = recorded(&lab.home, "\"turn_context\"");
+    let sandbox = &turns.last().unwrap()["payload"]["sandbox_policy"];
+    assert_eq!(sandbox["type"], "read-only");
+
+    lab.model.will([Step::Add("no.txt"), Step::Say("fine")]);
     lab.start("t2", "and this").await;
     lab.answer("t2", NO).await;
     lab.ended("t2").await;

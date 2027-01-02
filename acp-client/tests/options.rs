@@ -15,6 +15,7 @@ use acp_client::configuration::reload;
 use acp_client::host::Host;
 use acp_client::manager::Manager;
 use acp_client::options::SCOPE;
+use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
 #[cfg(unix)]
 use support::fake_agent::as_program;
@@ -1610,16 +1611,16 @@ fn given(s: &Started) -> Vec<String> {
 #[tokio::test]
 async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
     for (chat, start, wanted) in [
-        ("manual", "agent", Some("workspace-write")),
-        ("manual", "agent-full-access", Some("workspace-write")),
+        ("manual", "agent", Some("read-only")),
+        ("manual", "agent-full-access", Some("read-only")),
+        ("manual", "workspace-write", Some("read-only")),
         ("auto", "agent-full-access", Some("agent")),
         // In force already, or the start mode to leave alone.
-        ("manual", "workspace-write", None),
+        ("manual", "read-only", None),
         ("auto", "agent", None),
         ("full", "agent", None),
         ("full", "agent-full-access", None),
         // Started stricter than the chat asks for: it stays so.
-        ("manual", "read-only", None),
         ("auto", "read-only", None),
         ("auto", "workspace-write", None),
         ("manual", LOCKED, None),
@@ -1640,7 +1641,7 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
             wanted.unwrap_or(start),
             "{chat}, {start}"
         );
-        let own = ["read-only", LOCKED].contains(&start);
+        let own = start == LOCKED || (chat, start) == ("auto", "read-only");
         assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
         assert_eq!(told_to_follow(&s).await, !own, "{chat}, {start}");
         assert_eq!(view["chosen"], false);
@@ -1659,13 +1660,46 @@ async fn a_change_of_the_chats_mode_reaches_the_agent_with_the_next_turn() {
     run(&s, "s1", "t4").await;
     on(&s, "manual");
     run(&s, "s1", "t5").await;
-    let modes = [
-        "workspace-write",
-        "agent",
-        "agent-full-access",
-        "workspace-write",
-    ];
+    let modes = ["read-only", "agent", "agent-full-access", "read-only"];
     assert_eq!(given(&s), modes);
+}
+
+/// Prevents: an update that changes what a chat asks about while its
+/// permission mode stays the same.
+#[tokio::test]
+async fn a_chat_on_manual_from_before_keeps_its_mode_until_it_ran_on_another() {
+    for (other, its_mode) in [("auto", "agent"), ("full", "agent-full-access")] {
+        let s = following(codex("agent-full-access"), json!({}), "manual").await;
+        run(&s, "s1", "t1").await;
+        let mut row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+        assert_eq!(row["asks_edits"], true);
+        // As the worker before this kept it.
+        row.as_object_mut().unwrap().remove("asks_edits");
+        s.host.set_state_value(SESSION_SCOPE, "s1", row);
+
+        run(&s, "s1", "t2").await;
+        run(&s, "s1", "t3").await;
+        assert_eq!(given(&s), ["read-only", "workspace-write"]);
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), "workspace-write");
+        assert_eq!(view["mode_follows"], true);
+        // A new chat beside it asks.
+        run(&s, "s2", "t4").await;
+        assert_eq!(value(&get(&s, "s2").await, "mode"), "read-only");
+
+        on(&s, other);
+        run(&s, "s1", "t5").await;
+        on(&s, "manual");
+        run(&s, "s1", "t6").await;
+        let modes = [
+            "read-only",
+            "workspace-write",
+            "read-only",
+            its_mode,
+            "read-only",
+        ];
+        assert_eq!(given(&s), modes, "{other}");
+    }
 }
 
 #[tokio::test]
@@ -1688,7 +1722,7 @@ async fn a_level_written_out_later_gives_the_agent_its_start_mode_back() {
     let all = json!({"agents": {"fake": s.agent.entry()}, "auto_allow": true});
     s.manager.apply_config(RawConfig::from_value(&all)).await;
     run(&s, "s1", "t2").await;
-    assert_eq!(given(&s), ["workspace-write", "agent-full-access"]);
+    assert_eq!(given(&s), ["read-only", "agent-full-access"]);
 }
 
 /// The strict fallback of the settings must not leave Codex asking nobody.
@@ -1696,13 +1730,13 @@ async fn a_level_written_out_later_gives_the_agent_its_start_mode_back() {
 async fn settings_that_cannot_be_read_keep_the_chats_mode_in_force() {
     let s = following(codex("agent-full-access"), json!({}), "manual").await;
     run(&s, "s1", "t1").await;
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
 
     reload(&s.manager, Err("timeout".into())).await;
     run(&s, "s1", "t2").await;
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
     let view = get(&s, "s1").await;
-    assert_eq!(value(&view, "mode"), "workspace-write");
+    assert_eq!(value(&view, "mode"), "read-only");
     assert_eq!(view["mode_follows"], true);
     assert_eq!(view["auto_allow"], false);
 
@@ -1710,13 +1744,13 @@ async fn settings_that_cannot_be_read_keep_the_chats_mode_in_force() {
     let mistyped = RawConfig::from_value(&level(json!("Chat")));
     s.manager.apply_config(mistyped).await;
     run(&s, "s1", "t3").await;
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
 
     // `false` written out leaves the mode to Codex, as before.
     let off = RawConfig::from_value(&level(json!(false)));
     s.manager.apply_config(off).await;
     run(&s, "s1", "t4").await;
-    assert_eq!(given(&s), ["workspace-write", "agent-full-access"]);
+    assert_eq!(given(&s), ["read-only", "agent-full-access"]);
 }
 
 /// The change it missed may have been the one that turned `true` off.
@@ -1729,7 +1763,7 @@ async fn a_failed_reload_after_allow_all_gives_the_agent_the_chats_mode() {
     assert_eq!(given(&s), Vec::<String>::new());
     reload(&s.manager, Err("timeout".into())).await;
     run(&s, "s1", "t2").await;
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
 }
 
 #[tokio::test]
@@ -1781,7 +1815,7 @@ async fn a_picked_mode_and_the_entrys_win_over_the_chats() {
         .await
         .unwrap();
     run(&s, "s1", "t2").await;
-    assert_eq!(given(&s), ["agent-full-access", "workspace-write"]);
+    assert_eq!(given(&s), ["agent-full-access", "read-only"]);
     // One chat's pick says nothing about the next chat.
     set(&s, "s1", "mode", json!("agent-full-access"))
         .await
@@ -1825,7 +1859,7 @@ async fn a_gate_that_fails_counts_as_manual() {
         Err("remote error (invocation_failed): state is away".into())
     });
     run(&s, "s1", "t1").await;
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
 }
 
 #[tokio::test]
@@ -1838,7 +1872,7 @@ async fn an_agent_that_does_not_take_the_chats_mode_gets_no_prompt() {
     assert_eq!(failed["status"], "failed");
     assert_eq!(
         failed["reason"],
-        "Fake did not take the mode \"workspace-write\": it reports \"agent\". Pick a mode in the composer."
+        "Fake did not take the mode \"read-only\": it reports \"agent\". Pick a mode in the composer."
     );
     assert!(logged(&s, "session/prompt").is_empty());
 }
@@ -1856,8 +1890,8 @@ async fn a_reopened_session_is_set_again_also_with_the_gate_gone() {
     s.host.answer_with(GATE, move |_| Err(gone.into()));
     run(&s, "s1", "t2").await;
     assert_eq!(logged(&s, "session/load").len(), 1);
-    assert_eq!(given(&s), ["workspace-write", "workspace-write"]);
-    assert_eq!(value(&get(&s, "s1").await, "mode"), "workspace-write");
+    assert_eq!(given(&s), ["read-only", "read-only"]);
+    assert_eq!(value(&get(&s, "s1").await, "mode"), "read-only");
 
     // Back on Full it returns to the mode it started in.
     let full = json!({"settings": {"mode": "full"}, "source": "stored"});
@@ -1879,7 +1913,7 @@ async fn a_picked_collaboration_mode_leaves_the_mode_to_the_chat() {
     assert_eq!(view["asks"], true);
     assert_eq!(view["mode_follows"], true);
     run(&s, "s1", "t1").await;
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
 }
 
 // Prevents: a model's view that shows the mode the agent starts in while the
@@ -1897,7 +1931,7 @@ async fn a_models_view_shows_the_mode_the_chat_sets() {
         s.host.invoke(id, payload)
     };
     let shown = |view: &Value| (value(view, "mode"), view["mode_follows"].clone());
-    let by_chat = (json!("workspace-write"), json!(true));
+    let by_chat = (json!("read-only"), json!(true));
     let picked = (json!("agent-full-access"), json!(false));
     for turn in [None, Some("t1")] {
         if let Some(turn) = turn {
@@ -1915,7 +1949,7 @@ async fn a_models_view_shows_the_mode_the_chat_sets() {
             assert_eq!(view["model"], model);
         }
     }
-    assert_eq!(given(&s), ["workspace-write"]);
+    assert_eq!(given(&s), ["read-only"]);
 }
 
 #[tokio::test]
@@ -1936,7 +1970,7 @@ async fn a_new_agent_session_with_the_gate_gone_is_still_set() {
     let before = logged(&s, "session/new").len();
     run(&s, "s1", "t2").await;
     assert_eq!(logged(&s, "session/new").len(), before + 1);
-    assert_eq!(given(&s), ["workspace-write", "workspace-write"]);
+    assert_eq!(given(&s), ["read-only", "read-only"]);
 }
 
 #[tokio::test]
@@ -1954,7 +1988,7 @@ async fn a_reset_returns_to_the_mode_this_session_started_in() {
         .await
         .unwrap();
     run(&s, "s1", "t4").await;
-    assert_eq!(given(&s), ["workspace-write", "read-only", LOCKED]);
+    assert_eq!(given(&s), ["read-only", "read-only", LOCKED]);
 }
 
 #[tokio::test]
@@ -1972,7 +2006,7 @@ async fn back_on_full_a_mode_the_agent_took_itself_does_not_return() {
     on(&s, "full");
     for turn in ["t2", "t3"] {
         run(&s, "s1", turn).await;
-        assert_eq!(given(&s), ["workspace-write", "agent"], "{turn}");
+        assert_eq!(given(&s), ["read-only", "agent"], "{turn}");
     }
     let record = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(record["values"], json!({}), "{record}");
