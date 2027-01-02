@@ -149,6 +149,14 @@ run({
     same((await s.no('harness::accounts::pin', { ...h, target: { project: 'prj_no' }, account: 'personal' })).code, 'unknown_target', 'no project'); same((await s.no('harness::accounts::pin', { ...c, account: 'nope' })).code, 'unknown_account', 'no account');
     await s.get('harness::accounts::pin', { ...h, target: { project: p.id }, account: null }); same((await s.get('harness::projects::list', { version: 2 })).projects[0].account, { mode: 'global' }, 'unpinned'); return 'kept where they belong';
   },
+  // Who observes hears that something changed, and reads the list again.
+  async told(begin) {
+    const s = await begin([]), w = await tmux(s), h = { harness: 'claude-code' }, heard = []; await there(s, 'tmux::accounts::list', 'tmux::accounts::login_cancel');
+    await s.t.fn('test::told', async (d) => { heard.push(d.output); return {}; }); s.t.raw({ type: 'observe', id: 'told', source: { function_id: 'harness::accounts::on-changed' }, target: { function_id: 'test::told' } }); await sleep(500);
+    const start = await s.get('harness::accounts::sign_in::start', { ...h, account: 'client' }); await s.get('harness::accounts::sign_in::cancel', { ...h, login_id: start.login_id });
+    const e = await until('the end of it', () => heard.find((x) => x.change === 'sign_in' && x.state === 'cancelled')); has(e, { harness: 'claude-code', account: 'client', login_id: start.login_id }, 'event');
+    assert(!JSON.stringify(heard).includes('secret-link'), 'the link stays out'); return e.state;
+  },
   // Any other family is held by the worker that describes it, and asked through the same functions.
   async family(begin) {
     const s = await begin([]), c = await connect('provider-openai-codex', s.url), heard = [], P = 'provider::openai-codex::accounts'; await c.register({ name: 'provider-openai-codex' });

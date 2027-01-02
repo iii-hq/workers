@@ -54,7 +54,9 @@ fn claude_held(): Held? {
     tries += 1
   }
 }
-fn metadata_of(session_id: String): Json = ask("session::get", { session_id }).get("meta").then(m => m.get("metadata")).or({})
+/// What is kept with a conversation. None when there is no such conversation.
+fn metadata_at(session_id: String): Json? = ask("session::get", { session_id }).get("meta").filter(m => m != null).map(m => m.get("metadata").or({}))
+fn metadata_of(session_id: String): Json = metadata_at(session_id).or({})
 
 /// Only the harness says which account a provider uses. What a client wrote there does not count.
 fn provider_options_of(t: Talk): Json? {

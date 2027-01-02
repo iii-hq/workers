@@ -82,6 +82,7 @@ fn now_as(t: Talk, by: (Talk) => Talk?): Talk = change(t.session_id, n => if n.o
 fn begin(t: Talk, preview: String?): Talk throws Lost {
   show_status(t.session_id, "working", None)
   const { account, failure } = account_of(t)
+  account ?> { Some(a) if t.depth == 0 => keep_ran(t.session_id, a.family.or(CLAUDE), a.id), _ => {} }
   on_turn_started(t.session_id, t.turn_id, now(), t.depth, preview, account)
   return now_as(t, n => Some({ ..n, started: true, account, failure }))
 }
