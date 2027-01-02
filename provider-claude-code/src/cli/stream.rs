@@ -111,11 +111,20 @@ impl Worker {
     }
 
     /// Waits for the transcript reader to be idle, then reads what is left:
-    /// tool results land before the next reply.
+    /// tool results land before the next reply. The time it takes to look up
+    /// who got a message, which has an end of its own, is not counted.
     pub(crate) async fn catch_up(self: &Arc<Self>, id: &str) {
-        for _ in 0..40 {
-            if self.with(id, |s| s.busy) != Some(true) {
+        let mut left = 40;
+        while left > 0 {
+            let reads = self.with(id, |s| {
+                let looks = s.looks_until.is_some_and(|until| until > Instant::now());
+                s.busy.then_some(looks)
+            });
+            let Some(looks) = reads.flatten() else {
                 break;
+            };
+            if !looks {
+                left -= 1;
             }
             sleep_ms(25).await;
         }

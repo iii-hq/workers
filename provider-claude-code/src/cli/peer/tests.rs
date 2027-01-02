@@ -1084,6 +1084,12 @@ fn went(to: &str) -> Value {
 /// The transcript's lines of a `SendMessage` of `c1` to `to`, made at `made`,
 /// which Claude Code answers with `said`; then the result's entry in the Chat.
 async fn sent(w: &Arc<Worker>, call: &str, to: &str, made: &str, said: Value) -> Value {
+    asks_to_send(w, call, to, made).await;
+    answered(w, call, said).await
+}
+
+/// The call alone.
+async fn asks_to_send(w: &Arc<Worker>, call: &str, to: &str, made: &str) {
     w.on_assistant(
         "c1",
         &json!({ "type": "assistant", "uuid": call, "timestamp": made, "message": {
@@ -1093,6 +1099,10 @@ async fn sent(w: &Arc<Worker>, call: &str, to: &str, made: &str, said: Value) ->
         } }),
     )
     .await;
+}
+
+/// Its result, as the Chat has it: who got the message.
+async fn answered(w: &Arc<Worker>, call: &str, said: Value) -> Value {
     let over = json!([{ "type": "tool_result", "tool_use_id": call,
         "is_error": said["is_error"] == true,
         "content": [{ "type": "text", "text": said.to_string() }] }]);
@@ -1136,17 +1146,13 @@ async fn what_claude_sent_says_who_got_it() {
     let (socket, made) = (format!("uds:/run/{}.sock", std::process::id()), at(20, 0));
     let c2 = json!({ "session_id": "c2", "name": "Phone checkout" });
 
-    // By its socket, by the name Claude Code gives it, and by the name with
-    // what tells it from another.
-    for (call, to, place) in [
-        ("t1", socket.as_str(), socket.as_str()),
-        ("t2", NAME, NAME),
-        ("t3", "Release checklist [3c]", NAME),
-    ] {
-        assert_eq!(sent(&w, call, to, &made, went(place)).await, c2, "{to}");
+    // By its socket, and by the name Claude Code gives it.
+    for (call, to) in [("t1", socket.as_str()), ("t2", NAME)] {
+        assert_eq!(sent(&w, call, to, &made, went(to)).await, c2, "{to}");
     }
     // To nobody known, to a sub-agent, not gone, failed, sent elsewhere by a
-    // hook (to one whose name begins the same), or in words not known.
+    // hook (to one whose name begins the same), in words not known, or to
+    // one of two of that name, where the other may have ended since.
     let with = |key: &str, value: Value| {
         let mut said = went(NAME);
         said[key] = value;
@@ -1161,6 +1167,7 @@ async fn what_claude_sent_says_who_got_it() {
         ("u6", NAME, went("Release checklist two")),
         ("u7", NAME, went(&socket)),
         ("u8", NAME, json!("sent")),
+        ("u9", "Release checklist [3c]", went(NAME)),
     ] {
         assert_eq!(sent(&w, call, to, &made, said).await, Value::Null, "{call}");
     }
@@ -1209,4 +1216,58 @@ async fn a_name_is_looked_for_in_the_senders_own_folder() {
     assert_eq!(by_socket["session_id"], "c2");
     w.with("c1", |s| s.config_dir = Some(studio.clone()));
     assert_eq!(named("t3").await["session_id"], "c2");
+
+    // The conversation moved between the call and its result: the name was
+    // looked for where it was.
+    let moves = async |call: &str, from: Option<&Path>, to: Option<&Path>| {
+        w.with("c1", |s| s.config_dir = from.map(Path::to_path_buf));
+        asks_to_send(&w, call, NAME, &made).await;
+        w.with("c1", |s| s.config_dir = to.map(Path::to_path_buf));
+        answered(&w, call, went(NAME)).await
+    };
+    let into = moves("t4", None, Some(studio.as_path())).await;
+    assert_eq!(into, Value::Null);
+    let out = moves("t5", Some(studio.as_path()), None).await;
+    assert_eq!(out["session_id"], "c2");
+}
+
+// Prevents: a reply in the Chat before the result it came after, while who
+// got a message is looked up.
+#[tokio::test(start_paused = true)]
+async fn a_reply_waits_for_who_got_the_message() {
+    use tokio::time::{Duration, Instant, sleep};
+    const NAME: &str = "Release checklist";
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("slot");
+    let w = with_a_second(root.path(), &folder);
+    w.with("c1", |s| s.config_dir = Some(folder.clone()));
+    let looks = |w: &Worker| w.with("c1", |s| s.looks_until.is_some());
+    let (seen, asked) = (Arc::new(std::sync::Mutex::new(None)), Arc::downgrade(&w));
+    let saw = seen.clone();
+    reply(&w, "session::get", move |_| {
+        *saw.lock().unwrap() = asked.upgrade().and_then(|w| looks(&w));
+        json!({ "meta": { "title": "Phone checkout" } })
+    });
+    let who = sent(&w, "t1", NAME, &at(20, 0), went(NAME)).await;
+    assert_eq!(who["session_id"], "c2");
+    assert_eq!(*seen.lock().unwrap(), Some(true), "while it is looked up");
+    assert_eq!(looks(&w), Some(false), "and not after");
+
+    // The reader is at it for `reads`, and for `lookup` of that it looks up.
+    for (reads, lookup, waits) in [(2_500, 2_500, 2_500), (2_500, 500, 1_500), (600, 0, 600)] {
+        let now = Instant::now();
+        w.with("c1", |s| {
+            s.busy = true;
+            s.looks_until = Some(now + Duration::from_millis(lookup));
+        });
+        let reader = w.clone();
+        let done = tokio::spawn(async move {
+            sleep(Duration::from_millis(reads)).await;
+            reader.with("c1", |s| s.busy = false);
+        });
+        w.catch_up("c1").await;
+        let waited = now.elapsed().as_millis() as u64;
+        assert!(waited.abs_diff(waits) <= 50, "{waited} of {waits} ms");
+        done.await.unwrap();
+    }
 }

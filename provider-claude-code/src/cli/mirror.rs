@@ -325,7 +325,12 @@ impl Worker {
                         .as_str()
                         .and_then(crate::cli::background::timestamp_ms)
                         .unwrap_or_else(now_ms);
-                    self.with(id, |s| s.sends.insert(call.into(), (to.into(), made)));
+                    let going = crate::cli::peer::Going {
+                        to: to.into(),
+                        made,
+                        folder: self.claude_config(id).config_dir,
+                    };
+                    self.with(id, |s| s.sends.insert(call.into(), going));
                 }
             }
         }

@@ -171,9 +171,19 @@ struct Live {
     name: Option<String>,
 }
 
+/// A `SendMessage` whose result is still to come: who it is for, as the call
+/// says it, when it was made, and the sender's folder then, where Claude Code
+/// looked for the name (the conversation may have moved to another since).
+#[derive(Debug, Clone)]
+pub struct Going {
+    pub to: String,
+    pub made: u64,
+    pub folder: PathBuf,
+}
+
 /// The session a `SendMessage` to `to`, called at `made`, went to: the one
 /// that has that socket, in any of `folders`, or that had that name by then,
-/// in `own`, the sender's folder (Claude Code finds by name only there).
+/// in `own`, the sender's folder then (Claude Code finds by name only there).
 /// None when it is not one alone.
 fn addressed(folders: &[PathBuf], own: &Path, to: &str, made: u64) -> Option<Live> {
     let socket = to.strip_prefix("uds:");
@@ -209,27 +219,25 @@ fn addressed(folders: &[PathBuf], own: &Path, to: &str, made: u64) -> Option<Liv
     (had_it && found.all(|(other, _)| other.pid == one.pid)).then_some(one)
 }
 
-/// Where `block`, the result of a `SendMessage` to `to`, says the message
-/// went: `to`, without the ` [ref]` that tells two of one name apart. None
-/// for one to a sub-agent, which has no message id, one that did not go
-/// (`success: false`, and no error), and one a hook sent elsewhere
-/// (2.1.357).
-fn went_to<'a>(block: &Value, to: &'a str) -> Option<&'a str> {
+/// Whether `block`, the result of a `SendMessage` to `to`, says the message
+/// went there. Not for one to a sub-agent, which has no message id, one that
+/// did not go (`success: false`, and no error), one a hook sent elsewhere
+/// (2.1.357), and one to a name with the ` [ref]` that tells two of it apart,
+/// which the result leaves out: no session file says whose the reference is,
+/// so once the other has ended the one left may not be the one that got it.
+fn went_to(block: &Value, to: &str) -> bool {
     if block["is_error"] == true {
-        return None;
+        return false;
     }
     let text = crate::cli::background::text_of(&block["content"]);
-    let said: Value = serde_json::from_str(text.trim()).ok()?;
+    let said: Value = serde_json::from_str(text.trim()).unwrap_or_default();
     if said["success"] != true || !said["msg_id"].is_string() {
-        return None;
+        return false;
     }
-    let to = match to.rsplit_once(" [") {
-        Some((name, reference)) if reference.ends_with(']') => name,
-        _ => to,
-    };
-    let (_, place) = said["message"].as_str()?.rsplit_once("→ ")?;
-    let after = place.strip_prefix(to)?;
-    (after.starts_with(" (") || after.starts_with("; ")).then_some(to)
+    said["message"]
+        .as_str()
+        .and_then(|message| message.rsplit_once("→ ")?.1.strip_prefix(to))
+        .is_some_and(|after| after.starts_with(" (") || after.starts_with("; "))
 }
 
 /// What the daemon of the Claude Code folder `folder` runs, by background
@@ -676,18 +684,21 @@ impl Worker {
     /// goes through. None when that is not sure, or takes too long: the Chat
     /// then shows the call, as it always did.
     pub(crate) async fn recipient(&self, id: &str, call: &str, block: &Value) -> Option<Value> {
-        let (to, made) = self.with(id, |s| s.sends.remove(&call.to_string()))??;
-        let to = went_to(block, &to)?.to_string();
+        let going = self.with(id, |s| s.sends.remove(&call.to_string()))??;
+        if !went_to(block, &going.to) {
+            return None;
+        }
         let look = async {
             // A conversation runs in a folder the worker knows by itself: no
             // need to ask for the accounts'.
             let folders = self.known_folders();
-            let own = self.claude_config(id).config_dir;
             let all = folders.clone();
-            let live = tokio::task::spawn_blocking(move || addressed(&all, &own, &to, made))
-                .await
-                .ok()
-                .flatten()?;
+            let live = tokio::task::spawn_blocking(move || {
+                addressed(&all, &going.folder, &going.to, going.made)
+            })
+            .await
+            .ok()
+            .flatten()?;
             let at = Address {
                 from: Some(&live.from),
                 pid: Some(live.pid),
@@ -698,11 +709,12 @@ impl Worker {
             let who = self.sender(Some(&session), live.name.as_deref()).await;
             Some(json!({ "session_id": who.session_id, "name": who.name }))
         };
-        // The conversation's next lines wait for this one.
-        tokio::time::timeout(RECIPIENT_TIME, look)
-            .await
-            .ok()
-            .flatten()
+        // The conversation's next lines wait for this one, and a reply too.
+        let until = tokio::time::Instant::now() + RECIPIENT_TIME;
+        self.with(id, |s| s.looks_until = Some(until));
+        let got = tokio::time::timeout_at(until, look).await;
+        self.with(id, |s| s.looks_until = None);
+        got.ok().flatten()
     }
 
     /// The transcript line `entry` is a message from another session that
