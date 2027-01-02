@@ -38,9 +38,14 @@ fn refused(answer: Result<Value, Error>) -> (String, Option<Value>) {
 
 /// What an observer of `event` is told.
 pub async fn observe(iii: &IIIClient, event: &str) -> Seen {
+    observe_as(iii, "test", event).await
+}
+
+/// Two that observe the same have each a function of its own, under `who`.
+pub async fn observe_as(iii: &IIIClient, who: &str, event: &str) -> Seen {
     let seen = Seen::default();
     let into = seen.clone();
-    let target = format!("test::{}", event.replace("::", "-"));
+    let target = format!("{who}::{}", event.replace("::", "-"));
     iii.register_function(
         &target,
         RegisterFunction::new(move |told: Value| {

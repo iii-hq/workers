@@ -36,6 +36,16 @@ pub const UNKNOWN_DEVICE: &str = "COCKPIT_UNKNOWN_DEVICE";
 /// The app in front does not know how to open that.
 pub const APP_TOO_OLD: &str = "COCKPIT_APP_TOO_OLD";
 
+/// `cockpit::sidebar`: no device has brought its bar yet.
+pub const NO_SIDEBAR: &str = "COCKPIT_NO_SIDEBAR";
+/// The worker is there, and the app has nothing to open of it.
+pub const NO_PAGE: &str = "COCKPIT_NO_PAGE";
+/// It is not taken off, by nobody or not by an agent.
+pub const STAYS: &str = "COCKPIT_STAYS";
+pub const ALREADY_THERE: &str = "COCKPIT_ALREADY_THERE";
+/// Only in `skipped`: somebody took it off, so it does not come by itself.
+pub const TAKEN_OFF: &str = "COCKPIT_TAKEN_OFF";
+
 /// Characters in a message: the names of 24 views fit in it.
 const MAX_MESSAGE: usize = 2_000;
 

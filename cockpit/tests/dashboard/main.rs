@@ -15,6 +15,8 @@ mod open_e2e;
 mod permissions;
 mod random;
 mod schema;
+mod sidebar;
+mod sidebar_e2e;
 mod takeover;
 mod takeover_e2e;
 mod titles;

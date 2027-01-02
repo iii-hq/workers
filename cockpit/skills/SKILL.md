@@ -24,6 +24,7 @@ don't ask before you arrange. Do ask before you take away what they put there.
   line what it shows.
 - You speak of something that is on their Dashboard: point at it with
   `cockpit::dashboard::show`.
+- "Put the kanban on my side bar": it is a list of its own, below.
 
 ### How to arrange the Dashboard
 
@@ -89,6 +90,21 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
   the person (`asks` has `me`), then what may be wrong (`ok`), then the rest with
   its like. Close the gaps: two `S` side by side, no `S` alone between two `M`.
 
+### The side bar
+
+The places and the workers on the bar of the iii app, the same on every device.
+`cockpit::sidebar::get` has them in order. Change it only when the person asks:
+
+```bash
+iii call cockpit::sidebar::apply --json '{ "ops": [
+  { "op": "add", "item": "kanban", "before": "storage" }, { "op": "remove", "item": "cron" } ] }'
+```
+
+An `item` is a worker by its name, or `chat`, `dashboard`, `ide`, `tmux`,
+`storage`, `agents`, `workers`; a `move` always says `before`, `null` for the end.
+You can't take `chat` or `dashboard` off. `COCKPIT_NO_SIDEBAR`: no device brought
+its bar yet, so ask the person to open the iii app once.
+
 ## Boundaries
 
 - Never remove a view, or a widget you didn't add, unless the person asked for
@@ -112,6 +128,7 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 - `cockpit::dashboard::undo`: takes back your chat's last change, or `change_id`.
 - `cockpit::dashboard::show`: opens a view on a device and lights widgets.
 - `cockpit::dashboard::get`: the board as data, for a program.
+- `cockpit::sidebar::get`, `apply`, `undo`: the same three for the side bar.
 
 ## Observing events
 

@@ -2,10 +2,12 @@
 //! say so.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use cockpit::dashboard::bus::{Answer, Bus, Event, Outgoing};
 use cockpit::dashboard::change::Changed;
+use cockpit::sidebar::ON_CHANGED_FN;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
@@ -243,6 +245,8 @@ impl Store {
 pub struct Wire {
     pub store: Arc<Store>,
     pub told: Mutex<Vec<Event>>,
+    /// The engine takes no event of the side bar.
+    pub deaf: AtomicBool,
 }
 
 impl Wire {
@@ -250,6 +254,7 @@ impl Wire {
         Arc::new(Self {
             store: store.clone(),
             told: Mutex::default(),
+            deaf: AtomicBool::default(),
         })
     }
 
@@ -271,7 +276,20 @@ impl Wire {
 
 impl Bus for Wire {
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
-        Box::pin(async move { self.store.call(&call) })
+        Box::pin(async move {
+            if call.function_id != ON_CHANGED_FN {
+                return self.store.call(&call);
+            }
+            if self.deaf.load(Ordering::SeqCst) {
+                return Err(Error::Timeout);
+            }
+            self.emit(Event {
+                function_id: ON_CHANGED_FN,
+                event: call.payload.clone(),
+                waits: true,
+            });
+            Ok(call.payload)
+        })
     }
 
     fn emit(&self, event: Event) {

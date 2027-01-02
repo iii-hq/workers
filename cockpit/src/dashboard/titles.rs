@@ -8,9 +8,9 @@ use crate::dashboard::functions::{
     WIDGETS_FN,
 };
 use crate::dashboard::{chat, context};
-use crate::open;
+use crate::{open, sidebar};
 
-const TITLES: [(&str, &str); 22] = [
+const TITLES: [(&str, &str); 27] = [
     (GET_FN, "Read the Dashboard"),
     (LOOK_FN, "Look at the Dashboard"),
     (WIDGETS_FN, "Find widgets for the Dashboard"),
@@ -36,11 +36,23 @@ const TITLES: [(&str, &str); 22] = [
     (open::OPEN_FN, "Ask the iii app to open something"),
     (open::HERE_FN, "Say which device has the app in front"),
     (open::ON_OPEN_FN, "The iii app was asked to open something"),
+    (sidebar::GET_FN, "Read the side bar"),
+    (sidebar::APPLY_FN, "Change the side bar"),
+    (sidebar::UNDO_FN, "Undo a change of the side bar"),
+    (sidebar::IMPORT_FN, "Bring a device's side bar here"),
+    (sidebar::ON_CHANGED_FN, "The side bar changed"),
 ];
 
 /// Those whose `session_id` is the caller's own conversation. Who runs an agent
 /// with a shell of its own reads this, and `iii call` then sends it by itself.
-const OF_THE_CALLER: [&str; 4] = [APPLY_FN, UNDO_FN, SHOW_FN, open::OPEN_FN];
+const OF_THE_CALLER: [&str; 6] = [
+    APPLY_FN,
+    UNDO_FN,
+    SHOW_FN,
+    open::OPEN_FN,
+    sidebar::APPLY_FN,
+    sidebar::UNDO_FN,
+];
 
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
 /// that has no title here.
