@@ -61,8 +61,9 @@ export function newestOfEach<T extends { name: string }>(
     )
       newest.set(line, { model, version })
   }
-  const kept = new Set([...newest.values()].map(({ model }) => model))
-  return models.filter((model) => kept.has(model))
+  // By name: the same model of two providers is two rows, and one chooses.
+  const kept = new Set([...newest.values()].map(({ model }) => model.name))
+  return models.filter((model) => kept.has(model.name))
 }
 
 /**

@@ -51,6 +51,18 @@ it('knows the newest of each line of models by its name, in any order', () => {
   ])
 })
 
+it('starts with both rows of a model that two providers serve', () => {
+  const rows = [
+    { name: 'Astra 6.3', slug: 'one::astra' },
+    { name: 'Astra 6.3', slug: 'two::astra' },
+    { name: 'Astra 6.2', slug: 'two::astra-old' },
+  ]
+  expect(newestOfEach(rows).map(({ slug }) => slug)).toEqual([
+    'one::astra',
+    'two::astra',
+  ])
+})
+
 it('starts with the automatic choice, then every star or as many as a look wants', () => {
   const item = (slug: string, isFixed = false) =>
     ({ instanceId: 'iii', slug, name: slug, isFixed }) as ModelPickerItem
