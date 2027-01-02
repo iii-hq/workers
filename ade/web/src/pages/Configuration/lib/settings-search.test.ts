@@ -111,6 +111,14 @@ describe('searchSettings', () => {
     expect(fieldLabels('24-hour', 'general')).toContain('Time format')
   })
 
+  it('finds machine warnings by resource', () => {
+    expect(fieldLabels('memory', 'general')).toContain('Memory is low')
+    expect(fieldLabels('disk', 'general')).toContain('A disk is almost full')
+    expect(fieldLabels('processor', 'general')).toContain(
+      'Machine is overloaded',
+    )
+  })
+
   it('matches word starts, never the middle of a word', () => {
     // "port" is inside "support"/"report" in no label, but it must not
     // match "Permanent roots" or "Appearance" either.

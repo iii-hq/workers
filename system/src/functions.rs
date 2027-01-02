@@ -10,6 +10,8 @@
 //! | `system::on-processes` | observable, private | every 3 s while observed: `{at, processes}` |
 //! | `system::on-workers` | observable, private | every 3 s while observed: `{at, workers}` |
 //! | `system::on-containers` | observable, private | every 3 s while observed: `{at, containers}` |
+//! | `system::trouble` | `{}` | what the machine runs out of: `{at, phase, event_id, troubles}` |
+//! | `system::on-trouble` | observable, private | when a trouble begins, lasts or ends: `{at, phase, event_id, troubles, over?}` |
 //!
 //! `system::native-ui` (the System page) is registered by
 //! [`crate::native_ui`].
@@ -23,10 +25,11 @@ use serde_json::Value;
 
 use crate::model::{
     ContainersEvent, Empty, HistoryRequest, HistoryResponse, Options, ProcessesEvent, SampleEvent,
-    Snapshot, WorkersEvent,
+    Snapshot, TroubleEvent, WorkersEvent,
 };
 use crate::sampler::{ON_SAMPLE_FN, Shared};
 use crate::streams::{Kind, Streams};
+use crate::watch::{ON_TROUBLE_FN, TROUBLE_FN, Watch};
 
 pub const SNAPSHOT_FN: &str = "system::snapshot";
 pub const HISTORY_FN: &str = "system::history";
@@ -91,6 +94,24 @@ pub const ON_CONTAINERS_DESCRIPTION: &str = "Every 3 seconds while observed (and
      cgroup (Docker, Podman, systemd-nspawn, LXC): cpu % of one core, mem bytes. unsupported: \
      true without cgroup v2 or without a container runtime (and on macOS). Only the system \
      worker calls it.";
+
+pub const TROUBLE_DESCRIPTION: &str = "What the machine runs out of now: { at, phase: 'ongoing' | \
+     'calm', event_id, troubles: [{ event_id, phase: 'ongoing', kind: \
+     'memory' | 'disk' | 'cpu', since, mount?, available?, total?, users }] }, empty while all is \
+     well. Busy is not trouble: memory and cpu count once work waits for them, disk once little is \
+     left where iii works. users: at most three that use the most of it now, { kind: 'chat' | \
+     'worker' | 'engine' | 'process', name, session_id?, processes, cpu (% of one core), mem \
+     (bytes) }; the largest, not proven to be the cause: say so, and stop nothing without the \
+     person's word. Empty for a disk. Observe system::on-trouble first, filter on input.phase \
+     for 'began', then read system::trouble once. A shortage already there is ongoing.";
+
+pub const ON_TROUBLE_DESCRIPTION: &str = "A call when the machine runs out of memory, disk or \
+     CPU, when that is over, and every 30 seconds in between. Filter on input.phase: 'began' \
+     before 'over' before 'ongoing' before 'calm'. troubles lists current shortages, over the \
+     ones that ended. Each item keeps its event_id on repeats. A scan adds users in an ongoing \
+     update. A new observer gets ongoing or calm at once. Observe first, then read system::trouble \
+     once: a shortage already there is ongoing, so a 'began' filter misses it. Takes no args. \
+     Only the system worker calls it.";
 
 /// The observer a call of `system::on-sample` is for: its metadata's
 /// `for_observer`. `None` for a sample every observer receives.
@@ -175,7 +196,22 @@ fn observable<T: schemars::JsonSchema>(
 
 /// Sets the hooks of the observable functions (count the observers, serve
 /// each new one its first event), then registers every function.
-pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> Vec<FunctionRef> {
+pub fn register(
+    iii: &IIIClient,
+    shared: Arc<Shared>,
+    streams: Arc<Streams>,
+    watch: Arc<Watch>,
+) -> Vec<FunctionRef> {
+    {
+        let (a, b, c) = (watch.clone(), watch.clone(), watch.clone());
+        observe_hooks(
+            iii,
+            ON_TROUBLE_FN,
+            move |id| a.observer_added(id),
+            move |id| b.observer_accepted(id),
+            move |id| c.observer_removed(id),
+        );
+    }
     {
         let (a, b, c) = (shared.clone(), shared.clone(), shared.clone());
         observe_hooks(
@@ -206,7 +242,21 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
             Kind::Containers.function_id(),
             ON_CONTAINERS_DESCRIPTION,
         ),
+        observable::<TroubleEvent>(iii, ON_TROUBLE_FN, ON_TROUBLE_DESCRIPTION),
     ];
+    {
+        let client = iii.clone();
+        functions.push(
+            iii.register_function(
+                TROUBLE_FN,
+                RegisterFunction::new_async(move |_: Empty| {
+                    let (client, watch) = (client.clone(), watch.clone());
+                    async move { Ok::<TroubleEvent, Error>(watch.now(&client).await) }
+                })
+                .description(TROUBLE_DESCRIPTION),
+            ),
+        );
+    }
     {
         let shared = shared.clone();
         functions.push(
@@ -256,7 +306,7 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
 
 /// Removes the hooks [`register`] set, once the functions are unregistered.
 pub fn clear_hooks(iii: &IIIClient) {
-    let ids = [ON_SAMPLE_FN]
+    let ids = [ON_SAMPLE_FN, ON_TROUBLE_FN]
         .into_iter()
         .chain(Kind::ALL.map(Kind::function_id));
     for id in ids {

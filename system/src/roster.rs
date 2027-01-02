@@ -123,6 +123,8 @@ pub struct Roster {
     /// Worker id → `(name, pid)` (`None`: no pid of this machine's).
     known: HashMap<String, Option<(String, u32)>>,
     engine: Option<(Instant, Option<u32>)>,
+    /// Workers in `known` without a pid because the engine did not answer.
+    unanswered: Vec<String>,
 }
 
 impl Roster {
@@ -138,7 +140,20 @@ impl Roster {
     /// Forgets every worker (the stream stopped).
     pub fn reset(&mut self) {
         self.known.clear();
+        self.unanswered.clear();
         self.engine = None;
+    }
+
+    /// Asks again for the workers the engine gave no answer for.
+    pub fn retry_unanswered(&mut self) {
+        for id in std::mem::take(&mut self.unanswered) {
+            self.known.remove(&id);
+        }
+    }
+
+    /// Whether some worker's process may be missing for want of an answer.
+    pub fn incomplete(&self) -> bool {
+        !self.unanswered.is_empty()
     }
 
     /// The engine's pid, from its marker (looked up once a minute).
@@ -175,10 +190,11 @@ impl Roster {
                 if let Some(ns) = &namespace {
                     ask["namespace"] = json!(ns);
                 }
-                let pid = call(iii, "engine::workers::info", ask)
-                    .await
-                    .as_ref()
-                    .and_then(info_pid);
+                let answer = call(iii, "engine::workers::info", ask).await;
+                if answer.is_none() {
+                    self.unanswered.push(id.clone());
+                }
+                let pid = answer.as_ref().and_then(info_pid);
                 self.known
                     .insert(id.clone(), pid.map(|p| (name.clone(), p)));
             }

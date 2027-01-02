@@ -12,10 +12,12 @@ import { Pressable } from '@/components/ui/Pressable'
 import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
+import { MachineTroubleNotice } from '@/components/workspace/MachineTroubleNotice'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
@@ -73,6 +75,8 @@ export function WorkspaceHeader({
     [screenOptions],
   )
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  // Both bars are always drawn and CSS shows one; the notice is mounted once.
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const columns = tabColumns(workspace.activeTab)
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
@@ -146,6 +150,7 @@ export function WorkspaceHeader({
         </div>
 
         <div className="flex items-center justify-end">
+          {phone ? <MachineTroubleNotice size="touch" /> : null}
           {/* A phone has no ⌘K. Search is the console's way of reaching
  anything, so it gets a first-class affordance rather than a row
  buried in the workspace menu. */}
@@ -215,6 +220,7 @@ export function WorkspaceHeader({
           {/* Which engine this ADE talks to, always in view but quiet: a
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}
+          {phone ? null : <MachineTroubleNotice />}
           <EngineIndicator />
           {/* Search reads as a field: a hairline, no fill, the chord as a
  quiet hint at its end. */}

@@ -886,8 +886,10 @@ rules:
   - '!system::on-processes'
   - '!system::on-workers'
   - '!system::on-containers'
+  - '!system::on-trouble'
   - system::snapshot
   - system::history
+  - system::trouble
   - system::volumes
   - system::gpus
   - system::interfaces

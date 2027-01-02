@@ -28,6 +28,7 @@ use crate::reading::{
     Details, Devices, DiskIo, GpuInfo, GpuNow, HostInfo, Memory, NetIo, PressureNow, Reading,
     SensorInfo, SsdInfo, TempInfo, VolumeInfo,
 };
+use crate::trouble::{mount_of, work_folders};
 use crate::unix::{Statvfs, loadavg};
 
 /// How often the slow sensors are read: the temperatures other than the
@@ -251,7 +252,14 @@ impl Probe {
         net_virtual.sort();
         self.nets = nets;
 
-        self.volumes = mounts()
+        let all = mounts();
+        let points: Vec<&str> = all.iter().map(|(mount, _)| mount.as_str()).collect();
+        let work: Vec<String> = work_folders()
+            .iter()
+            .filter_map(|folder| mount_of(folder, &points))
+            .map(|i| points[i].to_string())
+            .collect();
+        self.volumes = all
             .into_iter()
             .filter(|(mount, _)| config.volumes.admits(mount))
             .map(|(mount, fs)| Volume {
@@ -272,6 +280,7 @@ impl Probe {
                 .map(|v| VolumeInfo {
                     mount: v.mount.clone(),
                     fs: v.fs.clone(),
+                    work: work.contains(&v.mount),
                 })
                 .collect(),
             cpu_temp: self.cpu_temp,

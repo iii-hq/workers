@@ -63,6 +63,23 @@ per device `cpu:<n>`, `temp:<id>` (a GPU's is `temp:gpu:<gpu id>`),
 `net.rx:<id>`, `net.tx:<id>`, `space:<mount>`. A series the machine lacks is
 absent.
 
+## Observing events
+
+Observe `system::on-trouble` to act when memory, disk or CPU runs short,
+instead of polling. To know only how it is now, call `system::trouble`.
+
+Register the target with `registerFunction`, then observe the beginning:
+
+```ts
+iii.observe({
+  function_id: "system::on-trouble",
+  filters: { "input.phase": { $eq: "began" } },
+}, "my-worker::on-shortage", { max_fires: 1 })
+```
+
+The filter skips a shortage that is there already (`ongoing`), so read
+`system::trouble` once afterwards. `get function info` has the event's schema.
+
 ## Notes
 
 - Percentages of memory are of the total (`used` = total − available);

@@ -126,6 +126,101 @@ pub struct ProcessRow {
     pub mem: u64,
 }
 
+/// What the machine runs out of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TroubleKind {
+    Memory,
+    Disk,
+    Cpu,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UserKind {
+    /// A chat's agent and what it started (`session_id`).
+    Chat,
+    /// An iii worker and what it started.
+    Worker,
+    Engine,
+    /// A program that is neither, every process of that name together.
+    Process,
+}
+
+/// Something that uses much of what is short.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct User {
+    pub kind: UserKind,
+    /// The worker's or the program's name; empty for a chat.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// How many processes.
+    pub processes: u32,
+    /// Percent of one core (can pass 100).
+    pub cpu: f64,
+    /// Resident bytes.
+    pub mem: u64,
+}
+
+/// What changed, in order of precedence.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TroublePhase {
+    Began,
+    Over,
+    #[default]
+    Ongoing,
+    Calm,
+}
+
+/// One thing the machine runs out of.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Trouble {
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub phase: TroublePhase,
+    pub kind: TroubleKind,
+    /// When it began, ms since the epoch: another time is another trouble.
+    pub since: i64,
+    /// The volume, for `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    /// Bytes left and in total, for `memory` and `disk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// What uses the most of it now, at most three, the largest first. Not
+    /// the cause, which the worker cannot know. Empty for `disk`.
+    pub users: Vec<User>,
+}
+
+/// A shortage that ended. Its figures and users no longer apply.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Ended {
+    pub event_id: String,
+    pub phase: TroublePhase,
+    pub kind: TroubleKind,
+    pub since: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+}
+
+/// `system::trouble` and `system::on-trouble`: troubles is empty while all is well.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct TroubleEvent {
+    pub at: i64,
+    #[serde(default)]
+    pub phase: TroublePhase,
+    #[serde(default)]
+    pub event_id: String,
+    pub troubles: Vec<Trouble>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub over: Vec<Ended>,
+}
+
 /// `system::on-workers`: what each iii worker's process tree uses.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct WorkersEvent {
@@ -401,6 +496,14 @@ mod tests {
     fn empty_takes_null_and_objects() {
         assert!(serde_json::from_value::<Empty>(json!(null)).is_ok());
         assert!(serde_json::from_value::<Empty>(json!({})).is_ok());
+    }
+
+    #[test]
+    fn a_verdict_without_phases_or_ids_still_reads() {
+        let old = json!({"at": 20, "troubles": [{"kind": "cpu", "since": 10, "users": []}]});
+        let event: TroubleEvent = serde_json::from_value(old).unwrap();
+        assert_eq!(event.troubles[0].phase, TroublePhase::Ongoing);
+        assert!(event.over.is_empty());
     }
 
     #[test]

@@ -306,10 +306,12 @@ mod tests {
                 VolumeInfo {
                     mount: "/".into(),
                     fs: "ext4".into(),
+                    work: false,
                 },
                 VolumeInfo {
                     mount: "/boot/efi".into(),
                     fs: "vfat".into(),
+                    work: false,
                 },
             ],
             cpu_temp: true,

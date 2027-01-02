@@ -177,7 +177,10 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run(cli.url, config))
+    let ended = runtime.block_on(run(cli.url, config));
+    // A scan may still wait for a stuck process: don't wait with it.
+    runtime.shutdown_background();
+    ended
 }
 
 async fn wait_for_shutdown_signal() -> Result<()> {

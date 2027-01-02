@@ -19,7 +19,10 @@ pub mod roster;
 pub mod sampler;
 pub mod series;
 pub mod streams;
+pub mod trouble;
 pub mod unix;
+pub mod users;
+pub mod watch;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

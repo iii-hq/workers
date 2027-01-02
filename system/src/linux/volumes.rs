@@ -3,8 +3,11 @@
 //! `ntfs3`), one per device; no `tmpfs`, `overlay`, `squashfs` or snaps,
 //! and not the files a container runtime binds in (`/etc/hosts`…).
 
+use std::path::PathBuf;
+
 use crate::config::Exclude;
 use crate::reading::VolumeInfo;
+use crate::trouble::mount_of;
 use crate::unix::Statvfs;
 
 const REAL: [&str; 10] = [
@@ -24,6 +27,8 @@ const INJECTED: [&str; 4] = [
 pub struct Volume {
     pub mount: String,
     pub fs: String,
+    /// One of the folders iii works in lies on it.
+    pub work: bool,
     stat: Statvfs,
 }
 
@@ -32,6 +37,7 @@ impl Volume {
         VolumeInfo {
             mount: self.mount.clone(),
             fs: self.fs.clone(),
+            work: self.work,
         }
     }
 
@@ -87,10 +93,19 @@ pub fn parse_mountinfo(data: &[u8]) -> Vec<(String, String, String)> {
 
 /// The real filesystems, one per source (the shortest mount point of each:
 /// `/` rather than a bind mount or a btrfs subvolume of the same device),
-/// `/` first, then by mount point.
-pub fn discover(mountinfo: &[u8], exclude: &Exclude) -> Vec<Volume> {
+/// `/` first, then by mount point. Which hold one of `folders` goes by the
+/// device: the mount point listed may be another one of the same device, and
+/// what a folder lies on may not be listed at all (a `tmpfs`).
+pub fn discover(mountinfo: &[u8], exclude: &Exclude, folders: &[PathBuf]) -> Vec<Volume> {
+    let all = parse_mountinfo(mountinfo);
+    let points: Vec<&str> = all.iter().map(|(mount, _, _)| mount.as_str()).collect();
+    let work: Vec<String> = folders
+        .iter()
+        .filter_map(|folder| mount_of(folder, &points))
+        .map(|i| all[i].2.clone())
+        .collect();
     let mut chosen: Vec<(String, String, String)> = Vec::new();
-    for (mount, fs, source) in parse_mountinfo(mountinfo) {
+    for (mount, fs, source) in all {
         let real = REAL.contains(&fs.as_str()) && !INJECTED.contains(&mount.as_str());
         if !real || !exclude.admits(&mount) {
             continue;
@@ -104,11 +119,12 @@ pub fn discover(mountinfo: &[u8], exclude: &Exclude) -> Vec<Volume> {
     chosen.sort_by(|a, b| (a.0 != "/").cmp(&(b.0 != "/")).then_with(|| a.0.cmp(&b.0)));
     chosen
         .into_iter()
-        .filter_map(|(mount, fs, _)| {
+        .filter_map(|(mount, fs, source)| {
             Some(Volume {
                 stat: Statvfs::new(&mount)?,
                 mount,
                 fs,
+                work: work.contains(&source),
             })
         })
         .collect()
@@ -135,7 +151,7 @@ mod tests {
             301 44 0:50 / /tmp rw - tmpfs tmpfs rw\n\
             302 44 7:1 / /snap/core24/1 ro - squashfs /dev/loop1 ro\n\
             303 44 0:60 / /var/lib/docker/rootfs/overlayfs/ab rw - overlay overlay rw\n";
-        let volumes = discover(info, &Exclude::default());
+        let volumes = discover(info, &Exclude::default(), &[]);
         let mounts: Vec<&str> = volumes.iter().map(|v| v.mount.as_str()).collect();
         assert_eq!(mounts, ["/", "/boot/efi"]);
         let volumes = discover(
@@ -143,7 +159,30 @@ mod tests {
             &Exclude {
                 exclude: vec!["/boot/*".into()],
             },
+            &[],
         );
         assert_eq!(volumes.len(), 1);
+    }
+
+    #[test]
+    fn a_volume_holds_work_by_its_device() {
+        let info = b"44 1 259:2 / / rw - ext4 /dev/root rw\n\
+            45 44 259:1 / /boot rw - ext4 /dev/data rw\n\
+            46 44 259:1 / /home rw - ext4 /dev/data rw\n\
+            47 44 0:50 / /tmp rw - tmpfs tmpfs rw\n";
+        let holding = |folders: &[&str]| -> Vec<String> {
+            let folders: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+            discover(info, &Exclude::default(), &folders)
+                .into_iter()
+                .filter(|v| v.work)
+                .map(|v| v.mount)
+                .collect()
+        };
+        // Where this machine has no /boot, the volume is not listed at all.
+        if std::path::Path::new("/boot").exists() {
+            assert_eq!(holding(&["/home/ada"]), ["/boot"]);
+        }
+        assert_eq!(holding(&["/srv"]), ["/"]);
+        assert!(holding(&["/tmp/x"]).is_empty(), "in memory, not on /");
     }
 }

@@ -10,9 +10,10 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction, Source};
+use iii_sdk::{CallRequest, Error, IIIClient, ObserverOptions, RegisterFunction, Source};
 use iii_system::boot;
 use iii_system::config::Config;
+use iii_system::trouble::{Figures, VolumeLeft};
 use serde_json::{Value, json};
 use serial_test::serial;
 
@@ -263,6 +264,22 @@ async fn first_event(received: &Received, secs: u64) -> Option<Value> {
     None
 }
 
+/// The `n`th event a recorder holds, once it is there. The deadline is only
+/// for one that never comes.
+async fn nth_event(received: &Received, n: usize) -> Value {
+    let start = Instant::now();
+    loop {
+        if let Some((_, payload)) = received.lock().unwrap().get(n - 1) {
+            return sample_or_input(payload).clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "no event number {n}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The event an observed payload carries (the call's input).
 fn sample_or_input(payload: &Value) -> &Value {
     if payload.get("at").is_some() {
@@ -383,6 +400,146 @@ async fn the_listers_name_gpus_interfaces_disks_and_sensors() {
             assert!(option["label"].as_str().is_some(), "{option}");
         }
     }
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_full_disk_is_told_at_once_to_a_new_observer_and_once() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-trouble-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-trouble-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
+    let full = |at: i64, available: u64| Figures {
+        at,
+        volumes: vec![VolumeLeft {
+            mount: "/made-up".into(),
+            available,
+            total: 1_000_000_000_000,
+        }],
+        ..Figures::default()
+    };
+    // The sampler's own samples would end a made-up trouble: stop them.
+    let watch = worker.watch.clone();
+    worker.pause_sampling();
+    watch.judge(&full(1_000, 2_000_000_000));
+
+    let now = call(&client, "system::trouble", json!({})).await;
+    assert_eq!(now["phase"], "ongoing");
+    assert_eq!(now["troubles"][0]["phase"], "ongoing");
+    assert_eq!(now["troubles"][0]["kind"], "disk", "{now}");
+    assert_eq!(now["troubles"][0]["mount"], "/made-up");
+    assert_eq!(now["troubles"][0]["users"], json!([]));
+
+    let received = recorder(&client, "system-e2e::trouble");
+    let handle = client.observe(
+        Source::function("system::on-trouble"),
+        "system-e2e::trouble",
+    );
+    handle.ready().await.expect("observer");
+    let first = nth_event(&received, 1).await;
+    assert_eq!(first["phase"], "ongoing");
+    assert_eq!(first["event_id"], now["event_id"]);
+    assert_eq!(first["troubles"], now["troubles"]);
+    assert_eq!(first["troubles"][0]["since"], 1_000, "{first}");
+
+    // More samples of the same trouble say nothing; its end does.
+    for i in 2..20 {
+        watch.judge(&full(i * 1_000, 2_000_000_000));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(received.lock().unwrap().len(), 1);
+    watch.judge(&full(21_000, 500_000_000_000));
+    let end = nth_event(&received, 2).await;
+    assert_eq!(end["phase"], "over");
+    assert_eq!(end["troubles"], json!([]));
+    assert_eq!(end["over"][0]["phase"], "over");
+    assert_eq!(end["over"][0]["since"], 1_000);
+    assert!(end["over"][0].get("users").is_none());
+    assert_ne!(end["event_id"], first["event_id"]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(received.lock().unwrap().len(), 2, "its end is told once");
+
+    handle.dispose().await.ok();
+    worker.shutdown().await;
+    client.shutdown_async().await;
+    owner.shutdown_async().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn an_overload_is_told_at_once_and_again_after_the_scan() {
+    let Some(owner) = engine::connect_fresh_named("system-e2e-overload-owner").await else {
+        return;
+    };
+    let Some(client) = engine::connect_fresh_named("system-e2e-overload-client").await else {
+        return;
+    };
+    let worker = boot::start(owner.clone(), config(), &engine::ws_url());
+    worker.pause_sampling();
+    let beginnings = recorder(&client, "system-e2e::began");
+    let once = client.observe_with(
+        Source::function("system::on-trouble").filters(json!({"input.phase": {"$eq": "began"}})),
+        "system-e2e::began",
+        ObserverOptions::default().max_fires(1),
+    );
+    once.ready().await.expect("one beginning");
+    let received = recorder(&client, "system-e2e::overload");
+    let handle = client.observe(
+        Source::function("system::on-trouble"),
+        "system-e2e::overload",
+    );
+    handle.ready().await.expect("observer");
+    let calm = nth_event(&received, 1).await;
+    assert_eq!(calm["phase"], "calm");
+    assert!(beginnings.lock().unwrap().is_empty());
+    let now = call(&client, "system::trouble", json!({})).await;
+    assert_eq!(now["phase"], "calm");
+    assert_eq!(now["event_id"], calm["event_id"]);
+    assert_eq!(calm["troubles"], json!([]), "{calm}");
+
+    let watch = worker.watch.clone();
+    let held = watch.hold_scans().await;
+    for i in 1..=12 {
+        watch.judge(&Figures {
+            at: i * 10_000,
+            elapsed_ms: 10_000,
+            cpu: Some(99.0),
+            cpu_stalled: Some(90.0),
+            ..Figures::default()
+        });
+    }
+    // The verdict does not wait for the scan: it comes without users.
+    let began = nth_event(&received, 2).await;
+    assert_eq!(began["phase"], "began");
+    assert!(began["event_id"].is_string());
+    let item = &began["troubles"][0];
+    assert_eq!(item["phase"], "began");
+    assert_eq!(item["kind"], "cpu", "{began}");
+    assert_eq!(item["users"], json!([]));
+
+    drop(held);
+    let told = nth_event(&received, 3).await;
+    assert_eq!(told["phase"], "ongoing");
+    assert_eq!(told["event_id"], began["event_id"]);
+    assert_eq!(told["troubles"][0]["event_id"], item["event_id"]);
+    assert_eq!(told["troubles"][0]["since"], 50_000, "{told}");
+
+    let only = nth_event(&beginnings, 1).await;
+    assert_eq!(only["phase"], "began");
+    assert_eq!(only["event_id"], began["event_id"]);
+
+    // Then quiet.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(received.lock().unwrap().len(), 3);
+    assert_eq!(beginnings.lock().unwrap().len(), 1);
+
+    handle.dispose().await.ok();
     worker.shutdown().await;
     client.shutdown_async().await;
     owner.shutdown_async().await;

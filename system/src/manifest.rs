@@ -7,15 +7,17 @@ use serde_json::Value;
 use crate::functions::{
     DISKS_DESCRIPTION, DISKS_FN, GPUS_DESCRIPTION, GPUS_FN, HISTORY_DESCRIPTION, HISTORY_FN,
     INTERFACES_DESCRIPTION, INTERFACES_FN, ON_CONTAINERS_DESCRIPTION, ON_PROCESSES_DESCRIPTION,
-    ON_SAMPLE_DESCRIPTION, ON_WORKERS_DESCRIPTION, SENSORS_DESCRIPTION, SENSORS_FN,
-    SNAPSHOT_DESCRIPTION, SNAPSHOT_FN, VOLUMES_DESCRIPTION, VOLUMES_FN,
+    ON_SAMPLE_DESCRIPTION, ON_TROUBLE_DESCRIPTION, ON_WORKERS_DESCRIPTION, SENSORS_DESCRIPTION,
+    SENSORS_FN, SNAPSHOT_DESCRIPTION, SNAPSHOT_FN, TROUBLE_DESCRIPTION, VOLUMES_DESCRIPTION,
+    VOLUMES_FN,
 };
 use crate::model::{
     ContainersEvent, Empty, HistoryRequest, HistoryResponse, Options, ProcessesEvent, SampleEvent,
-    Snapshot, WorkersEvent,
+    Snapshot, TroubleEvent, WorkersEvent,
 };
 use crate::sampler::ON_SAMPLE_FN;
 use crate::streams::{ON_CONTAINERS_FN, ON_PROCESSES_FN, ON_WORKERS_FN};
+use crate::watch::{ON_TROUBLE_FN, TROUBLE_FN};
 
 #[derive(Serialize)]
 pub struct ModuleManifest {
@@ -105,6 +107,20 @@ pub fn build_manifest() -> ModuleManifest {
                 false,
             ),
             function(
+                TROUBLE_FN,
+                TROUBLE_DESCRIPTION,
+                schema::<Empty>(),
+                schema::<TroubleEvent>(),
+                false,
+            ),
+            function(
+                ON_TROUBLE_FN,
+                ON_TROUBLE_DESCRIPTION,
+                schema::<TroubleEvent>(),
+                schema::<TroubleEvent>(),
+                true,
+            ),
+            function(
                 ON_PROCESSES_FN,
                 ON_PROCESSES_DESCRIPTION,
                 schema::<ProcessesEvent>(),
@@ -154,6 +170,8 @@ mod tests {
                 "system::interfaces",
                 "system::disks",
                 "system::sensors",
+                "system::trouble",
+                "system::on-trouble",
                 "system::on-processes",
                 "system::on-workers",
                 "system::on-containers",
