@@ -117,6 +117,11 @@ pub fn command(at: At<'_>) -> Result<tokio::process::Command, FsError> {
         .env("GIT_TERMINAL_PROMPT", "0")
         // The messages this module reads; hooks keep the person's locale.
         .env("LANGUAGE", "C");
+    // Without it nothing finds a server on Windows, whatever `env.allow` says.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
     Ok(cmd)
 }
 
@@ -150,7 +155,7 @@ pub async fn look(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, 
 async fn quiet(at: At<'_>, argv: &[String], limit: Duration) -> Result<Output, FsError> {
     let mut cmd = command(at)?;
     cmd.args(&argv[1..]).envs(quiet_git::QUIET_ENV);
-    run(cmd, limit, None, None).await
+    run_for(cmd, limit, None, None).await
 }
 
 /// The same as [`git`] for somebody who waits for it: `setup` hears the percent
@@ -170,16 +175,18 @@ pub async fn git_for(
         // Git keeps quiet for two seconds, and in a pipe says nothing at all.
         cmd.env("GIT_PROGRESS_DELAY", "0");
     }
-    run(cmd, limit, setup, makes).await
+    run_for(cmd, limit, setup, makes).await
 }
 
-async fn run(
+async fn run_for(
     cmd: tokio::process::Command,
     limit: Duration,
     setup: Option<&Setup>,
     makes: Option<&Path>,
 ) -> Result<Output, FsError> {
     let (mut child, stdout, stderr) = started(cmd)?;
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     let pid = child.id();
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
@@ -207,7 +214,13 @@ async fn run(
     // Killed by somebody else, or for want of memory, git took nothing back either.
     let (code, left) = match code {
         Some(_) => (code, Left::Nothing),
-        None => end(&mut child, pid, limit, makes).await,
+        None => {
+            #[cfg(windows)]
+            if let Some(tree) = tree {
+                tree.end();
+            }
+            end(&mut child, pid, limit, makes).await
+        }
     };
     if code.is_none() {
         return Ok(Output {
@@ -237,6 +250,57 @@ fn started(
     let stdout = Pipe::read(child.stdout.take(), ANSWER);
     let stderr = Pipe::read(child.stderr.take(), PART);
     Ok((child, stdout, stderr))
+}
+
+/// Runs what [`command`] made to its end, or until `limit`.
+pub async fn run(cmd: tokio::process::Command, limit: Duration) -> Result<Output, FsError> {
+    run_gently(cmd, limit, Duration::ZERO).await
+}
+
+/// The same, but at `limit` git is asked to end and has `grace` for it, in
+/// which it takes its locks away. On Windows it is killed at once, with what it
+/// started.
+pub async fn run_gently(
+    cmd: tokio::process::Command,
+    limit: Duration,
+    grace: Duration,
+) -> Result<Output, FsError> {
+    let (mut child, stdout, stderr) = started(cmd)?;
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
+    match tokio::time::timeout(limit, child.wait()).await {
+        Err(_) => {
+            // Not waited for before the last signal: its number stays its own
+            // for that long.
+            let pid = child.id();
+            if !grace.is_zero() && signal_group(pid, ASK) {
+                tokio::time::sleep(grace).await;
+            }
+            signal_group(pid, KILL);
+            #[cfg(windows)]
+            if let Some(tree) = tree {
+                tree.end();
+            }
+            // Where there are no groups, at least git itself.
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Ok(Output::stopped(format!(
+                "git took longer than {}s",
+                limit.as_secs()
+            )))
+        }
+        Ok(Err(e)) => Err(FsError::new("S216", format!("git failed: {e}"))),
+        Ok(Ok(status)) => {
+            let (stdout, whole) = stdout.answer().await?;
+            Ok(Output {
+                whole,
+                code: status.code(),
+                stdout,
+                stderr: stderr.text().await,
+                left: Left::Nothing,
+            })
+        }
+    }
 }
 
 /// Between two looks at how far git is.

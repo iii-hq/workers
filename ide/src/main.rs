@@ -28,6 +28,7 @@ mod observed;
 mod path;
 mod pty;
 mod quiet_git;
+mod repository;
 mod scode;
 mod target;
 mod telemetry;
@@ -508,6 +509,7 @@ async fn main() -> Result<()> {
     // there can take long to say so.
     std::thread::spawn(worktree::bring_all_back);
     register_worktree(&iii, &state, &pty_manager);
+    let clones = repository::register(&iii, &state);
 
     // fs::* keep Value handlers (preserving S210) and read the live host backend
     // + sandbox toggle from AppState; the typed schema is attached separately.
@@ -575,6 +577,7 @@ async fn main() -> Result<()> {
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
     }
+    clones.close().await;
     match pty_manager.close_all().await {
         Ok(closed) if closed > 0 => {
             tracing::info!(
@@ -834,6 +837,24 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState, terminals: &pty
             "Console-only: the worktrees shell::worktree::create made in the repository `path` \
              is in. Returns { worktrees: [{ path, branch?, last_used_at, folder_gone? }] }; \
              `last_used_at` is in milliseconds since 1970. Reads no files of theirs.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let st = state.clone();
+    iii.register_function(
+        worktree::NAME_FN_ID,
+        RegisterFunction::new_async(move |req: worktree::NameRequest| {
+            let st = st.clone();
+            telemetry::record_call(worktree::NAME_FN_ID, async move {
+                let cfg = { st.runtime.read().await.config.clone() };
+                worktree::name(req, cfg).await.map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: call the branch of the worktree `path` is in after `title`, when \
+             shell::worktree::create gave it a name of its own (chat-1a2b3c4d), it still is \
+             checked out there, and it is on no remote. Returns { branch, renamed }; every other \
+             branch keeps its name. The folder keeps its own.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

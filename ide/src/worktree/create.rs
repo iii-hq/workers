@@ -111,6 +111,14 @@ pub(super) fn folder_for(main: &Path, branch: &str) -> PathBuf {
     PathBuf::from(format!("{repo}.{}", branch.replace(['/', '\\'], "-")))
 }
 
+/// A branch nobody has named yet: this and eight characters.
+const FOR_NOW: &str = "chat-";
+
+pub fn is_for_now(branch: &str) -> bool {
+    let rest = branch.strip_prefix(FOR_NOW).map(str::as_bytes);
+    rest.is_some_and(|rest| rest.len() == 8 && rest.iter().all(u8::is_ascii_hexdigit))
+}
+
 /// Only names that stand for themselves: git expands `@{-1}` and the like
 /// into another branch's name.
 async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
@@ -183,7 +191,10 @@ async fn make(
     let repo = at(&main);
     let branch = match &req.branch {
         Some(name) => plain_name(repo, name).await?,
-        None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        None => format!(
+            "{FOR_NOW}{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ),
     };
     let having = |all: &[Listed]| {
         let wt = all.iter().find(|wt| wt.branch.as_ref() == Some(&branch));

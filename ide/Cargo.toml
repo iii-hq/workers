@@ -38,6 +38,8 @@ async-trait = "0.1"
 url = "2"
 base64 = "0.22"
 walkdir = "2"
+# Takes the accents off a project's name for its folder. `url` brings it anyway.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 globset = "0.4"
 ignore = "0.4"
 # Git's index ends in a SHA-1 of its bytes.
@@ -46,7 +48,13 @@ sha2 = "0.10"
 portable-pty = "0.9.0"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = "3"

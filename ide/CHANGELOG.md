@@ -26,6 +26,33 @@
   tool tagged as its cache, where git ignores them. Everything else stays, `.env`
   and unsaved files too. `sweep` says of a worktree it keeps when nobody uses it
   any more (`unused`), and `list` what came free last (`freed`).
+- **The worker makes new repositories: `shell::repository::create`.** From a
+  name and a parent folder it makes a folder with a plain form of that name
+  (`-2`, `-3` … when it is taken), a git repository on the branch git is set
+  to, a `README.md` and a first commit, with the person's own hooks and
+  signing. Without a name and address for commits, or when the commit is
+  refused or hangs for 30 seconds, the repository stays and `commit_failure`
+  says why. A second call with the same `key` gives the same answer. Follows
+  T3 Code's (MIT).
+- **The worker clones repositories: `shell::repository::clone`.** It answers
+  at once and goes on in the background, with progress
+  (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
+  Only https and ssh addresses are followed, nothing of the repository runs,
+  git never asks for anything, and a login in the address is not used. Git
+  fills a folder of its own that gets its name at the end, so half a clone
+  never stands where a project is expected; a crash leaves nothing behind.
+  Three run at once. New settings `repositories.max_size_mb`, `max_files`,
+  `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
+  Code's (MIT).
+- **A private repository is cloned over ssh when https can't see it.** At
+  GitHub, GitLab.com, Bitbucket and Codeberg, with the key this computer has.
+  `found.over_ssh` says so, and the repository keeps that address.
+- **`repositories.hosts` names the only hosts a repository is cloned from.** It
+  is empty by default, which allows every host. It counts for the address that
+  was given and for wherever git's own settings or the server lead from there.
+- **A chat's branch is called after what it is about:
+  `shell::worktree::name`.** `chat-1a2b3c4d` becomes `fix-the-login-button`, as
+  long as it is on no remote and nobody named it.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)

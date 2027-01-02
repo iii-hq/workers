@@ -111,6 +111,27 @@ fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Its branch has another name now, and is still this worker's.
+pub fn renamed(marked: &Marked, branch: &str) {
+    let mark = Mark {
+        branch: branch.into(),
+        start: marked.mark.start.clone(),
+        owner: marked.mark.owner.clone(),
+        remotes: marked.mark.remotes.clone(),
+    };
+    let file = marked.admin.join(FILE);
+    let new = marked.admin.join("iii-worktree.new");
+    let _ = fs::remove_file(&new);
+    // In one step: there is always one that can be read.
+    let written = serde_json::to_vec(&mark)
+        .map_err(io::Error::from)
+        .and_then(|text| write_new(&new, &text))
+        .and_then(|()| fs::rename(&new, &file));
+    if let Err(error) = written {
+        tracing::warn!(%error, "a branch's new name could not be noted; the branch stays when its worktree goes");
+    }
+}
+
 /// Some space on the worktree's own disk, beside its mark. Its removal has to
 /// write two small files first, and gives this up for them when the disk is
 /// full: that is when a removal is wanted most.

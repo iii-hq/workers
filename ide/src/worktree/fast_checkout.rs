@@ -543,6 +543,8 @@ async fn run_for(
     }
     let mut child = command.spawn().ok()?;
     let pid = child.id();
+    #[cfg(windows)]
+    let tree = crate::repository::windows::Tree::loose(&child);
     let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take()?);
     // Nobody waits for its end: an ssh that git started for a partial clone can
     // stay for the next connection, and holds it open.
@@ -570,6 +572,10 @@ async fn run_for(
     }
     // With what git started, such as a file watcher.
     kill_process_group(pid);
+    #[cfg(windows)]
+    if let Some(tree) = tree {
+        tree.end();
+    }
     // Where there are no groups, at least git itself.
     let _ = child.start_kill();
     // One that hangs in the system, on a drive that is gone, never ends.
