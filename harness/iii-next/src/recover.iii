@@ -106,7 +106,7 @@ fn ring(a: Alarm) {
 }
 fn ring_forgotten() {
   while true {
-    for a in all_kept(ALARMS).map(a => a.read<Alarm>()).compact() {
+    for a in all_owned(ALARMS).map(a => a.read<Alarm>()).compact() {
       if now() - a.at > LATE { ring(a) ?> { Ok(_) => {}, Err(e) => log.warn("a step that waits could not be started", { session_id: a.session_id, code: e.code }) } }
     }
     sleep(LOOK_EVERY)

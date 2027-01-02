@@ -54,7 +54,7 @@ fn meaning(c: Call, folder: String): Meaning {
 fn only(a: Json, names: String[]): Bool = fields(a).keys().all(k => names.contains(k))
 fn paths_of(all: Json[], names: String[]): String?[] = all.flat_map(f => names.map(n => f.text_at(n)))
 /// A path as the function will open it. What is between its ends is for the other harness to follow.
-fn in_folder(path: String, folder: String): String {
+fn path_in(path: String, folder: String): String {
   const p = path.replace_match(r"^(?:\./)+", _ => "")
   return if p.starts_with("/") { p } else if p == "." || p == "" { folder } else { "${folder}/${p}" }
 }
@@ -62,7 +62,7 @@ fn in_folder(path: String, folder: String): String {
 fn on_files(a: Json, names: String[], paths: String?[], tools: String[], folder: String, sure: Bool = true): Meaning {
   const all = paths.compact()
   if all.len() != paths.len() || all.is_empty() { return NoWord }
-  return Means({ calls: all.flat_map(p => tools.map(tool => Judged { tool, input: { file_path: in_folder(p, folder) } })), arguments: a, sure: sure && only(a, names) })
+  return Means({ calls: all.flat_map(p => tools.map(tool => Judged { tool, input: { file_path: path_in(p, folder) } })), arguments: a, sure: sure && only(a, names) })
 }
 fn read_files(a: Json, folder: String): Meaning {
   const more = a.items_at("paths")
@@ -72,13 +72,13 @@ fn read_files(a: Json, folder: String): Meaning {
 }
 fn moved(a: Json, all: { from: String?, to: String? }[], sure: Bool, folder: String): Meaning {
   if all.any(m => m.from == None || m.to == None) { return NoWord }
-  const calls = all.flat_map(m => [["Read", m.from.or("")], ["Edit", m.from.or("")], ["Edit", m.to.or("")]]).map(x => Judged { tool: x[0], input: { file_path: in_folder(x[1], folder) } })
+  const calls = all.flat_map(m => [["Read", m.from.or("")], ["Edit", m.from.or("")], ["Edit", m.to.or("")]]).map(x => Judged { tool: x[0], input: { file_path: path_in(x[1], folder) } })
   return Means({ calls, arguments: a, sure })
 }
 fn removed(a: Json, paths: String?[], sure: Bool, folder: String): Meaning {
   const all = paths.compact()
   if all.is_empty() || all.len() != paths.len() { return NoWord }
-  return Means({ calls: [{ tool: "Bash", input: { argv: ["rm", "-r"].concat(all.map(p => in_folder(p, folder))), cwd: folder } }], arguments: a, sure })
+  return Means({ calls: [{ tool: "Bash", input: { argv: ["rm", "-r"].concat(all.map(p => path_in(p, folder))), cwd: folder } }], arguments: a, sure })
 }
 /// The line is split once: these words are judged, and they run.
 fn command_of(c: Call, a: Json, folder: String): Meaning {
@@ -86,7 +86,7 @@ fn command_of(c: Call, a: Json, folder: String): Meaning {
   if a.get("target").map(t => t.text_at("kind") != Some("host")).or(false) { return NoWord }
   const argv = if a.get("args") != None { Some([line].concat(a.items_at("args").map(w => w.string().or(w.text())))) } else { argv_of(line) }
   const words = argv.filter(w => !w.is_empty()) ?> { Some(w) => w, None => { return ForShell } }
-  const input: Json = { argv: words, cwd: in_folder(a.text_at("cwd").or("."), folder) }
+  const input: Json = { argv: words, cwd: path_in(a.text_at("cwd").or("."), folder) }
   return Means({
     calls: [{ tool: "Bash", input: if c.function_id == "shell::exec_bg" { input.and("run_in_background", true) } else { input } }],
     arguments: a.and("command", words[0]).and("args", words.slice(1, words.len())), sure: only(a, ["command", "args", "cwd", "timeout_ms", "target", "job_id"]),

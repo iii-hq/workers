@@ -31,7 +31,7 @@ const TOLD_FOR = 60000
 /// After a cancel Claude Code may still save a code that it was checking.
 const MAY_STILL_SAVE = 20000
 
-fn begun_all(): Begun[] = all_kept(SIGN_INS).map(b => b.read<Begun>()).compact()
+fn begun_all(): Begun[] = all_owned(SIGN_INS).map(b => b.read<Begun>()).compact()
 fn keep_begun(b: Begun): Begun {
   put(SIGN_INS, b.login_id, b)
   return b
@@ -41,7 +41,7 @@ fn login_in(t: Json, login_id: String): Json? = t.items_at("logins").find(l => l
 
 /// A sign-in that somebody else began, or that a harness began before this one, is taken up from `tmux`.
 fn login_begun(login_id: String): Begun throws Refusal {
-  kept(SIGN_INS, login_id).read<Begun>() ?> { Some(b) => { return b }, None => {} }
+  owned(SIGN_INS, login_id).read<Begun>() ?> { Some(b) => { return b }, None => {} }
   const l = login_in(tmux_logins()?, login_id) ?> { Some(l) => l, None => throw refused("gone", "This sign-in is over: start it again.") }
   const b = Begun { login_id, account: l.text_at("account").or(""), browser: l.text_at("browser"), expires_at_ms: l.int_at("expires_at_ms").or(0), began_at: now() }
   watch_sign_in(login_id) with { wait: false }
@@ -110,7 +110,7 @@ fn sign_in_told(b: Begun): SignIn {
 /// Sees a sign-in through when nobody asks about it, and cleans up after it.
 fn watch_sign_in(login_id: String) {
   while true {
-    const b = kept(SIGN_INS, login_id).read<Begun>() ?> { Some(b) => b, None => { return } }
+    const b = owned(SIGN_INS, login_id).read<Begun>() ?> { Some(b) => b, None => { return } }
     const n = login_settled(b) ?> { Ok(n) => n, Err(_) => b }
     n.over ?> {
       Some(o) => {

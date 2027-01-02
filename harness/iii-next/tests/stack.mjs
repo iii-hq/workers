@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:net';
 import { connect, sleep } from '../../iii-design/limits/lib.mjs';
 export { connect, sleep };
 
@@ -21,7 +22,8 @@ export const calls = (...all) => ({ content: all.map(([id, function_id, args = {
 
 /// `replies[n]` is what the model says to its n-th request: a reply, or a function that gives one. A reply that `fails` ends with an error of that
 /// kind, and one that `hangs` stays open until that promise is over.
-export async function stack(port, replies) {
+export async function stack(_, replies) {
+  const port = await new Promise((done) => { const x = createServer().listen(0, '127.0.0.1', () => { const { port } = x.address(); x.close(() => done(port)); }); });
   const [engine, bins] = process.argv.slice(2);
   const dir = mkdtempSync(join(tmpdir(), 'harness-')), url = `ws://127.0.0.1:${port}`, procs = [];
   const start = (name, bin, args = ['--url', url]) => {
@@ -62,6 +64,8 @@ export async function stack(port, replies) {
     s.ask = async (id, d) => { const r = await t.call(id, d); return r.error ? null : r.result ?? true; };
     /// The real approval gate. Its hooks are there once this is done.
     s.gate = async () => { const p = start('approval-gate', join(bins, 'approval-gate')); await until('the gate', async () => (await s.ask('harness::hooks::list'))?.hooks.filter((h) => h.observers.some((o) => o.target.startsWith('approval::'))).length === 2); return p; };
+    /// The real worker for shells and files.
+    s.ide = async () => { const p = start('ide', join(bins, 'ide')); await until('the ide', async () => (await t.call('engine::functions::info', { function_ids: ['coder::read-file', 'shell::exec'] })).result?.functions.every((f) => !f.error)); return p; };
     s.old = s.harness(1);
     await until('the harness', () => s.ask('harness::status', { session_id: 'none' }));
     const needs = ['cron::schedules::list', 'context::assemble', 'session::append', 'state::compare-and-set', 'effects::plan'];

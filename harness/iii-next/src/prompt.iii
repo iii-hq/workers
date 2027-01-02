@@ -20,7 +20,7 @@ fn blocks(parts: String[]): String = parts.map(p => p.replace_match(r"\n+$", _ =
 /// What holds for this conversation, and can change between two turns.
 fn context_of(session_id: String, o: Options, language: String?): String {
   let lines = ["Your session id is ${session_id}."]
-  folder_of(o) ?> { Some(f) => lines.push("Your working directory is ${f}."), None => {} }
+  folder_of(o) ?> { Some(f) => lines.push("Your working directory is ${f}.${if boundary_of(o) == Workspace { "" } else { " It is the default directory, not an access boundary." }}"), None => {} }
   language ?> {
     Some(l) => lines.push("Response language: ${l} (from the user's first message). Write every user-facing text in it — progress messages, every agent_call `description`, harness::ask questions and the final answer — unless the user explicitly asks for another language. Never infer it from names, paths or the locale.")
     None => {}

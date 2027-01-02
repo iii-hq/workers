@@ -7,15 +7,19 @@ type Allowed = { function_id: String, namespace: String? }
 /// The hooks of a call that was held have spoken up to the one that held it. What a person allowed is not asked about again.
 fn allowed(c: Call, t: Talk): Pass {
   let call = c
+  // It ran before, and the person opened what it lacked.
+  if c.hold.map(h => h.ran).or(false) { return Runs(c) }
   const by_person = c.hold.map(h => h.by == None).or(false)
   if !by_person {
-    const heard = hear("pre_call", t, { call: hooked(c), limited: asks(t.options.functions) }, c.hold.then(h => h.by))
+    const heard = hear("pre_call", t, { call: hooked(with_folder(c, t)), limited: asks(t.options.functions) }, c.hold.then(h => h.by))
     heard.denied ?> { Some(why) => { return Stops(failed("${why}. The call did not run.", "hook_denied")) }, None => {} }
-    call = { ..c, arguments: heard.input.dig("call.arguments").or(c.arguments) }
+    const changed = heard.input.dig("call.arguments").or(c.arguments)
+    call = { ..c, arguments: if is_stamped(c) { changed.without("fs_scope") } else { changed } }
     if heard.held_by != None && is_there(c) { return Holds { call, hold: { by: heard.held_by } } }
   }
   const all = parts(call)
   all.map(x => private_to(x)).compact().get(0) ?> { Some(why) => { return Stops(failed("${why} Nothing ran.", "policy_denied")) }, None => {} }
+  beyond_folder(call, t) ?> { Some(why) => { return Stops(failed(why, "policy_denied")) }, None => {} }
   const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
   const words = all.map(x => word_on(p, x, t.always))
   all.indexed().find(x => words[x.index] == Barred) ?> { Some(x) => { return Stops(failed("`${x.value.function_id}` is not allowed in this conversation. Nothing ran.", "policy_denied")) }, None => {} }
@@ -29,11 +33,14 @@ fn is_there(c: Call): Bool {
   const info: Json = call("engine::functions::info", { function_ids: [c.function_id], namespace: c.namespace }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return true } }
   return info.items_at("functions").get(0).map(f => f.get("error") == None).or(true)
 }
-fn after_call(c: Call, t: Talk, came: Came): Came {
-  if hooks_at("post_call").is_empty() { return came }
-  const heard = hear("post_call", t, { call: hooked(c), result: { function_call_id: c.id, function_id: c.function_id, content: came.content, is_error: came.is_error, details: came.details } })
+/// `sent` is what the function got.
+fn after_call(c: Call, sent: Json, t: Talk, came: Came): Went {
+  if hooks_at("post_call").is_empty() { return Ran(came) }
+  const heard = hear("post_call", t, { call: hooked({ ..c, arguments: sent }), result: { function_call_id: c.id, function_id: c.function_id, content: came.content, is_error: came.is_error, details: came.details } })
+  if heard.held_by != None { return Kept { call: c, hold: { by: heard.held_by, ran: true } } }
   const r = heard.input.get("result").or({})
-  return { content: r.get("content").or(came.content), is_error: r.bool_at("is_error").or(came.is_error), details: r.get("details").or(came.details), notes: heard.notes }
+  const moved = heard.moved.filter(r => Some(r) != folder_of(t.options))
+  return Ran({ content: r.get("content").or(came.content), is_error: r.bool_at("is_error").or(came.is_error), details: r.get("details").or(came.details), notes: heard.notes, moved })
 }
 
 // The limits that ask.
@@ -48,15 +55,39 @@ fn policy_after(old: FunctionPolicy?, new: FunctionPolicy?): FunctionPolicy? {
 }
 /// What a call makes others do counts as much as the call itself.
 const UNREAD = "?"
+/// These carry calls too, and their contracts do not mark where: the engine takes no mark in a list, such as the steps of a pipe.
 const CARRIERS = ["fp::pipe", "fp::batch", "cron::schedules::create", "cron::schedules::update", "queue::enqueue", "engine::queue::enqueue", "bridge.invoke", "engine::fx::call"]
 const SHELLS = ["shell::exec", "shell::exec_bg"]
-fn parts(c: Call): Call[] {
-  const inside = if CARRIERS.contains(c.function_id) { carried(c.arguments, 0) } else { if SHELLS.contains(c.function_id) { typed(c.arguments.text()) } else { [] } }
-  return [c].concat(inside)
+const DEEPEST = 12
+fn parts(c: Call): Call[] = [c].concat(inside(c, 0))
+fn inside(c: Call, depth: Int): Call[] {
+  if depth > DEEPEST { return [part(UNREAD, {})] }
+  if SHELLS.contains(c.function_id) { return typed(c.arguments.text()) }
+  const schema = contract_of(c).get("request_schema").or({})
+  const named = marked(schema, schema, c.arguments, c.arguments, 0).map(x => { ..x, namespace: x.namespace ?> { Some(n) => Some(n), None => c.namespace } })
+  if named.is_empty() && CARRIERS.contains(c.function_id) { return carried(c.arguments, depth) }
+  return named.flat_map(x => [x].concat(inside(x, depth + 1)))
 }
+fn contract_of(c: Call): Json {
+  if c.namespace.or("default") == "default" { return known_contracts([c.function_id]).get(0).or({}) }
+  return ask("engine::functions::info", { function_ids: [c.function_id], namespace: c.namespace }).items_at("functions").get(0).or({})
+}
+/// The functions in the fields that a contract marks as such: whoever gets this payload calls them. `beside` is the object around `j`.
+fn marked(s: Json, root: Json, j: Json, beside: Json, depth: Int): Call[] {
+  if j == null { return [] }
+  if depth > 3 * DEEPEST { return [part(UNREAD, j)] }
+  if s.bool_at("x-iii-function-ref") == Some(true) { return [j.string() ?> { Some(id) => { ..part(id, payload_in(beside)), namespace: beside.text_at("namespace") }, None => part(UNREAD, j) }] }
+  const named = s.text_at("$ref").then(r => ["definitions", "$defs"].map(d => root.get(d).then(all => all.get(r.split("/").last().or("")))).compact().get(0))
+  const same = ["anyOf", "oneOf", "allOf"].flat_map(k => s.items_at(k)).concat(named.map(n => [n]).or([]))
+  const fields = s.get("properties").then(p => p.read<Map<String, Json>>()) ?> { Some(f) => f.entries(), None => [] }
+  return same.flat_map(x => marked(x, root, j, beside, depth + 1))
+    .concat(fields.flat_map(f => marked(f.value, root, j.get(f.key).or(null), j, depth + 1)))
+    .concat(s.get("items").map(x => j.items().flat_map(i => marked(x, root, i, i, depth + 1))).or([]))
+}
+fn payload_in(j: Json): Json = ["payload", "data", "arguments", "input"].map(k => j.get(k)).compact().get(0).or({})
 /// The calls that a payload names. One that can not be read counts as unread, and the person is asked.
 fn carried(j: Json, depth: Int): Call[] {
-  if depth > 12 { return [part(UNREAD, {})] }
+  if depth > DEEPEST { return [part(UNREAD, {})] }
   let found: Call[] = []
   const steps = ["through", "calls"].flat_map(k => j.items_at(k))
   for s in steps.concat(j.get("target").map(t => [t]).or([])) { found = found.concat(carried(s, depth + 1)) }
@@ -64,11 +95,8 @@ fn carried(j: Json, depth: Int): Call[] {
   const id = ["function", "function_id"].map(k => j.text_at(k)).compact().get(0)
   id ?> {
     Some(id) => {
-      const args = ["payload", "data", "arguments", "input"].map(k => j.get(k)).compact().get(0).or({})
-      const x = { ..part(id, args), namespace: j.text_at("namespace") }
-      found.push(x)
-      if CARRIERS.contains(id) { found = found.concat(carried(args, depth + 1)) }
-      if SHELLS.contains(id) { found = found.concat(typed(args.text())) }
+      const x = { ..part(id, payload_in(j)), namespace: j.text_at("namespace") }
+      found = found.concat([x]).concat(inside(x, depth + 1))
     }
     None => { if found.is_empty() { found.push(part(UNREAD, j)) } }
   }
@@ -150,14 +178,19 @@ export fn resolve_call as "function::resolve"(
   /// `deliver` (default) supplies the result; `execute` releases a hook-held call through the remaining call pipeline.
   action: String = "deliver",
   content: Json?, details: Json?, is_error: Bool?,
+  /// execute only: folders that the person opened for this call alone.
+  fs_scope: { grants: String[] = [] }?,
   ..
-): { resolved: Bool, turn_resumed: Bool } metadata { internal: true } {
+): { resolved: Bool, turn_resumed: Bool } throws SendError metadata { internal: true } {
+  const opened = fs_scope.map(s => s.grants).or([])
+  if !opened.is_empty() { not_an_agent()? }
+  if opened.any(r => !is_path(r)) { throw InvalidRequest { why: "`fs_scope.grants` are absolute paths" } }
   let resolved = false
   change(session_id, t => {
     const c = t.calls.find(c => c.id == function_call_id && c.stage == Held && c.came == None && t.turn_id == turn_id && !t.stopped)
     resolved = c.map(c => action != "execute" || c.hold.then(h => h.by) != None).or(false)
     if !resolved { return None }
-    if action == "execute" { return Some(released(t, function_call_id, c => { ..c, stage: New })) }
+    if action == "execute" { return Some(released(t, function_call_id, c => { ..c, stage: New, opened: c.opened.concat(opened).unique() })) }
     return Some(released(t, function_call_id, c => { ..c, came: Some({ content: content.or([]), is_error: is_error.or(false), details: details.or({}) }) }))
   })
   return { resolved, turn_resumed: resolved }

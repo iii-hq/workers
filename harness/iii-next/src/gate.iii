@@ -41,8 +41,9 @@ fn dispatched(c: Call, t: Talk): Went {
   const whole = if c.function_id == WITHDRAW { { ..c, arguments: c.arguments.and("session_id", t.session_id) } } else { m.call }
   const may = allowed(whole, t) ?> { Runs(call) => as_its_conversation(call, t), other => other }
   const call = may ?> { Runs(call) => call, Stops(came) => { return Ran(came) }, Holds { call, hold, card } => { return Kept { call, hold, card } } }
-  const ran = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(call, t) } else { reached(call, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), call, t), Err(e) => went_wrong(call, t, e.code, e.message) } }
-  const came = after_call(call, t, ran)
+  const out = with_folder(call, t)
+  const ran = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(call, t) } else { reached(out, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), call, t), Err(e) => went_wrong(call, t, e.code, e.message) } }
+  const came = after_call(call, out.arguments, t, ran) ?> { Ran(came) => came, kept => { return kept } }
   return Ran(if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") })
 }
 fn as_seen(came: Came, c: Call, t: Talk): Came = if c.function_id == INFO && !came.is_error { contracts(came, window_of(t.session_id).rows) } else { came }
@@ -56,7 +57,11 @@ fn reached(c: Call, session_id: String, p: FunctionPolicy?): Json {
     Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms, metadata: stamp }
   }
 }
-fn went_wrong(c: Call, t: Talk, code: String, message: String): Came {
+/// A worker that is not written in iii puts its own error into the message of the engine's.
+type Inner = { code: String, message: String }
+fn inner_error(code: String, message: String): Inner = (if code == "invocation_failed" && message.starts_with("handler error: {") { message.slice("handler error: ".len(), message.len()).json().then(j => j.read<Inner>()) } else { None }).or({ code, message })
+fn went_wrong(c: Call, t: Talk, outer: String, whole: String): Came {
+  const { code, message } = inner_error(outer, whole)
   if code == "engine_lost" { return failed("execution interrupted by engine restart; it may have run", { code: "engine_restart", message }) }
   const hint = if code == "FX_DENIED" { beyond(c, t.options.functions) } else { misfit(c, t) }
   return failed([Some("${code}: ${message}"), hint].compact().join("\n\n"), { code, message })
@@ -105,4 +110,28 @@ fn closed(how: How): Came = how ?> {
 fn write_result(t: Talk, c: Call, came: Came) {
   const origin: Json = { turn_id: t.turn_id, step: t.step }
   add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, origin.over(came.notes.or({})))
+}
+
+test "the error of a worker is its own" {
+  expect inner_error("invocation_failed", "handler error: {\"code\":\"C220\",\"message\":\"no\"}") == { code: "C220", message: "no" }
+  expect inner_error("invocation_failed", "handler error: no") == { code: "invocation_failed", message: "handler error: no" }
+}
+
+export type CallAsked = { id: String, function_id: String, arguments: Json, namespace: String? }
+export type CallAnswer = { function_call_id: String, function_id: String, content: Json, is_error: Bool, details: Json, duration_ms: Int }
+/// Calls a function for a conversation, within its limits and past its hooks, and gives what the model would read. Another worker uses this
+/// to act for a conversation. Without a turn nothing is allowed. A call that waits for somebody does not run: no turn is there to go on with it.
+export fn call_for as "function::call"(session_id: String, call: CallAsked): CallAnswer metadata { internal: true } {
+  const from = now()
+  const c = { ..call_of(call.id, call.function_id, call.arguments), namespace: call.namespace }
+  const t = load(session_id)
+  const came = judge(c, t.then(t => t.options.functions)) ?> {
+    Refused { code, why } => failed(why, code)
+    Goes => t.map(t => dispatched(c, t) ?> {
+      Ran(came) => came
+      Kept { call, hold, card } => failed("`${call.function_id}` waits for somebody to let it run, and only a turn can wait. It was not called.", "held")
+    }).or(failed("this conversation has no turn", "policy_denied"))
+  }
+  const ended = capped(came)
+  return { function_call_id: c.id, function_id: c.function_id, content: ended.content, is_error: ended.is_error, details: ended.details, duration_ms: now() - from }
 }

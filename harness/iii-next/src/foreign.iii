@@ -66,7 +66,7 @@ export fn ask_open as "ask::open"(
   if objects.len() > 1 { throw InvalidRequest { why: "a card carries at most one of `permission`, `trust`, `terminal` and `held_message`" } }
   if objects.any(o => !o.is_object() || o.text().bytes().len() > MOST_IN_CARD) { throw InvalidRequest { why: "what a card carries is a JSON object of at most ${MOST_IN_CARD} bytes" } }
   fault_of({ questions, about: request.about, expires_in_min: request.expires_in_min, on_expiry: request.on_expiry }, 0, 12) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
-  const harness = tree_of(session_id, 0).harness.filter(h => h != OURS_ID) ?> { Some(h) => h, None => throw InvalidRequest { why: "no other harness runs this conversation" } }
+  const harness = load(session_id).then(t => t.runner).map(r => r.harness) ?> { Some(h) => h, None => throw InvalidRequest { why: "no other harness runs this conversation" } }
   const at = now()
   const card = Ask {
     session_id, question_id, turn_id, questions, about: request.about.or(AskAbout {}), asked_at: at, state: Open, on_expiry: request.on_expiry.or("block"),
@@ -116,7 +116,7 @@ fn withdraw_cards(session_id: String, turn_id: String, reason: String) {
 
 const DELIVERY = 10000
 /// Gives an answer to the worker of the other harness. Who answered does it, and after a crash the clock.
-fn hand_over(session_id: String, question_id: String) execution { in_order } {
+fn give_answer(session_id: String, question_id: String) execution { in_order } {
   const a = load(session_id).then(t => t.cards.find(a => a.question_id == question_id && a.state == Answering)) ?> { Some(a) => a, None => { return } }
   const to = "${a.deliver_to.or("")}::harness::answer"
   const left = a.outcome == Some("dismissed")

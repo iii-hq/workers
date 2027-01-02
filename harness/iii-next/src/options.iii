@@ -56,7 +56,7 @@ fn over(new: SendOptions?, old: Options?, route: Route, began: Agent?): Options 
   const o = old.map(x => x.read_options()).or(SendOptions {})
   // The effort and the provider's own options go together: who names one of them replaces both.
   const effort = if n.thinking_level == None && n.provider_options == None { o } else { n }
-  return Options {
+  return as_held(Options {
     model: route.model, provider: route.provider, profile, picks: old.then(o => o.picks),
     functions: held_to(policy_after(o.functions, if began == None { n.functions } else { either(n.functions, config.default_functions) }), profile),
     skills: n.skills ?> { Some(s) => Some(s), None => o.skills },
@@ -65,7 +65,7 @@ fn over(new: SendOptions?, old: Options?, route: Route, began: Agent?): Options 
     max_turns: n.max_turns ?> { Some(x) => Some(x), None => o.max_turns },
     provider_options: effort.provider_options,
     thinking_level: effort.thinking_level,
-  }
+  }, old)
 }
 fn read_options(o: Options): SendOptions = SendOptions {
   functions: o.functions, metadata: o.metadata, max_output_tokens: o.max_output_tokens, max_turns: o.max_turns,
@@ -74,7 +74,7 @@ fn read_options(o: Options): SendOptions = SendOptions {
 fn held_to(p: FunctionPolicy?, a: Agent?): FunctionPolicy? = a.then(a => a.functions_policy) ?> { Some(most) => p.map(p => narrowed(p, most)), None => p }
 fn merged(old: Json?, new: Json?): Json? = new ?> {
   None => old
-  Some(n) => old ?> { None => Some(n), Some(o) => Some(n.over(o)) }
+  Some(n) => old ?> { None => Some(n), Some(o) => Some(folders_merged(o, n)) }
 }
 /// The folder that the conversation works in.
 fn folder_of(o: Options): String? = o.metadata.then(m => m.text_at("fs_scope.root"))

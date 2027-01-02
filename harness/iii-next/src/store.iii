@@ -2,7 +2,7 @@
 // tells of them. An agent does not reach the accessors either, see `private_to`.
 
 const OURS = "harness"
-const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS, ALARMS, WATCHED, LOG, MODELS, PROJECTS, SIGN_INS, RAN]
+const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS, ALARMS, WATCHED, LOG, MODELS, SIGN_INS, RAN, PROJECTS]
 
 fn claim_scopes() {
   call("state::claim-namespace", { functions_prefix: OURS, scopes: SCOPES }) with { timeout: 5000 } ?> {
@@ -31,8 +31,8 @@ fn ask(id: String, input: Json, within: Int = 5000, trace: String? = None): Json
   }
 }
 
-fn kept(scope: String, key: String): Json = ask("harness::state::get", { scope, key })
-fn all_kept(scope: String): Json[] = ask("harness::state::list", { scope }).items()
+fn owned(scope: String, key: String): Json = ask("harness::state::get", { scope, key })
+fn all_owned(scope: String): Json[] = ask("harness::state::list", { scope }).items()
 /// What is there now, or None when `value` is there.
 type Swap = { swapped: Bool, current: Json? }
 /// Writes `value` where `expected` is, and `null` takes the key away. `expected` is `null` for a key that is not there.
@@ -44,7 +44,7 @@ fn swap(scope: String, key: String, expected: Json, value: Json): Swap {
 fn put(scope: String, key: String, value: Json) { rewrite(scope, key, _ => value) }
 /// Writes what `by` makes of what is there.
 fn rewrite(scope: String, key: String, by: (Json) => Json) {
-  let old = kept(scope, key)
+  let old = owned(scope, key)
   while by(old) != old {
     const s = swap(scope, key, old, by(old))
     if s.swapped { return }

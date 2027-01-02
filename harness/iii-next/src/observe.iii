@@ -47,6 +47,12 @@ fn is_parked(t: Talk): Bool = t.watches.any(w => holds(w))
 
 /// The conversation that the running call was made for. The harness says so with each call that a model makes.
 fn asking(): String? = metadata().then(m => m.text_at("__harness_session"))
+fn turn_that_asks(function_id: String): Talk throws SendError = asking().then(id => load(id)).filter(t => is_running(t)) ?> {
+  Some(t) => t
+  None => throw InvalidRequest { why: "${function_id} only works inside an agent turn, for the conversation that the turn runs in" }
+}
+/// What the model would read, for a caller that is a program.
+fn plain_answer(came: Came): Json throws SendError = if came.is_error { throw InvalidRequest { why: text_of(came.content.items()) } } else { came.details }
 
 type ObserveAsk = {
   /// The session to observe for. In a turn it is the session of that turn.
@@ -268,7 +274,7 @@ fn ringing_at(args: Json?): Json throws SendError {
 
 /// A harness that starts observes again for all its conversations.
 fn observe_again() {
-  for v in all_kept(WATCHED) {
+  for v in all_owned(WATCHED) {
     const o = v.read<WatchOwner>() ?> { Some(o) => o, None => { continue } }
     Owners.set(o.id, o)
     const w = load(o.session_id).then(t => t.watches.find(w => w.id == o.id)) ?> { Some(w) => w, None => { forget_owner(o.id); continue } }

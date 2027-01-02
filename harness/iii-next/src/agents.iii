@@ -62,13 +62,11 @@ const EXTEND = "harness::agent::extend"
 const MOST_EXTENSIONS = 4
 type ExtendAnswer = { extended: Bool, profile: String, functions: Int, unavailable: String[], contracts_unread: String[]?, note: String }
 
-/// Adds the prompt of another agent profile, with the functions and skills that it preloads, to the conversation's own. Only for the model of a conversation.
+/// Adds the prompt of another agent profile, with the functions and skills that it preloads, to the conversation's own. Called from a turn, for the conversation of that turn.
 export fn extend_agent as "agent::extend"(
   /// The directory agent profile id whose prompt joins this session's.
   profile: String,
-): ExtendAnswer throws SendError {
-  throw InvalidRequest { why: "harness::agent::extend only works inside an agent turn, for the session the turn runs in: call it from a model turn, not directly" }
-}
+): Json throws SendError = plain_answer(extend_talk(call_of(uuid(), EXTEND, { profile }), turn_that_asks(EXTEND)?))?
 fn why_not_extend(a: Agent?, profile: String): String? {
   const own = a ?> { Some(a) => a, None => { return Some("harness::agent::extend works only in a session that runs as an agent profile; this one runs as none") } }
   if profile == "" { return Some("`profile` must name a directory agent profile id") }

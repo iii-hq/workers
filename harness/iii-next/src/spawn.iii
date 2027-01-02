@@ -51,6 +51,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   const o = options.or(SpawnOptions {})
   const from = if in_turn == None { None } else { parent }
   if from.map(p => p.leaf).or(false) { throw InvalidRequest { why: "a sub-agent starts no agents of its own, unless it was started with `options.orchestrator`" } }
+  from.then(p => o.filesystem_root.filter(f => boundary_of(p.options) == Workspace && !folder_of(p.options).map(r => [r]).or([]).concat(grants_of(p.session_id)).any(r => is_path(f) && is_in(f, r)))) ?> { Some(f) => throw InvalidRequest { why: "${f} is outside of the folders that are open to this conversation" }, None => {} }
   const name = display.map(d => d.name.trim().take(48)).or(preview_of(text).take(48))
 
   // The parent knows its child before the child begins, so that a stop in between finds it.
@@ -87,6 +88,8 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
     depth: parent.map(p => p.depth + 1).or(0), leaf: !o.orchestrator,
   }
   const before = load(id) != None
+  // What a person opened to the parent until now is open to the child, too.
+  if !before && in_turn != None { parent_id ?> { Some(p) => { const open = grants_of(p); if !open.is_empty() { put(GRANTS, id, open) } }, None => {} } }
   const own = child_options(o, from)
   const same = if before || names_prompt(o) { None } else { from.then(p => p.options.profile).map(a => a.id) }
   const given = { ..own, agent: either(either(agent, o.agent), same) }

@@ -32,22 +32,24 @@ resource FoldersFile = folder(setting "folders_file_path", "data/harness-folders
 /// A project was created, updated or deleted.
 export event on_projects_changed as "projects::on-changed"(revision: Int, project_id: String, change: String)
 
-fn project_file(key: String): Json {
+fn kept(key: String): Json {
+  const there = owned(PROJECTS, key)
+  if there != null { return there }
   const nothing: Json = {}
   const file = if key == "projects" { ProjectsFile } else { FoldersFile }
   return file.read_text() ?> { Ok(t) => t.json().filter(j => j.is_object()).or(nothing), Err(_) => nothing }
 }
-fn filed_under(key: String): Json = Some(kept(PROJECTS, key)).filter(v => v != null) ?> { Some(v) => v, None => project_file(key) }
 /// Changes what is kept. Another harness process may change it too, so `by` is asked again when what it read is gone.
 fn keep(key: String, by: (Json) => Json): Json {
   while true {
-    const there = kept(PROJECTS, key)
-    const old = if there == null { project_file(key) } else { there }
+    const stored = owned(PROJECTS, key)
+    const old = if stored == null { kept(key) } else { stored }
     const new = by(old)
-    if new == old || swap(PROJECTS, key, there, new).swapped { return new }
+    if new == old { return old }
+    if swap(PROJECTS, key, stored, new).swapped { return new }
   }
 }
-fn projects_now(): Projects = filed_under("projects").read<Projects>().or(Projects {})
+fn projects_now(): Projects = kept("projects").read<Projects>().or(Projects {})
 fn project_of(id: String?): Project? = id.then(i => projects_now().projects.find(p => p.id == i))
 
 fn has_path(folder: String, path: String): Bool = folder == "/" || path == folder || path.starts_with("${folder}/")
@@ -261,7 +263,7 @@ export fn projects_assign as "projects::assign"(session_ids: String[], project: 
 // ── the folders that the apps offer
 
 type FolderWritten = { folder: SavedFolder, project: SavedFolder }
-fn saved_folders(): SavedFolder[] = filed_under("folders").read<Folders>().or(Folders {}).folders.sorted_by(f => 0 - f.last_used_at)
+fn saved_folders(): SavedFolder[] = kept("folders").read<Folders>().or(Folders {}).folders.sorted_by(f => 0 - f.last_used_at)
 fn save_folder(path: String, name: String?): FolderWritten throws Refusal {
   const at = clean_folder(path)?
   const plain = at.split("/").last().filter(n => n != "").or("/")
