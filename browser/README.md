@@ -111,6 +111,15 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **If a page crashes.** Calls running or waiting on the page fail at once.
+  The tab sleeps and opens its last address again the next time you use it.
+  Unsaved changes, including text you typed, are lost. If someone is watching,
+  the worker opens the page again once. If it crashes again, the viewer waits
+  for you or the agent to act, for example with `browser::navigate`.
+  Incognito and attached sessions close with reason `crashed`. A tab you
+  lent the worker stays in your browser.
+  The worker leaves no core dumps of itself and of the Chromium it starts:
+  Linux would keep a crashed page alive until its dump is written.
 - **Windows of a site.** What a page opens with `window.open` or
   `target="_blank"` is a tab too, below the one that opened it; see
   [Windows that a site opens](#windows-that-a-site-opens).
@@ -1349,7 +1358,7 @@ with `iii.observe`:
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do), `conversation_id` when it was opened for a conversation. One that a site opened has `opener` and `by` too (see [Windows that a site opens](#windows-that-a-site-opens)) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good, including a private or attached session whose page crashed | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "closed", timestamp }` — `closed`: a window of a site's, by its own page or by a rule of the operator's |
 | `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), its `holder` did ([Who has a page](#who-has-a-page)), its `asks` ([What a page asks](#what-a-page-asks)), or how many things are wrong on it ([What went wrong on a page](#what-went-wrong-on-a-page); at most once a second for that) | `{ session_id, active, url, title, holder, asks, wrong, timestamp }` |
 | `browser::on-step` | none; filter on `input.session_id` | An agent began something in a tab, ended it, or its words changed ([What agents do](#what-agents-do)) | `{ session_id, step }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |

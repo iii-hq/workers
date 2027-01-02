@@ -700,6 +700,173 @@ async fn tabs_incognito_soft_errors_and_clear_browser_data() {
     client.shutdown_async().await;
 }
 
+/// Crash only the renderer of the tab under test, from a second connection
+/// that can still send commands while an evaluation is waiting.
+#[tokio::test]
+async fn page_crash_ends_the_call_and_reopens_the_tab_once_for_a_viewer() {
+    use browser::scrapling::cdp::CdpClient;
+    use serde_json::Value;
+
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |name: &str, payload: Value| {
+        client.call(CallRequest {
+            function_id: name.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(45_000),
+        })
+    };
+    timeout(Duration::from_secs(30), async {
+        while call("browser::sessions::list", json!({})).await.is_err() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("browser ready");
+    let url = serve_html("<title>one</title><input>");
+    let private = serve_html("<title>private</title>");
+    let open = async |url: &str, incognito: bool| {
+        let new = json!({ "url": url, "incognito": incognito });
+        call("browser::sessions::start", new).await.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let id = open(&url, false).await;
+    let other = open(&private, true).await;
+    let port = std::fs::read_to_string(h.data_dir.join("data/browser/profile/DevToolsActivePort"))
+        .unwrap();
+    let mut lines = port.lines();
+    let ws = format!(
+        "ws://127.0.0.1:{}{}",
+        lines.next().unwrap(),
+        lines.next().unwrap()
+    );
+    let browser = CdpClient::connect_websocket_url(&ws).await.unwrap();
+    let page = async |url: &str, previous: &str| {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let targets = browser
+                    .send("Target.getTargets", json!({}))
+                    .unwrap()
+                    .await
+                    .unwrap();
+                let mut pages = targets["targetInfos"].as_array().unwrap().iter();
+                if let Some(target) = pages
+                    .find(|t| t["type"] == "page" && t["url"] == url && t["targetId"] != previous)
+                {
+                    let id = target["targetId"].as_str().unwrap().to_string();
+                    let args = json!({ "targetId": id, "flatten": true });
+                    let attached = browser
+                        .send("Target.attachToTarget", args)
+                        .unwrap()
+                        .await
+                        .unwrap();
+                    return (id, browser.session(attached["sessionId"].as_str().unwrap()));
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("page at its own address")
+    };
+    let until = async |id: &str, active: Option<bool>| {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let list = call("browser::sessions::list", json!({})).await.unwrap();
+                let mut tabs = list["sessions"].as_array().unwrap().iter();
+                if tabs
+                    .find(|t| t["session_id"] == id)
+                    .map(|t| t["active"].as_bool().unwrap())
+                    == active
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("tab asleep or gone");
+    };
+
+    let (first, tab) = page(&url, "").await;
+    let evaluate = |expression: &str| {
+        call(
+            "browser::evaluate",
+            json!({
+                "session_id": id, "expression": expression, "timeout_ms": 30_000
+            }),
+        )
+    };
+    let running = evaluate("window.pending = new Promise(() => { window.started = true })");
+    tokio::pin!(running);
+    let started = async {
+        let check = json!({ "expression": "window.started" });
+        loop {
+            let answer = tab
+                .send("Runtime.evaluate", check.clone())
+                .unwrap()
+                .await
+                .unwrap();
+            if answer["result"]["value"] == true {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        answer = &mut running => panic!("evaluation ended early: {answer:?}"),
+        ready = timeout(Duration::from_secs(15), started) => ready.expect("evaluation began"),
+    }
+    let _crash = tab.send("Page.crash", json!({})).unwrap();
+    let error = timeout(Duration::from_secs(10), running)
+        .await
+        .expect("evaluation still waiting")
+        .unwrap_err();
+    assert!(error.to_string().contains("page crashed"), "{error}");
+    until(&id, Some(false)).await;
+    let steps = call("browser::steps::read", json!({ "session_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(steps["steps"][0]["ok"], false, "{steps}");
+    let title = evaluate("document.title").await.unwrap();
+    assert_eq!(title["value"], "one", "{title}");
+
+    // Crash every page the viewer gets, including the automatic replacement.
+    let watch = || {
+        call(
+            "browser::screencast::start",
+            json!({ "session_id": id, "viewer_id": "pane" }),
+        )
+    };
+    let (second, tab) = page(&url, &first).await;
+    watch().await.unwrap();
+    let _crash = tab.send("Page.crash", json!({})).unwrap();
+    let (_, replacement) = page(&url, &second).await;
+    watch().await.unwrap();
+    let _crash = replacement.send("Page.crash", json!({})).unwrap();
+    until(&id, Some(false)).await;
+    for _ in 0..3 {
+        let error = watch().await.unwrap_err();
+        assert!(error.to_string().contains("page crashed"), "{error}");
+    }
+    // A console can ask for a still when it cannot get a live picture.
+    let still = json!({ "session_id": id, "by": "person" });
+    let error = call("browser::screenshot", still).await.unwrap_err();
+    assert!(error.to_string().contains("page crashed"), "{error}");
+    until(&id, Some(false)).await;
+    assert_eq!(evaluate("document.title").await.unwrap()["value"], "one");
+
+    let (_, tab) = page(&private, "").await;
+    let _crash = tab.send("Page.crash", json!({})).unwrap();
+    until(&other, None).await;
+    client.shutdown_async().await;
+}
+
 /// The live view: an animated page keeps producing screencast frames, they
 /// reach an observer of `browser::on-frame-event` for the tab, and opening
 /// (and watching) a second tab does not freeze the first — the regression a
