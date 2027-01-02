@@ -128,6 +128,8 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
+  /** What a merge starts with in it: read it with `ownSettings`. */
+  repositories?: unknown
 }
 
 export interface ProjectList {
@@ -212,6 +214,7 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
+  if ('repositories' in record) project.repositories = record.repositories
   return project
 }
 
@@ -260,6 +263,8 @@ export async function createProject(input: {
   autocompact?: AutocompactSetting
   /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
   skip_permissions?: ProjectSkipPermissions
+  /** Only the fields named change; `null` follows the setting for all. */
+  repositories?: Record<string, unknown>
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -275,6 +280,8 @@ export async function updateProject(input: {
   account?: ProjectAccount
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
+  /** Only the fields named change; `null` follows the setting for all. */
+  repositories?: Record<string, unknown>
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -287,6 +294,8 @@ export async function updateProject(input: {
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
+  if (input.repositories !== undefined)
+    payload.repositories = input.repositories
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 

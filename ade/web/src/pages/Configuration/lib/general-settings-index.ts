@@ -11,12 +11,21 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  repositories: 'settings-general-repositories',
+  agentCredits: 'settings-general-agent-credits',
+  mergeMethod: 'settings-general-merge-method',
+  diffs: 'settings-general-diffs',
+  diffLayout: 'settings-general-diff-layout',
+  diffColors: 'settings-general-diff-colors',
+  diffWhitespace: 'settings-general-diff-whitespace',
+  diffFiles: 'settings-general-diff-files',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  openItems: 'settings-general-open-items',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -68,6 +77,38 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: ['Appearance'],
     keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
     anchor: A.clock,
+  },
+  { key: 'diffs', label: 'Diffs', trail: [], anchor: A.diffs },
+  {
+    key: 'diff-layout',
+    label: 'Diff layout',
+    trail: ['Diffs'],
+    description: 'Show diffs stacked or side by side.',
+    keywords: ['split', 'stacked', 'unified', 'side by side', 'changes'],
+    anchor: A.diffLayout,
+  },
+  {
+    key: 'diff-colors',
+    label: 'Diff colors',
+    trail: ['Diffs'],
+    description: 'Colors for added and removed lines, and for their counts.',
+    keywords: ['colour', 'color blind', 'red', 'green', 'blue', 'orange'],
+    anchor: A.diffColors,
+  },
+  {
+    key: 'diff-whitespace',
+    label: 'Hide whitespace changes',
+    trail: ['Diffs'],
+    keywords: ['spaces', 'tabs', 'indent', 'line ends', 'diff'],
+    anchor: A.diffWhitespace,
+  },
+  {
+    key: 'diff-files',
+    label: 'Default diff file state',
+    trail: ['Diffs'],
+    description: 'Start with files expanded or collapsed.',
+    keywords: ['fold', 'collapse', 'expand', 'open', 'closed', 'code'],
+    anchor: A.diffFiles,
   },
   {
     key: 'notifications',
@@ -126,6 +167,41 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'open-items',
+    label: 'Open pull requests and issues here',
+    trail: ['Chat'],
+    description: 'Beside the chat, instead of on the website.',
+    keywords: ['pr', 'link', 'website', 'browser', 'tab'],
+    anchor: A.openItems,
+  },
+]
+
+/** Repositories, on a harness that keeps them. */
+const REPOSITORY_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'repositories',
+    label: 'Repositories',
+    trail: [],
+    anchor: A.repositories,
+  },
+  {
+    key: 'agent-credits',
+    label: 'Remove agent credits when merging',
+    trail: ['Repositories'],
+    description:
+      'What agents write about themselves, when you merge in the console.',
+    keywords: ['co-author', 'claude', 'codex', 'squash', 'commit message'],
+    anchor: A.agentCredits,
+  },
+  {
+    key: 'merge-method',
+    label: 'Default merge method',
+    trail: ['Repositories'],
+    description: 'What a pull request is merged with.',
+    keywords: ['squash', 'rebase', 'pr'],
+    anchor: A.mergeMethod,
   },
 ]
 
@@ -375,12 +451,14 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    repositories?: boolean
     terminalSessions?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
+    ...(chat.repositories ? REPOSITORY_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),

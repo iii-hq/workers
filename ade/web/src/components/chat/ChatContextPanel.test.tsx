@@ -25,8 +25,15 @@ const mocks = vi.hoisted(() => ({
   unregister: vi.fn(),
   autoFix: vi.fn(),
   openConversation: vi.fn(),
+  beside: vi.fn(),
+  needsOpener: vi.fn(),
 }))
 
+vi.mock('@/lib/open-item', async (original) => ({
+  ...(await original<typeof import('@/lib/open-item')>()),
+  openItemHere: mocks.beside,
+  useNeedsOpener: mocks.needsOpener,
+}))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: () => Promise.resolve({ call: mocks.call }),
 }))
@@ -217,6 +224,7 @@ beforeEach(() => {
   mocks.unregister.mockReset()
   mocks.autoFix.mockReset()
   mocks.openConversation.mockReset()
+  mocks.beside.mockReset().mockReturnValue(false)
 })
 
 afterEach(() => {
@@ -239,6 +247,64 @@ describe('ChatContextPanel', () => {
     expect(text).toContain('Branch PR')
     expect(text).toContain('#9 · open')
     expect(text).toContain('1 failing')
+  })
+
+  it('opens a pull request beside the chat, else on the website', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const view = await render(chat('main', { workingDir: '/work/repo' }))
+    const url = 'https://github.com/o/r/pull/9'
+    const row = view.querySelector('[aria-label^="#9 Branch"]') as HTMLElement
+    const press = (type: string, how: MouseEventInit = {}) =>
+      act(() => {
+        const init = { bubbles: true, cancelable: true, ...how }
+        row.dispatchEvent(new MouseEvent(type, init))
+      })
+    // Without the accounts at hand every click would go to the website.
+    expect(mocks.needsOpener).toHaveBeenLastCalledWith(true)
+    mocks.beside.mockReturnValue(true)
+    press('click')
+    expect(mocks.beside.mock.calls).toEqual([[url]])
+    expect(website).not.toHaveBeenCalled()
+
+    // As a link takes them.
+    press('click', { metaKey: true })
+    press('click', { ctrlKey: true })
+    press('auxclick', { button: 1 })
+    press('auxclick', { button: 2 })
+    // One of the row's own buttons isn't the row.
+    const inner = row.appendChild(document.createElement('a'))
+    act(() => {
+      const init = { bubbles: true, cancelable: true, button: 1 }
+      inner.dispatchEvent(new MouseEvent('auxclick', init))
+    })
+    inner.remove()
+    expect(mocks.beside).toHaveBeenCalledTimes(1)
+    expect(website.mock.calls.map(([to]) => to)).toEqual([url, url, url])
+
+    // The page can't show it.
+    mocks.beside.mockReturnValue(false)
+    press('click')
+    expect(website).toHaveBeenCalledTimes(4)
+    website.mockRestore()
+  })
+
+  it('opens an issue among the links beside the chat as well', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const issue = 'https://code.example/quay/tide/issues/7'
+    await render(
+      chat('main', { messages: [say(`${issue} and https://docs.rs/b`)] }),
+    )
+    expect(mocks.needsOpener).toHaveBeenLastCalledWith(true)
+    const press = (url: string) =>
+      act(() => byText(url)?.closest('button')?.click())
+    mocks.beside.mockReturnValue(true)
+    press(issue)
+    expect(mocks.beside.mock.calls).toEqual([[issue]])
+    expect(website).not.toHaveBeenCalled()
+    mocks.beside.mockReturnValue(false)
+    press('https://docs.rs/b')
+    expect(website.mock.calls[0]?.[0]).toBe('https://docs.rs/b')
+    website.mockRestore()
   })
 
   it('opens the IDE source control from the changes row', async () => {

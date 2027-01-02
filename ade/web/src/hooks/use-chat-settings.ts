@@ -25,6 +25,7 @@ import {
   parseClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
+import type { RepositorySettings } from '@/lib/repository-settings'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
@@ -211,6 +212,8 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** Changes the fields named of `repositories`, for every project. */
+  setRepositories: (patch: Partial<RepositorySettings>) => Promise<void>
   /** Where Claude Code compacts its chats: null as [`claudeCode`] is. */
   claudeAutoCompact: ClaudeAutoCompact | null
   /** A rejection is thrown back with the shown value restored. */
@@ -260,6 +263,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      setRepositories: async (repositories) =>
+        set(await setChatSettings({ repositories })),
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
       setClaudeAutoCompact,
     }),

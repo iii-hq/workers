@@ -143,6 +143,38 @@
         },
         "type": "object"
       },
+      "MergeMethod": {
+        "description": "How a pull request goes in.",
+        "enum": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "type": "string"
+      },
+      "RepositoriesConfig": {
+        "description": "The Chat setting, with every field.",
+        "properties": {
+          "merge_method": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MergeMethod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The method a merge starts with. `null`: the one last chosen on the device."
+          },
+          "remove_agent_credits": {
+            "default": true,
+            "description": "The lines agents put about themselves into a merge or squash message are taken out.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
@@ -209,6 +241,18 @@
           "carry_on": false
         },
         "description": "What a conversation does at its provider's usage limit: `carry_on`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `limits`, which reads here as the default."
+      },
+      "repositories": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/RepositoriesConfig"
+          }
+        ],
+        "default": {
+          "merge_method": null,
+          "remove_agent_credits": true
+        },
+        "description": "What a merge from the console starts with (`crate::repositories`), for every project that says nothing else. Always in the answer: clients hide its controls on a harness without it."
       },
       "titles": {
         "allOf": [

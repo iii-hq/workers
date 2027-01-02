@@ -430,6 +430,7 @@ harness::projects::list  read
 harness::projects::update  never
 harness::projects::upsert  never
 harness::regenerate-title  asks
+harness::repositories::settings  asks
 harness::retry  each time
 harness::send  never
 harness::session-tree  asks

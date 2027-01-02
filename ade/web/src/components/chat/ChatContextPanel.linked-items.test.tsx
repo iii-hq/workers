@@ -10,6 +10,7 @@ import {
   setChatCapabilitiesForTests,
 } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { setItemOpener } from '@/lib/open-item'
 import type { Conversation } from '@/types/chat'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -150,6 +151,29 @@ describe('what a chat is linked to, in the Context panel', () => {
     expect(section?.textContent).toContain('#7The till is stuck')
     expect(section?.textContent).toContain('GitLab · acme/shop')
     expect(section?.textContent).toContain('In review')
+  })
+
+  it('opens one beside the chat, and on its website from the menu', async () => {
+    const website = vi.spyOn(window, 'open').mockReturnValue(null)
+    const beside = vi.fn(() => true)
+    const signOut = setItemOpener(beside)
+    const section = await render([issue])
+    const row = section?.querySelector<HTMLElement>('[aria-label^="#7 "]')
+    act(() => row?.click())
+    expect(beside.mock.calls).toEqual([[issue.url]])
+    expect(website).not.toHaveBeenCalled()
+    act(() => {
+      row?.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, metaKey: true }),
+      )
+    })
+    await choose(section, '#7', 'Open in GitLab')
+    expect(beside).toHaveBeenCalledTimes(1)
+    expect(website.mock.calls.map(([to]) => to)).toEqual([issue.url, issue.url])
+    signOut()
+    act(() => row?.click())
+    expect(website).toHaveBeenCalledTimes(3)
+    website.mockRestore()
   })
 
   it('shows a finished issue as done, and one that was dropped as neither', async () => {

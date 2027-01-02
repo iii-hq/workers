@@ -346,10 +346,10 @@
   color: var(--color-ink);
 }
 [data-iii-ui="github"] .gh-ui-rv-add {
-  color: var(--color-ok);
+  color: var(--diff-addition, var(--color-ok));
 }
 [data-iii-ui="github"] .gh-ui-rv-del {
-  color: var(--color-alert);
+  color: var(--diff-deletion, var(--color-alert));
 }
 [data-iii-ui="github"] .gh-ui-rv-hunk {
   color: var(--color-ink-faint);

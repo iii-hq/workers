@@ -317,6 +317,10 @@
   matches one, tell the person why." An agent refused an env file went looking
   for the path instead of saying the file is protected. Both cases still read
   byte-identically, and the code stays `C211`.
+- **Diffs follow the console's diff settings** (Settings, Diffs). "Split view" in a diff's menu
+  changes the setting, so the next diff opens the same way, a commit's preview too; an old pane's
+  split view becomes the setting once. "Hide whitespace" starts as the setting says and can differ
+  in this pane until the page is loaded anew or the setting changes. The file tree, the tabs and the counts take the chosen colours.
 - **A `shell::status` or `shell::kill` `S211` says where the job went.** After
   `no such job: <id>` the message adds that job records live in this worker's
   memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
@@ -347,6 +351,8 @@
   `on-turn-completed`, and calls every function with `iii.call`. The console
   page observes the same functions and renders `shell::*` calls through
   `host.functionCalls`.
+- The counts above a diff agree with it when more than some 200 lines changed. They counted
+  everything between the first and the last change.
 - **Dot entries show in the explorer by default** (`.github`, `.gitignore`,
   `.cargo`…), as in other IDEs; the eye in the header still hides them, and
   git's own `.git` folder stays out. The choice is saved as `hideDotfiles`;

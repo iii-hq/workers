@@ -230,6 +230,11 @@ rules:
   - '!shell::worktree::*'
   - '!run::start'
   - '!ade::conversations::*'
+  # The views a person saved on the pull requests and issues pages are theirs
+  # to change. Reading them asks the person: they name private repositories.
+  - '!ade::saved-views::save'
+  - '!ade::saved-views::change'
+  - '!ade::saved-views::delete'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
   # An agent that can write here can rewrite its own transcript; the raw
   # store protocol (session::store::*) bypasses every invariant. Reads stay

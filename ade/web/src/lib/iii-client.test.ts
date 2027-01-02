@@ -28,6 +28,7 @@ function fakeSdk() {
   const calls: CallRequest[] = []
   const observed: Array<{ source: ObserveSource; target: unknown }> = []
   const disposed: string[] = []
+  const states: ((state: string) => void)[] = []
   const sdk = {
     registerFunction(
       id: string,
@@ -54,6 +55,10 @@ function fakeSdk() {
       observed.push({ source, target })
       return {
         id,
+        onStateChange: (listener: (state: string) => void) => {
+          states.push(listener)
+          return () => {}
+        },
         dispose: async () => {
           disposed.push(id)
         },
@@ -62,7 +67,7 @@ function fakeSdk() {
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk
-  return { sdk, functions, registered, calls, observed, disposed }
+  return { sdk, functions, registered, calls, observed, disposed, states }
 }
 
 const BROWSER_ID = 'console-test'
@@ -386,6 +391,19 @@ describe('namespaced browser connection', () => {
 
     expect(client.connection.composeNamespace).toBe('alpha')
     expect(client.connection.composeFile).toBe('/b/worker-compose.yaml')
+  })
+
+  it('says when an observer is active, to whoever asks for it', () => {
+    const { sdk, states } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    client.observe('session::on-created', SDK_ID)
+    expect(states).toHaveLength(0)
+    const heard: string[] = []
+    client.observe('session::on-created', SDK_ID, undefined, (state) =>
+      heard.push(state),
+    )
+    for (const state of ['active', 'suspended']) states[0]?.(state)
+    expect(heard).toEqual(['active', 'suspended'])
   })
 
   it('observes with capture, never deliver, and resolves engine sources in default', () => {

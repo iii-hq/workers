@@ -1,17 +1,27 @@
-import type { FileDiffOptions, PostRenderPhase } from '@pierre/diffs'
+import { useDiffPrefs } from '@iii-workers/editor-prefs'
+import {
+  cloneFileDiffMetadata,
+  type FileDiffOptions,
+  type PostRenderPhase,
+} from '@pierre/diffs'
 import type { Editor, EditorOptions } from '@pierre/diffs/edit'
-import { EditProvider, MultiFileDiff } from '@pierre/diffs/react'
+import { EditProvider, FileDiff as PierreFileDiff } from '@pierre/diffs/react'
 import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import { useTheme } from '@/hooks/use-theme'
+import { parseFileDiff } from '@/lib/file-diff-parse'
 import { FILE_DIFF_THEME } from '@/lib/file-diff-theme'
 import { cn } from '@/lib/utils'
+import { Button } from './Button'
+import { CodeEditor } from './CodeEditor'
+import { fileDiffNotes } from './file-diff-notes'
 
 type PierreEditorConstructor = new (
   options?: EditorOptions<undefined>,
@@ -40,12 +50,14 @@ export interface FileDiffProps {
   /** Pass empty `contents` for a created (old) / deleted (new) file. */
   oldFile: FileDiffSide
   newFile: FileDiffSide
+  /** Unset, it follows the person's setting, as the next options do. Split
+   * needs room: in a narrow place the diff is stacked either way. */
   diffStyle?: 'unified' | 'split'
   /** Long lines wrap by default; `'scroll'` preserves strict columns. */
   overflow?: 'scroll' | 'wrap'
   /** Intraline emphasis. `'none'` keeps only whole-line highlighting. */
   lineDiffType?: 'word-alt' | 'word' | 'char' | 'none'
-  /** Ignore leading/trailing whitespace when computing changed lines. */
+  /** Leave out changes in spaces, tabs and line ends, like `git diff -w`. */
   ignoreWhitespace?: boolean
   /** Render the file body folded; useful for collapse-all review controls. */
   collapsed?: boolean
@@ -62,15 +74,6 @@ export interface FileDiffProps {
   /** Existing review region to focus when an activated context action disappears. */
   contextExpansionFocusFallback?: RefObject<HTMLElement | null>
   className?: string
-}
-
-/**
- * Pierre treats two diffs with the same `cacheKey` as one render and defaults
- * the key to the file name, so a read-only diff whose text changes would keep
- * showing its first render. The editor relies on that stable default instead.
- */
-function keyedByText(file: FileDiffSide): FileDiffSide & { cacheKey: string } {
-  return { ...file, cacheKey: `${file.name}\0${file.contents}` }
 }
 
 // Pierre 1.3 renders context expanders as unnamed divs. Its supported render
@@ -199,9 +202,67 @@ function makeContextExpandersAccessible(
   if (target?.isConnected) target.focus({ preventScroll: true })
 }
 
+/** So long nobody types before the diff below compares again. */
+const REST_MS = 400
+
+/** Edits a file whose diff is too slow to compare with every change. */
+function EditAbove({
+  file,
+  onChange,
+  onRest,
+}: {
+  file: FileDiffSide
+  onChange?(contents: string): void
+  /** Once nobody types for a moment. */
+  onRest(contents: string): void
+}) {
+  const [text, setText] = useState(file.contents)
+  const rest = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(rest.current), [])
+  return (
+    <CodeEditor
+      value={text}
+      onChange={(next) => {
+        setText(next)
+        onChange?.(next)
+        clearTimeout(rest.current)
+        rest.current = setTimeout(() => onRest(next), REST_MS)
+      }}
+      language="plaintext"
+      aria-label={`Edit ${file.name}`}
+      className="h-96"
+      lineNumbers
+      fill
+    />
+  )
+}
+
+/** Two halves need about 40 characters each: below that a diff is stacked. */
+const SPLIT_MIN_WIDTH = 640
+
+/** Whether the place a diff is drawn in, not the window, is too narrow for
+ * two halves. Measured before the first paint; a little more width is needed
+ * to go back, so a scrollbar can't make it flicker. */
+function useTooNarrow(place: HTMLElement | null, wanted: boolean): boolean {
+  const [narrow, setNarrow] = useState(false)
+  useLayoutEffect(() => {
+    if (!place || !wanted || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      const { width } = place.getBoundingClientRect()
+      // Hidden, as in a tab in the background: nothing to go by.
+      if (width > 0)
+        setNarrow((was) => width < SPLIT_MIN_WIDTH + (was ? 24 : 0))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(place)
+    return () => observer.disconnect()
+  }, [place, wanted])
+  return narrow
+}
+
 /**
- * The console's one file-diff surface — `@pierre/diffs`'s `MultiFileDiff`
- * pinned to the console's diff conventions and following the active theme.
+ * The console's one file-diff surface — `@pierre/diffs`'s `FileDiff` pinned to the console's diff conventions and following the active theme.
  * The diff is computed from the two full file bodies, so callers never
  * parse or ship patch text. Shared with injected worker UI through
  * `@iii-dev/console-ui` for the same reason as `CodeEditor`: the diff
@@ -210,10 +271,10 @@ function makeContextExpandersAccessible(
 export function FileDiff({
   oldFile,
   newFile,
-  diffStyle = 'unified',
+  diffStyle: ownDiffStyle,
   overflow = 'wrap',
   lineDiffType = 'word-alt',
-  ignoreWhitespace = false,
+  ignoreWhitespace: ownIgnoreWhitespace,
   collapsed = false,
   expandUnchanged = false,
   disableFileHeader = false,
@@ -224,6 +285,16 @@ export function FileDiff({
   className,
 }: FileDiffProps) {
   const [theme] = useTheme()
+  const [prefs] = useDiffPrefs()
+  // Shown for this file, until the setting is switched.
+  const file = `${oldFile.name}\0${newFile.name}`
+  const [whitespaceOf, setWhitespaceOf] = useState<string | null>(null)
+  if (whitespaceOf !== null && !prefs.diffIgnoreWhitespace)
+    setWhitespaceOf(null)
+  const ignoreWhitespace =
+    ownIgnoreWhitespace ??
+    // Who edits a file has to see all that they change.
+    (prefs.diffIgnoreWhitespace && whitespaceOf !== file && !edit)
   const [EditorConstructor, setEditorConstructor] =
     useState<PierreEditorConstructor | null>(null)
   const [editLoadFailed, setEditLoadFailed] = useState(false)
@@ -274,45 +345,115 @@ export function FileDiff({
     },
     [EditorConstructor],
   )
+
+  // Callers pass inline `{ name, contents }`: keyed on their values, an
+  // unrelated render or a style or theme switch reuses the diff there is.
+  const given = useMemo(
+    () =>
+      parseFileDiff(
+        { name: oldFile.name, contents: oldFile.contents },
+        { name: newFile.name, contents: newFile.contents },
+        ignoreWhitespace,
+      ),
+    [
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newFile.contents,
+      ignoreWhitespace,
+    ],
+  )
+  // Pierre's editor compares the files again, in full, while one types. The
+  // text the caller gives decides, not the draft: that can be quick by now.
+  const editsAbove = edit && !given.quick
+  // It counts until the caller gives another file or another text.
+  const [draft, setDraft] = useState<{
+    name: string
+    over: string
+    contents: string
+  } | null>(null)
+  const newText =
+    editsAbove &&
+    draft?.name === newFile.name &&
+    draft.over === newFile.contents
+      ? draft.contents
+      : newFile.contents
+  const [place, setPlace] = useState<HTMLElement | null>(null)
+  const wantsSplit =
+    (ownDiffStyle ?? (prefs.diffLayout === 'split' ? 'split' : 'unified')) ===
+      'split' &&
+    // A new or a deleted file would be half a page of nothing.
+    oldFile.contents !== '' &&
+    newText !== ''
+  const tooNarrow = useTooNarrow(place, wantsSplit)
+  const diffStyle = wantsSplit && !tooNarrow ? 'split' : 'unified'
+  const parsed = useMemo(
+    () =>
+      newText === newFile.contents
+        ? given
+        : parseFileDiff(
+            { name: oldFile.name, contents: oldFile.contents },
+            { name: newFile.name, contents: newText },
+            ignoreWhitespace,
+          ),
+    [
+      given,
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newFile.contents,
+      newText,
+      ignoreWhitespace,
+    ],
+  )
+  const { fileDiff, simplified, tokenizeMaxLineLength } = parsed
   const editState = resolveFileDiffEditState(
     edit,
-    EditorConstructor !== null,
-    editLoadFailed,
+    editsAbove || EditorConstructor !== null,
+    editLoadFailed && !editsAbove,
   )
   useEffect(() => {
     if (editState !== null) onEditStateChange?.(editState)
   }, [editState, onEditStateChange])
-  const editing = editState === 'ready'
+  const editing = editState === 'ready' && !editsAbove
 
-  // MultiFileDiff re-runs the whole diff whenever either file object or
-  // `options.parseDiffOptions` is a new object (its parse is memoized on
-  // their identity), and callers pass inline `{ name, contents }`: keyed
-  // on their values, an unrelated render or a style or theme switch
-  // reuses the diff it already has. Read-only sides also carry their text
-  // as Pierre's cache key (see keyedByText).
-  const stableOldFile = useMemo(
-    () =>
-      editing
-        ? { name: oldFile.name, contents: oldFile.contents }
-        : keyedByText({ name: oldFile.name, contents: oldFile.contents }),
-    [oldFile.name, oldFile.contents, editing],
-  )
-  const stableNewFile = useMemo(
-    () =>
-      editing
-        ? { name: newFile.name, contents: newFile.contents }
-        : keyedByText({ name: newFile.name, contents: newFile.contents }),
-    [newFile.name, newFile.contents, editing],
+  // Pierre treats two diffs with the same `cacheKey` as one render, so a
+  // read-only diff carries all that it shows. The editor relies on Pierre's
+  // stable default, the names, and writes into the diff it is given.
+  const shownDiff = useMemo(
+    () => ({
+      ...(editing ? cloneFileDiffMetadata(fileDiff) : fileDiff),
+      cacheKey: editing
+        ? undefined
+        : JSON.stringify([
+            oldFile.name,
+            oldFile.contents,
+            newFile.name,
+            newText,
+            ignoreWhitespace,
+          ]),
+    }),
+    [
+      fileDiff,
+      editing,
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newText,
+      ignoreWhitespace,
+    ],
   )
   const parseDiffOptions = useMemo(
     () => ({ ignoreWhitespace }),
     [ignoreWhitespace],
   )
+
   const options = useMemo<FileDiffOptions<undefined>>(
     () => ({
       diffStyle,
       overflow,
-      lineDiffType,
+      lineDiffType: simplified ? 'none' : lineDiffType,
+      tokenizeMaxLineLength,
       collapsed,
       expandUnchanged,
       disableFileHeader,
@@ -320,6 +461,7 @@ export function FileDiff({
       theme: FILE_DIFF_THEME,
       themeType: theme,
       onPostRender(container, _instance, phase) {
+        setPlace(phase === 'unmount' ? null : container)
         makeContextExpandersAccessible(
           container,
           phase,
@@ -329,9 +471,16 @@ export function FileDiff({
       unsafeCSS: `
         /* Keep semantic fills separate from Shiki's ANSI placeholders. */
         :host {
-          --diffs-addition-color-override: var(--color-ok);
-          --diffs-deletion-color-override: var(--color-alert-strong);
+          --diffs-addition-color-override: var(--diff-addition, var(--color-ok));
+          --diffs-deletion-color-override: var(--diff-deletion, var(--color-alert-strong));
           --diffs-modified-color-override: var(--color-accent);
+        }
+ /* Name the change bars for screen readers, as T3 Code does. */
+ [data-indicators="bars"] [data-line][data-line-type="change-deletion"]::before {
+ content: "" / "Removed";
+        }
+ [data-indicators="bars"] [data-line][data-line-type="change-addition"]::before {
+ content: "" / "Added";
         }
  [data-gutter] [data-line-number-content] {
  color: var(--diffs-fg-number);
@@ -373,6 +522,8 @@ export function FileDiff({
       diffStyle,
       overflow,
       lineDiffType,
+      simplified,
+      tokenizeMaxLineLength,
       collapsed,
       expandUnchanged,
       disableFileHeader,
@@ -383,9 +534,8 @@ export function FileDiff({
   )
 
   const diff = (
-    <MultiFileDiff
-      oldFile={stableOldFile}
-      newFile={stableNewFile}
+    <PierreFileDiff
+      fileDiff={shownDiff}
       edit={editing}
       editorOptions={editing ? editorOptions : undefined}
       className={cn('[--diffs-font-family:var(--font-code)]', className)}
@@ -396,14 +546,63 @@ export function FileDiff({
     />
   )
 
+  const notes = collapsed
+    ? []
+    : fileDiffNotes({
+        parsed,
+        oldText: oldFile.contents,
+        newText,
+        marksWords: lineDiffType !== 'none',
+        editsAbove,
+      })
+
+  const said = notes.length > 0 && (
+    <div className="flex flex-wrap items-center gap-x-2 px-3 py-2 text-meta text-ink-faint">
+      <span>{notes.join(' ')}</span>
+      {/* Not while it is edited: another diff would drop what was typed. */}
+      {parsed.hidden !== null &&
+        ownIgnoreWhitespace === undefined &&
+        !editing && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setWhitespaceOf(file)}
+          >
+            Show whitespace
+          </Button>
+        )}
+    </div>
+  )
+
   if (editing) {
-    return <EditProvider createEditor={createEditor}>{diff}</EditProvider>
+    return (
+      <>
+        {said}
+        <EditProvider createEditor={createEditor}>{diff}</EditProvider>
+      </>
+    )
   }
 
   return (
     <>
+      {said}
+      {editsAbove && !collapsed && (
+        <EditAbove
+          key={newFile.name}
+          // Folded and opened again it goes on with the draft.
+          file={{ name: newFile.name, contents: newText }}
+          onChange={onChange}
+          onRest={(contents) =>
+            setDraft({
+              name: newFile.name,
+              over: newFile.contents,
+              contents,
+            })
+          }
+        />
+      )}
       {diff}
-      {edit && (
+      {edit && !editsAbove && (
         <span
           role={editState === 'error' ? 'alert' : 'status'}
           className="sr-only"

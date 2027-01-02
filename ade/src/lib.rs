@@ -15,6 +15,7 @@ pub mod onboarding;
 pub mod origin;
 pub mod probe;
 pub mod proxy;
+pub mod saved_views;
 pub mod server;
 pub mod telemetry;
 pub mod ui;

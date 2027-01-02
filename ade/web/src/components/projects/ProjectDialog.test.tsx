@@ -817,6 +817,48 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     })
   })
 
+  it('keeps a merge method of its own, and gives it up again', async () => {
+    engineWith()
+    const own = { ...billing, repositories: { merge_method: 'rebase' } }
+    render({ project: own, initialFolders: undefined, save: saveProject })
+    expect(document.body.textContent).not.toContain('Default merge method')
+    act(() =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        repositories: { merge_method: 'squash' },
+      }),
+    )
+    const choice = (label: string) =>
+      [...document.querySelectorAll('fieldset')]
+        .find((one) => one.textContent?.includes('Default merge method'))
+        ?.querySelector<HTMLInputElement>(`input[id$="-${label}"]`)
+    expect(choice('rebase')?.checked).toBe(true)
+    engine.calls.length = 0
+    act(() => choice('inherit')?.click())
+    expect(document.body.textContent).toContain('Now: Squash and merge.')
+    const credits = [...document.querySelectorAll('fieldset')].find((one) =>
+      one.textContent?.includes('Agent credits when merging'),
+    )
+    expect(credits?.textContent).toContain('Global setting (Removed)')
+    act(() =>
+      credits?.querySelector<HTMLInputElement>('input[id$="-off"]')?.click(),
+    )
+    await act(async () => {
+      button('Save')?.click()
+    })
+    expect(
+      engine.calls.filter(([fn]) => fn === 'harness::projects::update'),
+    ).toEqual([
+      [
+        'harness::projects::update',
+        {
+          id: 'prj_billing',
+          repositories: { merge_method: null, remove_agent_credits: false },
+        },
+      ],
+    ])
+  })
+
   it('reads an older project without the field as Default, and a rename leaves it out', async () => {
     engineWith()
     engine.calls.length = 0

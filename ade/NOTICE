@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos in the console, and how it compares files
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -48,6 +48,48 @@ provider-llamacpp and provider-sarvam name the source in the file. In
 judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
 1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
 TypeSafe's from its site's icon.
+
+web/src/pages/Items, the pull requests page and the issues page, take their
+layout, their rules and much of their code from T3 Code
+(https://github.com/pingdotgg/t3code, commit
+2fe9a2bc0c5, apps/web/src/components/pullRequest, components/issue and
+components/diffs, packages/client-runtime/src). The files that do say so in
+their first line. They are under the MIT License above.
+web/src/lib/logos/trackers.ts takes the logos of GitLab and Jira from the same
+commit; Jira's is drawn in its blue.
+web/src/pages/Items/detail/files/change-kinds.ts and file-order.ts are its rules
+for what is a test or generated, and for the order of files (commit a8d4826c8bb,
+packages/shared/src/changedFileKind.ts and
+packages/client-runtime/src/diffFileOrder.ts).
+web/src/pages/Items/detail/references/github.ts and gitlab.ts, and their tests,
+are its rules for `#123`, `@name` and commits (commit 4afcb06d739,
+packages/source-control-github and packages/source-control-gitlab,
+src/shared/referenceAutolinks.ts).
+web/src/pages/Items/detail/files/use-scroll-restore.ts, and its test, bring the
+code back to the line it was left at (commit d6398f34a21,
+apps/web/src/components/diffs/useCodeViewScrollRestore.ts).
+
+web/src/lib/agent-credits.ts and its test are T3 Code's rule for the lines agents
+put into a merge message (https://github.com/pingdotgg/t3code, commit
+789fc0de2e9, packages/source-control-core/src/server/mergeMessage.ts), under the
+MIT License above.
+
+web/src/lib/file-diff-parse.ts takes from T3 Code
+(https://github.com/pingdotgg/t3code, commit
+5847357354ee53c638cd0eddd414cfbaaa7d7fe5, apps/web/src/lib/diffRendering.ts)
+how a rewritten file is compared: without the lines that only one side has.
+packages/editor-prefs/src/diff-prefs.ts, web/src/index.css and
+web/src/components/ui/FileDiff.tsx take the names and values of its diff
+settings, its rule for whitespace, its blue and orange, and its words for screen
+readers; web/src/pages/Configuration/tabs/DiffsSection.tsx its settings rows.
+T3 Code is under the MIT License above.
+
+web/src/lib/merge-button.ts, web/src/lib/merge-methods.ts and
+web/src/components/pull-request take from T3 Code
+(https://github.com/pingdotgg/t3code, commit
+0d413237bc2, apps/web/src/components/pullRequest) which button a pull request
+has, its second click, its labels and what is said when a merge is refused.
+T3 Code is under the MIT License above.
 
 The rows of the chat list are adapted from T3 Code too (commit
 72387102edd43fd1b85f61a2d8bd8946b0d04e16), under the MIT License above. Each
