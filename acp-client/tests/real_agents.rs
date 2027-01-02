@@ -178,7 +178,10 @@ impl Real {
             };
             // An agent that doesn't wait would have run it by then.
             let there = folder.join("made.txt").exists();
-            if matches!(self.agent.as_str(), "kilo" | "goose") {
+            if matches!(
+                self.agent.as_str(),
+                "kilo" | "goose" | "cline" | "qwen" | "kimi" | "vibe"
+            ) {
                 assert!(!there, "{} acted before the card opened", self.agent);
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -196,6 +199,12 @@ impl Real {
             .collect();
         let is = |label: &String| {
             let label = label.to_lowercase();
+            if matches!(self.agent.as_str(), "cline" | "qwen" | "kimi" | "vibe") {
+                return match yes {
+                    true => matches!(label.as_str(), "allow" | "allow once" | "approve once"),
+                    false => matches!(label.as_str(), "reject" | "deny"),
+                };
+            }
             match yes {
                 true => label.contains("allow") && !label.contains("always"),
                 false => {

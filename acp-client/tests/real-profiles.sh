@@ -39,4 +39,22 @@ fi
 export HOME="$work" TMPDIR="$work/tmp" PATH="$work/npm/node_modules/.bin:$PATH"
 export XDG_CONFIG_HOME="$work/.config" XDG_DATA_HOME="$work/.local/share" XDG_STATE_HOME="$work/.local/state" XDG_CACHE_HOME="$work/.cache"
 export REAL_AGENT="$2" TOLD_GATEWAY_KEY=test-gateway-only ACP_TEST_PATIENCE_S=120
-cargo test --locked --all-features --test real_agents gateway::profiles::gateway_profile -- --ignored --exact --nocapture
+case "${3:-models}" in
+  models) cargo test --locked --all-features --test real_agents gateway::profiles::gateway_profile -- --ignored --exact --nocapture ;;
+  ask)
+    [[ $2 != gemini ]]
+    export TOLD_MODEL_PORT=18080
+    node tests/fixtures/told-model.mjs &
+    model=$!
+    cleanup_model() {
+      if ps -o pid,ppid,args -p "$model" | grep -q 'node tests/fixtures/told-model.mjs'; then
+        kill "$model"
+        wait "$model" || true
+      fi
+      rm -rf "$work"
+    }
+    trap cleanup_model EXIT
+    curl -fsS --retry 6 --retry-connrefused "http://127.0.0.1:$TOLD_MODEL_PORT/v1/models" >/dev/null
+    cargo test --locked --all-features --test real_agents gateway::asking:: -- --ignored --nocapture --test-threads 1 ;;
+  *) exit 2 ;;
+esac

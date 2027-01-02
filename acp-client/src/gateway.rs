@@ -24,6 +24,9 @@ use crate::cache::AgentCache;
 
 mod cline;
 mod files;
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub mod fixture;
 pub(crate) mod fx;
 mod gemini;
 mod goose;

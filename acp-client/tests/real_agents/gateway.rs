@@ -1,4 +1,6 @@
 //! The real fx, Goose and Kilo with the worker's relay and a gateway on a free loopback port.
+#[path = "asking.rs"]
+mod asking;
 #[path = "profiles.rs"]
 mod profiles;
 #[path = "streams.rs"]

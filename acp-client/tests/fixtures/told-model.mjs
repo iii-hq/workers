@@ -29,14 +29,17 @@ function reply({ messages, tools = [] }) {
   const names = tools.map((tool) => tool.function?.name)
   const filePath = said.match(/write marker: ([^\n"<]+made\.txt)/)?.[1]
   const settings = said.match(/write settings: ([^\n"<]+config\.yaml)/)?.[1]
-  const writeTool = names.find((name) => name === 'write' || name === 'developer__write')
+  const writeTool = names.find((name) => ['write', 'developer__write', 'editor', 'write_file', 'Write'].includes(name))
   if ((filePath || settings) && !done && writeTool) {
     const fields = tools.find((tool) => tool.function?.name === writeTool).function.parameters?.properties ?? {}
-    const target = fields.path ? { path: settings ?? filePath } : { filePath }
-    const write = { name: writeTool, arguments: JSON.stringify({ ...target, content: settings ? '# written' : 'written' }) }
+    const path = settings ?? filePath
+    const target = fields.path ? { path } : fields.file_path ? { file_path: path } : { filePath: path }
+    const content = settings ? '# written' : 'written'
+    const args = writeTool === 'editor' ? { path, new_text: content } : { ...target, content }
+    const write = { name: writeTool, arguments: JSON.stringify(args) }
     return { role: 'assistant', tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: write }] }
   }
-  const shell = names.find((name) => ['bash', 'shell', 'developer__shell'].includes(name))
+  const shell = names.find((name) => ['bash', 'shell', 'developer__shell', 'Bash', 'run_shell_command', 'run_commands'].includes(name))
   // The first two calls launch a background command and finish the turn.
   // The next pair happens only if OpenCode continues on its own.
   if (shell && (said.includes('touch background-done') || saw('touch background-done'))) {
@@ -51,7 +54,9 @@ function reply({ messages, tools = [] }) {
   // fx's shell runs, reads and stops; before 0.0.17 it takes that in `request`.
   const takes = tools.find((tool) => tool.function?.name === shell)?.function?.parameters?.properties ?? {}
   const act = { action: 'run', command }
-  const input = takes.request ? { request: act } : takes.action ? act : { command, description: 'As told' }
+  let input = takes.request ? { request: act } : takes.action ? act : { command, description: 'As told' }
+  if (shell === 'run_commands') input = { commands: [command] }
+  if (shell === 'Bash' || shell === 'run_shell_command') input = { command }
   // A nested one has its sub-agent start another.
   const task = said.includes('nested sub-agent') ? `as a sub-agent, run: ${command}` : `run: ${command}`
   // Without such a tool it does nothing, so that the test sees it.
