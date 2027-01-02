@@ -1295,10 +1295,13 @@ const ENDS: [&str; 6] = [
 ];
 
 /// Refuse a field nobody reads, and say where it belongs. The engine adds its own with a
-/// `_`, and `description` only names the call.
+/// `_`, and `description` only names the call. An agent's own `session_id` says nothing:
+/// its turn does.
 fn refuse_unknown(unknown: &std::collections::BTreeMap<String, Value>) -> Result<(), HarnessError> {
     let mut names = unknown.keys().map(String::as_str);
-    let Some(name) = names.find(|name| !name.starts_with('_') && *name != "description") else {
+    let Some(name) =
+        names.find(|name| !name.starts_with('_') && !["description", "session_id"].contains(name))
+    else {
         return Ok(());
     };
     let belongs = if ENDS.contains(&name) {
@@ -3404,8 +3407,8 @@ pub(crate) mod tests {
             other.contains("no field `filter`") && other.contains("filters"),
             "{other}"
         );
-        // The engine's own, and what only names the call.
-        for free in ["_caller_worker_id", "description"] {
+        // The engine's own, what only names the call, and the session an agent names.
+        for free in ["_caller_worker_id", "description", "session_id"] {
             assert_eq!(refused(free, json!("x")), None, "{free}");
         }
         // Each field it has is read, and none of them lands there.
