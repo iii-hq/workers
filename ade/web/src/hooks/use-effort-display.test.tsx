@@ -52,12 +52,13 @@ afterEach(async () => {
 })
 
 it('follows the effort display chosen in another browser', async () => {
+  // The select draws its arrow as text behind the word.
   const shown = () =>
     document.querySelector('[aria-label="Effort display"]')?.textContent
-  expect(shown()).toBe('Word')
+  expect(shown()).toContain('Word')
   vi.mocked(api.getConfiguration).mockResolvedValue('bars')
   await act(async () => changed())
-  expect(shown()).toBe('Bars')
+  expect(shown()).toContain('Bars')
   expect(api.setConfiguration).not.toHaveBeenCalled()
 })
 
