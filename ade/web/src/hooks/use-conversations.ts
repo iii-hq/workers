@@ -41,6 +41,10 @@ import {
 } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
+  draftWithPulledBack,
+  filesWithPulledBack,
+} from '@/components/chat/stop-queued'
+import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
   type SystemPromptAddon,
@@ -96,6 +100,7 @@ import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  sessionEarlierHarnesses,
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
@@ -154,6 +159,8 @@ import type {
   StatusChangedEvent,
   TranscriptItem,
 } from '@/lib/sessions/types'
+import { statusFailureOf } from '@/lib/status-failure'
+import { nextStatusSince, withoutStatusSince } from '@/lib/status-since'
 import {
   loadActiveId,
   loadDraftText,
@@ -1383,6 +1390,7 @@ function conversationFromMeta(
     ...(!meta.harness?.trim() && sessionHarnessId(meta)
       ? { legacyHarness: true as const }
       : {}),
+    earlierHarnesses: sessionEarlierHarnesses(meta.earlier_harnesses),
     skills,
     legacySkillMigration,
     started,
@@ -1404,6 +1412,7 @@ function conversationFromMeta(
     messages: [],
     status: meta.status,
     statusReason: meta.status_reason,
+    statusFailure: statusFailureOf(meta.status_failure),
     hydrated: false,
     createdAt: meta.created_at,
     updatedAt: meta.updated_at,
@@ -1470,6 +1479,9 @@ export function applyConversationMetadataEvent(
       md.title_manual === true || (!titleCleared && conversation.titleManual),
     ...conversationProjectFields(md),
     harness: moved ? event.harness : conversation.harness,
+    earlierHarnesses:
+      sessionEarlierHarnesses(event.earlier_harnesses) ??
+      conversation.earlierHarnesses,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
@@ -1584,6 +1596,8 @@ export function applyConversationStatusEvent(
     status: event.status,
     awaitedTurn: undefined,
     statusReason: event.status_reason,
+    statusFailure: statusFailureOf(event.status_failure),
+    statusSince: nextStatusSince(conversation.statusSince, event, Date.now()),
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
       event.timestamp,
@@ -1781,6 +1795,7 @@ export function mergeConversationMeta(
       systemPrompt: existing.systemPrompt,
       agentProfile: existing.agentProfile,
       harness: existing.harness,
+      earlierHarnesses: existing.earlierHarnesses,
       skills: existing.skills,
       legacySkillMigration: existing.legacySkillMigration,
       sessionMetadata: existing.sessionMetadata,
@@ -1796,9 +1811,11 @@ export function mergeConversationMeta(
   if (statusIsStale) {
     merged.status = existing.status
     merged.statusReason = existing.statusReason
+    merged.statusFailure = existing.statusFailure
     merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
+  if (existing.statusSince) merged.statusSince = existing.statusSince
   return reconcileLegacySkillMigration(existing, merged)
 }
 
@@ -1904,8 +1921,14 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
-    const { status, statusReason } = c.awaitedTurn ?? c
-    next.awaitedTurn = { messageId: message.id, status, statusReason }
+    next.statusFailure = undefined
+    const { status, statusReason, statusFailure } = c.awaitedTurn ?? c
+    next.awaitedTurn = {
+      messageId: message.id,
+      status,
+      statusReason,
+      statusFailure,
+    }
   }
   // A name the harness or the chat's agent already gave stays.
   const titleBy = c.sessionMetadata?.title_by ?? 'client'
@@ -1932,6 +1955,7 @@ export function withoutUnsentMessage(
       ? {
           status: awaited.status,
           statusReason: awaited.statusReason,
+          statusFailure: awaited.statusFailure,
           awaitedTurn: undefined,
         }
       : {}),
@@ -1963,8 +1987,9 @@ export interface ConversationsApi {
   missingConversationIds: ReadonlySet<string>
   createNew: (draft?: NewDraft) => string
   /**
-   * Drop an unsent chat, text and files. `undo` brings it back, `commit` lets
-   * go of the rest. `null` when `id` is no unsent chat with something in it.
+   * Drop what a chat holds unsent, text and files: an unsent chat goes with
+   * it, a started one keeps an empty composer. `undo` brings it back, `commit`
+   * lets go of the rest. `null` when there is nothing unsent in it.
    */
   discardDraft: (id: string) => {
     undo: () => void
@@ -3272,6 +3297,7 @@ export function useConversations(
         if (state !== 'connected') {
           // Invalidate reads from the old socket, even before reconnect.
           directoryRefreshGenerationRef.current += 1
+          setConversations(withoutStatusSince)
           return
         }
         setConversationsLoading(true)
@@ -5585,6 +5611,71 @@ export function useConversations(
     ],
   )
 
+  /** Empty a started chat's composer; what is returned undoes it. */
+  const emptyComposer = useCallback(
+    (id: string) => {
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      if (!chat || chat.draft) return null
+      const held = () => {
+        const text = getDraftText(id) ?? ''
+        return { text, files: placedDraft(id, text) }
+      }
+      const { text, files } = held()
+      if (!text.trim() && files.length === 0) return null
+      const fill = (words: string, chips: Attachment[]) => {
+        setDraftText(id, words)
+        // As an edit: a removal would delete the stored files at once.
+        setDraftAttachments(id, chips, { reason: 'edit' })
+        // It may be open beside this list.
+        replaceLiveDraft(id, words)
+      }
+      const isEmpty = () => {
+        const now = held()
+        return !now.text.trim() && now.files.length === 0
+      }
+      const release = () => {
+        if (serverEnabled)
+          void releaseRemovedDraftAttachments(id, files, held().files, 'remove')
+      }
+      fill('', [])
+      return {
+        replacement: null,
+        undo: () => {
+          if (isEmpty()) return fill(text, files)
+          // Something was written there since: it stays, after what comes back.
+          const now = held()
+          const placing = carriedPlacing(
+            { text, places: placesOf(files) },
+            text.trim(),
+          )
+          const back = [
+            {
+              id,
+              text,
+              attachments: placedChips(files, placing?.places ?? new Map()),
+            },
+          ]
+          fill(
+            draftWithPulledBack(now.text, back),
+            filesWithPulledBack(now.files, back, now.text),
+          )
+        },
+        commit: release,
+      }
+    },
+    [
+      serverEnabled,
+      getDraftText,
+      placedDraft,
+      setDraftText,
+      setDraftAttachments,
+    ],
+  )
+  const discardUnsent = useCallback(
+    (id: string) => discardDraft(id) ?? emptyComposer(id),
+    [discardDraft, emptyComposer],
+  )
+
   const getDraftAttachments = useCallback(
     (id: string): Attachment[] | undefined => {
       // A recorded empty list is a real answer (the chips went out on a
@@ -5670,7 +5761,7 @@ export function useConversations(
     singleConversations,
     missingConversationIds,
     createNew,
-    discardDraft,
+    discardDraft: discardUnsent,
     beginFirstSend,
     endFirstSend,
     restoreDraft,

@@ -1,7 +1,8 @@
 //! Which device is looking at what. In memory: a device says it when the
-//! Dashboard shows and every minute after, and is forgotten when it stops.
+//! Dashboard shows, or its app comes to the front, and every minute after, and
+//! is forgotten when it stops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::dashboard::model::{Board, DeviceName};
+use crate::open::address::Kind;
 
 /// A device says it is there every 60 seconds.
 const FORGOTTEN: Duration = Duration::from_secs(150);
@@ -58,6 +60,33 @@ pub struct Said {
     pub touched: bool,
 }
 
+/// What an app says of itself, whatever it shows.
+#[derive(Debug, Clone)]
+pub struct SaidByApp {
+    pub device: Device,
+    pub opens: BTreeSet<Kind>,
+    /// It is in front.
+    pub visible: bool,
+    /// The person just did something on it.
+    pub touched: bool,
+}
+
+/// A device that has the app in front now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFront {
+    pub device: DeviceName,
+    /// What its app opens when it is asked to: nothing, if it is one of before.
+    pub opens: BTreeSet<Kind>,
+}
+
+struct App {
+    device: Device,
+    opens: BTreeSet<Kind>,
+    visible: bool,
+    said: Instant,
+    came: u64,
+}
+
 struct Seen {
     device: Device,
     view: Option<String>,
@@ -70,7 +99,15 @@ struct Seen {
 #[derive(Default)]
 struct There {
     seen: BTreeMap<String, Seen>,
+    apps: BTreeMap<String, App>,
     coming: u64,
+}
+
+impl There {
+    fn comes(&mut self) -> u64 {
+        self.coming += 1;
+        self.coming
+    }
 }
 
 #[derive(Default)]
@@ -96,10 +133,7 @@ impl Presence {
         let stays = stays.filter(|seen| seen.view == view && !touched);
         let came = match stays {
             Some(seen) => seen.came,
-            None => {
-                there.coming += 1;
-                there.coming
-            }
+            None => there.comes(),
         };
         let seen = Seen {
             device: device.clone(),
@@ -108,6 +142,68 @@ impl Presence {
             came,
         };
         there.seen.insert(device.id, seen);
+    }
+
+    pub fn say_app(&self, said: SaidByApp, now: Instant) {
+        let SaidByApp {
+            device,
+            opens,
+            visible,
+            touched,
+        } = said;
+        let mut there = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        there.apps.retain(|_, app| now - app.said < FORGOTTEN);
+        let stays = there.apps.get(&device.id);
+        let stays = stays.filter(|app| app.visible && visible && !touched);
+        let came = match stays {
+            Some(app) => app.came,
+            None => there.comes(),
+        };
+        let app = App {
+            device: device.clone(),
+            opens,
+            visible,
+            said: now,
+            came,
+        };
+        there.apps.insert(device.id, app);
+    }
+
+    /// The devices with the app in front, the one that the person came to or
+    /// touched last first. One of before says only that it shows the Dashboard.
+    pub fn in_front(&self, now: Instant) -> Vec<InFront> {
+        let there = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = there.seen.iter();
+        let seen: BTreeMap<_, _> = seen
+            .filter(|(_, seen)| now - seen.said < FORGOTTEN)
+            .collect();
+        let apps = there.apps.iter();
+        let apps: BTreeMap<_, _> = apps.filter(|(_, app)| now - app.said < FORGOTTEN).collect();
+        let of_before = seen.iter().filter(|(id, _)| !apps.contains_key(*id));
+        let of_before = of_before.map(|(_, seen)| (seen.came, &seen.device, BTreeSet::new()));
+        let visible = apps.iter().filter(|(_, app)| app.visible);
+        let of_now = visible.map(|(id, app)| {
+            let came = seen
+                .get(*id)
+                .map_or(app.came, |seen| seen.came.max(app.came));
+            (came, &app.device, app.opens.clone())
+        });
+        let mut all: Vec<_> = of_now.chain(of_before).collect();
+        all.sort_by_key(|(came, ..)| std::cmp::Reverse(*came));
+        let all = all.into_iter().map(|(_, device, opens)| InFront {
+            device: device.clone().into(),
+            opens,
+        });
+        all.collect()
+    }
+
+    /// The devices that said anything of themselves lately, in front or not.
+    pub fn around(&self, now: Instant) -> Vec<DeviceName> {
+        let there = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let apps = there.apps.values().map(|app| (app.said, &app.device));
+        let seen = there.seen.values().map(|seen| (seen.said, &seen.device));
+        let lately = apps.chain(seen).filter(|(said, _)| now - *said < FORGOTTEN);
+        lately.map(|(_, device)| device.clone().into()).collect()
     }
 
     /// The devices that show the Dashboard, the one that came last first. A
@@ -137,6 +233,60 @@ mod tests {
             name: format!("{id}'s"),
             form: None,
         }
+    }
+
+    #[test]
+    fn the_app_in_front_is_the_one_touched_last_and_one_of_before_opens_nothing() {
+        let presence = Presence::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let app = |id: &str, visible, touched, seconds| {
+            let said = SaidByApp {
+                device: device(id),
+                opens: BTreeSet::from([Kind::Chat]),
+                visible,
+                touched,
+            };
+            presence.say_app(said, at(seconds));
+        };
+        let dashboard = |id: &str, touched, seconds| {
+            let said = Said {
+                device: device(id),
+                view: None,
+                visible: true,
+                touched,
+            };
+            presence.say(said, at(seconds));
+        };
+        let front = |seconds| -> Vec<(String, usize)> {
+            let front = presence.in_front(at(seconds)).into_iter();
+            front.map(|one| (one.device.id, one.opens.len())).collect()
+        };
+        let is = |all: &[(&str, usize)]| -> Vec<(String, usize)> {
+            all.iter().map(|(id, n)| (id.to_string(), *n)).collect()
+        };
+        app("mac", true, false, 0);
+        app("phone", true, false, 5);
+        assert_eq!(front(5), is(&[("phone", 1), ("mac", 1)]));
+        app("mac", true, false, 60);
+        assert_eq!(front(60), is(&[("phone", 1), ("mac", 1)]), "no news");
+        app("mac", true, true, 61);
+        assert_eq!(front(61), is(&[("mac", 1), ("phone", 1)]));
+        // A hand on its Dashboard is a hand on it.
+        dashboard("phone", true, 62);
+        assert_eq!(front(62), is(&[("phone", 1), ("mac", 1)]));
+        dashboard("old", false, 63);
+        let all = [("old", 0), ("phone", 1), ("mac", 1)];
+        assert_eq!(front(63), is(&all));
+        // It went away, whatever its Dashboard said last.
+        app("phone", false, false, 64);
+        assert_eq!(front(64), is(&[("old", 0), ("mac", 1)]));
+        let around = presence.around(at(64)).into_iter().map(|one| one.id);
+        assert!(around.collect::<Vec<_>>().contains(&"phone".to_string()));
+        app("phone", true, false, 70);
+        assert_eq!(front(212), is(&[("phone", 1), ("old", 0)]));
+        assert!(front(220).is_empty(), "each went quiet");
+        assert!(presence.around(at(220)).is_empty());
     }
 
     #[test]

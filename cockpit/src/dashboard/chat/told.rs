@@ -5,6 +5,8 @@
 //! What the chat may do is not here: it can change, and a harness tells its
 //! model this text once. A refusal says for itself what it is about.
 
+use iii_renamed_functions::other_name;
+
 /// Bytes in the whole text.
 #[cfg(test)]
 const MAX: usize = 6 * 1024;
@@ -43,6 +45,9 @@ const SHELL: &str = "\
 From your shell, one `iii call` as the whole command: no pipe, `&&`, redirect, variable or second command, and the JSON \
 in single quotes. Anything else on the line is refused.";
 
+/// The published apps show what these did, and Undo, only by their ids of before: until the three know those of now.
+const AS_THE_APPS_KNOW: [&str; 4] = ["look", "apply", "undo", "show"];
+
 /// The text for a chat that `harness` runs, whose session is `session_id`.
 pub fn text(harness: &str, session_id: &str) -> String {
     let call = match harness {
@@ -66,7 +71,13 @@ pub fn text(harness: &str, session_id: &str) -> String {
         ),
         &format!("## Boundaries{}", section("## Boundaries")),
     ];
-    parts.join("\n\n")
+    AS_THE_APPS_KNOW
+        .iter()
+        .fold(parts.join("\n\n"), |text, name| {
+            let now = format!("cockpit::dashboard::{name}");
+            let before = other_name(&now).expect("a function that had another id");
+            text.replace(&now, &before)
+        })
 }
 
 /// What the skill says under `heading`, up to the next one.
@@ -101,7 +112,7 @@ mod tests {
             for part in [
                 "Look first",
                 "Find the widgets",
-                "One `cockpit::dashboard::apply` for one intention",
+                "One `home::apply` for one intention",
                 "\"op\": \"add_view\"",
                 "\"op\": \"remove_view\"",
                 "An answer is a temporary view",
@@ -109,6 +120,10 @@ mod tests {
                 "Never remove a view",
             ] {
                 assert!(text.contains(part), "{harness}: {part}\n{text}");
+            }
+            for name in AS_THE_APPS_KNOW {
+                let now = format!("cockpit::dashboard::{name}");
+                assert!(!text.contains(&now), "{harness}: {now}\n{text}");
             }
             // What the skill says to whoever finds it by themselves.
             for not in ["printenv", "Inside the iii harness", "---", "#### "] {
@@ -133,7 +148,7 @@ mod tests {
             // As `harness::limits::check` wants it: the JSON whole, in one
             // pair of quotes.
             let Some((_, json)) = command.split_once(" --json '") else {
-                assert_eq!(command, "iii call cockpit::dashboard::look");
+                assert_eq!(command, "iii call home::look");
                 continue;
             };
             let json = json.strip_suffix('\'').expect(command);

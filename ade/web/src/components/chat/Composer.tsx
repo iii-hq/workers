@@ -64,6 +64,7 @@ import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import {
+  claimHeldFiles,
   markComposerUsed,
   onComposerAttach,
   onComposerInsert,
@@ -400,6 +401,8 @@ interface ComposerProps {
    *  block that `holdSubmit` does not wait for, or because the composer went
    *  away. Say so: nothing went out. */
   onHeldDropped?: (why: HeldDropReason) => void
+  /** The person sent, and `holdSubmit` holds it: `onSubmit` comes later. */
+  onHeld?: () => void
   /**
    * While true, a send that `submitBlocked` stops is held instead of ignored:
    * it goes as soon as the composer can send, unless the draft was changed
@@ -698,6 +701,7 @@ export function Composer({
   insertsWait,
   dropHeld,
   onHeldDropped,
+  onHeld,
   heldSends,
   claimDraftSend,
   blockedPlaceholder = 'chat unavailable…',
@@ -1061,6 +1065,7 @@ export function Composer({
           own: true,
           behind: heldSendsRef.current.length,
         })
+        onHeld?.()
       }
       return
     }
@@ -1109,6 +1114,7 @@ export function Composer({
   }, [
     submitDisabled,
     holdSubmit,
+    onHeld,
     heldSendsRef,
     attachments,
     onSubmit,
@@ -1392,10 +1398,19 @@ export function Composer({
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
+  const shell = useRef<HTMLDivElement>(null)
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shell.current?.closest('[inert]')),
+    [],
+  )
   // One of the chats outside text can be handed to while it is mounted.
   useEffect(
-    () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
-    [composerId, externalInput, sessionId],
+    () =>
+      externalInput
+        ? registerComposer(composerId, sessionId, isHidden)
+        : undefined,
+    [composerId, externalInput, sessionId, isHidden],
   )
   useEffect(
     () =>
@@ -1404,6 +1419,12 @@ export function Composer({
         : undefined,
     [attachFiles, externalInput, composerId],
   )
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId, isHidden])
 
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
@@ -1478,7 +1499,6 @@ export function Composer({
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
   // of a screenshot, lands here too, and the editor never gets to eat it.
-  const shell = useRef<HTMLDivElement>(null)
   // The typeahead menus take the card's width and hang above it.
   const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({

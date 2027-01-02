@@ -14,6 +14,7 @@ use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use crate::dashboard::bus::{Bus, Outgoing};
+use crate::identity;
 
 /// A scope and a key.
 pub type Key<'a> = (&'a str, &'a str);
@@ -42,8 +43,10 @@ pub const KEPT: u64 = 200;
 /// names the next one is not written.
 pub const PLACES: u64 = KEPT + 1;
 
-/// The namespace is named after this worker: State gives it to no other.
-const PREFIX: &str = "cockpit";
+/// The namespace is named after this worker: State gives it to no other, nor to
+/// this one while the engine calls it something else. What was claimed is served
+/// to both.
+const PREFIX: &str = identity::NAME;
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// State did not do what it was asked, or did not say so.
@@ -89,6 +92,17 @@ impl From<Error> for Unavailable {
     }
 }
 
+fn misnamed(name: &str) -> Unavailable {
+    let why = format!(
+        "State keeps the Dashboard for a worker called `{PREFIX}`, and this one is called `{name}`: \
+         name its container `{PREFIX}` in worker-compose.yaml"
+    );
+    if !MISNAMED.swap(true, Ordering::Relaxed) {
+        tracing::error!("{why}");
+    }
+    Unavailable::nothing_done(why)
+}
+
 /// What a compare-and-set did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Swap {
@@ -126,6 +140,8 @@ fn scope(nth: u64) -> String {
 
 /// State said that nothing it has is on a disk, and that was logged.
 static FORGETS: AtomicBool = AtomicBool::new(false);
+/// That State refuses this worker for its name was logged.
+static MISNAMED: AtomicBool = AtomicBool::new(false);
 
 pub struct Records {
     bus: Arc<dyn Bus>,
@@ -153,9 +169,12 @@ impl Records {
         let claim = json!({ "functions_prefix": PREFIX, "scopes": scopes() });
         // Nothing of ours is written by claiming.
         let claimed = self.call("state::claim-namespace", claim).await;
-        claimed.map_err(|error| Unavailable {
-            perhaps_done: false,
-            ..error.into()
+        claimed.map_err(|error| match identity::name() {
+            other if other != PREFIX && error.to_string().contains("FORBIDDEN") => misnamed(&other),
+            _ => Unavailable {
+                perhaps_done: false,
+                ..error.into()
+            },
         })?;
         Ok(self.call(function_id, payload).await?)
     }
