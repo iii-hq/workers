@@ -23,7 +23,7 @@ How it holds together:
 - The engine holds a call to the limits of the conversation. A refusal tells the model what the limits lack, and which functions work
   on the same things within them.
 - A conversation takes its agent profile when it begins and keeps it (`src/agents.iii`). `functions_policy` is a ceiling: every later send is
-  held to it. A pattern that can't be held, such as one with `{a,b}`, allows nothing.
+  held to it. A pattern that can't be read allows nothing (`src/patterns.iii`).
 - The system prompt has what all conversations of a profile share in front (`src/prompt.iii`), and is never rewritten, apart from
   `harness::agent::extend`. When a preloaded contract (`src/preload.iii`) or a skill (`src/skills.iii`) changes, a notice says so once.
 - When the provider fails in a way that can pass, the turn goes on with another step after 2, 8 and 30 seconds (`src/recover.iii`). What

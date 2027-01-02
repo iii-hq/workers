@@ -1,7 +1,7 @@
 // How words come in, and how a person sees and stops what runs.
 
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
-export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, compaction: CompactionStarted? }
+export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, reasoning: Effort?, compaction: CompactionStarted? }
 /// `/compact` was sent: no turn runs, and the compaction goes on by itself.
 export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
@@ -89,24 +89,22 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
   const agent = profile.map(p => p.agent)
   const route = route_of(agent, model, provider, old)?
+  const pick = picked(wants, route)?
+  const own = pick ?> { Some(p) => Some(p.options), None => options }
+  const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
+  const about = if before == None { Some(new_session(id, session.or(SessionInit {}), shown)) } else { metadata_of(id, old) }
   const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
-  const prompt = if before == None || names_prompt(wants) { Some(new_prompt(id, over(options, old, route, agent), wants, profile, language)) } else { None }
-  if before == None {
-    const s = session.or(SessionInit {})
-    const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
-    const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown) })
-    // A session that was there before the harness knew it keeps its own metadata, and the agent is added.
-    shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
-  }
+  const first = with_picks(over(own, old, route, agent), about)
+  const prompt = if before == None || names_prompt(wants) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-    const o = over(options, now_there.map(t => t.options), route, if now_there == None { agent } else { None })
+    const o = with_picks(over(own, now_there.map(t => t.options), route, if now_there == None { agent } else { None }), about)
     const t = now_there ?> {
       Some(t) => {
-        const own = if !waits && names_prompt(wants) { { ..t, prompt } } else { t }
+        const told = if !waits && names_prompt(wants) { { ..t, prompt } } else { t }
         // New limits hold for the turn that runs, too.
-        const held = if asks(wants.functions) { { ..own, options: { ..own.options, functions: o.functions } } } else { own }
+        const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
         const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
         return Some(came_in(as_child(heard, child), { ..a, after_stop: waits && t.stopped }, o, preview))
       }
@@ -116,10 +114,11 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
+  const effort = pick.map(p => p.effort)
   if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
-  if !waits { return { session_id: id, turn_id } }
+  if !waits { return { session_id: id, turn_id, reasoning: effort } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
-  return { session_id: id, turn_id, queued: true, merged: true }
+  return { session_id: id, turn_id, queued: true, merged: true, reasoning: effort }
 }
 
 /// A message joins the turn that runs. When none does, it begins the next one.
@@ -130,6 +129,19 @@ fn came_in(t: Talk, a: Arrival, o: Options, preview: String): Talk {
   return after
 }
 fn as_child(t: Talk, c: Parentage?): Talk = c ?> { Some(c) => { ..t, parent: c.link, depth: c.depth, leaf: c.leaf }, None => t }
+/// Makes the session, and gives its metadata. One that was there before keeps its own, and the agent is added.
+fn new_session(id: String, s: SessionInit, shown: Json?): Json {
+  const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown) })
+  shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
+  return made.get("meta").then(m => m.get("metadata")).or({})
+}
+/// Only an agent profile has settings there, so nobody else waits for it.
+fn metadata_of(id: String, o: Options?): Json? = o.then(o => o.profile).then(_ => call("session::get", { session_id: id }) ?> {
+  Ok(s) => Some(s.get("meta").then(m => m.get("metadata")).or({}))
+  Err(_) => None
+})
+/// Without an answer from the session, what was picked before stands.
+fn with_picks(o: Options, metadata: Json?): Options = metadata ?> { Some(m) => { ..o, picks: o.profile.then(a => picks_in(m, a.id)) }, None => o }
 /// What can not be asked of this conversation, or not now.
 fn unfit(o: SendOptions, t: Talk?): String? {
   if o.agent != None && names_prompt(o) { return Some("options.agent is the whole system prompt: it does not go with options.system_prompt or options.system_prompt_strategy") }
@@ -173,7 +185,7 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   children: t.children, observing: is_parked(t), observers: parking(t), expects_wake: is_parked(t), armed_wakes: parking(t),
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
+  open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => put_plainly(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
   partial_result_available: if verbose { Some(t.partial) } else { None }, todo: if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) },

@@ -169,7 +169,7 @@ fn tell_end(t: Talk) throws Lost {
     }
     _ => {}
   }
-  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Completed && t.asked != None { Some("awaiting answer") } else { t.failure.map(f => plain(f).summary) }) }
+  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Completed && t.asked != None { Some("awaiting answer") } else { t.failure.map(f => put_plainly(f).summary) }) }
   const waits = is_parked(t)
   trace_note({ "iii.turn.status": t.status })
   on_turn_completed(t.session_id, t.turn_id, t.status, !more && !waits, load(t.session_id).map(n => open_asks(n)).or(0), t.updated_at, if t.status == Completed || t.partial { t.result } else { None }, t.failure.map(f => f.message), t.parent, t.parent.map(p => p.session_id), t.context)

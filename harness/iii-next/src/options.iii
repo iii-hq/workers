@@ -26,6 +26,8 @@ export type SendOptions = {
   /// Provider-native per-call options, namespaced by provider id.
   provider_options: Json?,
   thinking_level: String?,
+  /// Ask the harness to pick the effort from the model's catalog row instead of naming one: `lowest` is the model's lowest reasoning effort (never `off`), or the provider default when the model offers no effort choices. Exclusive with `thinking_level` and `provider_options`; the choice is returned as `reasoning` on the send response.
+  reasoning: ReasoningPreset?,
   /// Directory agent profile id (`directory::agents::*`) replacing the built-in identity; new sessions only, refused with a prompt field.
   agent: String?,
   system_prompt: String?,
@@ -37,8 +39,8 @@ export type SendOptions = {
 }
 /// How a caller-supplied system prompt combines with the built-in identity prompt.
 export enum PromptStrategy { Override "override", Enrich "enrich", Disabled "disabled" }
-/// `profile` is what `agent` named when the conversation began.
-type Options = SendOptions & { model: String, provider: String?, profile: Agent? }
+/// `profile` is what `agent` named when the conversation began, and `picks` what the person set for it beside the message box.
+type Options = SendOptions & { model: String, provider: String?, profile: Agent?, picks: String? }
 fn names_prompt(o: SendOptions): Bool = o.system_prompt != None || o.system_prompt_strategy != None
 
 /// `began`: the profile that the conversation begins with. It stays until a send names a prompt of its own, and so does the most that it allows.
@@ -50,7 +52,7 @@ fn over(new: SendOptions?, old: Options?, route: Route, began: Agent?): Options 
   // The effort and the provider's own options go together: who names one of them replaces both.
   const effort = if n.thinking_level == None && n.provider_options == None { o } else { n }
   return Options {
-    model: route.model, provider: route.provider, profile,
+    model: route.model, provider: route.provider, profile, picks: old.then(o => o.picks),
     functions: held_to(policy_after(o.functions, if began == None { n.functions } else { either(n.functions, config.default_functions) }), profile),
     skills: n.skills ?> { Some(s) => Some(s), None => o.skills },
     metadata: merged(o.metadata, n.metadata),

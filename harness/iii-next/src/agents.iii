@@ -47,23 +47,15 @@ fn route_of(a: Agent?, model: String?, provider: String?, old: Options?): Route 
   return { model: o.model, provider: if provider != None { provider } else { o.provider } }
 }
 
-const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh"]
-fn names_effort(o: SendOptions, provider: String?): Bool {
-  if o.thinking_level != None { return true }
-  const all: Map<String, Json> = o.provider_options ?> { Some(Object(m)) => m, _ => map() }
-  const own = provider ?> { Some(p) => [all.get(p)].compact(), None => all.values() }
-  return own.any(s => s.get("reasoning_effort") != None || s.get("thinking") != None)
+const MOST_PICKS = 16
+/// What the person picked for this profile beside the message box, as `k=v` in order. It is in the session's metadata, and empty when all was cleared.
+fn picks_in(metadata: Json, profile: String): String? {
+  const own = fields(metadata.get("profile_args")).get(profile).filter(p => p.is_object())?
+  const good = fields(own).entries().filter(e => e.key.matches("^[a-z][a-z0-9_]{0,31}$") && e.value.string().map(v => v.matches("^[A-Za-z0-9_.,:/@+-]{0,64}$")).or(false))
+  return Some(good.sorted_by(e => e.key).take(MOST_PICKS).map(e => "${e.key}=${e.value.string().or("")}").join(" "))
 }
-/// The profile's effort, for a first send that names none. The provider also hears it in its own word.
-fn with_effort(o: SendOptions, a: Agent, provider: String?): SendOptions {
-  const effort = a.reasoning_effort.map(e => e.trim()).filter(e => e != "" && e != "default") ?> { Some(e) => e, None => { return o } }
-  if names_effort(o, provider) { return o }
-  const all: Json = o.provider_options.or({})
-  return {
-    ..o,
-    thinking_level: Some(effort.lower()).filter(e => EFFORTS.contains(e)),
-    provider_options: provider ?> { Some(p) => Some(all.and(p, all.get(p).filter(s => s.is_object()).or({}).and("reasoning_effort", effort))), None => o.provider_options },
-  }
+fn picks_line(picks: String): String = if picks == "" { "Composer args: none (the person cleared their composer settings)." } else {
+  "Composer args: ${picks} (run settings the person picked in this chat's composer). Read them as an `args:` line on a message of theirs that starts a goal; an arg typed in that message wins. They change no work already running."
 }
 
 const EXTEND = "harness::agent::extend"
@@ -127,4 +119,8 @@ test "a profile's model and effort" {
 test "only an agent takes another profile, and not its own" {
   const a = Agent { id: "a", name: "A", extensions: ["b", "c", "d", "e"] }
   expect why_not_extend(None, "b") != None && why_not_extend(Some(a), "a") != None && why_not_extend(Some(a), "f") != None && why_not_extend(Some(a), "b") == None
+}
+test "the picks of a profile, in order and only the valid ones" {
+  const m: Json = { profile_args: { p: { b: "2", a: "1", "B": "x", c: "no blank" }, q: {} } }
+  expect picks_in(m, "p") == Some("a=1 b=2") && picks_in(m, "q") == Some("") && picks_in(m, "r") == None && picks_in({}, "p") == None
 }
