@@ -86,7 +86,7 @@ is not taken there any more, and is added again.
 the op's own item is taken out; past the end is the end. The answer and the event carry the ops normalised: ids filled
 in, `view` an id, the place `at`.
 
-The reducer (`home/src/reduce.rs`) is pure. `home/tests/fixtures/ops.json` has its cases and `sync.json` those of what a
+The reducer (`cockpit/src/dashboard/reduce.rs`) is pure. `cockpit/tests/dashboard/fixtures/ops.json` has its cases and `sync.json` those of what a
 device does with what it hears; the three apps run both files against their own code.
 
 - **H1** What changes nothing is not in the normalised ops. A call that changes nothing makes no revision and no event.
@@ -312,7 +312,7 @@ looking last shows, else the first.
 
 ## 7. `home::widgets`
 
-The app's own widgets (a table in `home/src/widgets.json`, the keys of the app's `WidgetKind`) and every widget the
+The app's own widgets (a table in `cockpit/src/dashboard/widgets.json`, the keys of the app's `WidgetKind`) and every widget the
 engine's `<ns>::native-ui` functions declare, read again when the engine's functions change and once more when a call
 names a kind nobody knows.
 
@@ -333,7 +333,7 @@ The declaration's own `asks` and `say` win; then the table's row; then a guess: 
 - **H35 The sentence.** `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence; `{key:|words}`
   is that with words for its default; `{key:with it|without it}` words a toggle; `[ … {key} … ]` is a part that is there
   only while its settings are shown (`when`, `sizes`). How it is read, by the three apps too
-  (`home/tests/fixtures/say.json`, the reference is `home/tests/say.mjs`):
+  (`cockpit/tests/dashboard/fixtures/say.json`, the reference is `cockpit/tests/dashboard/say.mjs`):
   - A value reads as the label of its option; several as "CPU, memory and disk"; a text, trimmed; a number, as it is.
   - With `{key:}` a label has its first letter small, unless the second is a capital too ("CPU"). So for `one`, `many`
     and the default of a `from`; any other value of a `from` is a name, and stays.
@@ -349,7 +349,7 @@ The declaration's own `asks` and `say` win; then the table's row; then a guess: 
     as what is chosen.
   - The quotes “ ” around a setting are for a person's words, or a name: they go with the words for the default, and
     with "which …".
-- **H36 The table and the other workers.** `home/tests/declared.mjs` runs in CI over the build of every native app of
+- **H36 The table and the other workers.** `cockpit/tests/dashboard/declared.mjs` runs in CI over the build of every native app of
   this repository. It finds a widget without a row, a sentence that doesn't name each setting once, one that says
   something else once the workers' lists came, one that asks for a setting the widget does without (what it really needs
   is in `NEEDED` there), and one that reads badly at a size, with a part, with another value or with nothing chosen;
@@ -489,8 +489,11 @@ is asked nothing while the chat runs.
     `shell::fs::write`), what other agents are told (skills, profiles, kits, a memory's rules), a value in State or an object
     in a bucket, who reaches the machine (`tailscale::*` that changes something, `mesh::join::*`), whose account pays, and
     `database::explain`, which with `ANALYZE` runs what it explains.
-  - **`home/tests/golden/lines.txt` has every function whose schema the repository keeps, with its line**: a new one shows
-    there in a diff. Those of workers without such files (cron, database, kanban, queue, state, storage, voice, web and a
+  - **`cockpit/tests/golden/lines.txt` has the functions whose schema the repository keeps, with their lines**: one that
+    moves to another line shows there in a diff. A new one is not written there by the pull request that brings it, as
+    many are open at once and all would change the same file: CI asks on its schema file instead whether it belongs among
+    those that are asked about every time (`.github/scripts/new_for_home.py`), and it joins the list when somebody writes
+    that again. Functions of workers without such files (cron, database, kanban, queue, state, storage, voice, web and a
     few more) are not in it, and were read once by hand.
   - **What nobody classified asks**, also when it acts by itself, with "Always allow this here"; when it may not act it
     is refused, since nobody can tell it from an act. Web pages, logs and traces (they hold what every call was given),

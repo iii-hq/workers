@@ -4,6 +4,48 @@
 
 ### Added
 
+- **Claude Code knows when and how to use a canvas.** The note sessions get about
+  iii says that screens are shown on a canvas of the `canvas` worker before they
+  are built, where the guide to pulling what one has and saving to it is
+  (`directory::skills::get id=canvas`, then `id=canvas/craft`), and to give the
+  session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. A conversation that
+  already has the note keeps the old one until it is compacted or you start a new
+  one.
+- **Claude Code is told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`), whatever account or harness that one runs
+  in. In the modes that ask you about commands it does so without a permission
+  card: the harness has its own rule for who may write to whom, and asks you
+  itself. Only that one call, alone in its command, in the conversation's own name
+  and to this engine; your own `deny` and `ask` rules still win. Needs a harness
+  that has them.
+
+- **A Claude Code session from a terminal goes on in the Chat.** The new
+  `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
+  conversation with the session's earlier messages, drawn as the Chat's own, and
+  its next message resumes the session with the Chat's settings. One that is
+  still open in a terminal is followed as it goes: `/bg` there hands the same
+  session over, and a message from the Chat before that goes on in a copy. One
+  session continues in one conversation. Needs the ADE that offers it.
+- **The ADE can ask about a Claude Code session as it starts in a terminal.**
+  `claude-code::terminals::list` (internal, with `::set` and `::on-changed`)
+  finds the sessions open in a terminal that no conversation continues, and keeps
+  what the person answered about each. Claude Code's records are looked at only
+  while an ADE is open.
+- **An `iii call` from Claude Code says whose conversation it is for.** Some functions take
+  the caller's own conversation and say so in their metadata (`caller_session_field`), such
+  as `kanban`'s writes: Claude Code no longer has to remember to give it. The worker puts it
+  in `III_CALL_DEFAULTS`, which `iii call` reads since iii 0.27, with the defaults you set
+  yourself. A call that says another conversation still says that one. A sub-agent's
+  conversation and one with limits get it without your defaults.
+- **Claude Code installs from the apps.** `provider::claude-code::install` runs
+  Anthropic's own installer (`https://claude.ai/install.sh`) in the background, with
+  no terminal, no Node.js and no `sudo`, and `provider::claude-code::install::status`
+  says how it is going. `provider::claude-code::install::on-changed` is called with that
+  status each time it changes: observe it to follow an install. A `claude` that is already
+  on `PATH` or in the usual folders, where the tmux worker looks too, is the answer, and
+  nothing is downloaded. Stopping the worker stops an install that runs. The functions take
+  no input, and the harness and `code-runner` refuse an agent's call to any of them.
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
@@ -31,6 +73,10 @@
   read is refused to every command that would show it. `runs` in the answer is
   the command with what a file could make it run turned off: that one runs. The
   harness's description declares `side_chats`.
+- **Claude Code compacts where iii says** (`auto_compact` of a turn): at the size
+  chosen in iii, at the model's limit, or at 400,000 tokens when nobody chose one and
+  the person's Claude Code settings name none. It goes into the settings file each
+  conversation has; the person's files stay as they are, and the meter shows the size.
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -54,6 +100,11 @@
   Code's settings choose a deadline. Characters nobody sees are marked in the
   text and counted (`hidden_chars`). The cards need the harness with
   `held_message`; an older one shows them with their generic question.
+- **The conversation takes Claude Code's own name.** The title Claude Code
+  writes in its transcript (`ai-title`) goes to the harness
+  (`harness::agent-named`) when it changes. The harness takes the first one,
+  and only while nobody has named the conversation.
+  Needs a harness with that function; with an older one nothing changes.
 
 - **The conversation takes Claude Code's own name and summary.** The title
   Claude Code writes in its transcript (`ai-title`) and the one-line summary
@@ -163,6 +214,28 @@
 
 ### Fixed
 
+- **The Enter of a message never chooses in a dialog of Claude Code's.** It comes a
+  moment after the text. When a dialog, such as a permission's, has the keys by then,
+  the Enter now waits until the person answered it, and what they write in the prompt
+  meanwhile is not sent. A message that waited for a dialog before it was typed is not
+  typed behind their words, nor are those after it while the words stand there, and the
+  Chat says why. A message that Claude Code took while its Enter waited is not said to be
+  lost, and a permission's dialog is not closed as the screen of a command. Words in the
+  prompt that read like a dialog's ("Do you want …") no longer keep a turn from ending.
+- **A Monitor's permission card says what it runs.** It showed only the description
+  Claude wrote. A Monitor that runs a command now has the card the same command has in
+  `Bash`: the command, its marks and its Always choices. One that opens a WebSocket shows
+  the address and says that it reaches the internet. A `Bash` rule or "accept edits" that
+  you removed in the Chat has Claude Code ask again for a Monitor's command too.
+- **A worker that runs for long doesn't end up asking about every call.** What a
+  conversation runs reaches the internet through the worker's proxy. When a program
+  was gone and the server it had talked to never closed its side, the proxy kept both
+  sockets for good. At 1024 open files, the usual limit on Linux, the worker could no
+  longer read its permission rules, and Claude Code asked the person about every
+  call, in every conversation, even with Skip permission prompts on. Such a
+  connection now ends after a minute without a byte.
+- **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
+  macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was
   signed in from the app and nobody had opened it yet, the yes on the folder card
   led nowhere: Claude Code, opened to trust the folder, showed its first screens (a
@@ -223,6 +296,10 @@
   it opens once no other card waits). So does the card of a held message. A
   dialog whose hook failed also gets its card while the others wait, when it is
   surely about none of them.
+- **A file in a linked folder gets one card.** Claude Code writes where such a
+  file really is under its path, inside or outside its working folder, or that it
+  can't tell, and the worker read both lines as one path: the
+  dialog counted as another call's, and a second card could open for it.
 - **An answer Claude Code took is not said refused.** "Claude Code didn't take
   your answer" came when another call's dialog was on the screen right after
   the answer. The dialogs of Claude Code's own tools (a command, a file, a

@@ -22,7 +22,7 @@ pub const MAX_DIRECT: usize = 9;
 pub enum Kind {
     /// A channel the whole team can read and join. Not encrypted.
     Open,
-    /// A channel only its members can read. Encrypted.
+    /// A channel only its members can read. Encrypted, and so are its name and its topic: [`unnamed`].
     Private,
     /// A message between people, fixed members. Encrypted.
     Direct,
@@ -69,6 +69,9 @@ pub enum Op {
     Leave,
     Archive,
     Restore,
+    /// A change that a newer version made and this one can not read. It is never written.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +89,10 @@ pub struct Conversation {
     pub created_at: i64,
     /// The hash of the last change: what the next one names.
     pub last: String,
+    /// A change was made to it that this version can not read ([`Conversation::pass_over`]): who is in it may be others
+    /// than it says here, so nothing is written to it until a newer version read it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newer: bool,
 }
 
 /// A change by somebody who had not seen the last one.
@@ -145,6 +152,23 @@ pub fn channel_id(by: &str, create: &Op) -> Res<String> {
     Ok(format!("c_{}", short(&parts)))
 }
 
+/// What a private channel is called in what its server keeps, which says nothing of it. What its people call it is
+/// encrypted, as a [`crate::entry::Content::Called`].
+pub fn unnamed(salt: &str) -> String {
+    let digest = hash(&[b"chat/unnamed/v1", salt.as_bytes()]);
+    let digits = digest.bytes().take(16).map(|byte| byte & 15);
+    digits.fold(UNNAMED.to_owned(), |name, digit| format!("{name}{digit:x}"))
+}
+
+const UNNAMED: &str = "private-";
+
+/// Whether a name is one that [`unnamed`] makes.
+pub fn is_unnamed(name: &str) -> bool {
+    let digits = name.strip_prefix(UNNAMED);
+    digits
+        .is_some_and(|d| d.len() == 16 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// A channel's name as it is kept: no `#`, no capitals, `-` for spaces.
 pub fn channel_name(text: &str) -> Res<String> {
     let mut name = String::new();
@@ -167,7 +191,7 @@ pub fn channel_name(text: &str) -> Res<String> {
     Ok(name)
 }
 
-fn topic_ok(topic: &str) -> Res<()> {
+pub(crate) fn topic_ok(topic: &str) -> Res<()> {
     if topic.chars().count() > 250 {
         return Err(ChatError::invalid("A topic has at most 250 characters."));
     }
@@ -228,6 +252,7 @@ impl Conversation {
             created_by: by.to_owned(),
             created_at: at,
             last: String::new(),
+            newer: false,
         })
     }
 
@@ -247,13 +272,7 @@ impl Conversation {
                 Self::create(&entry.conversation, &entry.person, entry.at, change)?
             }
             Some(before) => {
-                // Who is in a private channel must be the same for everybody, so its changes have one order.
-                if before.kind.sealed() && after.as_ref() != Some(&before.last) {
-                    return Err(ChatError::new(
-                        CHANGED_MEANWHILE,
-                        "Somebody changed this channel meanwhile. Try again.",
-                    ));
-                }
+                before.comes_next(after.as_ref())?;
                 let mut next = before.clone();
                 next.apply(&entry.person, change)?;
                 next
@@ -263,8 +282,39 @@ impl Conversation {
         Ok(next)
     }
 
+    /// Who is in a private channel must be the same for everybody, so its changes have one order.
+    fn comes_next(&self, after: Option<&String>) -> Res<()> {
+        if self.kind.sealed() && after != Some(&self.last) {
+            return Err(ChatError::new(
+                CHANGED_MEANWHILE,
+                "Somebody changed this channel meanwhile. Try again.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The conversation after a change that a client can not read: the next one names it all the same, and nothing is
+    /// written here any more. A server never does this: it takes no change it can not check.
+    pub fn pass_over(&self, entry: &Entry, signed: &Signed) -> Res<Self> {
+        let Body::Op { after, .. } = &entry.body else {
+            return Err(ChatError::invalid("this is not a change"));
+        };
+        self.comes_next(after.as_ref())?;
+        Ok(Self {
+            last: hash(&[signed.payload.as_bytes()]),
+            newer: true,
+            ..self.clone()
+        })
+    }
+
     /// Whether `person` may do `op`, and the conversation after it.
     pub fn apply(&mut self, by: &str, op: &Op) -> Res<()> {
+        if *op == Op::Unknown {
+            return Err(ChatError::new(
+                "OTHER_VERSION",
+                "A newer version of the chat made this change. Update the chat here.",
+            ));
+        }
         let member = self.members.contains(by);
         if self.archived && *op != Op::Restore {
             return Err(refused("This channel is archived."));
@@ -277,6 +327,7 @@ impl Conversation {
         }
         match op {
             Op::Create { .. } => return Err(ChatError::invalid("it exists already")),
+            Op::Unknown => unreachable!("refused above"),
             Op::Rename { name } => {
                 if channel_name(name)? != *name {
                     return Err(ChatError::invalid("this is not a channel name"));
@@ -324,6 +375,34 @@ impl Conversation {
                 self.archived = true;
             }
             Op::Restore => self.archived = false,
+        }
+        Ok(())
+    }
+
+    /// Whether its people's name for it is not known here: it did not come yet, or has no key.
+    pub fn is_unnamed(&self) -> bool {
+        self.kind == Kind::Private && is_unnamed(&self.name)
+    }
+
+    /// What a server takes of a private channel: nothing that tells what it is about. Channels of before have their
+    /// name in what was signed then, so this is asked of what is new, and not in [`Conversation::follow`].
+    pub fn tells_nothing(&self, op: &Op) -> Res<()> {
+        let told = match op {
+            Op::Create {
+                kind: Kind::Private,
+                name,
+                topic,
+                salt,
+                ..
+            } => *name != unnamed(salt) || !topic.is_empty(),
+            Op::Rename { .. } | Op::Topic { .. } => self.kind == Kind::Private,
+            _ => false,
+        };
+        if told {
+            return Err(ChatError::new(
+                "OTHER_VERSION",
+                "The name of a private channel is encrypted now. Update the chat on this machine.",
+            ));
         }
         Ok(())
     }

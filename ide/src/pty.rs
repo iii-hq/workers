@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 #[cfg(unix)]
@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::protocol::CallRequest;
 use iii_sdk::{CallAction, IIIClient, RegisterFunction};
@@ -33,6 +34,16 @@ pub use protocol::{
     SessionsRequest, SessionsResponse, WriteRequest, WriteResponse,
 };
 use session::{SessionControl, SessionStatus};
+
+/// The functions of [`register`] that carry what is typed in a terminal, what it
+/// shows, the environment of its program or the keys to its session. Nobody
+/// observes them, and `main` keeps their payloads out of the traces.
+pub const TERMINALS_OWN: [&str; 4] = [
+    "shell::pty::open",
+    "shell::pty::write",
+    "shell::pty::attach",
+    "shell::pty::adopt",
+];
 
 const MAX_SESSIONS: usize = 16;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -189,7 +200,10 @@ impl PtyManager {
         })
         .await
         .map_err(|error| format!("terminal spawn task failed: {error}"))?
-        .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        .map_err(|error| {
+            let text = error.to_string();
+            format!("terminal spawn failed: {}", spawn_reason(&text))
+        })?;
 
         let session_id = Uuid::new_v4().to_string();
         let control = SessionControl::new(&caller_worker_id, &req.output_function_id);
@@ -250,7 +264,8 @@ impl PtyManager {
         let caller_worker_id = require_caller(req.caller_worker_id.as_deref())?;
         let data = BASE64_STANDARD
             .decode(&req.data)
-            .map_err(|error| format!("terminal input is not valid base64: {error}"))?;
+            // The decoder's own words name a character of the input.
+            .map_err(|_| "terminal input is not valid base64".to_string())?;
         if data.len() > MAX_INPUT_BYTES {
             return Err(format!("terminal input exceeds {MAX_INPUT_BYTES} bytes"));
         }
@@ -564,6 +579,20 @@ impl PtyManager {
         }
     }
 
+    /// The folders terminals were opened in whose program has not ended.
+    /// [`Self::sessions`] also has those that did, for their last output.
+    pub async fn live_folders(&self) -> Vec<PathBuf> {
+        let ended = |session: &PtySession| {
+            session
+                .status
+                .lock()
+                .is_ok_and(|status| matches!(*status, SessionStatus::Exited { .. }))
+        };
+        let sessions = self.sessions.read().await;
+        let live = sessions.values().filter(|session| !ended(session));
+        live.map(|session| PathBuf::from(&session.cwd)).collect()
+    }
+
     async fn session(&self, session_id: &str) -> Result<Arc<PtySession>, String> {
         let sessions = self.sessions.read().await;
         sessions
@@ -725,24 +754,26 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::open",
-            RegisterFunction::new_async(move |req: OpenRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<OpenRequest>| {
                 let manager = manager.clone();
                 async move { manager.open(req).await.map_err(Error::Handler) }
             })
             .description("Open a persistent host PTY running the user's login shell, or the program named in `program`.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::write",
-            RegisterFunction::new_async(move |req: WriteRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<WriteRequest>| {
                 let manager = manager.clone();
                 async move { manager.write(req).await.map_err(Error::Handler) }
             })
             .description("Write base64-encoded keyboard input to a PTY session.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -773,26 +804,28 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::attach",
-            RegisterFunction::new_async(move |req: AttachRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<AttachRequest>| {
                 let manager = manager.clone();
                 async move { manager.attach(req).await.map_err(Error::Handler) }
             })
             .description("Attach to a retained PTY session and replay buffered output.")
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
         let manager = manager.clone();
         iii.register_function(
             "shell::pty::adopt",
-            RegisterFunction::new_async(move |req: AdoptRequest| {
+            RegisterFunction::new_async(move |Quiet(req): Quiet<AdoptRequest>| {
                 let manager = manager.clone();
                 async move { manager.adopt(req).await.map_err(Error::Handler) }
             })
             .description(
                 "Take back an unattached PTY session whose reconnect token is gone, from the console page that owns it. Refuses a session someone is attached to, and a page that is not the session's own.",
             )
-            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+            .metadata(serde_json::json!({ "internal": true, "trace_hidden": true }))
+            .observable(false),
         );
     }
     {
@@ -817,6 +850,17 @@ pub fn register(iii: &IIIClient, manager: PtyManager) {
         .description("Terminate and close a PTY session.")
         .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
     );
+}
+
+/// Why a program did not start. On Windows the library's text for it holds the
+/// whole command line: only the system's reason is kept.
+fn spawn_reason(text: &str) -> &str {
+    match text.strip_prefix("CreateProcessW ") {
+        Some(rest) => rest
+            .rsplit_once(" failed: ")
+            .map_or("the program could not be started", |(_, why)| why),
+        None => text,
+    }
 }
 
 fn spawn_process(
@@ -1265,6 +1309,23 @@ mod tests {
     use crate::code::path::PathResolver;
 
     use super::*;
+
+    #[test]
+    fn a_program_that_did_not_start_is_told_without_its_command_line() {
+        let windows = "CreateProcessW `\"mysql\" \"-pmade-up\"` in cwd `Some(\"C:\\\\x\")` failed: \
+             The system cannot find the file specified. (os error 2)";
+        assert_eq!(
+            super::spawn_reason(windows),
+            "The system cannot find the file specified. (os error 2)"
+        );
+        let unreadable = "CreateProcessW `\"mysql\" \"-pmade-up\"`";
+        assert_eq!(
+            super::spawn_reason(unreadable),
+            "the program could not be started"
+        );
+        let elsewhere = "No such file or directory (os error 2)";
+        assert_eq!(super::spawn_reason(elsewhere), elsewhere);
+    }
 
     #[derive(Debug)]
     struct HarnessOpen {

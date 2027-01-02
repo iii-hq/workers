@@ -49,6 +49,18 @@ interface Payload {
   paths?: string[]
   stdin?: string
   env?: Record<string, string>
+  branch?: string
+  base?: string
+}
+
+/** Stands in for the worker's `shell::worktree::create`, whose own tests
+    (`ide/src/worktree/create_tests.rs`) cover the remote and every refusal. */
+function createdWorktree({ path: repo = '', branch = '', base }: Payload) {
+  const path = `${repo.replace(/\.git$/, '')}.${branch.replace(/\//g, '-')}`
+  if (existsSync(path)) throw new Error(`${path} already exists`)
+  const known = spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo, env })
+  sh(repo, 'worktree', 'add', '-q', ...(known.status === 0 ? [path, branch] : ['-b', branch, path, base ?? 'main']))
+  return { path, branch, created: true }
 }
 
 export const host = {
@@ -62,9 +74,13 @@ export const host = {
         }
       }
       if (fn === 'shell::workspace::validate') {
-        if (!payload.path || !existsSync(payload.path)) throw new Error(`no such folder: ${payload.path}`)
+        // As the worker says it.
+        if (!payload.path || !existsSync(payload.path)) {
+          throw Object.assign(new Error(`not found or not accessible: ${payload.path}`), { code: 'S211' })
+        }
         return { path: realpathSync(payload.path) }
       }
+      if (fn === 'shell::worktree::create') return createdWorktree(payload)
       const args = payload.args ?? []
       const out = spawnSync(payload.command ?? '', args, {
         cwd: payload.cwd,

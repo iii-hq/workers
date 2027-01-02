@@ -121,12 +121,12 @@ export const TLS_MODES: readonly { value: string; label: string; description: st
   {
     value: 'require',
     label: 'Require',
-    description: 'Always encrypts. Doesn’t check the host name. The default.',
+    description: 'Always encrypts. Checks the host name only on MySQL. The default.',
   },
   {
     value: 'verify-ca',
     label: 'Verify CA',
-    description: 'Also checks your trusted CAs, not the host name.',
+    description: 'Checks the same as Require.',
   },
   {
     value: 'verify-full',

@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::cli::bg;
+use crate::cli::js;
 use crate::cli::labels::LabelCtx;
 use crate::cli::permission::{self, Decision};
 use crate::cli::util::{now_ms, random_hex};
@@ -368,6 +369,10 @@ fn resolve_at(path: &str, cwd: &str) -> Option<PathBuf> {
 /// `updatedPermissions` entry `entry`. Loose on purpose: the gate asking
 /// once too often is safe, letting a removed rule allow is not.
 pub fn covers(entry: &Value, tool: &str, input: &Value, cwd: &str) -> bool {
+    // Claude Code judges a Monitor's command by the rules for Bash too.
+    if tool == "Monitor" && covers(entry, "Bash", input, cwd) {
+        return true;
+    }
     match entry["type"].as_str() {
         Some("addRules") => entry["rules"]
             .as_array()
@@ -427,7 +432,7 @@ fn rule_covers(rule: &Value, tool: &str, input: &Value) -> bool {
                 .map(|at| content[..at].trim_end_matches([':', ' ']).trim());
             let segments = command
                 .split(['\n', ';', '&', '|', '(', ')', '`'])
-                .map(str::trim)
+                .map(js::trim)
                 .filter(|s| !s.is_empty());
             let mut segments = segments.peekable();
             if segments.peek().is_none() {
@@ -773,7 +778,7 @@ fn rules_mode(ledger: &Ledger, claude_args: &[String], files: &[Option<Value>]) 
 
 /// The settings files whose `defaultMode` counts for a conversation in
 /// `cwd` run from `config`'s folder, in the order [`rules_mode`] reads them.
-fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
+pub(crate) fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
     [
         Path::new(cwd).join(".claude/settings.local.json"),
         Path::new(cwd).join(".claude/settings.json"),
