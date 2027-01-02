@@ -80,6 +80,7 @@ impl From<FsError> for iii_sdk::errors::Error {
             code: err.code.to_string(),
             message: err.message,
             stacktrace: None,
+            details: None,
         }
     }
 }
@@ -158,6 +159,7 @@ mod tests {
                 code,
                 message,
                 stacktrace,
+                ..
             } => {
                 assert_eq!(code, "S215");
                 assert_eq!(message, "denied");

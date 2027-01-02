@@ -313,11 +313,6 @@
           "kind": "call",
           "function": "compose::status",
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "the programs of the project that the tests run",
-          "evidence": "in code"
         }
       ]
     },
@@ -419,11 +414,6 @@
             "folder": null,
             "env": "III_COMPOSE_DIR"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "the programs of the project that the tests run",
           "evidence": "in code"
         }
       ]

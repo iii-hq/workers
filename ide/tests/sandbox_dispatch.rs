@@ -53,6 +53,7 @@ impl CallFwd for StubFwd {
                 code,
                 message,
                 stacktrace: None,
+                details: None,
             }),
             None => panic!("StubFwd called more than once with no scripted response"),
         }

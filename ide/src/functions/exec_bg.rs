@@ -1338,6 +1338,7 @@ mod sandbox_path_tests {
                     code: "invocation_failed".into(),
                     message: r#"handler error: {"code":"S200","message":"exec timed out after 1000 ms","retryable":false,"type":"execution"}"#.into(),
                     stacktrace: None,
+                    details: None,
                 })
             }
         }
@@ -1370,6 +1371,7 @@ mod sandbox_path_tests {
                     code: "S300".into(),
                     message: "boot failed: no /dev/kvm".into(),
                     stacktrace: None,
+                    details: None,
                 })
             }
         }
