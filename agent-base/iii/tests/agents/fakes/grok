@@ -14,6 +14,7 @@ case "$prompt" in
   *silent) exec sh -c 'echo "bad key" >&2; exit 2' ;;
   *killed) kill -9 $$ ;;
   *waits) sleep 30 ;;
+  *slow) sleep 3; say "$prompt"; echo "$end" ;;
   *many) i=0; while [ $i -lt 300 ]; do say "$i "; i=$((i+1)); done; echo "$end" ;;
   *) echo "$end" ;;
 esac

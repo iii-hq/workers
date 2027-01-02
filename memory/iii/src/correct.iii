@@ -23,8 +23,8 @@ export fn transcript(
   id: String,
   ..
 ): TranscriptResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { internal: true, trace_hidden: true }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
 {
   human_only("memory::transcript")
   const at = request_bank(bank)
@@ -59,8 +59,8 @@ export fn correct(
   keep_count: Bool = false,
   ..
 ): CorrectResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { internal: true, trace_hidden: true }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true, trace_hidden: true }
 {
   human_only("memory::correct")
   const at = request_bank(bank)

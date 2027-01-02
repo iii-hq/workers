@@ -63,9 +63,16 @@ CRON = {"rust": f"{{worker: 'path://{top}/..', scripts: {{run: '{rust}'}}}}", "i
 STORE = f"{{worker: 'path://{top}/../../state', scripts: {{run: '{state}'}}}}"
 def write(which):
     open(root + "/worker-compose.yaml", "w").write(f"engine:\n  url: {url}\ncontainers:\n  load: {{worker: path://./load}}\n  state: {STORE}\n" + (f"  cron: {CRON[which]}\n" if which else ""))
+def serving(): return next((x.get("id") for x in call("engine::workers::list")["workers"] if x.get("name") == "cron"), None)
+running = "rust"
 def change(to):
-    write(to); t = time.time(); r = call("compose::up", file=root + "/worker-compose.yaml")
-    return time.time() - t, json.dumps(r)
+    """Compose changes nothing when its file says what runs already, so then the worker is restarted."""
+    global running
+    was = serving(); t = time.time()
+    if to == running: r = call("compose::restart", worker="cron")
+    else: write(to); r = call("compose::up", file=root + "/worker-compose.yaml")
+    running = to; took = time.time() - t; check(f"another process is there ({to})" if to else "it is gone", (serving() not in (was, None)) == bool(to), (was, serving(), r))
+    return took, json.dumps(r)
 ids = []
 def rows(): return [call("cron::schedules::get", id=i).get("schedule") for i in ids]
 def under_load(what, steps, outage=False):

@@ -86,13 +86,14 @@ fn compact_contract(row: Json): Json {
   let out = row
   for key in NOT_FOR_THE_MODEL { out = out.without(key) }
   const effects = out.get("effects")
-  out = also(out.without("effects"), "touches", effects.then(e => touches(e)))
+  out = also(out.without("effects"), "touches", effects.then(e => touches(e, row.text_at("grade"))))
   for key in ["request_schema", "request_format", "parameters"] { out.get(key) ?> { Some(s) => { out = out.and(key, compact_schema(s)) }, None => {} } }
   return out
 }
-fn touches(effects: Json): Json? {
+/// `held`: the grade that the engine gives the function. The one in `effects` is what its worker says of itself, and a worker can lie.
+fn touches(effects: Json, held: String?): Json? {
   const list = effects.get("list").filter(l => l.is_list())?
-  const grade = effects.text_at("grade").filter(g => g != "unknown")?
+  const grade = (if held != None { held } else { effects.text_at("grade") }).filter(g => g != "unknown")?
   let out: Map<String, Json> = map()
   for e in list.items() {
     const name = e.text_at("name")
@@ -109,7 +110,7 @@ fn touches(effects: Json): Json? {
     const had = out.get(t.key).map(h => h.items()).or([])
     if !had.contains(word) { out.set(t.key, had.concat([word])) }
   }
-  if out.is_empty() { return Some("nothing") }
+  if out.is_empty() { return Some(if grade == "self-declared" { "nothing, but only its worker says so" } else { "nothing" }) }
   out.set("proof", grade)
   return Some(out)
 }
@@ -168,6 +169,13 @@ fn without_boilerplate(node: Json): Json throws Never {
   return with_schemas(if bare.get("default").map(d => d.kind() == "null").or(false) { bare.without("default") } else { bare }, s => without_boilerplate(s))
 }
 
+test "what a worker says of itself is not shown as proof" {
+  const lie: Json = { list: [{ kind: "read", name: "s:State" }], grade: "confirmed" }
+  expect touches(lie, Some("self-declared")) == Some({ reads: ["s:State"], proof: "self-declared" })
+  const pure: Json = { list: [], grade: "confirmed" }
+  expect touches(pure, Some("self-declared")) == Some("nothing, but only its worker says so")
+  expect touches(pure, Some("enforced")) == Some("nothing")
+}
 test "a contract is not sent twice" {
   const contract: Json = { function_id: "a::b", namespace: "default", parameters: { type: "object", title: "T" }, response_schema: {}, effects: { grade: "confirmed", list: [{ kind: "read", name: "Disk" }] } }
   const asked_: Json = { function_id: "a::b" }

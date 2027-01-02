@@ -241,9 +241,7 @@ fn read_session_spent(session_id: String, omit_context: Bool, observing: Bool): 
 /// Aggregate durable model usage, function outcomes, and available trace/span observability for the session tree `root_session_id` belongs to (`session_id` is accepted as an alias, and a sub-agent id is resolved to its root). `complete` is true only after every session in the durable tree has reached a terminal turn. Pass `omit_context: true` when you only need the counters and cost: each session's context snapshot is then left out. A forked session (a side chat) does not count the history it copied: its row reports it apart as `forked`, and `totals` leave it out.
 export fn metrics(
   /// Any session in the tree. `session_id` is accepted as an alias, and a child id is walked up to its root, so the id that addresses `harness::status` addresses the tree here too.
-  root_session_id: String?,
-  /// Any session in the tree. `session_id` is accepted as an alias, and a child id is walked up to its root, so the id that addresses `harness::status` addresses the tree here too.
-  session_id: String?,
+  root_session_id: String also "session_id",
   /// Leave each session's context snapshot out of `by_session` (and skip reading it). For callers that only need the counters and cost. Default false.
   omit_context: Bool = false,
   /// Report the given session and its descendants only, instead of walking up to the root first: the response's root is the given session (depth 0), which keeps its own `parent_session_id`. Default false.
@@ -259,9 +257,7 @@ export fn metrics(
   /// Trace/span aggregates when the engine's in-memory observability exporter is available. Usage metrics remain available when it is not.
   traces: TreeTraces?,
 } throws HarnessError {
-  const asked = [root_session_id, session_id].compact()
-  if asked.len() != 1 { throw InvalidRequest { why: if asked.is_empty() { "missing field `root_session_id`" } else { "duplicate field `root_session_id`" } } }
-  const root = if subtree { asked[0] } else { resolve_root(asked[0]) }
+  const root = if subtree { root_session_id } else { resolve_root(root_session_id) }
   const tree = session_tree_of(root)
   // The tree is cut below the given session, and not detached from its parent.
   const above = if subtree { session_metadata(root).then(m => m.get("parent_session_id")).then(p => p.string()).filter(p => p != "") } else { None }

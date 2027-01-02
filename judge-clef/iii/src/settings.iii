@@ -18,7 +18,6 @@ type Threads = U32 where it >= 1 && it <= 256
 type Window = U32 where it >= 512 && it <= 16384
 
 const WORKER = "judge-clef"
-const PROVIDER = "clef"
 
 /// The settings of a model count from the start on.
 type Options = { threads: U32, gpu_layers: U32?, context_tokens: U32 }
@@ -26,7 +25,6 @@ resource AtStart = memory<Options>() aside
 fn options(): Options = AtStart.get("").or(Options { threads: config.threads, gpu_layers: config.gpu_layers, context_tokens: config.context_tokens })
 fn start() {
   AtStart.set("", options())
-  spawn look_after_always()
-  spawn find_hub()
+  say_here()
   log.info("judge-clef ready")
 }

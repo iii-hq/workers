@@ -68,7 +68,9 @@ fn send_called(by: AgentCaller, arguments: Json): ResultData = send_from_call(ar
 // ── observe and unobserve
 
 fn observe_called(by: AgentCaller, arguments: Json): ResultData {
-  const asked = arguments.read<ObserveRequest>() ?> { Some(r) => r, None => return control_error("invalid ${OBSERVE_ID} arguments: ${arguments.misread<ObserveRequest>().or("they do not fit")}") }
+  // `read` leaves out a field that nobody knows, such as a deadline in an old form. An agent has to hear of it.
+  arguments.misread<ObserveRequest>() ?> { Some(why) => return control_error("invalid ${OBSERVE_ID} arguments: ${why}"), None => {} }
+  const asked = arguments.read<ObserveRequest>() ?> { Some(r) => r, None => return control_error("invalid ${OBSERVE_ID} arguments: they do not fit") }
   return observe_for(by.session_id, asked, by.policy) ?> { Ok(done) => control_answer(done), Err(e) => control_error(e.message) }
 }
 fn unobserve_called(session_id: String, arguments: Json): ResultData {

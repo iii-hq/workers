@@ -69,9 +69,18 @@ export fn run(
 
 /// `messages`: all that the turn said, which the answer does not tell.
 type Done_ = { answer: RunAnswer, messages: Json[] }
+const BUSY = "a run is already active for this session"
+fn run_of(session: String): String? = agent-base::running({ agent: AGENT, session }) ?> { Ok(r) => r.run, Err(_) => None }
+fn is_live(session: String): Bool = run_of(session) != None
+fn release(session: String, run: String) { agent-base::end({ agent: AGENT, session, run }) ?> { Ok(_) => {}, Err(e) => log.warn("the place of a turn could not be given back", { session_id: session, error: e.message }) } }
+/// A folder as `programs` takes it, which runs in another one.
+fn folder_of(cwd: String): String = if cwd.starts_with("/") { cwd } else if cwd == "" { worker_folder() } else { "${worker_folder()}/${cwd}" }
+fn stop_run(session: String): Bool = agent-base::stop({ agent: AGENT, session }) ?> { Ok(r) => r.stopped, Err(_) => false }
+
 fn turn_in(session: String, r: RunRequest): Done_ throws PiTrouble {
   const prompt = agent-base::prompt({ asks: "pi::run", prompt: r.prompt, messages: r.messages }) ?> { Ok(p) => p, Err(e) => throw PiFailed { why: e.message } }
-  const run = reserve(session) ?> { Some(run) => run, None => { return { answer: { session_id: session, busy: true, reason: BUSY }, messages: [] } } }
+  const begun = agent-base::begin({ agent: AGENT, session }) ?> { Ok(b) => b, Err(e) => throw PiFailed { why: e.message } }
+  const run = begun.run ?> { Some(run) => run, None => { return { answer: { session_id: session, busy: true, reason: BUSY }, messages: [] } } }
   using place = run then release(session, place)
   const parent = r.parent_session_id.or("")
   const is_linked = parent != "" && link_child(session, parent, prompt)
@@ -273,7 +282,7 @@ test "the command line" {
   expect !args_of(None, "opus", High, []).contains("--model")
 }
 test "without a prompt, without a place and without a run" {
-  const _run = reserve("s")
+  with agent-base::begin = () => { run: null }
   // Without the worker that takes it there is none.
   expect turn_in("s", {}) throws PiFailed
   with agent-base::prompt = (prompt: String?) => prompt.or("")

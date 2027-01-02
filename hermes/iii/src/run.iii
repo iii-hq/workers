@@ -45,8 +45,15 @@ export fn run(
 ): RunAnswer throws HermesTrouble = turn_in(session_of(session_id), RunRequest { prompt, messages, model, cwd, tools, iii_context })?
 fn session_of(given: String?): String = given.filter(s => s != "").or_else(() => uuid())
 
+const BUSY = "a run is already active for this session"
+fn is_live(session: String): Bool = agent-base::running({ agent: AGENT, session }) ?> { Ok(r) => r.run != None, Err(_) => false }
+fn release(session: String, run: String) { agent-base::end({ agent: AGENT, session, run }) ?> { Ok(_) => {}, Err(e) => log.warn("the place of a turn could not be given back", { session_id: session, error: e.message }) } }
+/// A folder as `programs` takes it, which runs in another one.
+fn folder_of(cwd: String): String = if cwd.starts_with("/") { cwd } else if cwd == "" { worker_folder() } else { "${worker_folder()}/${cwd}" }
+
 fn turn_in(session: String, q: RunRequest): RunAnswer throws HermesTrouble {
-  const run = reserve(session) ?> { Some(r) => r, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  const begun = agent-base::begin({ agent: AGENT, session }) ?> { Ok(b) => b, Err(e) => throw HermesFailed { why: e.message } }
+  const run = begun.run ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
   using place = run then release(session, place)
   const prompt = agent-base::prompt({ asks: "hermes::run", prompt: q.prompt, messages: q.messages.map(all => all.map(m => message_of(m))) }) ?> { Ok(p) => p, Err(e) => throw HermesFailed { why: e.message } }
   const cwd = first_said(q.cwd, config.defaults.cwd)
@@ -147,7 +154,8 @@ test "a delivery is answered, whatever is in it" {
   expect inbound(None, None).body == { ok: true }
 }
 test "a session runs one turn at a time, and none can be stopped" {
-  const run_ = reserve("s")
+  with agent-base::begin = () => { run: null }
+  with agent-base::running = () => { run: "r" }
   expect run(Some("s"), Some("hi"), None, None, None, None, None)?.busy == Some(true) && start_turn(Some("s"), Some("hi"), None, None, None, None, None).started == false
-  expect !stop_turn("s").stopped && run_ != None
+  expect !stop_turn("s").stopped
 }

@@ -146,7 +146,7 @@ fn write_lock(lock: KitsLock) throws DirectoryError {
 
 type Declared = { container: String, selector: String?, resolved: String?, path: Bool }
 fn compose_file(): File = Project.at(env("III_COMPOSE_FILE").filter(f => f != "").map(f => File { path: f }.name()).or("worker-compose.yaml"))
-fn yaml_at(f: File): Json? = f.read_text() ?> { Ok(t) => yaml_in(t) ?> { Ok(v) => Some(v), Err(_) => None }, Err(_) => None }
+fn yaml_at(f: File): Json? = f.read_text() ?> { Ok(t) => t.yaml(), Err(_) => None }
 /// By the name of the package. A worker that lies in the project has its container's name.
 fn declared_workers(): Map<String, Declared> {
   let all: Map<String, Declared> = map()

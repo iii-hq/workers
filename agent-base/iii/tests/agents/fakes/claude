@@ -26,6 +26,7 @@ while (m := next_line()):
         while (m := next_line()) and m["type"] != "control_request": pass
         if m: say(type="control_response", response={"subtype": "success", "request_id": m["request_id"]})
         ends("stopped", "error_during_execution", True); continue
+    if asked.endswith("slow"): time.sleep(3)
     if asked.endswith("asks"):
         say(type="control_request", request_id="q1", request={"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm"}, "tool_use_id": "t2"}); m = next_line(); says({"type": "text", "text": json.dumps(m["response"], sort_keys=True)})
     if asked.endswith("fails"): ends("over the limit", "error_max_turns", True); sys.exit(1)

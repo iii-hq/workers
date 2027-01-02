@@ -1,0 +1,98 @@
+// JSON as Python writes it. The models were trained on prompts that were built like that, and every space is a token.
+
+/// How a model knows JSON.
+export type Spelling = {
+  comma: String = ", ",
+  colon: String = ": ",
+  /// The names of an object in their order, and not as they came.
+  sorted: Bool = false,
+  /// The elements of a list of 8 and more carry their place.
+  indexed: Bool = false,
+  /// Numbers as Python writes them, and not as Rust does.
+  own_floats: Bool = false,
+  /// A text that stands alone is JSON too, and not as it is.
+  quoted: Bool = false,
+}
+fn spell(j: Json, s: Spelling): String = j.string().filter(_ => !s.quoted).or(as_python(j, s))
+fn as_python(j: Json, s: Spelling): String {
+  const all = j.text().match_all("\"(?:[^\"\\\\]|\\\\.)*\"|[{}\\[\\],:]|[^\\s{}\\[\\],:\"]+").map(m => m.text)
+  let i = 0
+  return part(all, mut i, s).text
+}
+/// What stands at one place. `fields`: what an object has.
+type Spelled = { text: String, fields: Field[]? }
+type Field = { name: String, text: String }
+fn part(all: String[], mut i: Int, s: Spelling): Spelled throws Never {
+  const first = all[i]
+  i += 1
+  if first == "{" { return object(all, mut i, s) }
+  if first == "[" { return list(all, mut i, s) }
+  return { text: if first.starts_with("\"") { spelled(first) } else { number(first, s.own_floats) } }
+}
+fn object(all: String[], mut i: Int, s: Spelling): Spelled throws Never {
+  let fields: Field[] = []
+  while all[i] != "}" {
+    if all[i] == "," { i += 1 }
+    const name = spelled(all[i])
+    i += 2
+    put(mut fields, { name, text: part(all, mut i, s).text })
+  }
+  i += 1
+  const ordered = if s.sorted { fields.sorted_by(f => f.name.json().then(n => n.string()).or("")) } else { fields }
+  return { text: written(ordered, s), fields: Some(ordered) }
+}
+/// A name that comes again takes the place of the first one.
+fn put(mut fields: Field[], f: Field) {
+  const at = fields.map(x => x.name).index_of(f.name)
+  at ?> { Some(n) => { fields[n] = f }, None => fields.push(f) }
+}
+fn written(fields: Field[], s: Spelling): String = "{${fields.map(f => "${f.name}${s.colon}${f.text}").join(s.comma)}}"
+fn list(all: String[], mut i: Int, s: Spelling): Spelled throws Never {
+  let parts: Spelled[] = []
+  while all[i] != "]" {
+    if all[i] == "," { i += 1 }
+    parts.push(part(all, mut i, s))
+  }
+  i += 1
+  const shown = if s.indexed && parts.len() >= 8 { parts.indexed().map(p => with_place(p.value, p.index, s)) } else { parts.map(p => p.text) }
+  return { text: "[${shown.join(s.comma)}]" }
+}
+fn with_place(p: Spelled, place: Int, s: Spelling): String {
+  let fields = [Field { name: "\"_index\"", text: "${place}" }]
+  p.fields ?> { Some(all) => { for f in all { put(mut fields, f) } }, None => fields.push({ name: "\"value\"", text: p.text }) }
+  return written(fields, s)
+}
+/// With no more escapes than it needs.
+fn spelled(text: String): String {
+  const j: Json = text.json().then(j => j.string()).or("")
+  return j.text()
+}
+fn number(text: String, python: Bool): String {
+  if !text.matches(r"^-?\d+([.eE].*)?$") { return text }
+  const n: Json = text.json().or(0)
+  // A whole number that is too large for one was read as a float.
+  if text.matches(r"^-?\d+$") && (n ?> { Int(_) => true, _ => false } || text.matches(r"^\d{19,20}$") && text <= "18446744073709551615") { return text }
+  const f = "${n.float().or(0.0)}"
+  const zero = if text.starts_with("-") && f == "0" { "-0.0" } else { f }
+  if !zero.contains("e") { return if zero.contains(".") { zero } else { "${zero}.0" } }
+  if python { return zero }
+  // Rust has no exponent for what is a hundred-thousandth or more, and never a plus or a zero before one.
+  const digits = zero.before("e").replace(".", "")
+  if zero.ends_with("e-05") { return if digits.starts_with("-") { "-0.0000${digits.slice(1, digits.len())}" } else { "0.0000${digits}" } }
+  return "${zero.before("e")}e${zero.after("e").replace("+", "").replace("-0", "-")}"
+}
+
+test "JSON with the spaces of Python" {
+  expect spell("a b", {}) == "a b" && spell("a", { quoted: true }) == "\"a\"" && spell({ a: "b" }, {}) == "{\"a\": \"b\"}"
+  const j = "{\"b\":[1,2.50,1.0,-0.0,1e16,1e-5,1e-7],\"a\":{\"x y\":\"\\u00e9,:\\\"\",\"n\":null},\"b2\":{},\"c\":[]}".json()?
+  expect as_python(j, {}) == "{\"b\": [1, 2.5, 1.0, -0.0, 1e16, 0.00001, 1e-7], \"a\": {\"x y\": \"é,:\\\"\", \"n\": null}, \"b2\": {}, \"c\": []}"
+  const tight = Spelling { comma: ",", colon: ":", sorted: true, indexed: false, own_floats: true }
+  expect as_python(j, tight) == "{\"a\":{\"n\":null,\"x y\":\"é,:\\\"\"},\"b\":[1,2.5,1.0,-0.0,1e+16,1e-05,1e-07],\"b2\":{},\"c\":[]}"
+}
+test "the elements of a long list carry their place" {
+  const s = Spelling { indexed: true }
+  expect as_python("[1,2]".json()?, s) == "[1, 2]"
+  const long = as_python("[{\"a\":1},2,3,4,5,6,7,[8]]".json()?, s)
+  expect long.starts_with("[{\"_index\": 0, \"a\": 1}, {\"_index\": 1, \"value\": 2}, ")
+  expect long.ends_with("{\"_index\": 7, \"value\": [8]}]")
+}

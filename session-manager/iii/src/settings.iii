@@ -1,7 +1,7 @@
 /// Where chats are stored.
 config "Session Manager" metadata { ui_form: "session-manager" } {
   /// Storage adapter selection (`fs` or `bridge`) plus its settings. Default: `fs` with the standard data directory. A change takes effect at the next start of the worker, which does not start with `bridge`.
-  adapter: Adapter = Fs { config: None },
+  adapter: Adapter = Fs { config: Some({ data_dir: Some("data/session-manager"), index_cache_mb: Some(64) }) },
   /// Default page size for `session::list` / `session::messages` when the request omits `limit`.
   default_list_limit: Whole = 50,
   /// Hard cap applied to any requested `limit`.

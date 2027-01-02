@@ -115,6 +115,7 @@ fn load() {
   const last = Files.at("last-order").read_text() ?> { Ok(s) => s.trim().int().or(0), Err(_) => 0 }
   Order.set("last", last)
   Order.set("kept", last)
+  replay(last)
 }
 
 fn mark(scope: String) { if on_disk() { Dirty.set(scope, true) } }
@@ -159,17 +160,26 @@ fn save(scope: String) throws FileError {
 
 /// Saves what changed. `all`: also what failed a moment ago, and waits for its next try.
 fn save_changed(all: Bool) {
-  let due = Dirty.keys().filter(s => all || Failed.get(s).map(r => r.next).or(0) <= now())
-  // One that is being written now is not done, and the worker may end after this.
-  if all { for s in Writing.keys() { if !due.contains(s) { due.push(s) } } }
-  for part in due.chunks(64) { part.at_once(s => save(s) ?> { Ok(_) => true, Err(_) => false }) }
-  const last = Order.get("last").or(0)
+  using t = turn("save") then t.give()
+  if Dirty.len() == 0 && Parts.len() == 0 && Order.get("last").or(0) <= Order.get("kept").or(0) { return }
+  const last = cut_log() ?> { Ok(n) => n, Err(e) => { log.error("the log of the store can not be cut", { error: "${e}" }); return } }
+  const parts = Parts.keys()
+  const changed = Dirty.keys()
+  const due = changed.filter(s => all || Failed.get(s).map(r => r.next).or(0) <= now())
+  let whole = due.len() == changed.len()
+  for some in due.chunks(64) { if some.at_once(s => save(s) ?> { Ok(_) => true, Err(_) => false }).any(ok => !ok) { whole = false } }
+  // While a scope is not saved, the log has what the disk misses.
+  if !whole { return }
   if last > Order.get("kept").or(0) {
     Files.at("last-order").write_text("${last}\n") ?> {
       Ok(_) => { Order.set("kept", last) }
-      Err(e) => log.warn("the last place given can not be kept", { error: "${e}" })
+      Err(e) => {
+        log.warn("the last place given can not be kept", { error: "${e}" })
+        return
+      }
     }
   }
+  drop_parts(parts)
 }
 fn save_from_time_to_time() {
   while true {

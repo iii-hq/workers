@@ -46,14 +46,11 @@ fn private_swap(prefix: String, scope: String, key: String, expected: Json?, val
   if swapped {
     storable(value)
     // A swap to null is how its worker deletes.
+    keep(next(), scope, key, if value == null { None } else { Some(value) })
     if value == null { State.delete(scope, key) } else { State.set(scope, key, value) }
-    next()
-    mark(scope)
   }
-  if durable {
-    // An earlier try can have changed it here and not on the disk, so this waits for the disk also when nothing was swapped.
-    save(scope) ?> { Ok(_) => {}, Err(_) => throw NotSaved }
-  }
+  // An earlier try can have changed it here and not wait for the disk, so this waits also when nothing was swapped.
+  if durable { sync_log(Order.get("last").or(0)) }
   return { swapped, current: if swapped { None } else { Some(old) }, durable, volatile: if on_disk() { None } else { Some(true) } }
 }
 
@@ -94,8 +91,9 @@ export fn claim_namespace as "claim-namespace"(
   const fresh = scopes.unique().filter(s => Owners.get(s) == None)
   if fresh.len() > 0 {
     for s in fresh { Owners.set(s, functions_prefix) }
-    State.set(LEDGER, functions_prefix, { functions_prefix, scopes: owned(functions_prefix) })
-    mark(LEDGER)
+    const claim: Json = { functions_prefix, scopes: owned(functions_prefix) }
+    keep(next(), LEDGER, functions_prefix, Some(claim))
+    State.set(LEDGER, functions_prefix, claim)
     for s in fresh { without_nulls(s) }
     serve(functions_prefix)
     log.info("private namespace claimed", { prefix: functions_prefix, scopes: owned(functions_prefix) })
