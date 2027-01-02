@@ -119,17 +119,17 @@ pub async fn handle(state: &AppState, req: QueryReq) -> Result<QueryResp, String
     let row_count = result.rows.len();
     // Fire and forget — a history line must never fail the query.
     if req.record_history
-        && state.config.read().await.records_history()
         && let Some(iii) = state.client()
     {
         crate::handlers::saved::record(
-            iii.clone(),
-            state.config.clone(),
+            iii,
+            &state.config,
             db,
             &req.sql,
             started.elapsed().as_millis() as u64,
             row_count,
-        );
+        )
+        .await;
     }
     let rows = rows_to_objects(&result.columns, result.rows);
     Ok(QueryResp {

@@ -21,6 +21,7 @@ pub mod investigations;
 pub mod schema;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -335,6 +336,8 @@ pub struct Store<D: Db> {
     db: D,
     /// Rung when a log parks, so the sweep can sleep until there is one.
     parked: Arc<Notify>,
+    /// When the sweep last said that it could not claim a due log.
+    unclaimed_said_ms: Arc<AtomicI64>,
     /// One occurrence of a group is written at a time: twenty at once would
     /// each read the group, and nineteen would read it again.
     recording: Arc<[tokio::sync::Mutex<()>; RECORDING_LANES]>,
@@ -363,6 +366,7 @@ impl<D: Db> Store<D> {
         Self {
             db,
             parked: Arc::new(Notify::new()),
+            unclaimed_said_ms: Arc::default(),
             recording: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
         }
     }
@@ -813,7 +817,8 @@ impl<D: Db> Store<D> {
         }
     }
 
-    /// Logs whose wait has run out, oldest first.
+    /// Logs whose wait has run out, oldest first. None when not one of them
+    /// could be claimed.
     pub async fn due_pending_logs(
         &self,
         now_ms: i64,
@@ -839,7 +844,8 @@ impl<D: Db> Store<D> {
             let mut params = vec![json!(now_ms + JOIN_RETRY_MS)];
             params.extend(due.iter().map(|pending| json!(pending.id)));
             let holes = vec!["?"; due.len()].join(", ");
-            self.db
+            let claimed = self
+                .db
                 .execute(
                     &format!(
                         "UPDATE sentinel_occurrences SET join_deadline_ms = ? \
@@ -848,6 +854,24 @@ impl<D: Db> Store<D> {
                     params,
                 )
                 .await?;
+            if claimed < due.len() as u64
+                && now_ms - self.unclaimed_said_ms.load(Ordering::Relaxed) >= JOIN_RETRY_MS
+            {
+                self.unclaimed_said_ms.store(now_ms, Ordering::Relaxed);
+                tracing::warn!(
+                    due = due.len(),
+                    claimed,
+                    oldest = %due[0].id,
+                    "could not claim every due parked log; if this repeats, check the \
+                     database's indexes (`PRAGMA integrity_check` on SQLite)"
+                );
+            }
+            if claimed == 0 {
+                return Ok(Vec::new());
+            }
+            // Which ones were not claimed is unknown, and all are returned: a
+            // claimed one left out would wait another backoff, while promoting
+            // one that is not there does nothing.
         }
         Ok(due)
     }
