@@ -300,7 +300,17 @@ async fn talk(
     let goose_profile = crate::habits::Habits::of(entry).is_goose()
         && spec.env.contains_key(crate::gateway::WORD)
         && spec.env.get("GOOSE_PATH_ROOT") != entry.env.get("GOOSE_PATH_ROOT");
-    open_models(agent, cache, session_id, timings.close, goose_profile).await;
+    let separate = spec.env.get(crate::gateway::WORD) != entry.env.get(crate::gateway::WORD)
+        && spec.env.contains_key(crate::gateway::WORD)
+        && crate::gateway::profile::program(entry, "copilot");
+    open_models(
+        agent,
+        cache,
+        session_id,
+        timings.close,
+        goose_profile || separate,
+    )
+    .await;
 
     // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {

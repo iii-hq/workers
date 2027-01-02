@@ -28,6 +28,7 @@ pub(super) fn answer(path: &str, body: &Value) -> (&'static str, String) {
 }
 
 fn chat(body: &Value, stream: bool) -> String {
+    let model = body["model"].as_str().unwrap_or("chat");
     let messages = body["messages"].as_array().unwrap();
     let last = messages
         .iter()
@@ -61,10 +62,24 @@ fn chat(body: &Value, stream: bool) -> String {
             .unwrap()
             .iter()
             .map(|t| &t["function"])
-            .find(|f| matches!(f["name"].as_str(), Some("bash" | "shell")))
-            .expect("fx's shell");
+            .find(|f| {
+                matches!(
+                    f["name"].as_str(),
+                    Some(
+                        "bash"
+                            | "shell"
+                            | "execute_command"
+                            | "run_shell_command"
+                            | "Shell"
+                            | "Bash"
+                    )
+                )
+            })
+            .expect("the agent's shell");
         let props = &tool["parameters"]["properties"];
-        let args = if props.get("action").is_some() {
+        let args = if props.get("requires_approval").is_some() {
+            json!({"command":MAKE,"requires_approval":false})
+        } else if props.get("action").is_some() {
             json!({"action":"run","command":MAKE})
         } else {
             json!({"command":MAKE,"description":"Write a marker"})
@@ -86,16 +101,16 @@ fn chat(body: &Value, stream: bool) -> String {
                 call.as_object_mut().unwrap().remove("index");
             }
         }
-        return json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion",
+        return json!({"id":"chatcmpl-told","model":model,"created":1,"object":"chat.completion",
             "choices":[{"index":0,"message":message,"finish_reason":stop}],"usage":tokens})
         .to_string();
     }
     let chunk = |delta: Value, finish: Value| {
-        let data = json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion.chunk",
+        let data = json!({"id":"chatcmpl-told","model":model,"created":1,"object":"chat.completion.chunk",
             "choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
         format!("data: {data}\n\n")
     };
-    let usage = json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion.chunk",
+    let usage = json!({"id":"chatcmpl-told","model":model,"created":1,"object":"chat.completion.chunk",
         "choices":[],"usage":tokens});
     chunk(delta, Value::Null)
         + &chunk(json!({}), json!(stop))

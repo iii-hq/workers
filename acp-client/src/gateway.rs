@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use crate::cache::AgentCache;
 
+mod copilot;
 mod files;
 pub(crate) mod fx;
 mod goose;
@@ -121,11 +122,12 @@ pub(crate) struct Offer {
 /// What one start of an agent was given; its files and its word go with this.
 pub(crate) struct Handed {
     pass: Pass,
+    pub(crate) fixed: Option<profile::Fixed>,
     _folder: Option<TempDir>,
     /// By the names the agent lists the models under.
     windows: Vec<(String, u64)>,
     /// The connections this profile read at startup, by bare model id.
-    pub(crate) profile_providers: BTreeMap<String, Option<&'static str>>,
+    pub(crate) profile_providers: BTreeMap<String, profile::Selection>,
 }
 
 impl Handed {
@@ -321,6 +323,7 @@ fn handed(pass: Pass, folder: Option<TempDir>, models: &[Model]) -> Handed {
     let window = |model: &Model| (format!("{PROVIDER}/{}", model.id), model.window);
     Handed {
         pass,
+        fixed: None,
         _folder: folder,
         windows: models.iter().map(window).collect(),
         profile_providers: BTreeMap::new(),

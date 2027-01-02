@@ -4,18 +4,46 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+mod picker;
+mod pinned;
+pub(crate) use picker::append;
+pub(crate) use pinned::Fixed;
+pub(super) use pinned::Pinned;
+#[cfg(test)]
+pub(super) use pinned::example;
+use sha2::{Digest, Sha256};
 
-use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, fx, goose};
+use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fx, goose};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::manager::ManagerOptions;
 use crate::options::OptionValue;
 use crate::probe::{ProbeTimings, probe};
 
-type Env = BTreeMap<String, String>;
+pub(super) type Env = BTreeMap<String, String>;
 
 type Prepare = fn(&Path, &Env, &str, &[Model]) -> Result<Vec<Model>, String>;
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum Access {
+    Manual,
+    Full,
+    Any,
+}
+
+pub(crate) fn program(entry: &AgentEntry, name: &str) -> bool {
+    let Some(command) = Path::new(&entry.command)
+        .file_name()
+        .and_then(|s| s.to_str())
+    else {
+        return false;
+    };
+    command
+        .strip_suffix(".exe")
+        .or_else(|| command.strip_suffix(".cmd"))
+        .unwrap_or(command)
+        == name
+}
 
 pub(crate) struct Kind {
     pub(crate) name: &'static str,
@@ -29,14 +57,33 @@ pub(crate) struct Kind {
     pub(crate) temporary_probe: bool,
     pub(super) check_efforts: bool,
     pub(crate) mode_env: Option<&'static str>,
-    pub(super) suffix: &'static str,
+    pub(crate) access: Access,
+    /// Start a new process with this chat's settings on a model change.
+    pub(super) per_chat: bool,
 }
 
 const PROFILES: &[&Kind] = &[&fx::PROFILE, &goose::PROFILE];
+const PINNED: &[&Pinned] = &[&copilot::START];
+
+fn profiles() -> impl Iterator<Item = &'static Kind> {
+    PROFILES
+        .iter()
+        .copied()
+        .chain(PINNED.iter().map(|p| p.kind))
+}
 
 impl Kind {
+    fn pin(&self) -> Option<&'static Pinned> {
+        PINNED.iter().copied().find(|p| p.kind.name == self.name)
+    }
+
+    fn selector(&self, model: &Model) -> String {
+        self.pin()
+            .map_or_else(|| model.id.clone(), |p| (p.selector)(model))
+    }
+
     pub(crate) fn of(entry: &AgentEntry) -> Option<&'static Self> {
-        PROFILES.iter().copied().find(|kind| (kind.matches)(entry))
+        profiles().find(|kind| (kind.matches)(entry))
     }
 
     pub(crate) fn home(&self, options: &ManagerOptions, entry: &AgentEntry) -> PathBuf {
@@ -48,6 +95,20 @@ impl Kind {
             .join(&entry.key)
     }
 
+    pub(crate) fn chat_home(
+        &self,
+        options: &ManagerOptions,
+        entry: &AgentEntry,
+        chat: &str,
+    ) -> PathBuf {
+        let root = self.home(options, entry);
+        if self.per_chat {
+            root.join(format!("{:x}", Sha256::digest(chat.as_bytes())))
+        } else {
+            root
+        }
+    }
+
     fn provider(&self, speaks: Speaks) -> Option<&'static str> {
         self.provider.map(|name| name(speaks))
     }
@@ -56,11 +117,17 @@ impl Kind {
 pub(crate) fn gateway_session(fingerprint: &str) -> bool {
     fingerprint
         .split_once("-gateway:")
-        .is_some_and(|(name, _)| PROFILES.iter().any(|p| p.name == name))
+        .is_some_and(|(name, _)| profiles().any(|p| p.name == name))
 }
 
 pub(crate) fn picked(model: &str) -> Option<&str> {
     model.strip_prefix(PROVIDER)?.strip_prefix('/')
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Selection {
+    pub(crate) provider: Option<&'static str>,
+    pub(crate) sees: bool,
 }
 
 pub(crate) fn selected(cache: &AgentCache, provider: Option<&str>, id: &str) -> bool {
@@ -75,9 +142,18 @@ enum Pick<'a> {
     Model(&'a str),
 }
 
+impl Pick<'_> {
+    fn includes(self, model: &Model) -> bool {
+        match self {
+            Self::Connection(speaks) => speaks.is_none_or(|s| model.speaks == s),
+            Self::Model(id) => model.id == id,
+        }
+    }
+}
+
 impl Offer {
-    /// All chats of this entry share the profile. The starting pair and word
-    /// come from each process's own environment.
+    /// A per-chat settings file may name a default model. Put that row first.
+    /// The word always goes in the process environment.
     async fn start_profile(
         self: &Arc<Self>,
         kind: &'static Kind,
@@ -91,25 +167,54 @@ impl Offer {
             .to_string();
         let offer = self.clone();
         let own = env.clone();
+        if kind.per_chat && !home.is_absolute() {
+            return Err("The gateway needs an absolute profile folder.".into());
+        }
+        let first = self.models.iter().position(|m| pick.includes(m));
         let models = tokio::task::spawn_blocking(move || {
+            if kind.per_chat
+                && let Some(index) = first
+                && index != 0
+            {
+                let mut models = offer.models.clone();
+                models.swap(0, index);
+                return (kind.prepare)(&home, &own, offer.relay.url(), &models);
+            }
             (kind.prepare)(&home, &own, offer.relay.url(), &offer.models)
         })
         .await
         .map_err(|_| "The gateway settings could not be prepared.")??;
-        let Some(model) = models.iter().find(|m| match pick {
-            Pick::Connection(speaks) => speaks.is_none_or(|s| m.speaks == s),
-            Pick::Model(id) => m.id == id,
-        }) else {
+        let Some(model) = models.iter().find(|m| pick.includes(m)) else {
             return Ok(None);
         };
         let pass = self.relay.pass()?;
         env.insert(WORD.into(), pass.word.clone());
-        (kind.launch)(env, path, model, self.relay.url());
         let mut handed = super::handed(pass, None, &[]);
-        handed.windows = models.iter().map(|m| (m.id.clone(), m.window)).collect();
+        if let Some(pin) = kind.pin() {
+            let selector = (pin.selector)(model);
+            handed.fixed = Some(Fixed {
+                args: (pin.args)(&path, &selector),
+                selector,
+                by_mode: pin.by_mode,
+            });
+        }
+        (kind.launch)(env, path, model, self.relay.url());
+        handed.windows = models
+            .iter()
+            .map(|m| (kind.selector(m), m.window))
+            .collect();
         handed.profile_providers = models
             .iter()
-            .map(|m| (m.id.clone(), kind.provider(m.speaks)))
+            .filter(|m| !kind.per_chat || m.id == model.id)
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    Selection {
+                        provider: kind.provider(m.speaks),
+                        sees: m.sees,
+                    },
+                )
+            })
             .collect();
         Ok(Some((handed, models)))
     }
@@ -162,39 +267,54 @@ impl Offer {
             &[None]
         };
         for &speaks in connections {
-            let includes = |m: &Model| speaks.is_none_or(|s| m.speaks == s);
+            let pick = Pick::Connection(speaks);
+            let includes = |m: &Model| pick.includes(m);
             if !self.models.iter().any(includes) {
                 continue;
             }
             let mut env = entry.env.clone();
-            let (_handed, models) = match self
-                .start_profile(kind, &mut env, home.clone(), Pick::Connection(speaks))
-                .await
-            {
-                Ok(Some(given)) => given,
-                Ok(None) => continue,
-                Err(why) => {
-                    tracing::warn!(%why, "The agent starts without the gateway's models");
-                    return Vec::new();
-                }
-            };
-            let cache = probe(entry, &env, Default::default(), None, &[], path, timings).await;
+            let (handed, models) =
+                match self.start_profile(kind, &mut env, home.clone(), pick).await {
+                    Ok(Some(given)) => given,
+                    Ok(None) => continue,
+                    Err(why) => {
+                        tracing::warn!(%why, "The agent starts without the gateway's models");
+                        return Vec::new();
+                    }
+                };
+            let mut launch = entry.clone();
+            if let Some(fixed) = &handed.fixed {
+                launch.args.extend_from_slice(&fixed.args);
+            }
+            let cache = probe(&launch, &env, Default::default(), None, &[], path, timings).await;
             let first = models
                 .iter()
                 .find(|m| includes(m))
                 .expect("the selected provider has a model");
             if cache.status != ProbeStatus::Ready
-                || !selected(&cache, kind.provider(first.speaks), &first.id)
+                || !handed.fixed.as_ref().map_or_else(
+                    || selected(&cache, kind.provider(first.speaks), &first.id),
+                    |fixed| fixed.confirmed(&cache),
+                )
             {
                 tracing::warn!(?speaks, "The agent did not take the gateway connection");
                 continue;
             }
-            let took = cache.model().map(|m| m.values).unwrap_or_default();
+            let took = if handed.fixed.as_ref().is_some_and(|f| f.by_mode) {
+                cache.mode()
+            } else {
+                cache.model()
+            };
+            let took = took.map(|m| m.values).unwrap_or_default();
             let mut omitted = 0;
             for mut model in models.into_iter().filter(includes) {
-                if took.iter().any(|(id, _)| id == &model.id) {
+                let selector = kind.selector(&model);
+                if took.iter().any(|(id, _)| id == &selector) {
+                    if kind.per_chat {
+                        model.sees &= cache.caps.prompt_image;
+                    }
                     if kind.check_efforts {
-                        let levels = cache.in_model(&model.id).effort();
+                        let levels = cache.in_model(&selector).effort();
                         model.efforts.retain(|level| {
                             levels
                                 .as_ref()
@@ -215,45 +335,5 @@ impl Offer {
             }
         }
         listed
-    }
-}
-
-/// The connection is fixed by the model id. Don't offer another provider's
-/// settings or the effort of the model in the person's ordinary session.
-pub(crate) fn append(list: &mut Value, entry: &AgentEntry, models: &[Model]) {
-    let Some(rows) = list["models"].as_array_mut() else {
-        return;
-    };
-    let suffix = Kind::of(entry).map_or("", |kind| kind.suffix);
-    for model in models {
-        let id = format!("{PROVIDER}/{}", model.id);
-        if rows.iter().any(|row| row["id"] == id) {
-            continue;
-        }
-        let efforts: Vec<_> = model
-            .efforts
-            .iter()
-            .map(|e| json!({"effort":e,"description":e}))
-            .collect();
-        let mut descriptors = Vec::new();
-        if !efforts.is_empty() {
-            let choices: Vec<_> = model
-                .efforts
-                .iter()
-                .map(|e| json!({"id":e,"label":e}))
-                .collect();
-            descriptors.push(json!({
-                "id": "effort", "label": "Reasoning Effort", "type": "select",
-                "role": "reasoning", "options": choices,
-            }));
-        }
-        rows.push(json!({
-            "provider": entry.harness_id(), "id": id,
-            "display_name": format!("Gateway · {}{suffix}", model.name),
-            "context_window": model.window, "supports_vision": model.sees,
-            "supports_thinking": !efforts.is_empty(),
-            "supports_thinking_off": model.efforts.iter().any(|e| e == "none"),
-            "reasoning_efforts": efforts, "option_descriptors": descriptors,
-        }));
     }
 }

@@ -19,6 +19,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
+use crate::gateway::profile::{Access, Kind as Profile, Selection};
 use crate::habits::{self, AsksBy, Begun, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -428,6 +429,12 @@ impl Turn {
         }
     }
 
+    async fn needs_full(&self) -> bool {
+        self.profile_model.is_some()
+            && Profile::of(&self.entry).is_some_and(|p| p.access == Access::Full)
+            && self.manager.deciding_mode(&self.req.session_id).await != Some(ChatMode::Full)
+    }
+
     fn fx_gateway(&self) -> bool {
         self.profile_model.is_some() && Habits::fx_acp(&self.entry)
     }
@@ -436,8 +443,7 @@ impl Turn {
         let fingerprint = self.entry.fingerprint();
         match &self.profile_model {
             Some(_) => {
-                let profile =
-                    crate::gateway::profile::Kind::of(&self.entry).expect("a gateway profile");
+                let profile = Profile::of(&self.entry).expect("a gateway profile");
                 format!("{}-gateway:{fingerprint}", profile.name)
             }
             None => fingerprint,
@@ -462,6 +468,11 @@ impl Turn {
         }
         if let Some(why) = self.unheld() {
             return Err(Failure::Other(why));
+        }
+        if self.needs_full().await {
+            return Err(Failure::Other(
+                "This agent needs Full to use a gateway model.".into(),
+            ));
         }
         let cwd = self.folder()?;
         self.placed = self.place().await?;
@@ -570,8 +581,12 @@ impl Turn {
             {
                 return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
             }
-            let provider = Self::profile_provider(live, id)?;
-            if !crate::gateway::profile::selected(&live.values, provider, id) {
+            let provider = Self::profile_selection(live, id)?.provider;
+            let fixed = live.gateway.as_ref().and_then(|g| g.fixed.as_ref());
+            if !fixed.map_or_else(
+                || crate::gateway::profile::selected(&live.values, provider, id),
+                |fixed| fixed.confirmed(&live.values),
+            ) {
                 return Err(Failure::Other(
                     "The agent did not select the requested gateway model.".into(),
                 ));
@@ -760,7 +775,7 @@ impl Turn {
             left.key == self.entry.key
                 && left.fingerprint == self.launch()
                 && left.gateway.as_ref().is_none_or(|g| g.limit().is_none())
-                && self.profile_model.as_ref().is_none_or(|id| Self::profile_provider(left, id).is_ok())
+                && self.profile_model.as_ref().is_none_or(|id| Self::profile_selection(left, id).is_ok())
                 && left.builtin == self.entry.builtin
                 && left.app_server == self.manager.app_server_of(&self.entry)
                 && left.cwd == cwd
@@ -915,14 +930,14 @@ impl Turn {
                 if let Some(id) = &self.profile_model {
                     let offer = self.manager.offer(&self.entry, false).await
                         .ok_or_else(|| Failure::Other("The gateway is unavailable.".into()))?;
-                    let kind = crate::gateway::profile::Kind::of(&self.entry).expect("a gateway profile");
+                    let kind = Profile::of(&self.entry).expect("a gateway profile");
                     if let Some(variable) = kind.mode_env && !env.contains_key(variable)
                         && let Some(cache) = self.manager.cache(&self.entry.key).await
                         && let Some(mode) = cache.mode().and_then(|m| m.current)
                     {
                         env.insert(variable.into(), mode);
                     }
-                    return offer.to_profile(kind, &mut env, kind.home(&self.manager.options, &self.entry), id).await.map(Some).map_err(Failure::Other);
+                    return offer.to_profile(kind, &mut env, kind.chat_home(&self.manager.options, &self.entry, &self.req.session_id), id).await.map(Some).map_err(Failure::Other);
                 }
                 let path = agent_path.as_deref();
                 let gateway = self.manager.give_gateway(&self.entry, route, path, &mut env, false);
@@ -962,6 +977,10 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
+        let mut args = self.entry.args.clone();
+        if let Some(fixed) = gateway.as_ref().and_then(|g| g.fixed.as_ref()) {
+            args.extend_from_slice(&fixed.args);
+        }
         self.say_whose(&mut env).await;
         let (process, inbound, opened, folder, pi_asks) = loop {
             // Each process gets its own copy of the extension.
@@ -986,7 +1005,7 @@ impl Turn {
             };
             let spec = SpawnSpec {
                 command: &entry.command,
-                args: &entry.args,
+                args: &args,
                 env,
                 engine_url: engine_url.as_deref(),
                 iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
@@ -1528,10 +1547,13 @@ impl Turn {
     /// opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
-        let model = self
-            .profile_model
-            .clone()
-            .or_else(|| self.req.model.clone());
+        let model = match live.gateway.as_ref().and_then(|g| g.fixed.as_ref()) {
+            Some(fixed) => (!fixed.by_mode).then(|| fixed.selector.clone()),
+            None => self
+                .profile_model
+                .clone()
+                .or_else(|| self.req.model.clone()),
+        };
         let habits = Habits::of(&self.entry);
         if habits.modes.mode_is_other {
             // Before the model: switching the agent sets that agent's own.
@@ -1576,17 +1598,19 @@ impl Turn {
             Some(picks) => self.take_picks(live, picks).await?,
             None => self.own_effort(live).await,
         };
-        let goose_profile = self.profile_model.is_some() && habits.is_goose();
+        let strict_profile = self.profile_model.is_some()
+            && (habits.is_goose() || live.gateway.as_ref().is_some_and(|g| g.fixed.is_some()));
         self.apply_value(live, OptionKind::Effort, effort.clone())
             .await?;
         self.apply_options(live, false).await?;
-        if goose_profile
+        if strict_profile
             && let Some(level) = effort
             && live.values.effort().and_then(|e| e.current).as_ref() != Some(&level)
         {
-            return Err(Failure::Other(
-                "Goose did not confirm the gateway effort.".into(),
-            ));
+            return Err(Failure::Other(format!(
+                "{} did not confirm the gateway effort.",
+                self.entry.name
+            )));
         }
         if let Some(picks) = &list {
             let (name, key) = (&self.entry.name, &self.entry.key);
@@ -1597,7 +1621,7 @@ impl Turn {
         Ok(())
     }
 
-    fn profile_provider(live: &Live, id: &str) -> Result<Option<&'static str>, Failure> {
+    fn profile_selection(live: &Live, id: &str) -> Result<Selection, Failure> {
         live.gateway
             .as_ref()
             .and_then(|given| given.profile_providers.get(id))
@@ -1615,7 +1639,9 @@ impl Turn {
         // A gateway pick already names its connection. No stored preference
         // of the person's ordinary profile can choose another one.
         let picked = if let Some(id) = &self.profile_model {
-            Self::profile_provider(live, id)?.map(|p| OptionValue::Text(p.into()))
+            Self::profile_selection(live, id)?
+                .provider
+                .map(|p| OptionValue::Text(p.into()))
         } else {
             let session_id = self.req.session_id.clone();
             self.manager.settle_options(&session_id).await;
@@ -1807,6 +1833,13 @@ impl Turn {
                     if self.profile_model.is_some() && Habits::of(&self.entry).is_goose() {
                         return Err(Failure::Other(
                             "Goose did not confirm the gateway model or effort.".into(),
+                        ));
+                    }
+                    if self.profile_model.is_some()
+                        && Profile::of(&self.entry).is_some_and(|p| p.access == Access::Full)
+                    {
+                        return Err(Failure::Other(
+                            "The agent did not confirm the gateway model or effort.".into(),
                         ));
                     }
                     live.values.set_current(kind, &value);
@@ -2419,9 +2452,12 @@ impl Turn {
             let writes = self.mapper.notice("context", data);
             self.writer.apply(writes).await;
         }
-        let images = slot
-            .as_ref()
-            .is_some_and(|live| live.values.caps.prompt_image);
+        let images = slot.as_ref().is_some_and(|live| {
+            live.values.caps.prompt_image
+                && self.profile_model.as_ref().is_none_or(|id| {
+                    Self::profile_selection(live, id).is_ok_and(|model| model.sees)
+                })
+        });
         let builder = Prompt {
             host: self.manager.host().as_ref(),
             session_id: &self.req.session_id,
@@ -2445,7 +2481,7 @@ impl Turn {
         let checked = tokio::select! {
             biased;
             Some(event) = next_stop(events) => Err(event),
-            little = self.asks_too_little() => Ok(little),
+            little = async {self.needs_full().await || self.asks_too_little().await} => Ok(little),
         };
         match checked {
             Ok(false) => {}
@@ -3379,6 +3415,9 @@ impl Turn {
     /// turn is told to stop, which it reads no event of meanwhile.
     async fn mode_waits(&self) -> bool {
         let waits = async {
+            if self.needs_full().await {
+                return true;
+            }
             if self.fx_gateway() {
                 return !self.manager.fx_manual(&self.req.session_id).await;
             }

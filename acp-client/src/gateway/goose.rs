@@ -21,7 +21,8 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     temporary_probe: true,
     check_efforts: true,
     mode_env: Some("GOOSE_MODE"),
-    suffix: "",
+    access: super::profile::Access::Any,
+    per_chat: false,
 };
 
 fn provider(speaks: Speaks) -> &'static str {
@@ -51,12 +52,7 @@ fn launch(env: &mut Env, root: String, model: &Model, _: &str) {
     }
 }
 
-fn prepare(
-    home: &Path,
-    env: &Env,
-    url: &str,
-    models: &[Model],
-) -> Result<Vec<Model>, String> {
+fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Model>, String> {
     if !home.is_absolute() {
         return Err("Goose needs an absolute gateway folder.".into());
     }
