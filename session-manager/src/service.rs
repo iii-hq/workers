@@ -4310,7 +4310,7 @@ mod tests {
     async fn a_hit_says_the_reason_of_its_status() {
         let dir = tempfile::tempdir().expect("tempdir");
         let service = ticking_service(&dir);
-        let id = session_with(&service, "Walrus", json!({}), &[]).await;
+        let id = session_with(&service, "Walrus", serde_json::json!({}), &[]).await;
         let status = |reason: Option<&str>| SetStatusRequest {
             session_id: id.clone(),
             status: SessionStatus::Done,
