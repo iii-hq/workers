@@ -243,6 +243,7 @@
   failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
   skipping those screens. The person still sees them the first time they open it in
   a terminal: nothing is chosen for them.
+- An attached file's text is no longer included in a `!` (shell command) message.
 - **A turn that fails for a reason of the worker's own says so in the Chat.** A
   folder Claude Code does not trust, a session that did not start or that exited:
   the turn stopped with no word in the conversation. The reason is now an error row
