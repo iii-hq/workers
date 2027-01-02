@@ -182,7 +182,7 @@ fn ran_on(family: String): Ran[] = all_owned(RAN).map(r => r.read<Ran>()).compac
 // ── what anybody may read
 
 /// List the accounts that the harnesses run on, by family: who is signed in, how much of each limit is used, and what can be done.
-export fn accounts_list as "accounts::list"(harness: String?, ..): { contract: Int, harnesses: Family[] } throws Refusal = { contract: CONTRACT, harnesses: families(harness)? }
+export fn accounts_list as "accounts::list"(harness: String?, ..): { contract: Int, harnesses: Family[] } throws Refusal = { contract: CONTRACT, harnesses: families(harness)?.map(f => with_chats(f)) }
 
 /// Read how much of its limits each account has used. `refresh` asks for a reading now.
 export fn usage_read as "accounts::usage::read"(harness: String?, account: String?, refresh: Bool?, ..): { harnesses: { id: String, accounts: { id: String, usage: AccountUsage? }[] }[] } throws Refusal {

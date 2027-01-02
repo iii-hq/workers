@@ -8,11 +8,14 @@ const no = (code, message) => { throw new Error(code ? JSON.stringify({ code, me
 export async function tmux(s) {
   const c = await connect('tmux', s.url); await c.register({ name: 'tmux' });
   const claude = { ...JSON.parse(readFileSync(new URL('../../tests/fixtures/accounts/tmux.accounts.list.json', import.meta.url))), logins: [] };
-  const w = { calls: [], deaf: false, busy: false, c, claude };
+  const w = { calls: [], deaf: false, busy: false, holds: [], panes: [], c, claude };
+  /// What waits goes through once nothing holds it.
+  w.settle = () => { const p = w.claude.pending_global; if (!p) return; if (w.holds.length || w.panes.length) Object.assign(p, { waiting_for: w.panes, waiting_for_sessions: w.holds }); else { w.claude.global = p.account; w.claude.pending_global = null; } };
   const row = (id) => w.claude.accounts.find((a) => a.id === id) ?? no(null, `There is no Claude Code account "${id}".`);
   const fns = {
     'accounts::list': () => w.claude,
     'usage::read': () => ({ claude: w.claude, codex: null, generated_at_ms: Date.now() }),
+    'usage::claude_outside': (d) => (w.outside?.[d.account] ? { account: d.account, since_ms: d.since_ms, as_of_ms: Date.now(), attributed: 1, by_model: w.outside[d.account] } : no(null, 'It can not be measured.')),
     'sessions::list': () => ({ tmux: { available: true, server_running: false, installable: true }, sessions: [], generated_at_ms: Date.now() }),
     'accounts::add': (d) => {
       if (w.claude.accounts.some((a) => a.name === d.name)) no(null, `There is already an account named "${d.name}".`);
@@ -26,9 +29,10 @@ export async function tmux(s) {
     },
     'accounts::global': (d) => {
       if (!row(d.account).signed_in) no('not_signed_in', `${row(d.account).name} is not signed in.`);
-      if (w.busy) w.claude.pending_global = { account: d.account, by: 'person', waiting_for: ['%7'], waiting_for_sessions: [], at_ms: Date.now() };
-      else { w.claude.global = d.account; w.claude.pending_global = null; }
-      return { global: w.claude.global, state: w.busy ? 'waiting' : 'switched', following: 2, restarted: [], after_turn: [], waiting_for: w.busy ? ['%7'] : [], waiting_for_sessions: [] };
+      if (w.busy && !w.holds.length && !w.panes.length) w.panes = ['%7'];
+      const waits = w.busy || w.holds.length || w.panes.length; w.claude.pending_global = { account: d.account, by: 'person', waiting_for: w.panes, waiting_for_sessions: w.holds, at_ms: Date.now() };
+      if (!waits) w.settle();
+      return { global: w.claude.global, state: waits ? 'waiting' : 'switched', following: 2, restarted: [], after_turn: [], waiting_for: w.panes, waiting_for_sessions: w.holds };
     },
     'accounts::rules': (d) => { const { _caller_worker_id, ...set } = d; Object.assign(w.claude.rules, set); return { rules: w.claude.rules }; },
     'accounts::dismiss': () => ({}),
