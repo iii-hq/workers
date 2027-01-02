@@ -222,6 +222,12 @@
   Chat says why. A message that Claude Code took while its Enter waited is not said to be
   lost, and a permission's dialog is not closed as the screen of a command. Words in the
   prompt that read like a dialog's ("Do you want …") no longer keep a turn from ending.
+- **Words you left in the prompt are not sent with your next message.** After a
+  dialog, such as a permission's, the worker looked at Claude Code's prompt for a second.
+  On a busy computer it is drawn later: words you had typed there without sending them
+  went off together with the message from the Chat, or the Chat said that words of yours
+  stood there when they were the message before. The worker now waits for the prompt. If
+  it stays away for 15 seconds, the message is not typed and its turn says why.
 - **A Monitor's permission card says what it runs.** It showed only the description
   Claude wrote. A Monitor that runs a command now has the card the same command has in
   `Bash`: the command, its marks and its Always choices. One that opens a WebSocket shows

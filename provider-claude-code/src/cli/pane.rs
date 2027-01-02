@@ -9,7 +9,7 @@
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use iii_attachment_names::unseen;
@@ -23,6 +23,10 @@ use crate::cli::util::now_ms;
 /// The size the daemon gives a background session's terminal.
 pub const ROWS: u16 = 50;
 pub const COLS: u16 = 200;
+/// How long Claude Code may take to draw its prompt again once a dialog went.
+/// A busy computer needs more than a second. Nobody types into one that stays
+/// away: what stands there can't be read.
+const UNDRAWN: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 });
 
 /// What became of the Enter of a text typed into the prompt.
 #[derive(Debug, PartialEq)]
@@ -227,19 +231,24 @@ impl Pane {
         // The prompt as the text is first seen in it: once it went, words of the
         // person's may end like it, or a paste of theirs have as many lines.
         let mut shown = None;
+        // Not a held message's: the text stands under that one, whatever it is
+        // drawn as.
+        let counts = |screen: &str| !crate::cli::held::shows(screen);
+        // One that is gone again before the text has settled had the keys too.
+        let mut asked = false;
         let ours = |draft: &Draft| Some(draft) != before.as_ref() && draft.ends_in(&text);
         let reads = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
+                asked |= self
+                    .dialog_with_keys()
+                    .is_some_and(|screen| counts(&screen));
                 shown = shown.take().or_else(|| self.draft().filter(ours));
             }
         };
         // No longer for what they take: what is typed by then goes with it.
         let _: Result<(), _> = tokio::time::timeout(settle, reads).await;
-        // Not a held message's: the text stands under that one, whatever it is
-        // drawn as.
-        let counts = |screen: &str| !crate::cli::held::shows(screen);
-        let Some(waited) = self.dialog_gone(false, &stopped, counts).await? else {
+        let Some(waited) = self.dialog_gone(asked, &stopped, counts).await? else {
             // The keys that erase it would go to the dialog over it.
             self.leave(text);
             return Ok(Entered::Stopped);
@@ -251,6 +260,15 @@ impl Pane {
         let others = |draft: &Draft| draft.is_others(&text, shown.as_ref());
         if waited && draft.as_ref().is_some_and(others) {
             self.kept.store(true, Ordering::SeqCst);
+            return Ok(Entered::Theirs);
+        }
+        if waited && draft.is_none() {
+            // Nobody can say whether it stands there alone, or went already: no
+            // Enter, and no key that erases.
+            if stopped() {
+                self.leave(text);
+                return Ok(Entered::Stopped);
+            }
             return Ok(Entered::Theirs);
         }
         if stopped() {
@@ -297,15 +315,17 @@ impl Pane {
         stopped: impl Fn() -> bool,
         counts: impl Fn(&str) -> bool,
     ) -> Result<Option<bool>> {
-        let mut undrawn = 0;
+        // By the clock: a look at the screen takes its time too.
+        let mut undrawn: Option<Instant> = None;
         loop {
             match self.dialog_with_keys() {
                 Some(screen) => {
                     waited |= counts(&screen);
-                    undrawn = 0;
+                    undrawn = None;
                 }
-                // For a second: one that cannot be read takes messages too.
-                None if waited && undrawn < 10 && self.draft().is_none() => undrawn += 1,
+                None if waited
+                    && self.draft().is_none()
+                    && undrawn.get_or_insert_with(Instant::now).elapsed() < UNDRAWN => {}
                 None => return Ok(Some(waited)),
             }
             if !self.alive() {
@@ -338,8 +358,9 @@ impl Pane {
 
     /// Whether the person's words stand in the prompt and the next message is
     /// not typed behind them: it `waited` for a dialog, or they kept one before
-    /// it, whose failure may be what starts it. What a stopped message left
-    /// there is erased, which may still be drawn.
+    /// it, whose failure may be what starts it. A prompt that is still not drawn
+    /// after that wait may hold them: it is kept as well, this one only. What a
+    /// stopped message left there is erased, which may still be drawn.
     pub(crate) fn keeps_words(&self, waited: bool) -> Result<bool> {
         if self.erase_left()? {
             return Ok(false);
@@ -347,6 +368,7 @@ impl Pane {
         match self.draft() {
             Some(draft) if draft.is_empty() => self.kept.store(false, Ordering::SeqCst),
             Some(_) if waited => self.kept.store(true, Ordering::SeqCst),
+            None if waited => return Ok(true),
             _ => {}
         }
         Ok(self.kept.load(Ordering::SeqCst))
