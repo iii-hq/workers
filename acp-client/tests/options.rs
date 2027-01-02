@@ -1641,7 +1641,7 @@ async fn the_chats_permission_mode_sets_the_agents_before_the_prompt() {
             wanted.unwrap_or(start),
             "{chat}, {start}"
         );
-        let own = start == LOCKED || (chat, start) == ("auto", "read-only");
+        let own = start == LOCKED;
         assert_eq!(view["mode_follows"], !own, "{chat}, {start}");
         assert_eq!(told_to_follow(&s).await, !own, "{chat}, {start}");
         assert_eq!(view["chosen"], false);
