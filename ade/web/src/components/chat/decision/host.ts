@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { IiiClient } from '@/lib/iii-client'
 import type { SessionMeta } from '@/lib/sessions/types'
-import { chatSessionScreen, parseWorkspaceTabs } from '@/lib/workspace-tabs'
 import type {
   DecisionChatHandle,
   DecisionChatRequest,
@@ -16,6 +15,8 @@ interface Caller {
 
 interface DecisionChatWorkspace {
   caller(screen?: string): Caller
+  /** Whether a column of this window shows the chat. */
+  hasColumn(sessionId: string): boolean
   open(sessionId: string, caller: Caller): void
   close(sessionId: string): void
 }
@@ -33,19 +34,6 @@ const listeners = new Set<() => void>()
 const pendingBindings = new Map<string, symbol>()
 const openingCopies = new Map<string, Promise<{ meta: SessionMeta }>>()
 
-async function copyHasColumn(
-  iii: Pick<IiiClient, 'call'>,
-  sessionId: string,
-): Promise<boolean> {
-  const layout = await iii.call<{ value?: Record<string, unknown> }>(
-    'ade::workspace::get',
-    {},
-  )
-  const screen = chatSessionScreen(sessionId)
-  return parseWorkspaceTabs(layout.value ?? {}).some((tab) =>
-    tab.screens.includes(screen),
-  )
-}
 function emit() {
   for (const listener of listeners) listener()
 }
@@ -132,7 +120,7 @@ export function decisionChatCapabilities(
         const copy = opening
           ? (await opening).meta
           : await findDecisionSideChat(iii, request.key)
-        return copy && (await copyHasColumn(iii, copy.session_id))
+        return copy && workspace?.hasColumn(copy.session_id)
           ? bind(copy, request, token)
           : null
       } finally {

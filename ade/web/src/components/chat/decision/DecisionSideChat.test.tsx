@@ -141,6 +141,7 @@ beforeEach(() => {
   }
   stopWorkspace = registerDecisionChatWorkspace({
     caller: () => ({ tabId: 'tab', paneId: 'control-plane' }),
+    hasColumn: () => true,
     open: vi.fn(),
     close: vi.fn(),
   })

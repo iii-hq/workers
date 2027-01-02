@@ -9,8 +9,8 @@
  * (`ade/src/functions/workspace.rs`). `data_dir` is the entry's `data_dir`
  * setting (default `data/ade`).
  *
- * The value is one JSON object shared by every browser pointing at this
- * engine. `set` replaces the WHOLE document, so writers must
+ * The value is one JSON object, the layout of the window used last
+ * (`lib/window-layout.ts`). `set` replaces the WHOLE document, so writers must
  * read-modify-write (`hooks/lib/workspace-layout-writer.ts` serializes
  * that). Every write stamps the document's `revision`, and `set` refuses a
  * copy computed from an older one, so a write that lands between another

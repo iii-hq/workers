@@ -17,6 +17,8 @@ interface PendingConfigWrite {
 
 export interface SerializedConfigWriterOptions {
   readRemote: () => Promise<SerializedValue | null>
+  /** What a change is computed from, when that is not what a query reads. */
+  readForWrite?: () => Promise<SerializedValue | null>
   /** `base` is the remote value `value` was computed from. */
   writeRemote: (value: SerializedValue, base: SerializedValue) => Promise<void>
   readCached: () => SerializedValue | null | undefined
@@ -27,6 +29,8 @@ export interface SerializedConfigWriterOptions {
   /** The write failed because another writer moved the document after it
    *  was read: read again and re-apply the same change. */
   retryOn?: (error: unknown) => boolean
+  /** Writes one change may take while `retryOn` says so. */
+  maxAttempts?: number
 }
 
 /**
@@ -120,13 +124,15 @@ export class SerializedConfigWriter {
 
   private async write(transform: ConfigTransform): Promise<SerializedValue> {
     for (let attempt = 1; ; attempt++) {
-      const current = (await this.options.readRemote()) ?? {}
+      const read = this.options.readForWrite ?? this.options.readRemote
+      const current = (await read()) ?? {}
       const committed = transform(current)
       try {
         await this.options.writeRemote(committed, current)
         return committed
       } catch (error) {
-        if (attempt >= MAX_WRITE_ATTEMPTS || !this.options.retryOn?.(error)) {
+        const most = this.options.maxAttempts ?? MAX_WRITE_ATTEMPTS
+        if (attempt >= most || !this.options.retryOn?.(error)) {
           throw error
         }
       }

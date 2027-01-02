@@ -184,6 +184,7 @@ consoles: feature-detect them.
 | Surface | What it is |
 |---|---|
 | `host.pages` | `register({ id, title, configurationId?, render })` registers a page the workspace opens through `host.panels.open` or `ade::workspace::open { screen: "ext:<id>" }`, plus a nav entry. `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })` places any workspace screen, built-in ones like `traces` included, in this browser's tab without a bus round trip (optional on older consoles: feature-detect, fall back to `ade::workspace::open`); `#/worker/<scope>[/<id>]` renders it alone (Testing below). `render` receives `PageRenderProps` (below). Set `configurationId` when the worker has a configuration entry; the host places the one settings action in `PageHeader`. Never mount `WorkerConfigurationDialog` yourself. |
+| `host.windowId?` | The id of this browser tab of the console: the same after a reload and in a reopened tab, new in a duplicate and a new window. Key what one window holds by it. |
 | `host.functionCalls` | Chat/trace renderers. Match only the worker's function ids; return `null` to fall through. `message.description` is the harness's short activity label. `metadata: { display: true }` keeps a successful rich artifact visible while raw details stay collapsed. If raw data can contain secrets, implement a pure, total, cycle-safe `redactRaw`; the raw tab and copy action otherwise expose the original input/output. `rowSummary` returns plain text for the collapsed row's title and the line under it, for calls whose function id says little (acp-client's `agent::execute` names the command and its exit code), and `failed: true` gives a settled call the error status when its output is no `{ error }` envelope (a command that exited nonzero); the agent's description, a pending approval and a gate denial still win. |
 | `host.observerRenderers?` | Layered observer presentation; see below. |
 | `host.configForms` | The deliberate form for one configuration entry in global Settings. There is no schema-generated fallback: every configurable worker registers one. The host owns dirty tracking, validation, save, reset and the SaveBar; honor `focusField`. `{ layout: 'full' }` only for a workbench that owns its scrolling. Form anatomy and primitives: `ade/design-console-ui` › Configuration forms. |
@@ -562,8 +563,8 @@ Validate all four layers; a green build alone is not enough.
 
 **The page alone: `<url>/#/worker/<scope>[/<page-id>][?context=<json>]`, with `url` from `ade::status`.** The
 console renders that one page over the full viewport — no tab strip, chat or
-palette; the tab title is `iii - <scope>` — and never reads or writes the
-shared workspace layout, so a Playwright or `browser`-worker session can open
+palette; the tab title is `iii - <scope>` — and never reads or writes a
+workspace layout, so a Playwright or `browser`-worker session can open
 a worker's page directly for screenshots and drive-through. `scope` is the
 worker's asset namespace (`browser/page.js` → `browser`, the `data-iii-ui`
 value); omit the page id for the worker's first page. `context` replays a

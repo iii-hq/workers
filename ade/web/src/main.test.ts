@@ -43,6 +43,14 @@ describe('main.tsx injectable UI readiness wiring', () => {
   })
 })
 
+describe('main.tsx window id wiring', () => {
+  const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+
+  it('claims the id at the start, whether or not a page asks for it', () => {
+    expect(src).toMatch(/^windowIdentity\(\)$/m)
+  })
+})
+
 describe('main.tsx official favicon wiring', () => {
   const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
   const icon = readFileSync(

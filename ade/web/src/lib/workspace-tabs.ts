@@ -4,13 +4,12 @@
  * `workers`, …), a worker-injected page (`ext:<page-id>`), or the chat
  * view (`chat`).
  *
- * Tabs are server-persisted by the ADE worker in
- * `<data_dir>/workspace.json` (`lib/workspace-layout.ts`) as one flat
- * document — `tabs` plus the active pointer `activeTabId` and its
- * provenance — following the same read-modify-write convention as the
- * traces saved views, so the layout follows the engine: every browser
- * pointing at this engine sees the same tabs. It is ephemeral state and is
- * deliberately kept out of the committed `console` configuration entry.
+ * Every window has its own tabs (`lib/window-layout.ts`). They are one flat
+ * document: `tabs` plus the active pointer `activeTabId` and its provenance.
+ * The ADE worker stores that of the window used last in
+ * `<data_dir>/workspace.json` (`lib/workspace-layout.ts`). It is ephemeral
+ * state and is deliberately kept out of the committed `console` configuration
+ * entry.
  */
 
 import {

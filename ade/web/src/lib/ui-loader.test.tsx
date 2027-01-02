@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as decisionHost from '@/components/chat/decision/host'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageHeader } from '@/components/ui/PageChrome'
+import { resetWindowIdentityForTest, windowIdentity } from '@/lib/window-id'
 import type {
   ConfigFormProps,
   ConsoleApi,
@@ -611,6 +613,18 @@ describe('host.chat.compose', () => {
     await vi.waitFor(() => expect(captured).toBeDefined())
     return { host: captured as Parameters<SetupFn>[0], harness }
   }
+
+  it('says which window the page is in, the same every time', async () => {
+    const { host, harness } = await loadHost('#/')
+    vi.stubGlobal('window', { addEventListener: vi.fn() })
+    vi.stubGlobal('document', {})
+    resetWindowIdentityForTest()
+    expect(host.windowId).toMatch(/^window-/)
+    expect(host.windowId).toBe(windowIdentity().id)
+    harness.stop()
+    resetWindowIdentityForTest()
+    vi.unstubAllGlobals()
+  })
 
   it('hands a reference to the one chat open, and only to it', async () => {
     resetPanelContextForTests()

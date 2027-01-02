@@ -3,9 +3,11 @@
 //!
 //! The workspace layout (tabs, columns, screens, active pointer) is
 //! server-persisted in `<data_dir>/workspace.json` ([`WorkspaceStore`]). Every
-//! write calls `ade::workspace::on-changed`, which each connected browser
-//! observes to re-read at once, so a caller that writes it is showing the
-//! human something next to the conversation. It is ephemeral per-instance
+//! write calls `ade::workspace::on-changed`. Each console window has its own
+//! layout; the stored one is that of the window used last, named by its
+//! `windowId`, and only that window observes the call and re-reads at once. So
+//! a caller that writes it is showing the human something next to the
+//! conversation, in one window. It is ephemeral per-instance
 //! state — deliberately NOT part of the `console` configuration entry, whose
 //! YAML is meant to be committed. These functions wrap the read-modify-write
 //! with the same placement rules the SPA uses (`web/src/lib/workspace-tabs.ts`);
@@ -678,7 +680,7 @@ struct Layout {
 
 impl Layout {
     /// `activate` stamps a function activation even when the pointer stays:
-    /// every browser follows it, not only those whose pointer it moves.
+    /// the window used last follows it also when it was on another tab.
     async fn store(
         self,
         store: &WorkspaceStore,
@@ -766,8 +768,8 @@ pub struct OpenInput {
     /// to let the ADE worker share the widths out.
     #[serde(default)]
     pub sizes: Option<Vec<f64>>,
-    /// Make the tab holding the screen the active one in every connected
-    /// browser (default true), even when it already was the active tab.
+    /// Make the tab holding the screen the active one in the console window
+    /// used last (default true), even when it already was the active tab.
     #[serde(default)]
     pub activate: Option<bool>,
     /// `auto` (default) reuses a tab already showing the screen; `new-tab`
@@ -1067,7 +1069,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             }
         })
         .description(
-            "List the console workspace the human sees: every tab with its columns, \
+            "List the console workspace the human sees, in the window used last: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
              `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
              Read this before passing `sizes` to `open`, so the widths you send are \
@@ -1084,7 +1086,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         })
         .description(
             "Show a screen in the console workspace next to the conversation (reusing the tab \
-             that already shows it) and switch every open console to that tab. Screens: \
+             that already shows it) and switch the console window used last to that tab; \
+             other windows stay as they are. Screens: \
              `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or \
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
@@ -1110,7 +1113,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             }
         })
         .description(
-            "Remove a screen from the console workspace wherever it is shown. Pass `screen: \
+            "Remove a screen from the console window used last, wherever it is shown there. Pass `screen: \
              chat` with `session_id` to close one pinned conversation panel. Idempotent: an \
              unmounted screen returns an empty `tab_ids`.",
         ),

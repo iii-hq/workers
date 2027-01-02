@@ -60,6 +60,7 @@ describe('decision chat host capability', () => {
     const open = vi.fn()
     const stop = registerDecisionChatWorkspace({
       caller: () => ({ tabId: 'tab', paneId: 'control-plane-pane' }),
+      hasColumn: () => true,
       open,
       close: vi.fn(),
     })
@@ -85,13 +86,12 @@ describe('decision chat host capability', () => {
   it('rebinds an existing copy without forking, and returns null without one', async () => {
     const stop = registerDecisionChatWorkspace({
       caller: () => ({ tabId: 'tab', paneId: 'control-plane-pane' }),
+      hasColumn: () => true,
       open: vi.fn(),
       close: vi.fn(),
     })
     const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: { tabs: [{ id: 'control-plane', screens: ['chat:copy'] }] },
-      })) as IiiClient['call'],
+      call: vi.fn() as IiiClient['call'],
     })
     mocks.find.mockResolvedValueOnce(null).mockResolvedValueOnce(copy())
 
@@ -109,16 +109,13 @@ describe('decision chat host capability', () => {
     const open = vi.fn()
     const stop = registerDecisionChatWorkspace({
       caller: () => ({ tabId: 'tab', paneId: 'control-plane-pane' }),
+      hasColumn: () => false,
       open,
       close: vi.fn(),
     })
     mocks.find.mockResolvedValue(copy())
     const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: {
-          tabs: [{ id: 'control-plane', screens: ['ext:control-plane'] }],
-        },
-      })) as IiiClient['call'],
+      call: vi.fn() as IiiClient['call'],
     })
     const rebound = await capabilities.rebindDecisionChat?.(request())
 
@@ -132,6 +129,7 @@ describe('decision chat host capability', () => {
     const close = vi.fn()
     const stop = registerDecisionChatWorkspace({
       caller: () => ({ tabId: 'tab', paneId: 'control-plane-pane' }),
+      hasColumn: () => true,
       open: vi.fn(),
       close,
     })
@@ -161,6 +159,7 @@ describe('decision chat host capability', () => {
     await act(() => root.render(<Probe />))
     const stop = registerDecisionChatWorkspace({
       caller: () => ({ tabId: 'tab', paneId: 'control-plane-pane' }),
+      hasColumn: () => true,
       open: vi.fn(),
       close: vi.fn(),
     })
@@ -172,9 +171,7 @@ describe('decision chat host capability', () => {
       .mockImplementationOnce(() => old)
       .mockResolvedValueOnce(copy('newest'))
     const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: { tabs: [{ id: 'control-plane', screens: ['chat:newest'] }] },
-      })) as IiiClient['call'],
+      call: vi.fn() as IiiClient['call'],
     })
     const older = capabilities.rebindDecisionChat({
       ...request(),
@@ -198,7 +195,7 @@ describe('decision chat host capability', () => {
     await act(() => root.unmount())
   })
 
-  it('keeps an opening copy bound when its column is not persisted yet', async () => {
+  it('keeps an opening copy bound when its column is not there yet', async () => {
     const root = createRoot(document.createElement('div'))
     const seen = vi.fn()
     const Probe = () => {
@@ -212,6 +209,7 @@ describe('decision chat host capability', () => {
     const open = vi.fn()
     const stop = registerDecisionChatWorkspace({
       caller: () => ({ tabId: 'tab', paneId: 'control-plane-pane' }),
+      hasColumn: () => false,
       open,
       close: vi.fn(),
     })
@@ -222,11 +220,7 @@ describe('decision chat host capability', () => {
       }),
     )
     const capabilities = decisionChatCapabilities({
-      call: vi.fn(async () => ({
-        value: {
-          tabs: [{ id: 'control-plane', screens: ['ext:control-plane'] }],
-        },
-      })) as IiiClient['call'],
+      call: vi.fn() as IiiClient['call'],
     })
     const opening = capabilities.openDecisionChat({
       ...request(),

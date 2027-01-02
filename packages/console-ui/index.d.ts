@@ -122,12 +122,12 @@ export interface ScreenOpenRequest {
   replaces?: string
   /** The column directly on `direction`'s side of `relativeTo` takes the
    *  screen when it shows a session chat (`chat:<id>`): a page's side chat
-   *  found from the shared layout, whichever browser opened it. The
-   *  workspace's own chat column is never taken. */
+   *  found from this window's layout. The workspace's own chat column is
+   *  never taken. */
   reuseBeside?: boolean
   /** `screen` is an unsent chat draft (`chat:<id>` from `chat.openDraft`):
-   *  its title and text are kept with the layout, so a reload or another
-   *  browser opens the same draft instead of a missing chat. */
+   *  its title and text are kept with the layout, so a reload opens the
+   *  same draft instead of a missing chat. */
   draft?: { title?: string; text: string }
 }
 
@@ -816,6 +816,13 @@ export interface Host {
   useTheme(): 'light' | 'dark'
   /** Stable namespaced CSS recipes for lists, cards, panels and controls. */
   uiClasses: UiClasses
+  /**
+   * This browser tab of the console: the same after a reload and when a closed
+   * tab is opened again, new in a duplicated tab and in a new window. Key what
+   * one window holds by it, such as a terminal it shows. Absent on consoles
+   * that predate it.
+   */
+  windowId?: string
   /** The script's asset path, e.g. `state/page.js`. */
   path: string
   /**

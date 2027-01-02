@@ -53,6 +53,7 @@ import {
   setWorkerPagesOff,
   WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
+import { windowIdentity } from '@/lib/window-id'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
 import { CHAT_SCREEN, isValidScreen } from '@/lib/workspace-tabs'
 import type {
@@ -244,6 +245,9 @@ function makeHost(
     components: api.components,
     useTheme: api.useTheme,
     uiClasses: api.uiClasses,
+    get windowId() {
+      return windowIdentity().id
+    },
     path,
     importModule<T>(modulePath: string) {
       return importModule(modulePath) as Promise<T>
