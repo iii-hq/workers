@@ -67,6 +67,8 @@ type Talk = {
   account: AccountRef?,
   /// Another harness runs this conversation.
   runner: Runner?,
+  /// It is a side chat.
+  side: Side?,
   prompt: Prompt?,
   calls: Call[] = [],
   inbox: Arrival[] = [],

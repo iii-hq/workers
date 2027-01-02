@@ -298,7 +298,7 @@ fn over_already(a: Ask): String = if a.state == Replied || a.state == Answering 
 
 /// Words that come from a card, as the next message. The same words come once.
 fn with_words(t: Talk, key: String, text: String): Talk {
-  const id = "e_idem_${key.url_encode()}"
+  const id = entry_of_key(key)
   const a = Arrival { id, entry_id: id, session_id: t.session_id, message: { role: "user", content: said(text), timestamp: now() }, queued_at: now() }
   return came_in(t, { ..a, after_stop: t.stopped }, t.options, text.take(200))
 }

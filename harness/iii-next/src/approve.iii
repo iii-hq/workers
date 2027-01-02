@@ -165,6 +165,7 @@ fn answered_call(t: Talk, a: Ask): Talk {
   const c = t.calls.find(c => c.id == id && c.stage == Held && t.turn_id == a.turn_id) ?> { Some(c) => c, None => { return t } }
   const choice = a.answers.or([]).get(0).then(x => x.choice ?> { Some(c) => Some(c), None => x.choices.or([]).get(0) })
   if choice == Some(ALLOW_ONCE) { return released(t, id, c => { ..c, stage: New }) }
+  if choice == Some(ALLOW_IN_SIDE_CHAT) { return released(always_in_side_chat(t, a), id, c => { ..c, stage: New }) }
   if choice == Some(ALLOW_HERE) { return released(always_allowing(t, { function_id: c.function_id, namespace: c.namespace }), id, c => { ..c, stage: New }) }
   return released(t, id, c => { ..c, came: Some(failed("The person said no to this call, so it did not run. Do not try it again in another way. Go on without it, or say what you need and why.", "denied_by_person")) })
 }

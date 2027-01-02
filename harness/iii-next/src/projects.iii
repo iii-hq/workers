@@ -167,8 +167,8 @@ fn unknown_project(id: String): Refusal = refused("not_found", "no project ${id}
 
 type Conversation = { session_id: String, status: String?, metadata: Json?, .. }
 fn meta_of(c: Conversation, key: String): String? = c.metadata.then(m => m.text_at(key))
-fn conversations(metadata: Json?): Conversation[] {
-  const ask_: Json = { limit: 500, archived: "any" }
+fn conversations(metadata: Json?, side_chats: Bool = false): Conversation[] {
+  const ask_: Json = { limit: 500, archived: "any", side_chats }
   let all: Conversation[] = []
   let next: String? = None
   while true {

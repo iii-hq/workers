@@ -2,26 +2,9 @@
 // on today's harness too:
 //   HARNESS=<today's harness> node tests/others.mjs <engine> <bin dir of the workers> [scenario ..]
 import { run, assert, same, has, there, until, text, connect, sleep } from './stack.mjs';
+import { fake, own } from './fake.mjs';
 import { tmux } from './tmux.mjs';
 
-const own = { model: undefined, harness: 'fake' };
-/// A worker that runs the harness `fake`. `turns` is what it was asked to run, and `on` how it answers.
-async function fake(s, more = {}, id = 'fake') {
-  const c = await connect(id, s.url), f = { c, turns: [], calls: [], on: {} }; await c.register({ name: id });
-  f.row = { id, name: 'Fake', description: 'A stand-in', worker: id, state: 'ready', capabilities: { model: true, effort: true, stop: true }, ...more };
-  const fn = (name, by) => c.fn(`${id}::harness::${name}`, async (d) => { f.calls.push([name, d]); return (f.on[name] ?? by)(d); });
-  await fn('describe', () => f.row); await fn('turn', (d) => { f.turns.push(d); return { accepted: true }; }); await fn('cancel', () => ({ cancelling: true }));
-  await fn('steer', () => ({ accepted: true })); await fn('release', () => ({ status: 'released' }));
-  await fn('models', () => ({ providers: [{ id: 'fake', display_name: 'Fake' }], models: [{ id: 'f1', provider: 'fake', display_name: 'F1' }, { id: 'lost' }, { provider: 'fake' }] }));
-  await fn('commands', () => ({ commands: [{ name: 'review', description: 'Review', input_hint: 'path' }, { description: 'no name' }] }));
-  f.asked = (name) => f.calls.filter(([n]) => n === name).map(([, d]) => d);
-  f.turn = (n) => until(`turn ${n}`, () => f.turns[n - 1]);
-  f.report = async (t, d) => (await c.call('harness::turn::report', { session_id: t.session_id, turn_id: t.turn_id, ...d })).result;
-  f.say = async (t, words) => { await c.call('session::append', { session_id: t.session_id, message: { role: 'assistant', content: [{ type: 'text', text: words }], stop_reason: 'end', model: 'f1', provider: 'fake', agent: id, timestamp: Date.now() }, origin: { turn_id: t.turn_id } }); };
-  f.done = (t, d) => f.report(t, { kind: 'completed', ...d });
-  await there(s, ...['describe', 'turn', 'cancel', 'steer'].map((n) => `${id}::harness::${n}`));
-  return f;
-}
 const events = async (s, id) => { const all = []; await s.t.fn('test::ev', async (d) => { all.push(d.output); return {}; }); s.t.raw({ type: 'observe', id, source: { function_id: id }, target: { function_id: 'test::ev' } }); await sleep(300); return all; };
 const users = async (s, id) => (await s.rows(id)).filter((r) => r.role === 'user').map((r) => r.content[0].text).join();
 
@@ -106,6 +89,9 @@ run({
     has(all.harnesses[1], { name: 'Fake', worker: 'fake', mark: 'claude-code', icon_svg: undefined, account_family: 'codex' }, 'the row'); has(all.harnesses[1].capabilities, { stop: true, model: true }, 'can'); has(all.harnesses[0].capabilities, { retry: true, accounts: true, steer: true, switch_from: false }, 'iii');
     const m = await s.get('harness::harnesses::models', { harness: 'fake' }); same([m.harness, m.providers.map((p) => p.id), m.models.map((x) => x.id)], ['fake', ['fake'], ['f1']], 'models');
     same(await s.get('harness::harnesses::commands', { harness: 'fake' }), { harness: 'fake', commands: [{ name: 'review', description: 'Review', input_hint: 'path' }] }, 'commands'); same((await s.get('harness::harnesses::commands', {})).commands, [], 'of iii'); same((await s.no('harness::harnesses::models', { harness: 'x' })).code, 'unknown_harness', 'unknown');
+    const news = await events(s, 'harness::harnesses::on-models-changed'), { observers } = await s.get('engine::observers::list', {});
+    for (const o of observers.filter((o) => /^router::.*::on-changed$/.test(o.function_id) && o.worker.worker_name === 'harness')) await s.get(o.target.function_id, { output: { provider: 'p', count: 1 } });
+    await until('the models changed', async () => news.length === 2); has(news[0], { harness: 'iii', provider: 'p' }, 'news');
     f.c.close(); soon.c.close(); await until('gone', async () => (await s.get('harness::harnesses::list', {})).harnesses.length === 1); return 'both';
   },
   async account(begin) {

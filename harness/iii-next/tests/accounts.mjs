@@ -177,4 +177,4 @@ run({
     same((await s.get('harness::projects::list', { version: 2 })).projects[0].accounts, { codex: pinned('default') }, 'kept in the project'); c.close();
     await until('the family is gone with its worker', async () => !(await s.get('harness::accounts::list', {})).harnesses.some((x) => x.id === 'codex' && x.state === 'ready')); return 'codex';
   },
-}, 49510);
+}, 47510);

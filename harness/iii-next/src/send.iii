@@ -41,7 +41,7 @@ export fn send(
     Some(before) => { return { ..before, deduplicated: true } }
     None => {}
   }
-  const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
+  const entry_id = idempotency_key ?> { Some(k) => entry_of_key(k), None => "e_q_${uuid().replace("-", "")}" }
   // Another harness compacts by itself, and gets the command as a message.
   const command = compact_command(text)
   const elsewhere = if command == None { None } else { runner_for(id, harness, words_of(text))? }
@@ -54,7 +54,7 @@ export fn send(
       compact_later(t, command, compaction_id, entry_id) with { wait: false }
       return sent
     }
-    None => {}
+    _ => {}
   }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
@@ -90,11 +90,14 @@ type Self = { profile: Profile, more: Profile[] }
 /// `who`: what it becomes with this task. None when it has no profile or stays what it is.
 type Parentage = { link: ParentLink?, depth: Int, leaf: Bool, who: Self?, task: String }
 /// `person`: a person wrote it, so it answers an open question.
+fn entry_of_key(key: String): String = "e_idem_${key.url_encode()}"
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
   const runner = runner_for(id, harness, preview)?
   const before = load(id)
+  before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options, if a.entry_id.starts_with("e_idem_") { Some(a.entry_id) } else { None })?, None => {} }
   const old = before.map(t => t.options)
-  const wants = options.or(SendOptions {})
+  const consults = before.filter(t => t.turn_count == 0).then(t => consults_of(t))
+  const wants = consults ?> { Some(x) => with_instructions(options.or(SendOptions {}), x), None => options.or(SendOptions {}) }
   beyond_hold(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => child.then(c => c.who).map(w => w.profile) }
@@ -105,11 +108,12 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
   const about = if before == None { Some(new_session(id, in_its_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
-  const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
+  const language = if before == None || consults != None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
   const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants) || agent != None) { Some(new_prompt(id, first, wants, profile, language, child)) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   if before.map(t => steered(t, a)).or(false) { return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true } }
+  before.filter(t => t.side != None && t.turn_count == 0) ?> { Some(t) => name_side_chat(t, preview), None => {} }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
@@ -205,7 +209,7 @@ export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
   queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, account: AccountRef?,
-  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, context: Json?, created_at: Int, updated_at: Int,
+  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, context: Snapshot?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
@@ -217,11 +221,9 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   account: if verbose { t.account } else { None },
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
   partial_result_available: if verbose { Some(t.partial) } else { None }, todo: if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) },
-  context: if verbose { context_shown(t) } else { None },
+  context: if verbose { t.context } else { None },
   created_at: t.created_at, updated_at: t.updated_at,
 })
-/// Another harness says only how full its window is.
-fn context_shown(t: Talk): Json? = if t.runner == None { t.context.map(c => c) } else { t.runner.then(r => r.context).map(c => c) }
 fn parking(t: Talk): Observing_[] = t.watches.filter(w => holds(w)).map(w => shown(w))
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }
 

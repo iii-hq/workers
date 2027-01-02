@@ -35,6 +35,9 @@ export type SendOptions = {
   system_prompt_strategy: PromptStrategy?,
   /// Exact skill ids advertised to the model; omitted or empty means all on a new session (existing: omitted inherits, empty resets).
   skills: String[]?,
+  /// For a side chat of a conversation in another harness.
+  consult: ConsultOptions?,
+  voice: VoiceOptions?,
   /// The turn's deliverable; default `{ type: "text" }`. It holds for the turn that it starts.
   output: Json?,
   ..

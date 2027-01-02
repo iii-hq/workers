@@ -16,18 +16,15 @@ type Runner = {
   over: Bool = false,
   /// The agent never got the message, and the person can try again: until then what came later waits.
   unheard: Bool = false,
-  context: WindowUse?,
   /// A stop that the worker does not answer ends the turn then.
   give_up_at: Int?,
   gone_since: Int?,
 }
-/// How full the agent's context window is.
-export type WindowUse = { total: Int, usable: Int, free: Int }
 const STOP_WITHIN = 15000
 const LOOK_AFTER = 10000
 const GONE_FOR = 30000
 
-fn runner_from(d: Described): Runner = { harness: d.id, name: d.name, worker: d.worker, can: d.capabilities, family: d.account_family }
+fn runner_from(d: HarnessCard): Runner = { harness: d.id, name: d.name, worker: d.worker, can: d.capabilities, family: d.account_family }
 fn runner_again(r: Runner): Runner = { ..r, entry_id: None, message: None, handed: false, accepted: false, reported: false, over: false, unheard: false, give_up_at: None, gone_since: None }
 
 /// The harness that a message goes to. None for the one of iii. What can't be done is said before anything is written.
@@ -40,7 +37,7 @@ fn runner_for(session_id: String, requested: String?, text: String): Runner? thr
     _ => {}
   }
   if id == III { return None }
-  const d = described(id) ?> { Some(d) => d, None => throw refused("unsupported_harness", "No harness called \"${id}\" is on this engine. Settings › Harnesses lists the ones you can use.", { harness: id }) }
+  const d = harness_card(id) ?> { Some(d) => d, None => throw refused("unsupported_harness", "No harness called \"${id}\" is on this engine. Settings › Harnesses lists the ones you can use.", { harness: id }) }
   if !registered("${id}::harness::turn") { throw refused("harness_unavailable", "${d.name} is not available: the ${d.worker} worker is not running.", { harness: id }) }
   if text.split(" ").first() == Some("/compact") && !d.capabilities.compact { throw unsupported(d.name, id, "compact") }
   return Some(runner_from(d))
@@ -63,7 +60,7 @@ fn steered(t: Talk, a: Arrival): Bool {
 fn from_worker(r: Runner): Bool = caller().then(c => c.worker_name) == Some(r.worker)
 
 /// Asks the worker to run the turn. That is done once: a run that died while it asked can not know whether the worker heard it.
-fn hand_over(t: Talk): Talk throws Lost {
+fn give_turn(t: Talk): Talk throws Lost {
   const n = now_as(t, n => if n.stopped { None } else { on_runner(n, r => { ..r, handed: true }) })?
   const r = n.runner ?> { Some(r) if !n.stopped => r, _ => { return n } }
   const plain: Json = { session_id: n.session_id, turn_id: n.turn_id, harness: r.harness }
@@ -139,13 +136,12 @@ export fn turn_report as "turn::report"(
   if runs.map(t => t.runner == None).or(ask("session::get", { session_id }).get("meta").filter(m => m != null).map(m => m.text_at("harness").or(III) == III).or(false)) {
     throw refused("not_foreign_session", "Session ${session_id} runs in the ${III} harness; only a harness worker's own turns are reported here.", { session_id })
   }
-  const full = context.map(c => WindowUse { total: c.used, usable: c.size, free: max(c.size - c.used, 0) })
   let taken = false
   const t = change(session_id, t => {
     taken = t.turn_id == turn_id && is_running(t) && t.runner.map(r => r.handed && !r.over).or(false)
     if !taken { return None }
     const ran = account.map(a => AccountRef { id: a.id, source: "fallback", family: t.account.then(x => x.family), name: t.account.then(x => x.name), why: a.why })
-    const seen = on_runner(t, r => { ..r, context: either(full, r.context), accepted: true }).map(t => { ..t, account: either(ran, t.account) })
+    const seen = on_runner(t, r => { ..r, accepted: true }).map(t => { ..t, account: either(ran, t.account), context: either(context.map(c => told_window(t, c.used, c.size)), t.context) })
     if kind == "progress" { return seen }
     const why = result_error.or(reason.or("The agent could not finish this turn."))
     const n = seen.then(t => on_runner(step_after(t), r => { ..r, over: true, reported: true, unheard: undelivered }))
@@ -158,6 +154,12 @@ export fn turn_report as "turn::report"(
     return after
   })
   return if taken { { ok: true } } else { { ok: false, stale: true, live_turn_id: t.filter(t => is_running(t)).map(t => t.turn_id) } }
+}
+
+/// How full the agent's context window is, as its worker says it. What fills it, nobody tells.
+fn told_window(t: Talk, used: Int, size: Int): Snapshot = {
+  session_id: t.session_id, turn_id: t.turn_id, step: t.step, timestamp: now(), model: t.options.model, provider: t.options.provider,
+  usable: size, effective_max_output_tokens: 0, total: used, free: max(size - used, 0), categories: {}, compacted: false, autocompact: {},
 }
 
 /// Whether Claude Code skips its permission prompts: as the project says, else as the settings of the Chat do. Doubt never turns them off.

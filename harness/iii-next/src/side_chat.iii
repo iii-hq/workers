@@ -1,0 +1,170 @@
+// Side chats: a conversation beside another one. It knows that one up to a point, runs as it does, and writes nothing into it.
+
+type Side = {
+  of: String,
+  /// The account of the conversation at the fork.
+  account: AccountRef?,
+  /// The last entry that the fork brought along, by the id that it has here.
+  from: String,
+  /// The conversation runs in another harness, so this one only reads it.
+  consults: Consults?,
+  /// This turn sums up what these messages say.
+  sums: String[]?,
+}
+const UNTITLED = "Side chat"
+/// What a fork brings along and a side chat must not have: who started, named and ran the conversation.
+const NOT_MINE = ["parent_session_id", "parent_turn_id", "function_call_id", "parent_function_call_id", "depth", "spawned_by", "root_session_id", "title_manual", "title_by", "description_manual", "description_by", "account_in_use"]
+const SIDE_MARKS = ["side_chat_of", "side_chat_from", "side_chat_lock", "side_chat_fork_point"]
+
+export type SideChatQuote = { message_id: String, text: String, agent: String? }
+
+/// Open a side chat of a conversation, at an entry or at the last thing that was said.
+export fn side_chat_open as "side-chat::open"(session_id: String, entry_id: String?, quote: SideChatQuote?, ..): { session_id: String, meta: Json } throws Refusal metadata { internal: true } {
+  const meta = session_meta(session_id)?
+  if meta.text_at("metadata.side_chat_of") != None { throw refused("nested_side_chat", "This is already a side chat. Ask in it directly.", { session_id }) }
+  const harness = meta.text_at("harness").or(III)
+  if harness != III { return open_consulting(session_id, meta, harness)? }
+  const t = load(session_id) ?> { Some(t) => t, None => throw refused("nothing_to_fork", "Nothing was said in this conversation yet.", { session_id }) }
+  const words = rows_from(session_id, null).filter(r => r.message.map(m => ["user", "assistant"].contains(m.text_at("role").or("")) && m.bool_at("streaming") != Some(true)).or(false))
+  const at = entry_id ?> { Some(e) => e, None => words.last() ?> { Some(r) => r.entry_id, None => throw refused("nothing_to_fork", "Nothing was said in this conversation yet.", { session_id }) } }
+  const forked = ask("session::fork", { session_id, entry_id: at, title: UNTITLED })
+  const id = forked.text_at("session_id").or("")
+  const copied = rows_from(id, null)
+  const from = copied.last().map(r => r.entry_id).or("")
+  const o = t.options
+  const lock: Json = { model: o.model }
+  const point: Json = { entry_id: at, message_count: copied.filter(r => r.message != None).len() }
+  const marks: Json = { side_chat_of: session_id, side_chat_from: from, side_chat_fork_point: point, side_chat_lock: lock.also("provider", o.provider).also("thinking_level", o.thinking_level).also("account", t.account.map(a => a.id)) }
+  const done = ask("session::patch-meta", { session_id: id, description: "", set: marks.also("side_chat_quotes", quote.map(q => [q])), unset: NOT_MINE })
+  // It goes on from what the conversation is now, with no turn of its own. So the model gets the same prompt, and the provider's cache holds.
+  const idle = { ..fresh(t, { ..o, metadata: folder_of(o).map(root => { fs_scope: { root } }) }, []), session_id: id, status: Completed, started: true, turn_count: 0, depth: 0, rev: 0, todo: None, side: Some({ of: session_id, account: t.account, from }), created_at: now() }
+  put(TALKS, id, idle)
+  return { session_id: id, meta: done.get("meta").or({}) }
+}
+fn session_meta(session_id: String): Json throws Refusal = ask("session::get", { session_id }).get("meta").filter(m => m != null) ?> { Some(m) => m, None => throw refused("not_found", "session ${session_id} does not exist") }
+fn side_chat_at(session_id: String): Talk throws Refusal {
+  session_meta(session_id)?
+  return load(session_id).filter(t => t.side != None) ?> { Some(t) => t, None => throw refused("not_side_chat", "session ${session_id} is not a side chat") }
+}
+
+/// A side chat runs as the conversation does. A send that names the same is fine.
+fn locked_to(t: Talk, model: String?, provider: String?, options: SendOptions?, key: String?) throws Refusal {
+  consults_of(t) ?> { Some(x) => { return agreed_to(t, x, model, provider, options, key)? }, None => {} }
+  const o = t.options
+  const n = options.or(SendOptions {})
+  same_as("model", model, Some(o.model))?
+  same_as("provider", provider, o.provider)?
+  same_as("thinking_level", n.thinking_level, o.thinking_level)?
+  same_as("provider_options", n.provider_options, o.provider_options)?
+  same_as("functions", n.functions, o.functions)?
+  same_as("system_prompt", n.system_prompt, None)?
+  same_as("agent", n.agent, None)?
+  same_as("fs_scope", n.metadata.then(m => m.text_at("fs_scope.root")), folder_of(o))?
+}
+fn same_as<T>(field: String, sent: T?, locked: T?) throws Refusal {
+  if sent == None || sent == locked { return }
+  const more: Json = { field, sent, locked }
+  throw refused("side_chat_locked", "A side chat keeps its conversation's model and effort, to reuse its cache.", more)
+}
+/// The first words of a side chat are its title.
+fn name_side_chat(t: Talk, words: String) {
+  if metadata_of(t.session_id).bool_at("title_manual") == Some(true) { return }
+  const line = words.replace("\n", " ").split(" ").filter(w => w != "").join(" ")
+  const title = if line.char_count() > 60 { "${line.take(60).trim()}…" } else { line }
+  ask("session::patch-meta", { session_id: t.session_id, title, touch: false })
+}
+
+/// Close a side chat. One in which nothing was said goes, any other stays.
+export fn side_chat_close as "side-chat::close"(session_id: String, ..): { deleted: Bool } throws Refusal metadata { internal: true } {
+  if side_chat_at(session_id)?.turn_count > 0 { return { deleted: false } }
+  forget(session_id)
+  return { deleted: true }
+}
+fn forget(session_id: String) {
+  ask("session::delete", { session_id })
+  put(TALKS, session_id, null)
+}
+/// The side chats of a conversation go with it.
+session::on-deleted ~> (gone: Gone) => { for c in conversations(Some({ side_chat_of: gone.session_id }), side_chats: true) { forget(c.session_id) } }
+
+/// Make an ordinary conversation of a side chat, in the project of the one that it came from.
+export fn side_chat_keep as "side-chat::keep"(session_id: String, ..): { meta: Json } throws Refusal metadata { internal: true } {
+  const s = side_chat_at(session_id)?.side
+  s.then(s => s.consults) ?> { Some(x) => throw stays_with(x), None => {} }
+  const project = s.then(s => metadata_of(s.of).text_at("project_id"))
+  const none: Json = {}
+  const done = ask("session::patch-meta", { session_id, touch: false, unset: SIDE_MARKS, set: none.also("project_id", project) })
+  change(session_id, t => Some({ ..t, side: None }))
+  return { meta: done.get("meta").or({}) }
+}
+
+// ── what came of it, for the conversation
+
+export type SideChatSummaryItem = { text: String, entry_id: String? }
+export type SideChatSummary = { turn_id: String?, entry_id: String?, summary: String?, items: SideChatSummaryItem[]? }
+const SUM_UP = "Summarize what we concluded in this side conversation for the main conversation, in at most five short lines. Plain text, no preamble."
+const SUM_UP_HOW = "Write each conclusion on a line of its own, and end the line with the number of the message it was said in, in square brackets, like [3]. If nothing was concluded, write one line that says so and end it with [0]. The messages of this side conversation:"
+const MOST_SUMMARIES = 20
+
+/// Sum up a side chat for its conversation, in a turn of its own. With `items` it waits for the lines, up to a minute.
+export fn side_chat_summarize as "side-chat::summarize"(session_id: String, items: Bool = false, ..): SideChatSummary throws Refusal metadata { internal: true } {
+  const t = side_chat_at(session_id)?
+  if is_running(t) || t.owed { throw refused("side_chat_busy", "The side chat is still working. Try again when it stops.", { session_id }) }
+  if t.turn_count == 0 { return { items: [] } }
+  const all = rows_from(session_id, null)
+  const since = all.find_index(r => Some(r.entry_id) == t.side.map(s => s.from)).or(-1) + 1
+  const said_here = all.slice(since, all.len()).filter(r => r.message.map(m => m.text_at("role") != Some("function_result") && text_of(m.items_at("content")) != "").or(false))
+  const own_ = said_here.slice(max(said_here.len() - 40, 0), said_here.len())
+  const lines = own_.indexed().map(n => "[${n.index + 1}] ${if n.value.message.then(m => m.text_at("role")) == Some("user") { "person" } else { "you" }}: ${n.value.message.map(m => text_of(m.items_at("content"))).or("").trim().take(500)}")
+  const id = "e_q_${uuid().replace("-", "")}"
+  add_custom(session_id, "${id}_numbers", "model_notice", { kind: "side-chat-summary", text: "${SUM_UP_HOW}\n${lines.join("\n")}", at: now() })
+  const asks = Arrival { id, entry_id: id, session_id, message: { role: "user", content: said(SUM_UP), timestamp: now() }, queued_at: now() }
+  const n = change(session_id, t => {
+    if is_running(t) || t.owed { return None }
+    const next_ = { ..fresh(t, t.options, [asks]), side: t.side.map(s => { ..s, sums: Some(own_.map(r => r.entry_id)) }) }
+    go_on(next_, None)
+    return Some(next_)
+  })
+  const turn_id = n.map(n => n.turn_id).or("")
+  if !items { return { turn_id } }
+  const until = uptime() + 60000
+  while uptime() < until {
+    const now_there = load(session_id)
+    if now_there.map(n => n.turn_id != turn_id || !is_running(n) && !n.owed).or(true) {
+      if now_there.map(n => n.turn_id == turn_id && n.status != Completed).or(true) { break }
+      return summary_of(session_id, turn_id)
+    }
+    sleep(100)
+  }
+  if uptime() >= until { return { turn_id } }
+  throw refused("side_chat_summary_failed", "The side chat could not be summed up. Try again.", { session_id, turn_id })
+}
+fn summary_of(session_id: String, turn_id: String): SideChatSummary {
+  const m = metadata_of(session_id)
+  const entry_id = m.items_at("side_chat_summaries").map(s => s.read<String>()).compact().find(k => k.starts_with("e_${turn_id}_")) ?> { Some(k) => k, None => { return { turn_id } } }
+  const kept_ = m.get("side_chat_summary_items").then(i => i.get(entry_id)).or({})
+  return { turn_id, entry_id, summary: kept_.text_at("summary"), items: Some(kept_.items_at("items").map(i => i.read<SideChatSummaryItem>()).compact()) }
+}
+/// What a summary says goes into the record of the side chat before its end is told. Each line names the message that it comes from.
+fn keep_summary(t: Talk, ids: String[]) {
+  const items = conclusions(t.result.then(r => r.read<String>()).or(""), ids)
+  const entry_id = reply_id(t.turn_id, t.step)
+  const m = metadata_of(t.session_id)
+  const before = m.items_at("side_chat_summaries").map(s => s.read<String>()).compact().filter(s => s != entry_id)
+  const all = before.slice(max(before.len() + 1 - MOST_SUMMARIES, 0), before.len()).concat([entry_id])
+  const one: Json = { summary: items.map(i => i.text).join("\n"), items }
+  let by_id: Json = {}
+  for id in all { by_id = by_id.also(id, if id == entry_id { Some(one) } else { m.get("side_chat_summary_items").then(i => i.get(id)) }) }
+  ask("session::patch-meta", { session_id: t.session_id, touch: false, set: { side_chat_summaries: all, side_chat_summary_items: by_id } })
+}
+fn conclusions(text: String, ids: String[]): SideChatSummaryItem[] = text.split("\n").map(l => l.trim()).filter(l => l != "").map(l => conclusion_in(l, ids)).compact()
+fn conclusion_in(line: String, ids: String[]): SideChatSummaryItem? {
+  const at = line.last_index_of("[").filter(_ => line.ends_with("]"))
+  const n = at.then(a => line.slice(a + 1, line.len() - 1).int())
+  if n == Some(0) { return None }
+  return Some({ text: if n == None { line } else { line.slice(0, at.or(0)).trim() }, entry_id: n.then(n => ids.get(n - 1)) })
+}
+
+test "a line of a summary names its message" {
+  expect conclusions("We found X. [2]\n\nAnd Y.\nNothing. [0]", ["a", "b"]) == [{ text: "We found X.", entry_id: "b" }, { text: "And Y." }]
+}

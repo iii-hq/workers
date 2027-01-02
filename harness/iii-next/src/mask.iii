@@ -1,0 +1,66 @@
+// What looks like a secret, taken out of a text that goes to another company. It is a help and no promise: only known shapes are found.
+
+const MASK = "[masked]"
+/// A secret by its own shape. What the first group holds stays.
+const SHAPES = [
+  r"(?s)()-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
+  r"(?i)(\bhttps?://)[^\s\x22'/@?\\#<>]+@",
+  r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s\x22'/@?\\#<>:]{20,}@",
+  r"(?i)(\b[a-z][a-z0-9+.-]*://[^:/@\s\x22']*:)[^\s\x22'/@]+@",
+  r"(?i)((?:[?&]|&amp;)(?:x-(?:amz|goog)-)?(?:sig|signature)=)[^&\s\x22'`<>()\[\]]+",
+  r"(?i)(\b(?:hooks\.slack\.com/(?:services|workflows|triggers)|discord(?:app)?\.com/api/webhooks)/)[^\s\x22'`<>()\[\]]+",
+  r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/-]{6,}=*",
+  r"(?i)(\bbasic\s+)[a-z0-9+/]{8,}={0,2}",
+  r"()\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}",
+  r"()\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})",
+  r"()\b(?:A(?:KI|SI)A[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|[sr]k_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{16,}|ya29\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{16,})",
+  r"()\b(?:npm_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|do[opr]_v1_[A-Za-z0-9]{16,}|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{16,}|SK[0-9a-f]{32}|AGE-SECRET-KEY-[0-9A-Z]{20,})",
+  r"()\b[0-9]{8,10}:[A-Za-z0-9_-]{32,}",
+  r"(?i)(\bcurl\b[^\r\n]*?\s(?:-u|--user)[\s=]*[\x22']?[^\s:\x22']+:)[^\s\x22']+",
+  r"(?i)(\bmysql[a-z]*\b[^\r\n]*?\s-p)[\x22']?[^\s\x22']+",
+]
+/// A secret by the name that it is given: `API_TOKEN=…`, `"password": "…"`, `--token …`.
+const NAMED = r"(?i)(?P<name>[a-z0-9_-]*(?:password|passwd|passphrase|passcode|senha|secret|token|api[_ -]?key|access[_-]?key|private[_-]?key|authorization|cookie)[a-z0-9_-]*\\?[\x22'`]?\]?(?:\s*(?:=>|:=|[:=])\s*|\s+(?:is|é)\s+|\s+))(?P<value>\\?\x22[^\x22\r\n]{4,}\x22|\\?'[^'\r\n]{4,}'|[^\s\x22'`,;()<>{}]{6,})"
+/// Names that are words too ("tests pass", "a sort key") count only when a value is given to them.
+const GIVEN = r"(?i)(?P<name>(?:\b(?:[a-z0-9]+[_-])*(?:pg|my|db)?(?:pass|pwd|creds|credentials?)|(?-i:\b[a-z][A-Za-z0-9]*(?:Pass|Pwd|Creds|Credentials?))|(?-i:\b(?:[A-Z][A-Z0-9]*_)*KEY)|[a-z0-9_-]*(?:encryption|signing|master|stripe|session|client|service|license|shared|webhook|storage|account|deploy|ssh|aes|hmac|jwt|auth|app|bot)[_-]?key)(?:_?[0-9]+)?\\?[\x22'`]?\]?\s*(?:=>|:=|[:=])\s*|\s--?(?:[a-z0-9]+-)*(?:pass|pwd)\s+)(?P<value>\\?\x22[^\x22\r\n]{4,}\x22|\\?'[^'\r\n]{4,}'|[^\s\x22'`,;()<>{}]{6,})"
+
+fn masked(text: String): String {
+  const shapes = SHAPES.fold(text, (t, shape) => t.replace_by(shape, kept => "${kept}${MASK}"))
+  return shapes
+    .replace_match(NAMED, m => if is_secret(m.value, m.name) { "${m.name}${MASK}" } else { m.text })
+    .replace_match(GIVEN, m => if is_secret(m.value, m.name) { "${m.name}${MASK}" } else { m.text })
+}
+fn replace_by(text: String, shape: String, by: (String) => String): String = shape.pattern() ?> { Some(p) => p.replace(text, m => by(m.groups.get(0).then(g => g).or(""))), None => text }
+/// A name of something else, as `config.api_key` or `$TOKEN`, is no secret. Plain words are one only in quotes, or as a setting: `DB_PASSWORD=…`.
+fn is_secret(value: String, name: String): Bool {
+  const inner = value.replace_match(r"^[\\\x22']+|[\\\x22']+$", _ => "")
+  if inner.matches(r"^[$%/.&*]") || inner.contains("::") { return false }
+  const given = name.matches(r"[=:]\s*$")
+  if value.matches(r"^\\?[\x22']") { return given && !inner.matches(r"^[\w./-]+\.[a-z]{1,4}$") }
+  const setting = name.matches(r"^(?:[A-Z][A-Z0-9_]*)=$") && inner.matches(r"^[A-Za-z]+$")
+  return setting || inner.matches(r"[0-9]")
+}
+
+test "a secret that shows is masked" {
+  const all = [
+    ["use password hunter2-PASTED", "hunter2"], ["a senha é abc123xyz, ok?", "abc123xyz"], ["curl -H 'Authorization: Bearer TOKEN-IN-COMMAND' https://x", "IN-COMMAND"],
+    ["export STRIPE_SECRET=\"correct horse\"", "horse"], ["{\"apiKey\": \"abcd-efgh-ijkl\"}", "efgh"], ["{\\\"token\\\": \\\"a1b2c3d4\\\"}", "a1b2"], ["DB_PASSWORD=s3cr3tpass npm start", "s3cr3t"],
+    ["DB_PASSWORD=correcthorse npm start", "horse"], ["PGPASS=s3cr3tpass psql shop", "s3cr3t"], ["DB_PWD=s3cr3tpass", "s3cr3t"], ["MYSQL_PWD=correcthorse mysql", "horse"], ["STRIPE_KEY=a1b2c3d4e5f6", "a1b2"],
+    ["KEY=a1b2c3d4e5f6", "a1b2"], ["export KEY=correcthorse", "horse"], ["rk_live_a1b2c3d4e5f6", "a1b2"], ["rk_a1b2c3d4e5f6a7b8", "a1b2"], ["encryptionKey: '0f1e 2d3c'", "0f1e"], ["signing_key = 0f1e2d3c4b5a", "0f1e"],
+    ["pass: s3cr3tpass", "s3cr3t"], ["{\"user\": \"ana\", \"pass\": \"correct horse\"}", "horse"], ["dbPass = \"correct horse\"", "horse"], ["tool --user ana --pass s3cr3tpass", "s3cr3t"], ["client_credentials=shop:a1b2c3d4", "a1b2"],
+    ["clientCredentials: 'shop a1b2c3d4'", "a1b2"], ["tool --api-key 9f8e7d6c5b", "9f8e"], ["Cookie: sid=1a2b3c4d5e", "1a2b"], ["OPENAI: sk-proj-abcdef0123456789", "abcdef"], ["ghp_abcdefghijklmnop1234", "mnop"], ["AKIAABCDEFGHIJKLMNOP", "MNOP"],
+    ["postgres://shop:pa55@db.example.com/shop", "pa55"], ["git clone https://a1b2c3d4@example.com/shop.git", "a1b2"], ["origin https://correcthorse:@example.com/shop", "horse"], ["redis://a1b2c3d4e5f6a7b8c9d0e1f2@cache.example.com:6379", "a1b2"],
+    ["https://x.example.com/a?X-Amz-Signature=deadbeef01&b=1", "deadbeef"], ["https://hooks.slack.com/services/T0/B0/abcDEF", "abcDEF"], ["eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", "c2ln"], ["curl -u ana:s3nh4 https://x", "s3nh4"],
+    ["mysqldump -h db -ps3nh4 shop", "s3nh4"], ["-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n", "MIIE"], ["a\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nb", "MIIE"],
+  ]
+  expect all.filter(a => masked(a[0]).contains(a[1]) || !masked(a[0]).contains(MASK) || masked(masked(a[0])) != masked(a[0])).map(a => masked(a[0])) == []
+}
+test "what is no secret stays" {
+  const all = [
+    "the password field is empty", "a secret garden, a token of thanks", "fn token(password: String) -> Result<Token, Error>", "const token = await getToken(user)", "let api_key = config.api_key;", "password = process.env.DB_PASSWORD",
+    "TOKEN=$TOKEN npm run x", "authorization: required", "tokens: 4096 of 8192", "a basic idea and a bearer of news", "grant_type=client_credentials&scope=a", "tests pass: 120 of 130, bypass: v2beta1", "all 130 tests pass 2026-12-25",
+    "compass = a1b2c3d4", "PWD=/home/ana/web OLDPWD=/home/ana", "PRIMARY KEY (id), sort_key: created_at2", "the key: v2-of-the-plan", "key: 'src/index.ts'", "git@github.com:acme/shop.git", "ssh://git@github.com/acme/shop.git",
+    "postgres://ana@localhost/shop", "https://example.com/@acme/shop?by=ana@example.com", "https://example.com/a and ana@example.com", "KEY: the one that opens it", "const KEY = 'src'", "docker run -p 80:80 -u 1000:1000 x", "src/token.rs:12",
+  ]
+  expect all.filter(t => masked(t) != t).map(t => masked(t)) == []
+}

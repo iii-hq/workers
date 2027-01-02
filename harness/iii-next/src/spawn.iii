@@ -67,7 +67,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   if named_one != None && names_prompt(o) { throw InvalidRequest { why: "`agent` is the child's whole system prompt: it does not go with options.system_prompt or options.system_prompt_strategy" } }
   const who = if before.map(t => is_running(t)).or(false) { None } else { named_one ?> {
     Some(a) => Some(Self { profile: profile_of(a)?, more: [] })
-    None => if before != None || names_prompt(o) { None } else { from.then(p => p.options.profile) ?> { Some(a) => Some(same_as(a)?), None => None } }
+    None => if before != None || names_prompt(o) { None } else { from.then(p => p.options.profile) ?> { Some(a) => Some(as_parent(a)?), None => None } }
   } }
   const own = who.map(w => w.profile.agent)
   const shown = child_look(display, own, text)?
@@ -120,7 +120,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   return { child_session_id: id, child_turn_id: sent.turn_id, reused, report: kind }
 }
 /// A child of an agent that names no other goes on as the same one, with the profiles that joined it. All are read again, for the child's own limits.
-fn same_as(a: Agent): Self throws SendError {
+fn as_parent(a: Agent): Self throws SendError {
   const own = read_again(a.id)?
   return { profile: { ..own, agent: { ..own.agent, extensions: a.extensions } }, more: a.extensions.map(id => read_again(id)?) }
 }
