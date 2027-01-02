@@ -4322,6 +4322,16 @@ mod tests {
         assert!(III_NOTE.contains("iii call harness::peers` lists"));
     }
 
+    // Prevents: a note that grows unseen. A conversation that can call `iii` carries it.
+    #[test]
+    fn the_iii_note_stays_short() {
+        let bytes = III_NOTE.len();
+        assert!(
+            bytes <= 2_700,
+            "{bytes} bytes: say it shorter, or raise the number on purpose"
+        );
+    }
+
     // Prevents: the flag passed twice, which loses the person's text or the note.
     #[test]
     fn the_iii_note_follows_the_persons_own_system_prompt_text() {

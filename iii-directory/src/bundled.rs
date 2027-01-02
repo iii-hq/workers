@@ -160,6 +160,18 @@ mod tests {
         assert!(bundled_system_prompt("nope").is_none());
     }
 
+    /// Every request of a chat on this profile carries it, and a new chat of the
+    /// console's starts there. A text that grew on purpose raises its number.
+    #[test]
+    fn the_default_profile_does_not_grow_unseen() {
+        let (_, body) = fs_source::split_frontmatter(bundled_agent_raw("default").unwrap());
+        let bytes = body.len();
+        assert!(
+            bytes <= 19_100,
+            "{bytes} bytes: say it shorter, or raise the number on purpose"
+        );
+    }
+
     #[test]
     fn bundled_agents_parse_and_carry_the_base_identity() {
         let agents = bundled_agents();
