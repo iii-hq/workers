@@ -47,13 +47,21 @@ resource Left = memory<{ route: Route, at: Int }>() aside
 const BACK_WITHIN = 5000
 const LOOK_AGAIN = 20
 fn forget_left(id: String) { sleep(BACK_WITHIN); Left.get(id) ?> { Some(l) if uptime() - l.at >= BACK_WITHIN => { Left.delete(id) }, _ => {} } }
+/// That all routes the engine knew when this worker began are here. Until then none is missing.
+resource AllHere = memory<Bool>() aside
+fn routes_arrive() {
+  const end = uptime() + BACK_WITHIN
+  while uptime() < end && !all_here() { sleep(LOOK_AGAIN) }
+  AllHere.set("", true)
+}
+fn all_here(): Bool = observers() ?> { Ok(all) => all.all(o => Routes.get(o.id) != None), Err(_) => false }
 /// As `route_for`, and waits for one that may come back.
 fn route_back(method: String, path: String, public: Bool, until: Int): Matched? {
   const wanted = method.upper()
   while true {
     route_for(method, path, public) ?> { Some(m) => { return Some(m) }, None => {} }
     const leaves = Left.list().any(l => l.route.method == wanted && (!public || l.route.public_webhook) && params_in(l.route.path, path, public) != None)
-    if !leaves || uptime() >= until { return None }
+    if (AllHere.get("") != None && !leaves) || uptime() >= until { return None }
     sleep(LOOK_AGAIN)
   }
 }

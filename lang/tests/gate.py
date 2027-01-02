@@ -18,6 +18,7 @@ What is special to a worker is in `<worker>/iii/tests/gate.py`:
         port = m.service(Handler)                              # a server it may reach, at m.host
         m.stand_in("tmux", {"tmux::list": []})                 # a worker that always gives these answers, for one that is not here
         m.stand_in("reader", {}, {"queue::on-message": {"topic": "a"}})   # it observes these, with their args; `reader::heard` gives what it was told
+        m.node("site", "site.mjs", ADDRESS="..")               # one of its own beside gate.py, which has ./wire.mjs of gate/ and its env
         m.ask("state::get", {"scope": "a", "key": "b"}, lambda r: r == 1)
         m.ready = lambda: m.call("..") == ..                   # when the load can begin; not `True` is the reason why not
         m.attacks = "attack.mjs"                               # beside gate.py, more of them: see gate/attack.mjs
@@ -28,7 +29,7 @@ What is special to a worker is in `<worker>/iii/tests/gate.py`:
 callers got. `m.inside = {"open(..)": False}` are C calls of its own code and whether they may go through; `m.secrets`,
 texts that no bad actor may see; `m.before = f` runs once when all is ready; `m.then = f` after each change, and gives what
 is wrong (a program that was left behind, a session that never ended); `m.cuts`, why a change of it may refuse calls, and
-`m.cuts_rust`, why that to the Rust worker may."""
+`m.cuts_rust`, why that to the Rust worker may; `m.under`, more workers that are started again under it."""
 import concurrent.futures, http.server, importlib.util, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); repo = os.path.normpath(here + "/../.."); tools = here + "/gate"
 iii = shutil.which(os.environ.get("III", "iii")); iiic = shutil.which(os.environ.get("IIIC", "iiic")); rust_bin = os.environ.get("RUST_BIN", "")
@@ -78,8 +79,8 @@ def free():
 class Mesh:
     def __init__(self, worker, policy):
         self.worker, self.policy, self.held = worker, policy, policy is not None
-        self.unchanged, self.sealed = [], {worker}; self.settings, self.stands, self.asks, self.outside, self.programs, self.inside, self.secrets = {}, {}, [], [], [], {}, []
-        self.ready = lambda: True; self.before = self.then = lambda: None; self.served = self.attacks = self.cuts = self.cuts_rust = None
+        self.unchanged, self.sealed = [], {worker}; self.settings, self.stands, self.nodes, self.asks, self.outside, self.programs, self.inside, self.secrets = {}, {}, {}, [], [], [], {}, []
+        self.ready = lambda: True; self.before = self.then = lambda: None; self.served = self.attacks = self.cuts = self.cuts_rust = None; self.under = []
         # Not in /tmp, which a seal keeps for itself.
         self.root = tempfile.mkdtemp(prefix=".gate-", dir=os.path.expanduser("~")); self.port = free(); self.url = f"ws://127.0.0.1:{self.port}"; self.log = self.root + "/log"; self.up = None
         # Not the loopback, which a seal leaves to the engine.
@@ -107,6 +108,7 @@ class Mesh:
         for k, v in more.items(): s[{"env": "environment"}.get(k, k)] = v
     def seal(self, *workers): self.sealed |= set(workers)
     def stand_in(self, name, answers, observes={}): self.without(name); self.stands[name] = answers, observes
+    def node(self, name, file, **more): self.without(name); self.nodes[name] = file, more
     def service(self, handler, host=None):
         """Serves HTTP at `m.host`, and gives the port. `host`: for a worker that asks this machine only by 127.0.0.1, which a seal closes."""
         class Server(http.server.ThreadingHTTPServer): daemon_threads = True; request_queue_size = 256; handle_error = lambda *_: None
@@ -131,12 +133,14 @@ class Mesh:
         node = lambda name, file, **more: {"worker": f"path://./{name}", "scripts": {"run": f"node {file}"}, **more}
         all_["load"] = node("load", "load.mjs")
         for n, (answers, observes) in self.stands.items(): all_[n] = node(n, "stand.mjs", environment={"NAME": n, "SERVES": json.dumps(answers), "OBSERVES": json.dumps(observes)})
+        for n, (file, more) in self.nodes.items(): all_[n] = node(n, file, environment={"NAME": n, **more})
         if self.held: all_["mole"] = node("mole", "attack.mjs", environment={"NAME": "mole", **self.who()}, fx=LIMIT)
         open(self.root + "/worker-compose.yaml", "w").write(json.dumps({"engine": {"url": self.url, **({"policy": self.policy} if self.held else {})}, "containers": all_}, indent=1)); return len(all_)
     def who(self): return {"WORKER": self.worker, "FUNCTIONS": json.dumps(self.functions)} | ({"OWN": "./own.mjs"} if self.attacks else {})
     def folder(self):
-        for name in ("load", "mole", *self.stands):
+        for name in ("load", "mole", *self.stands, *self.nodes):
             shutil.copytree(tools, f"{self.root}/{name}"); open(f"{self.root}/{name}/iii.worker.yaml", "w").write(f"iii: v1\nname: {name}\nlanguage: node\ndescription: A test.\nscripts:\n  start: node load.mjs\n")
+            if name in self.nodes: shutil.copy(f"{self.top}/tests/{self.nodes[name][0]}", f"{self.root}/{name}/")
             if self.attacks: shutil.copy(f"{self.top}/tests/{self.attacks}", f"{self.root}/{name}/own.mjs")
         mine = [w for w, k in self.workers.items() if k == "iii"]
         with concurrent.futures.ThreadPoolExecutor(2) as pool: list(pool.map(built, mine))
@@ -237,7 +241,7 @@ def live(worker):
             who = m.call("engine::workers::list")["workers"]; check("it is the one in iii that answers", any(w.get("name") == worker and w.get("runtime") == "iii" for w in who), who)
         m.under_load("started again, twice", [lambda: m.change("again"), lambda: m.change("again")], cuts)
         m.under_load("taken away and back", [lambda: m.change(None), lambda: m.change("iii"), back], "it is away"); last = m.one(); check("and it answers as before", last is True, (last, m.logs()))
-        for w in [w for w in manifest(m.top, "dependencies") if w in m.workers]: m.under_load(f"{w} is started again under it", [lambda: m.change("again", w), back], m.cuts)
+        for w in [*(w for w in manifest(m.top, "dependencies") if w in m.workers), *m.under]: m.under_load(f"{w} is started again under it", [lambda: m.change("again", w), back], m.cuts)
         if m.rust(): m.under_load("from iii to Rust", [lambda: m.change("rust"), back], m.cuts_rust or cuts)
 def held(worker, policy):
     with Mesh(worker, policy) as m:

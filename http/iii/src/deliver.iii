@@ -13,8 +13,11 @@ resource Waits = memory<Bool>() aside
 resource Given = memory<Outcome>() aside
 /// Where the target of a request writes, by the connection that waits for it, so that it ends when the other side goes away.
 resource Reading = memory<Sink<Piece>>() aside
-/// The requests whose answer comes through the channel already. What their target gives back does not matter any more.
+/// The requests whose target runs, and whether their answer comes through the channel already: then it does not matter any
+/// more what the target gives back.
 resource Streaming = memory<Bool>() aside
+/// Those whose answer broke off on its way.
+resource Cut = memory<Bool>() aside
 
 /// What a target writes: bytes of the answer, or a word about how it starts.
 enum Piece by fields { Data(Bytes), Word { type: String?, status_code: Int?, headers: Json?, .. } }
@@ -30,22 +33,26 @@ enum Outcome { Gave { value: Json }, Failed { status: Int, body: Json } }
 type Inbound = { method: String, path: String, query_params: Map<String, String>, headers: Map<String, String>, json: Json, body: Bytes?, public: Bool, trace: String, baggage: Map<String, String> }
 fn input_of(r: Inbound): Json = { method: r.method, path: r.path, query_params: r.query_params, headers: r.headers, body: r.json }
 
+/// What the engine lists for `http::on-request`.
+type Listed = { id: String, state: String, target: { function_id: String, namespace: String?, .. }, filters: Json?, .. }
+fn observers(): Listed[] {
+  const all: { observers: Listed[], .. } = call("engine::observers::list", { function_id: "http::on-request" }) with { timeout: 5000 }
+  return all.observers
+}
+
 /// What the engine says of the observer whose route it is. None when it does not deliver to it: its target is not there, or
 /// it was refused.
 fn target_of(id: String): Target? {
   Targets.get(id) ?> { Some(t) if uptime() - t.at < TARGET_AGE => { return Some(t) }, _ => {} }
-  const all: Json = call("engine::observers::list", { function_id: "http::on-request" }) with { timeout: 5000 } ?> {
-    Ok(v) => v
+  const all = observers() ?> {
+    Ok(all) => all
     Err(e) => { log.error("the observers of http::on-request can not be read", { code: e.code, error: e.message }); return None }
   }
   Targets.delete(id)
   Waits.delete(id)
-  for o in all.get("observers").or([]).items() {
-    const own = o.get("id").then(i => i.string()).or("")
-    const to = o.get("target").or(null)
-    const function_id = to.get("function_id").then(f => f.string()) ?> { Some(f) => f, None => continue }
-    if o.get("state") == Some("pending") || o.get("state") == Some("suspended") { Waits.set(own, true) } else { Waits.delete(own) }
-    if o.get("state") == Some("active") && Routes.get(own) != None { Targets.set(own, { function_id, namespace: to.get("namespace").then(n => n.string()).or(""), filters: o.get("filters").or({}), at: uptime() }) }
+  for o in all {
+    if o.state == "pending" || o.state == "suspended" { Waits.set(o.id, true) } else { Waits.delete(o.id) }
+    if o.state == "active" && Routes.get(o.id) != None { Targets.set(o.id, { function_id: o.target.function_id, namespace: o.target.namespace.or(""), filters: o.filters.or({}), at: uptime() }) }
   }
   return Targets.get(id)
 }
@@ -81,20 +88,27 @@ fn no_route(allowed: String[]): Json {
   return { status_code: 405, headers: { allow: allowed.join(", ") }, body: error_body("METHOD_NOT_ALLOWED", "Method Not Allowed", None) }
 }
 
+/// The target is not there, or this worker is not yet known as the one with the routes.
+const NOT_ASKED = ["OBSERVER_NOT_ACTIVE", "NOT_FUNCTION_OWNER"]
 /// One that is not there has not heard of the request, so it is asked again when it is back.
-fn ask_target(route: String, input: Json, trace: String, baggage: Map<String, String>, until: Int): Json {
+fn ask_target(r: Inbound, route: Route, input: Json, trace: String, baggage: Map<String, String>, until: Int): Json {
   const end = min(until, uptime() + BACK_WITHIN)
+  let through = route.id
   while true {
-    call("http::on-request", input) with { through: route, timeout: max(until - uptime(), 1), trace, baggage } ?> {
+    call("http::on-request", input) with { through, timeout: max(until - uptime(), 1), trace, baggage } ?> {
       Ok(value) => { return value }
-      Err(e) if e.code == "OBSERVER_NOT_ACTIVE" && uptime() < end => sleep(LOOK_AGAIN)
+      Err(e) if NOT_ASKED.contains(e.code) && uptime() < end => {
+        sleep(LOOK_AGAIN)
+        // The next worker observes it anew.
+        route_for(r.method, r.path, r.public) ?> { Some(m) if m.route.path == route.path => { through = m.route.id }, _ => {} }
+      }
       Err(e) => throw e
     }
   }
 }
 /// Calls the target through its observer. When it gives something the wait for the channel is over, unless an answer comes through it already.
-fn run_target(key: String, to: Target, route: String, input: Json, trace: String, baggage: Map<String, String>, until: Int, answer: Sink<Piece>) {
-  const out = ask_target(route, input, trace, baggage, until) ?> {
+fn run_target(key: String, r: Inbound, to: Target, route: Route, input: Json, trace: String, baggage: Map<String, String>, until: Int, answer: Sink<Piece>) {
+  const out = ask_target(r, route, input, trace, baggage, until) ?> {
     Ok(value) => Outcome.Gave { value }
     Err(e) => {
       const error_id = new_error_id()
@@ -102,7 +116,12 @@ fn run_target(key: String, to: Target, route: String, input: Json, trace: String
       Outcome.Failed { status: 500, body: failure_body(e, error_id) }
     }
   }
-  if Streaming.get(key) != Some(false) { return }
+  const on_its_way = Streaming.get(key) ?> { Some(streams) => streams, None => { return } }
+  if on_its_way {
+    // The client must not take a part for the whole.
+    out ?> { Failed { status: _, body: _ } => { Cut.set(key, true); answer.close() }, _ => {} }
+    return
+  }
   Given.set(key, out)
   // Nothing given: it writes to the channel, or did.
   out ?> { Gave { value } if value == null => {}, _ => { answer.close() } }
@@ -116,16 +135,14 @@ enum Reply {
   Late
 }
 /// Has the target called, and gives everything up to the first byte of its answer. The rest comes in `pieces`.
-fn reply_of(c: Connection, r: Inbound, to: Target, route: Route, params: Map<String, String>, until: Int, answer: Sink<Piece>, pieces: Stream<Piece>): Reply {
+fn reply_of(key: String, c: Connection, r: Inbound, to: Target, route: Route, params: Map<String, String>, until: Int, answer: Sink<Piece>, pieces: Stream<Piece>): Reply {
   const body: Channel<Bytes> = channel()
-  const key = uuid()
   Reading.set("${c.id}", answer)
   Streaming.set(key, false)
   fill(body.writer, r.body.or("".bytes())) with { wait: false }
   const input: Json = { method: r.method, path: route.path, path_params: params, query_params: r.query_params, headers: r.headers, body: r.json, request_body: body.reader, response: answer }
-  run_target(key, to, route.id, input, r.trace, r.baggage, uptime() + config.default_timeout, answer) with { wait: false }
+  run_target(key, r, to, route, input, r.trace, r.baggage, uptime() + config.default_timeout, answer) with { wait: false }
   const reply = first_of(key, pieces, until)
-  Streaming.delete(key)
   Given.delete(key)
   reply ?> { Parts { status: _, headers: _, first: _ } => {}, _ => { answer.close(); Reading.delete("${c.id}") } }
   return reply
