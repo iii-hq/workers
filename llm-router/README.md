@@ -368,11 +368,12 @@ another version. Without `change`, the draft is changed to follow
 With `change: "style"`, the model rewrites `previous` in your words. Leave out
 `previous` to rewrite `text` itself. The model is asked to keep every fact,
 name, number, date, link, @mention, quote (including its quotation marks) and
-piece of code, and to leave a text that already sounds like you alone. The rules
-and templates of its kind don't count here, only the kind's `max_chars` does. A
-text that is too long to rewrite whole is refused, not shortened. Check the
-result before you send it. You need a style, an example or a word you never
-write in the [settings for texts](#settings-for-texts) that apply here.
+piece of code, and to leave a text that already sounds like you alone. Rules and
+templates for its kind don't count here, yours included, only `max_chars` does.
+A text that is too long to rewrite whole is refused, and a result over
+`max_chars` is asked for again, never cut. Check it before you send it. You need
+a style, an example or a word you never write in the
+[settings for texts](#settings-for-texts) that apply here.
 
 ### Goal checks
 
@@ -592,8 +593,8 @@ entries don't count. The last scope with examples replaces the earlier ones.
 Words to avoid add up across your usual settings and all the scopes, each
 once. The model is asked to avoid them except in quotes, names and code or
 when your instructions or material call for them. The router doesn't filter
-the result or ask again for a word. At startup it reads only the first entries
-and characters up to the limits above.
+the result or ask again for a word. A list over the limits above is refused
+by name, like any other invalid setting.
 
 ```yaml
 value:

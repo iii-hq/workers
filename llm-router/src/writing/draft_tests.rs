@@ -120,6 +120,20 @@ async fn style_refuses_what_it_cannot_keep_whole() {
     }
 }
 
+/// Prevents a rewrite over the kind's limit from coming back without its end.
+#[tokio::test]
+async fn style_asks_again_for_a_text_over_the_limit_and_never_cuts_it() {
+    let config = json!({ "style": "Short", "kinds": { "message": { "max_chars": 20 } } });
+    let call = json!({ "kind": "message", "text": "Ada owes 12345 euros.", "change": "style" });
+    let long = || says("<draft>Ada owes 12345 euros.</draft>");
+    let router = Fake::new([long(), says("<draft>Ada owes 12345 euros</draft>")]);
+    let (written, _) = draft(&router, config.clone(), call.clone()).await.unwrap();
+    assert_eq!(written.text, "Ada owes 12345 euros");
+    let router = Fake::new([long(), long()]);
+    let error = draft(&router, config, call).await.unwrap_err();
+    assert_eq!(error.code(), "router/bad_answer");
+}
+
 #[tokio::test]
 async fn style_needs_something_of_the_person_here() {
     let config = json!({

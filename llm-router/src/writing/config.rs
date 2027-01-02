@@ -116,29 +116,39 @@ fn never_schema(_: &mut SchemaGenerator) -> Schema {
     list_schema(NEVER)
 }
 
-// The read at boot has no schema: keep the first texts that fit. A malformed
-// list is answered with what was expected.
+// The read at boot has no schema, so a list over its limit is refused here too,
+// like every other invalid setting: a part of it would count without a word.
 fn texts<'de, D: Deserializer<'de>>(
     input: D,
+    name: &str,
     (count, chars): (usize, usize),
 ) -> Result<Vec<String>, D::Error> {
     let list = Vec::<String>::deserialize(input)
-        .map_err(|_| D::Error::custom("expected a list of texts"))?;
+        .map_err(|_| D::Error::custom(format!("{name}: expected a list of texts")))?;
+    if list.len() > count {
+        return Err(D::Error::custom(format!(
+            "{name} has more than {count} entries: remove some"
+        )));
+    }
+    if list.iter().any(|text| text.chars().count() > chars) {
+        return Err(D::Error::custom(format!(
+            "{name} has an entry of more than {chars} characters: shorten it"
+        )));
+    }
     Ok(list
         .iter()
         .map(|text| text.trim())
         .filter(|text| !text.is_empty())
-        .take(count)
-        .map(|text| text.chars().take(chars).collect())
+        .map(String::from)
         .collect())
 }
 
 fn examples<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
-    texts(input, EXAMPLES)
+    texts(input, "examples", EXAMPLES)
 }
 
 fn never<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
-    texts(input, NEVER)
+    texts(input, "never", NEVER)
 }
 
 /// The settings that count for one text.

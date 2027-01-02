@@ -205,6 +205,8 @@ it('saves only filled examples and words, including edits after a blank line', a
   // The field's label names what has this id. On a button it would press it too.
   expect(page.querySelector('[id="examples"]')?.getAttribute('role')).toBe('group')
   await click('Add example')
+  await click('Add example')
+  expect(page.querySelector('[id="examples.1"]')).toBe(null)
   expect(saved()).toEqual(PROVIDER)
   await type('examples.0', 'Morning Ada\nCan we move the call?')
   await click('Add example')

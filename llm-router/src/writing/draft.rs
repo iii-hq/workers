@@ -182,7 +182,13 @@ pub async fn write(
         .system(),
         message: draft_message(&request.text, answering, previous, max_input_chars),
     };
-    let read = |answer: &str| read_draft(answer, rules.max_chars);
+    let read = |answer: &str| match (request.change, rules.max_chars) {
+        // Cut to the limit, a rewrite would lose its end.
+        (Some(Change::Style), Some(max)) => {
+            read_draft(answer, None).filter(|text| text.chars().count() <= max)
+        }
+        (_, max) => read_draft(answer, max),
+    };
     let written = ask::write(router, &rules, small_models, &ask, read, now_ms).await?;
     Ok(DraftResponse {
         text: written.answer,

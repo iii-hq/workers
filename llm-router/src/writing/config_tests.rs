@@ -132,8 +132,10 @@ fn examples_replace_each_other_and_words_add_up_once() {
     }
 }
 
+/// Prevents a list over its limit from counting in part after the read at
+/// boot, which has no schema.
 #[test]
-fn the_schema_limits_each_list_and_the_read_at_boot_keeps_what_fits() {
+fn a_list_over_its_limit_is_refused_by_name() {
     let settings = &WritingConfig::json_schema()["properties"];
     let scope = &settings["scopes"]["additionalProperties"]["properties"];
     for (key, count, chars) in [("examples", 20, 1_500), ("never", 100, 80)] {
@@ -141,19 +143,28 @@ fn the_schema_limits_each_list_and_the_read_at_boot_keeps_what_fits() {
             assert_eq!(fields[key]["maxItems"], count);
             assert_eq!(fields[key]["items"]["maxLength"], chars);
         }
-        let mut values = vec![String::from("  ")];
-        values.extend((0..=count).map(|i| format!("{i}{}", "€".repeat(chars))));
-        let here = json!({ "scopes": { "project:p": { key: values } } });
-        for entry in [json!({ key: values }), here] {
-            let config = WritingConfig::from_json(&entry).unwrap();
-            let rules = config.rules("email", &["project:p".into()]);
-            let texts = if key == "never" {
-                rules.never
-            } else {
-                rules.examples
-            };
-            assert_eq!(texts.len(), count);
-            assert_eq!(texts[0], format!("0{}", "€".repeat(chars - 1)));
+        let read = |list: Vec<String>| {
+            let here = json!({ "scopes": { "project:p": { key: list } } });
+            [json!({ key: list }), here].map(|entry| WritingConfig::from_json(&entry))
+        };
+        let full: Vec<_> = (0..count).map(|i| format!("{i:03}€")).collect();
+        let longest = "€".repeat(chars);
+        for taken in [full.clone(), vec![longest.clone()]] {
+            assert!(read(taken).iter().all(Result::is_ok), "{key}");
+        }
+        for (refused, limit) in [
+            ([full, vec!["one more".into()]].concat(), count),
+            (vec![longest + "€"], chars),
+        ] {
+            for answer in read(refused) {
+                let error = answer.unwrap_err();
+                assert!(error.contains(key), "{error}");
+                assert!(error.contains(&format!("more than {limit} ")), "{error}");
+                assert!(
+                    !error.contains('€') && !error.contains("one more"),
+                    "{error}"
+                );
+            }
         }
     }
 }

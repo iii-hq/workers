@@ -98,8 +98,10 @@ export function StyleLists({ base, ...draft }: Draft & { base: Path }) {
               className="llmr-txt-start"
               disabled={rows.length >= 20}
               onClick={() => {
-                change([...rows, { id: (rows.at(-1)?.id ?? -1) + 1, text: '' }])
-                focus(rows.length)
+                // One empty field is enough. More would stay on screen after a reset.
+                const empty = rows.findIndex(({ text }) => text.trim() === '')
+                if (empty < 0) change([...rows, { id: (rows.at(-1)?.id ?? -1) + 1, text: '' }])
+                focus(empty < 0 ? rows.length : empty)
               }}
             >
               Add example

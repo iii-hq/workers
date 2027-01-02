@@ -37,8 +37,9 @@ pub struct DraftPrompt<'a> {
 
 impl DraftPrompt<'_> {
     pub fn system(&self) -> String {
-        // The kind and the templates say how a text comes out of a note. On a
-        // finished one they add a subject or sections, or cut it to three sentences.
+        // What the kind and the person say about such a text is for writing one
+        // out of a note. A finished one would get a subject or sections, or lose
+        // all but three sentences.
         let is_rewrite = self.change == Some(Change::Style);
         let mut prompt = format!(
             "You write a short text for a person. They read it, change it and send it themselves.
@@ -124,7 +125,7 @@ Rules:
         section(
             &mut prompt,
             "The person's instructions for this kind of text:",
-            self.rules.instructions.as_deref(),
+            self.rules.instructions.as_deref().filter(|_| !is_rewrite),
         );
         section(
             &mut prompt,
