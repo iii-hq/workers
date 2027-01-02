@@ -57,6 +57,7 @@ export interface HarnessSendOptions {
   thinking_level?: HarnessThinkingLevel
   /** Provider-native options, namespaced by provider id. */
   provider_options?: Record<string, unknown>
+  model_options?: Array<{ id: string; value: string | boolean }>
   /** The harness picks the model's lowest effort; exclusive with the two above. */
   reasoning?: 'lowest'
   output?: HarnessOutputContract

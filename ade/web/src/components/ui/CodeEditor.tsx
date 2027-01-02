@@ -3,6 +3,7 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
+import { isTakenOver } from '@/lib/level-notes'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { centeredScrollTop, clampLine, scrollParentOf } from '@/lib/reveal-line'
@@ -1325,7 +1326,14 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
               defaultModel={quickEdit?.model}
               thinkingLevel={quickEditState.thinkingLevel}
               onModelChange={(model, thinkingLevel) => {
-                quickEditModelRef.current = { model, thinkingLevel }
+                // The next card starts from it, but not at a level that goes on
+                // by itself: that one is picked each time.
+                quickEditModelRef.current = {
+                  model,
+                  thinkingLevel: isTakenOver(thinkingLevel)
+                    ? thinkingLevel
+                    : 'default',
+                }
                 setQuickEditState(
                   (current) => current && { ...current, model, thinkingLevel },
                 )

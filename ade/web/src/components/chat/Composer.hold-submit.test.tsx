@@ -27,8 +27,16 @@ async function render(
   {
     submitBlocked = false,
     holdSubmit = false,
+    model = 'anthropic::claude-sonnet-5-5',
+    catalogLoading = false,
+    /** `null`: the chat does not know it yet. */
+    harness = 'iii',
     ...queue
-  }: Pick<
+  }: {
+    model?: string | null
+    catalogLoading?: boolean
+    harness?: string | null
+  } & Pick<
     ComponentProps<typeof Composer>,
     | 'submitBlocked'
     | 'holdSubmit'
@@ -45,7 +53,9 @@ async function render(
   await act(async () =>
     root?.render(
       <Composer
-        model="anthropic::claude-sonnet-5-5"
+        model={model}
+        catalogLoading={catalogLoading}
+        harness={harness ?? undefined}
         modelOptions={[]}
         permissionMode="manual"
         thinkingLevel="default"
@@ -91,7 +101,9 @@ function editor(): LexicalEditor {
 async function edit(text: string) {
   await act(async () => {
     loadEditorText(editor(), text)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const later = new Promise((resolve) => setTimeout(resolve, 0))
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(0)
+    await later
   })
 }
 
@@ -397,5 +409,154 @@ describe('an Enter while the chat cannot send yet', () => {
       text: 'Tree: Pear',
       attachments: [],
     })
+  })
+
+  const noModelsYet = { model: null, catalogLoading: true }
+
+  it('is held while the list of models loads, then sent once', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, noModelsYet)
+    await pressEnter()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(PROMPT)
+    // The list is here, the chat takes its model a moment later.
+    await render(onSubmit, { model: null })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
+  it('waits for the chat and then for the models, and goes once', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { ...noModelsYet, ...loading })
+    await pressEnter()
+    await render(onSubmit, noModelsYet)
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
+  describe('when no model comes', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+    const pass = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+
+    it('goes the usual way a moment after the list, however often the chat renders', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      for (let i = 0; i < 4; i += 1) {
+        await render(() => onSubmit(), { model: null })
+        await pass(300)
+      }
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
+    it('goes the usual way when the list does not load at all', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await pass(14_000)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await pass(1_000)
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
+    it('does not wait longer because Enter was pressed again', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await pass(10_000)
+      await pressEnter()
+      await pass(5_000)
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
+    it('has waited already when something else held it before', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, { ...noModelsYet, ...loading })
+      await pressEnter()
+      await pass(15_000)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await render(onSubmit, noModelsYet)
+      await pass(1_000)
+      expect(onSubmit).toHaveBeenCalledOnce()
+    })
+
+    it('leaves alone what else waits for a model', async () => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, noModelsYet)
+      await pressEnter()
+      await edit('')
+      await act(async () => {
+        insertIntoComposer('Tree: Pear', { submit: true })
+      })
+      await render(onSubmit, { model: null })
+      await pass(20_000)
+      expect(onSubmit).not.toHaveBeenCalled()
+      await render(onSubmit)
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        text: 'Tree: Pear',
+        attachments: [],
+      })
+    })
+  })
+
+  it('goes to the harness and the model the person picks meanwhile', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, noModelsYet)
+    await pressEnter()
+    await render(onSubmit, { ...noModelsYet, harness: 'codex' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit, { harness: 'codex' })
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
+  it.each(['iii', 'codex'])(
+    'is still held when the chat learns that its harness is %s',
+    async (harness) => {
+      const onSubmit = vi.fn()
+      await render(onSubmit, { ...noModelsYet, harness: null })
+      await pressEnter()
+      await render(onSubmit, { ...noModelsYet, harness })
+      expect(onSubmit).not.toHaveBeenCalled()
+      await render(onSubmit, { harness })
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        text: PROMPT,
+        attachments: [],
+      })
+    },
+  )
+
+  it('is not sent when the text changed while the models loaded', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, noModelsYet)
+    await pressEnter()
+    await edit(`${PROMPT} Or rather, wh`)
+    await render(onSubmit)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('without a model and nothing loading it goes the usual way at once', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { model: null })
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 })

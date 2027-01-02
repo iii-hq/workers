@@ -20,6 +20,8 @@ const CHOICES = [
   'model',
   'thinkingLevel',
   'speed',
+  'modelOptions',
+  'seatedBy',
   'workingDir',
   'noProject',
   'projectId',
@@ -49,6 +51,12 @@ export interface UnsentChat extends UnsentChoices {
 const seen = new Map<string, string | null>()
 /** Chats the browser had no room for: they last as long as the tab. */
 const onlyInTab = new Set<string>()
+
+/** Chats whose first model is settled: written in, they aren't moved again. */
+const started = new Set<string>()
+
+export const markStarted = (id: string): void => void started.add(id)
+export const hasStarted = (id: string): boolean => started.has(id)
 
 export const isOnlyInTab = (id: string): boolean => onlyInTab.has(id)
 
@@ -110,11 +118,13 @@ export function unsentConversation(
   { text, files, ...kept }: UnsentChat,
 ): Conversation {
   if (files) markKept(files)
+  started.add(kept.id)
   return {
     ...blank,
     // The chat's own choice, also where it made none.
     noProject: undefined,
     placedDraft: undefined,
+    seatedBy: undefined,
     ...kept,
     draftText: text,
     draftAttachments: files?.length ? files : undefined,
