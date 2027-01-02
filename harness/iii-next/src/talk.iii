@@ -20,10 +20,13 @@ type Call = {
   broken: String?,
   /// Who held it. It stays when the call is let go, so that nobody is asked twice.
   hold: Hold?,
+  /// The folders that the person opened for this call alone.
+  opened: String[] = [],
 }
 /// `by` is the hook that holds a call. Without it the call waits for the person's card.
-type Hold = { by: String? }
-type Came = { content: Json, is_error: Bool, details: Json, notes: Json? }
+/// `ran`: it was held for what came of it, and runs again when it is let go.
+type Hold = { by: String?, ran: Bool = false }
+type Came = { content: Json, is_error: Bool, details: Json, notes: Json?, moved: String? }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
 type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, turn_opts: Options?, .. }
@@ -130,24 +133,7 @@ type Talk = {
 
 const TALKS = "harness_turn"
 
-/// The harness's own writes say the same when they are said twice. So while the engine or a worker comes back, they are said again.
-const COMING_BACK = 120000
-const BACK_SOON = ["engine_lost", "not_connected", "function_not_found", "TIMEOUT"]
-fn ask(id: String, input: Json, within: Int = 5000, trace: String? = None): Json {
-  const since = uptime()
-  let pause = 50
-  while true {
-    call(id, input) with { timeout: within, trace: trace.or("") } ?> {
-      Ok(v) => { return v }
-      Err(e) if BACK_SOON.contains(e.code) && uptime() - since < COMING_BACK => {}
-      Err(e) => throw e
-    }
-    sleep(pause)
-    pause = min(pause * 2, 1000)
-  }
-}
-
-fn load(session_id: String): Talk? = read_talk(ask("state::get", { scope: TALKS, key: session_id }))
+fn load(session_id: String): Talk? = read_talk(owned(TALKS, session_id))
 fn read_talk(j: Json): Talk? = j.read<Talk>() ?> { Some(t) => Some(t), None => talk_before(j) }
 /// A record that the harness before this one wrote. What a next turn needs of it is kept: the model, the limits and the list. A turn that
 /// ran there is over.
@@ -172,15 +158,15 @@ test "a conversation of the harness before this one goes on" {
 /// is asked again when that is gone. It gets None when there is no record, and gives None to leave all as it is.
 fn change_or_new(session_id: String, by: (Talk?) => Talk?): Talk? {
   using mine = turn("talk ${session_id}") then mine.give()
-  let old = ask("state::get", { scope: TALKS, key: session_id })
+  let old = owned(TALKS, session_id)
   while true {
     const t = read_talk(old)
     const wanted = by(t)
     const n = wanted ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
-    const swap = ask("state::compare-and-set", { scope: TALKS, key: session_id, expected: old, value: n })
+    const s = swap(TALKS, session_id, old, n)
     // After a lost answer the write may be there already.
-    if swap.bool_at("swapped") == Some(true) || swap.get("current").then(c => read_talk(c)) == Some(n) { return Some(n) }
-    old = swap.get("current").or(old)
+    if s.swapped || s.current.then(c => read_talk(c)) == Some(n) { return Some(n) }
+    old = s.current.or(null)
   }
 }
 fn change(session_id: String, by: (Talk) => Talk?): Talk? = change_or_new(session_id, t => t.then(t => by(t)))

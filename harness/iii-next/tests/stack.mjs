@@ -62,6 +62,10 @@ export async function stack(_, replies) {
     await t.fn('test::over', async (d) => { s.over.push(d); return {}; });
     s.harness = (n) => start('harness-' + n, HARNESS || here('../build/harness'));
     s.ask = async (id, d) => { const r = await t.call(id, d); return r.error ? null : r.result ?? true; };
+    /// The real approval gate. Its hooks are there once this is done.
+    s.gate = async () => { const p = start('approval-gate', join(bins, 'approval-gate')); await until('the gate', async () => (await s.ask('harness::hooks::list'))?.hooks.filter((h) => h.observers.some((o) => o.target.startsWith('approval::'))).length === 2); return p; };
+    /// The real worker for shells and files.
+    s.ide = async () => { const p = start('ide', join(bins, 'ide')); await until('the ide', async () => (await t.call('engine::functions::info', { function_ids: ['coder::read-file', 'shell::exec'] })).result?.functions.every((f) => !f.error)); return p; };
     s.old = s.harness(1);
     await until('the harness', () => s.ask('harness::status', { session_id: 'none' }));
     const needs = ['cron::schedules::list', 'context::assemble', 'session::append', 'state::compare-and-set', 'effects::plan'];

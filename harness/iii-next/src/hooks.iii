@@ -53,7 +53,7 @@ fn hook(point: String, id: String, target: String, when: Json, args: Json) {
 
 /// What the observers of a point left: the input, and who refused or holds it.
 /// `notes` is what they tell whoever reads the conversation.
-type Heard = { input: Json, denied: String?, prompt: String?, held_by: String?, notes: Json? }
+type Heard = { input: Json, denied: String?, prompt: String?, held_by: String?, notes: Json?, moved: String? }
 const HOOK_TIMEOUT = 5000
 
 fn hooks_at(point: String): Hook[] = Hooks.list().filter(h => h.point == point).sorted_by(h => h.target).sorted_by(h => h.args.priority.or(0))
@@ -82,7 +82,8 @@ fn hear(point: String, t: Talk, more: Json, after: String? = None): Heard execut
       return { ..heard, denied: Some(why), prompt: said.text_at("prompt") ?> { Some(p) => Some(p), None => again } }
     }
     heard.input = changed_by(point, heard.input, said.get("mutations").or({}))
-    if point == "pre_call" && said.text_at("decision") == Some("hold") { return { ..heard, held_by: Some(h.target) } }
+    if point == "post_call" { heard.moved = moved_to(h, heard.input, said.get("mutations").or({})) ?> { Some(r) => Some(r), None => heard.moved } }
+    if (point == "pre_call" || point == "post_call") && said.text_at("decision") == Some("hold") { return { ..heard, held_by: Some(h.target) } }
   }
   return heard
 }
@@ -176,7 +177,7 @@ export type HookObserver = { target: String, priority: Int, on_error: OnError, f
 export type HookRow = { point: String, function_id: String, answers: String[], on_error: OnError, observers: HookObserver[] }
 /// The hook points in the order in which a turn comes to them, and who has a say there now.
 export fn hooks_list as "hooks::list"(): { hooks: HookRow[] } metadata { internal: true } = {
-  hooks: [row("pre_turn", ["deny"], FailClosed), row("pre_generate", ["deny", "mutate"], FailClosed), row("post_generate", [], FailOpen), row("pre_call", ["deny", "hold", "mutate"], FailClosed), row("post_call", ["mutate"], FailOpen), row("post_turn", ["deny"], FailClosed)],
+  hooks: [row("pre_turn", ["deny"], FailClosed), row("pre_generate", ["deny", "mutate"], FailClosed), row("post_generate", [], FailOpen), row("pre_call", ["deny", "hold", "mutate"], FailClosed), row("post_call", ["hold", "mutate"], FailOpen), row("post_turn", ["deny"], FailClosed)],
 }
 fn row(point: String, answers: String[], on_error: OnError): HookRow = {
   point, function_id: "harness::hook::on-${point.replace("_", "-")}", answers, on_error,

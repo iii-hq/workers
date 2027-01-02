@@ -1,0 +1,64 @@
+// What the harness keeps for itself. Only `harness_context` is for others to read and observe. The other scopes are claimed from `state`: nobody else reads or writes them with `state::*`, and no event
+// tells of them. An agent does not reach the accessors either, see `private_to`.
+
+const OURS = "harness"
+const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS, ALARMS, WATCHED, LOG, MODELS, SIGN_INS, RAN, PROJECTS]
+
+fn claim_scopes() {
+  call("state::claim-namespace", { functions_prefix: OURS, scopes: SCOPES }) with { timeout: 5000 } ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("the harness's scopes are not claimed yet", { code: e.code, message: e.message })
+  }
+}
+
+/// The harness's own writes say the same when they are said twice. So while the engine or a worker comes back, they are said again.
+const COMING_BACK = 120000
+const BACK_SOON = ["engine_lost", "not_connected", "function_not_found", "TIMEOUT"]
+fn ask(id: String, input: Json, within: Int = 5000, trace: String? = None): Json {
+  const since = uptime()
+  let pause = 50
+  while true {
+    call(id, input) with { timeout: within, trace: trace.or("") } ?> {
+      Ok(v) => { return v }
+      Err(e) if BACK_SOON.contains(e.code) && uptime() - since < COMING_BACK => {
+        // A `state` that is new, or that keeps nothing when it ends, does not know of the claim.
+        if e.code == "function_not_found" && id.starts_with("${OURS}::state::") { claim_scopes() }
+      }
+      Err(e) => throw e
+    }
+    sleep(pause)
+    pause = min(pause * 2, 1000)
+  }
+}
+
+fn owned(scope: String, key: String): Json = ask("harness::state::get", { scope, key })
+fn all_owned(scope: String): Json[] = ask("harness::state::list", { scope }).items()
+/// What is there now, or None when `value` is there.
+type Swap = { swapped: Bool, current: Json? }
+/// Writes `value` where `expected` is, and `null` takes the key away. `expected` is `null` for a key that is not there.
+fn swap(scope: String, key: String, expected: Json, value: Json): Swap {
+  const s = ask("harness::state::compare-and-set", { scope, key, expected, value })
+  return { swapped: s.bool_at("swapped").or(false), current: s.get("current") }
+}
+/// Writes whatever is there.
+fn put(scope: String, key: String, value: Json) { rewrite(scope, key, _ => value) }
+/// Writes what `by` makes of what is there.
+fn rewrite(scope: String, key: String, by: (Json) => Json) {
+  let old = owned(scope, key)
+  while by(old) != old {
+    const s = swap(scope, key, old, by(old))
+    if s.swapped { return }
+    old = s.current.or(null)
+  }
+}
+
+/// Why an agent may not make this call, whatever its limits are: it would change what the harness, the approval gate or another worker
+/// keeps for itself. That is where the limits themselves are.
+fn private_to(c: Call): String? {
+  const scope = c.arguments.text_at("scope").or("")
+  const writes = ["state::set", "state::update", "state::delete", "state::compare-and-set"].contains(c.function_id)
+  if writes && (scope.starts_with("harness_") || scope.starts_with("approval_")) { return Some("`${scope}` holds what the ${if scope.starts_with("harness_") { "harness" } else { "approval gate" }} itself keeps, such as the limits and the open questions of every conversation. No agent changes it, whatever its limits say.") }
+  if is_accessor(c.function_id) { return Some("`${c.function_id}` reaches what a worker keeps for itself. No agent calls it, whatever its limits say.") }
+  return None
+}
+fn is_accessor(id: String): Bool = ["get", "list", "compare-and-set"].any(f => id.ends_with("::state::${f}"))

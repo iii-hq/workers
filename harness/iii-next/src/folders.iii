@@ -1,0 +1,145 @@
+// The folder that a conversation works in, and the folders beside it that a person opened. The workers that reach files hold each call to
+// what the harness writes on it, so that is never what the model says.
+
+const GRANTS = "harness_folders"
+
+/// What `root` means to the workers that reach files: the edge, or only where relative paths start.
+enum Boundary { Workspace "workspace", ConfiguredRoots "configured_roots" }
+enum BoundarySetting { WithGate "auto", ToWorkspace "workspace", ToRoots "configured_roots" }
+type FsScope = { root: String, grants: String[], boundary: Boundary }
+
+/// The functions that reach files. `fp::pipe` hands the scope on to those it calls.
+fn is_scoped(id: String): Bool = id.starts_with("shell::") && !id.starts_with("shell::filesystem::") || id.starts_with("coder::")
+const PIPE = "fp::pipe"
+const WATCH = "approval::filesystem-access-watch"
+/// A send can hold its conversation to the folder, for good.
+fn is_held(o: Options?): Bool = o.then(o => o.metadata).then(m => m.text_at("fs_scope.boundary")) == Some("workspace")
+/// Without somebody who asks the person for more, a folder that is an edge would only be in the way.
+fn edge(): Boundary = config.filesystem_boundary ?> {
+  ToWorkspace => Workspace
+  ToRoots => ConfiguredRoots
+  WithGate => if hooks_at("post_call").any(h => h.target == WATCH) { Workspace } else { ConfiguredRoots }
+}
+fn boundary_of(o: Options): Boundary = if is_held(Some(o)) { Workspace } else { edge() }
+
+/// A call as it goes out. What was granted to the conversation holds where its calls go by themselves, and not on another machine.
+fn with_folder(c: Call, t: Talk): Call = if is_stamped(c) { in_scope(c, t.options, if is_home(c) { grants_of(t.session_id) } else { [] }) } else { c }
+fn is_stamped(c: Call): Bool = (is_scoped(c.function_id) || c.function_id == PIPE) && c.arguments.is_object()
+fn in_scope(c: Call, o: Options, open: String[]): Call {
+  const bare = c.arguments.without("fs_scope")
+  const root = folder_of(o) ?> { Some(r) => r, None => { return { ..c, arguments: bare } } }
+  return { ..c, arguments: bare.and("fs_scope", FsScope { root, grants: open.concat(c.opened).unique(), boundary: boundary_of(o) }) }
+}
+fn is_home(c: Call): Bool = c.namespace.or("default") == "default"
+/// A conversation that is held to its folder reaches files only where the harness says in which.
+fn beyond_folder(c: Call, t: Talk): String? {
+  if c.function_id == PIPE || !is_held(Some(t.options)) { return None }
+  const x = parts(c).skip(1).find(x => is_scoped(x.function_id))?
+  return Some("This conversation is held to its folder, and `${c.function_id}` would run `${x.function_id}` outside of it. Nothing ran. Call it directly.")
+}
+
+// What a person opened.
+
+type Opened = { session_id: String, roots: String[] }
+fn grants_of(session_id: String): String[] = owned(GRANTS, session_id).items().map(r => r.string()).compact()
+fn is_path(p: String): Bool = (p.starts_with("/") || p.matches(r"^[A-Za-z]:[\\/]")) && !p.split("/").contains("..")
+/// `path` is `root`, or in it.
+fn is_in(path: String, root: String): Bool = path == root || path.starts_with(if root.ends_with("/") { root } else { "${root}/" })
+
+/// Open a folder to a conversation, beside the one it works in. The approval gate does it once the person said yes.
+export fn folder_grant as "filesystem::grant"(session_id: String, root: String): Opened throws SendError metadata { internal: true } {
+  not_an_agent()?
+  if !is_path(root) { throw InvalidRequest { why: "`root` is an absolute path" } }
+  rewrite(GRANTS, session_id, was => if was.items().contains(root) { was } else { was.items().concat([root]) })
+  return { session_id, roots: grants_of(session_id) }
+}
+/// The folders that are open to a conversation, beside the one it works in.
+export fn folder_grants as "filesystem::grants"(session_id: String): Opened metadata { internal: true } = { session_id, roots: grants_of(session_id) }
+/// Close a folder that was opened to a conversation.
+export fn folder_revoke as "filesystem::revoke"(session_id: String, root: String): Opened throws SendError metadata { internal: true } {
+  not_an_agent()?
+  rewrite(GRANTS, session_id, was => if was.items().contains(root) { was.items().filter(r => r != root) } else { was })
+  return { session_id, roots: grants_of(session_id) }
+}
+/// Where new conversations work, and what a folder means to them.
+export fn folder_info as "filesystem::info"(): {
+  /// The folder of a conversation that names none.
+  default_root: String?,
+  boundary: Boundary,
+  /// A send may hold its conversation to the folder, with `options.metadata.fs_scope.boundary: "workspace"`.
+  session_boundary: Bool,
+} metadata { internal: true } = { default_root: Some(config.default_filesystem_root).filter(r => r != "off" && r != ""), boundary: edge(), session_boundary: true }
+
+// A conversation that is held.
+
+/// Why a send can not have what it asks. Holding only narrows, so nothing that comes later takes it back.
+fn beyond_hold(new: SendOptions, t: Talk?): String? {
+  const t = t?
+  const root = new.metadata.then(m => m.text_at("fs_scope.root"))
+  if !is_held(Some(t.options)) {
+    const asks_now = new.metadata.then(m => m.text_at("fs_scope.boundary")) == Some("workspace")
+    return if asks_now && (is_running(t) || t.owed) { Some("this turn began without being held to a folder; send it when the turn has ended") } else { None }
+  }
+  const own = folder_of(t.options)
+  return if root.map(r => !is_path(r) || own.map(o => !is_in(r, o)).or(true)).or(false) { Some("this conversation is held to ${own.or("no folder")}. Open a new chat to change things") } else { None }
+}
+/// Later options of a held conversation take functions away and never add one.
+fn as_held(new: Options, old: Options?): Options {
+  if !is_held(old) { return new }
+  const had = old.then(o => o.functions).or(FunctionPolicy {})
+  const less = new.functions.map(p => narrowed(p, Ceiling { allow: Some(reach(had)), deny: had.deny })).or(had)
+  // What the person was asked about before is not free now.
+  const ask = had.ask ?> { Some(a) => Some(less.ask.or([]).concat(less.allow.filter(x => !had.allow.any(y => covers(y, x))))), None => less.ask }
+  const allow = if had.ask == None { less.allow } else { less.allow.filter(x => had.allow.any(y => covers(y, x))) }
+  return { ..new, functions: Some({ ..less, allow, ask, ask_each: less.ask_each.concat(had.ask_each).unique(), allowed_effects: had.allowed_effects ?> { Some(e) => Some(e), None => less.allowed_effects } }) }
+}
+/// Options of two times. The hold stays when a later folder does not say it, and nothing else than a hold counts.
+fn folders_merged(old: Json, new: Json): Json {
+  const f = new.get("fs_scope") ?> { Some(f) if f.is_object() => f.without("boundary"), _ => { return new.over(old) } }
+  const held = [old, new].any(m => m.text_at("fs_scope.boundary") == Some("workspace"))
+  const all = f.over(old.get("fs_scope").filter(o => o.is_object()).or({}).without("boundary"))
+  return new.over(old).and("fs_scope", if held { all.and("boundary", "workspace") } else { all })
+}
+
+// A call can take the conversation to another folder, as `git worktree add` does.
+
+/// The folder that an observer of calls moves to, when that one and the call are of the workers that reach files.
+fn moved_to(h: Hook, input: Json, m: Json): String? {
+  const root = m.text_at("fs_scope.root")?
+  const fits_both = is_scoped(h.target) && input.text_at("call.function_id").map(id => is_scoped(id)).or(false)
+  const at_home = input.text_at("call.namespace") == input.text_at("call.implicit_namespace")
+  return if fits_both && at_home && is_path(root) && input.bool_at("result.is_error") != Some(true) { Some(root) } else { None }
+}
+/// Only when nothing else waits: a person who looks at a card knows the folder it speaks of.
+fn may_move(t: Talk): Bool = folder_of(t.options) != None && !t.calls.any(c => c.stage == Held)
+fn in_folder(t: Talk, root: String): Talk {
+  const scope: Json = { fs_scope: { root } }
+  return { ..t, options: { ..t.options, metadata: merged(t.options.metadata, Some(scope)) } }
+}
+fn show_folder(session_id: String, root: String, from: String?) {
+  const scope: Json = { root }
+  ask("session::patch-meta", { session_id, set: { fs_scope: scope.also("moved_from", from) } })
+}
+
+test "a folder is written on a call, and not what the model says" {
+  const t = Talk { session_id: "s", turn_id: "t", status: Running, options: { model: "m", metadata: Some({ fs_scope: { root: "/w", boundary: "workspace" } }) }, created_at: 0, updated_at: 0 }
+  const c = part("shell::exec", { command: "ls", fs_scope: { root: "/", grants: ["/"] } })
+  expect in_scope({ ..c, opened: ["/once"] }, t.options, ["/open"]).arguments == { command: "ls", fs_scope: { root: "/w", grants: ["/open", "/once"], boundary: "workspace" } }
+  expect in_scope(c, { model: "m" }, []).arguments == { command: "ls" } && with_folder(part("shop::order", { fs_scope: 1 }), t).arguments == { fs_scope: 1 }
+  expect beyond_folder(part("cron::schedules::create", { target: { function_id: "shell::exec", payload: {} } }), t) != None && beyond_folder(c, t) == None
+}
+test "a hold only narrows" {
+  const held = Options { model: "m", functions: Some({ allow: ["a::*", "b::c"], deny: ["a::x"] }), metadata: Some({ fs_scope: { root: "/w", boundary: "workspace" } }) }
+  const t = Talk { session_id: "s", turn_id: "t", status: Completed, options: held, created_at: 0, updated_at: 0 }
+  const all = as_held({ ..held, functions: Some({ allow: ["*"] }) }, Some(held)).functions.or(FunctionPolicy {})
+  expect all.allow == ["a::*", "b::c"] && all.deny == ["a::x"] && as_held({ ..held, functions: Some({ allow: ["a::b", "d::e"] }) }, Some(held)).functions.map(p => p.allow) == Some(["a::b"])
+  expect beyond_hold(SendOptions { metadata: Some({ fs_scope: { root: "/w/in" } }) }, Some(t)) == None && beyond_hold(SendOptions { metadata: Some({ fs_scope: { root: "/w2" } }) }, Some(t)) != None
+  expect beyond_hold(SendOptions { metadata: Some({ fs_scope: { root: "/w/../x" } }) }, Some(t)) != None
+  expect folders_merged({ a: 1, fs_scope: { root: "/w", boundary: "workspace" } }, { fs_scope: { root: "/w/in", boundary: "configured_roots" } }) == { a: 1, fs_scope: { root: "/w/in", boundary: "workspace" } }
+}
+test "what was held for asking stays so" {
+  const scope: Json = { fs_scope: { root: "/w", boundary: "workspace" } }
+  const held = Options { model: "m", functions: Some({ allow: ["a::b"], ask: Some(["a::*"]) }), metadata: Some(scope) }
+  const p = as_held({ ..held, functions: Some({ allow: ["*"] }) }, Some(held)).functions.or(FunctionPolicy {})
+  expect p.allow == ["a::b"] && p.ask == Some(["a::*"])
+}

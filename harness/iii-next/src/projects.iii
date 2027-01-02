@@ -33,7 +33,7 @@ resource FoldersFile = folder(setting "folders_file_path", "data/harness-folders
 export event on_projects_changed as "projects::on-changed"(revision: Int, project_id: String, change: String)
 
 fn kept(key: String): Json {
-  const there = ask("state::get", { scope: PROJECTS, key })
+  const there = owned(PROJECTS, key)
   if there != null { return there }
   const nothing: Json = {}
   const file = if key == "projects" { ProjectsFile } else { FoldersFile }
@@ -42,12 +42,11 @@ fn kept(key: String): Json {
 /// Changes what is kept. Another harness process may change it too, so `by` is asked again when what it read is gone.
 fn keep(key: String, by: (Json) => Json): Json {
   while true {
-    const stored = ask("state::get", { scope: PROJECTS, key })
+    const stored = owned(PROJECTS, key)
     const old = if stored == null { kept(key) } else { stored }
     const new = by(old)
     if new == old { return old }
-    const ask_: Json = { scope: PROJECTS, key, value: new }
-    if ask("state::compare-and-set", if stored == null { ask_.and("create", true) } else { ask_.and("expected", stored) }).bool_at("swapped") == Some(true) { return new }
+    if swap(PROJECTS, key, stored, new).swapped { return new }
   }
 }
 fn projects_now(): Projects = kept("projects").read<Projects>().or(Projects {})

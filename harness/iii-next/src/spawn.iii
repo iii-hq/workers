@@ -60,6 +60,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   const o = options.or(SpawnOptions {})
   const from = if in_turn == None { None } else { parent }
   if from.map(p => p.leaf).or(false) { throw InvalidRequest { why: "a sub-agent starts no agents of its own, unless it was started with `options.orchestrator`" } }
+  from.then(p => o.filesystem_root.filter(f => boundary_of(p.options) == Workspace && !folder_of(p.options).map(r => [r]).or([]).concat(grants_of(p.session_id)).any(r => is_path(f) && is_in(f, r)))) ?> { Some(f) => throw InvalidRequest { why: "${f} is outside of the folders that are open to this conversation" }, None => {} }
   // All that can refuse the child comes before its parent knows of it.
   const before = load(id)
   const named_one = either(agent, o.agent)
@@ -69,7 +70,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
     None => if before != None || names_prompt(o) { None } else { from.then(p => p.options.profile) ?> { Some(a) => Some(same_as(a)?), None => None } }
   } }
   const own = who.map(w => w.profile.agent)
-  const shown = shown_as(display, own, text)?
+  const shown = child_look(display, own, text)?
   const name = shown.name
   const lasting = either(own, before.then(t => t.options.profile))
   const wanted = either(model, if before != None && lasting.then(a => a.model) != None { None } else { from.map(p => p.options.model) })
@@ -110,6 +111,8 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
     depth: parent.map(p => p.depth + 1).or(0), leaf: !o.orchestrator,
     who, task: words_of(text),
   }
+  // What a person opened to the parent until now is open to the child, too.
+  if before == None && in_turn != None { parent_id ?> { Some(p) => { const open = grants_of(p); if !open.is_empty() { put(GRANTS, id, open) } }, None => {} } }
   const sent = arrive(id, a, preview_of(text), wanted, wanted_provider, Some(made), Some(child_options(o, from, lasting)), false, Some(as_child), None)?
   // A stop that came meanwhile holds for the child too.
   const now_ = parent_id.then(p => change(p, t => Some({ ..t, children: t.children.map(c => if c.session_id == id { { ..c, turn_id: sent.turn_id } } else { c }) })))
@@ -126,7 +129,7 @@ fn read_again(id: String): Profile throws SendError = profile_of(id) ?> {
   Err(e) => throw InvalidRequest { why: "the sub-agent takes the profile `${id}` from its parent, and it can not be read now: ${e.message}. Name another `agent`, or give the child its own `options.system_prompt`" }
 }
 /// What the spawn says of it, then its profile, then its task.
-fn shown_as(d: Display?, a: Agent?, task: Json): Display throws SendError {
+fn child_look(d: Display?, a: Agent?, task: Json): Display throws SendError {
   if d.map(d => d.name.trim() == "").or(false) { throw InvalidRequest { why: "`display.name` must not be empty" } }
   const icon = [d.then(d => d.icon), a.then(a => a.icon)].compact().find(i => CHILD_ICONS.contains(i))
   const color = either(d.then(d => d.color), a.then(a => a.color)).map(c => if CHILD_COLORS.contains(c) { c } else { "neutral" })
@@ -244,10 +247,10 @@ export fn session_tree as "session-tree"(root_session_id: String): { root_sessio
 
 test "how a child is shown" {
   const a = Agent { id: "a", name: "Ann", icon: Some("rocket"), color: Some("teal") }
-  expect shown_as(None, Some(a), said("Look"))? == { name: "Ann", color: Some("teal") }
-  expect shown_as(Some({ name: " Bo ", icon: Some("code"), color: Some("orange") }), Some(a), said("Look"))? == { name: "Bo", icon: Some("code"), color: Some("neutral") }
-  expect shown_as(None, None, said("Look\nhere"))?.name == "Look here"
-  expect shown_as(Some({ name: " " }), None, said("Look")) throws InvalidRequest
+  expect child_look(None, Some(a), said("Look"))? == { name: "Ann", color: Some("teal") }
+  expect child_look(Some({ name: " Bo ", icon: Some("code"), color: Some("orange") }), Some(a), said("Look"))? == { name: "Bo", icon: Some("code"), color: Some("neutral") }
+  expect child_look(None, None, said("Look\nhere"))?.name == "Look here"
+  expect child_look(Some({ name: " " }), None, said("Look")) throws InvalidRequest
 }
 test "the effort of a child" {
   const p = Talk { session_id: "s", turn_id: "t", status: Running, options: { model: "m", thinking_level: Some("high"), provider_options: Some({ p: { reasoning_effort: "high", speed: "fast" } }) }, created_at: 0, updated_at: 0 }

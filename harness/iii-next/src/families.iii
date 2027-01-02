@@ -172,10 +172,10 @@ const RAN = "harness_ran_on"
 /// The account that the last turn of a conversation ran on.
 type Ran = { session_id: String, family: String, account: String }
 fn keep_ran(session_id: String, family: String, account: String) {
-  ask("state::set", { scope: RAN, key: session_id, value: Ran { session_id, family, account } })
+  put(RAN, session_id, Ran { session_id, family, account })
 }
-session::on-deleted ~> (session_id: String) => { ask("state::delete", { scope: RAN, key: session_id }) }
-fn ran_on(family: String): Ran[] = call("state::list", { scope: RAN }) ?> { Ok(all) => all.items().map(r => r.read<Ran>()).compact().filter(r => r.family == family), Err(_) => [] }
+session::on-deleted ~> (session_id: String) => { put(RAN, session_id, null) }
+fn ran_on(family: String): Ran[] = all_owned(RAN).map(r => r.read<Ran>()).compact().filter(r => r.family == family)
 
 // ── what anybody may read
 

@@ -163,11 +163,11 @@ fn home_of(function_id: String, named: String?): String {
 fn keep_owner(id: String, session_id: String) {
   const o = WatchOwner { id, session_id }
   Owners.set(id, o)
-  ask("state::set", { scope: WATCHED, key: id, value: o })
+  put(WATCHED, id, o)
 }
 fn forget_owner(id: String) {
   Owners.delete(id)
-  ask("state::delete", { scope: WATCHED, key: id })
+  put(WATCHED, id, null)
 }
 
 /// Asks the engine for the calls. Its own deadline is the one that counts.
@@ -274,7 +274,7 @@ fn ringing_at(args: Json?): Json throws SendError {
 
 /// A harness that starts observes again for all its conversations.
 fn observe_again() {
-  for v in ask("state::list", { scope: WATCHED }).items() {
+  for v in all_owned(WATCHED) {
     const o = v.read<WatchOwner>() ?> { Some(o) => o, None => { continue } }
     Owners.set(o.id, o)
     const w = load(o.session_id).then(t => t.watches.find(w => w.id == o.id)) ?> { Some(w) => w, None => { forget_owner(o.id); continue } }

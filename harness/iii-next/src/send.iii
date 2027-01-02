@@ -6,6 +6,7 @@ export type Sent = { session_id: String, turn_id: String, accepted: Bool = true,
 export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
   Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
+  Rejected "invocation_failed" { more: String } says "harness/rejected ${more}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
   Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
 }
@@ -49,7 +50,7 @@ export fn send(
       const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
       const compaction_id = new_compaction_id()
       const sent = Sent { session_id: id, turn_id: t.turn_id, compaction: CompactionStarted { compaction_id, entry_id } }
-      idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+      idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
       compact_later(t, command, compaction_id, entry_id) with { wait: false }
       return sent
     }
@@ -58,7 +59,7 @@ export fn send(
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
   const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None, harness)?
-  idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+  idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
   return sent
 }
 /// What a send with this key gave before. The first one claims the key, so that another process can not send the same meanwhile. A claim
@@ -67,12 +68,12 @@ const CLAIM = 15000
 type Claim = { claimed: Int }
 fn sent_before(key: String, id: String): Sent? {
   const claim: Json = { claimed: now() }
-  const first = call("state::compare-and-set", { scope: SENT, key, value: claim })
-  if first.bool_at("swapped") == Some(true) { return None }
+  const first = swap(SENT, key, null, claim)
+  if first.swapped { return None }
   for _ in 0..40 {
-    const there = call("state::get", { scope: SENT, key })
+    const there = owned(SENT, key)
     there.read<Sent>() ?> { Some(s) => { return Some(s) }, None => {} }
-    if now() - there.int_at("claimed").or(0) > CLAIM && call("state::compare-and-set", { scope: SENT, key, expected: there, value: claim }).bool_at("swapped") == Some(true) { return None }
+    if now() - there.int_at("claimed").or(0) > CLAIM && swap(SENT, key, there, claim).swapped { return None }
     sleep(250)
   }
   return Some({ session_id: id, turn_id: "" })
@@ -94,6 +95,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const before = load(id)
   const old = before.map(t => t.options)
   const wants = options.or(SendOptions {})
+  beyond_hold(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => child.then(c => c.who).map(w => w.profile) }
   const agent = profile.map(p => p.agent)
@@ -102,7 +104,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const pick = picked(wants, route)?
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
-  const about = if before == None { Some(new_session(id, with_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
+  const about = if before == None { Some(new_session(id, in_its_folder(session.or(SessionInit {}), options, runner), shown, runner)) } else { settings_of(id, old) }
   const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
   const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants) || agent != None) { Some(new_prompt(id, first, wants, profile, language, child)) } else { None }
@@ -134,7 +136,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   })
   const turn_id = t.map(t => t.turn_id).or("")
   const effort = pick.map(p => p.effort)
-  if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
+  if t.map(t => t.cards.any(c => is_over(c))).or(false) { file_cards(id) with { wait: false } }
   if !waits { return { session_id: id, turn_id, reasoning: effort } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true, reasoning: effort }
@@ -172,7 +174,7 @@ fn unfit(o: SendOptions, t: Talk?): String? {
 }
 
 /// A conversation of another harness keeps the folder that it began in.
-fn with_folder(s: SessionInit, options: SendOptions?, runner: Runner?): SessionInit {
+fn in_its_folder(s: SessionInit, options: SendOptions?, runner: Runner?): SessionInit {
   const root = options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")).filter(_ => runner != None) ?> { Some(r) => r, None => { return s } }
   return { ..s, metadata: Some(s.metadata.or({}).and("fs_scope", { root })) }
 }

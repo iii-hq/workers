@@ -2,6 +2,8 @@
 config {
   /// The folder of a conversation that names none; `off` for no folder.
   default_filesystem_root: String = "off",
+  /// What a conversation's folder is to the functions that reach files: `workspace`, the edge, or `configured_roots`, only where paths start. `auto` is the edge as long as the approval gate asks the person for more.
+  filesystem_boundary: BoundarySetting = WithGate,
   /// Asks the model to end commit messages with a trailer that names it.
   co_author: Bool = true,
   /// How many steps run at once, across all conversations. One conversation's steps stay in order.

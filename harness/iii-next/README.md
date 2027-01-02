@@ -3,9 +3,10 @@
 The harness worker, designed anew in the iii language. It is not finished: the turn loop is here, and today's harness stays in
 use until the rest is. The design says what comes next.
 
-What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw` and `list`,
+What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw`, `list`, `open` and `relay`,
+`needs-you::list`, `filesystem::info`, `grants`, `grant` and `revoke`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::call`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
-`on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask` and `on-ask-settled`. Options of `send` that belong to later parts are not read yet.
+`on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask`, `on-ask-settled`, `on-ask-relay` and `on-needs-you`. Options of `send` that belong to later parts are not read yet.
 60 of the 61 integration scenarios pass. INT-046 waits for side chats.
 
 How it holds together:
@@ -36,10 +37,18 @@ How it holds together:
 - A call passes the hooks first and then the limits that ask (`src/approve.iii`). Whoever held a call once is not asked about it again.
   A policy without `ask` or `ask_each`, and no hook that holds: nothing waits for a person. What is beyond `allowed_effects` is refused
   by the engine, without a card.
-- A call that makes others (`fp::pipe`, a schedule, a command that uses `iii`) counts as the strictest of them. What can't be read asks.
+- A call that makes others counts as the strictest of them. The contract of a function marks the fields whose functions it calls
+  (`x-iii-function-ref`, as the engine reads it). `fp::pipe`, schedules, queues and the shells do not have that mark, so they are in a list in
+  `src/approve.iii`. What can't be read asks.
 - No call that comes from a turn through the mesh can answer a card: the turn's id goes along with every call as baggage. A shell command
-  that starts `iii` itself has none, so such a command asks the person where limits ask. The record is in a public scope of `state`, and
-  only under limits that ask does the harness keep agents from writing there.
+  that starts `iii` itself has none, so such a command asks the person where limits ask.
+- The harness claims its scopes from `state` (`src/store.iii`), so nobody reaches them with `state::*`. No agent reaches them through the
+  harness's own accessors either, whatever its limits say, and the refusal says why. Only `harness_context` can be read by others.
+- The worker of another harness puts its questions on the same cards (`src/foreign.iii`). An answer is handed to that worker, again after a
+  crash, and the card says when it did not arrive. A turn that is ended for the worker takes its open cards back.
+- "Needs you" (`src/needs_you.iii`) is one record of all that waits for a person, from cards and from the approval gate. Each change has a number.
+- The folder of a conversation goes along with every call to a shell or a file (`src/folders.iii`), and what the model says about it is dropped. What
+  the approval gate lets through opens a folder for that call alone, and `filesystem::grant` opens one for the conversation.
 - A sub-agent is a conversation of its own (`src/spawn.iii`), held to the limits of all that lead to it: what its parent is asked about,
   the person is asked about there too. It ends with a report that wakes its parent.
   One that names no profile goes on as its parent's, with those that joined it. Its name, look and effort come from the spawn first and
@@ -62,13 +71,12 @@ conversation may touch on a real engine. `node tests/swap.mjs <engine> <workers>
 lets the provider fail, and ends the harness, stops the turn or sends a message before the model is asked again.
 `node tests/agents.mjs <engine> <workers>` tests agent profiles, their prompt, and what a conversation hears when something in it changes.
 `node tests/cards.mjs <engine> <workers>` tests cards and hooks there, also with the harness killed while a card is open.
+`node tests/needs.mjs <engine> <workers>` tests the cards of other harnesses and "Needs you", and `node tests/folders.mjs <engine> <workers>` tests
+folders. Both need `approval-gate` among the workers, and the second one also `ide`.
 `node tests/watch.mjs <engine> <workers>` kills the harness while a conversation waits for an observer or a sub-agent.
 `node tests/compact.mjs <engine> <workers>` tests compaction there: on command, stopped, with the harness killed, with a summary that fails, and in
 the middle of a turn. `node tests/projects.mjs <engine> <workers>` tests projects, titles and token counts. These need `effects/build/effects`.
 
-Not here yet, of cards and hooks: `ask::open` and `ask::relay` for the cards of other harnesses, `limits::check` for their shells, the Needs-you
-index, the move of the working folder by a `post_call` hook, and the folder grants of `function::resolve`, which are
-not read.
 Not here yet, of titles: what a title costs is not in the usage of its day.
 
 `src/language.iii` finds the language of a text. It is the port of the `whatlang` library from `harness/iii`, with its data.

@@ -86,10 +86,21 @@ impl ScenarioRunner<'_> {
             crate::expand::Placeholders::new(&self.run_id, &self.session_id)
                 .expand_value(&mut payload)
                 .map_err(|error| RunError::runner(phase, "expand setup-call payload", error))?;
-            let output = services
+            let mut output = services
                 .client()
-                .call_until_deadline(&call.function_id, payload, deadline)
-                .await
+                .call_until_deadline(&call.function_id, payload.clone(), deadline)
+                .await;
+            // A harness that claims its scopes is reached through its own accessor.
+            if call.function_id == "state::set"
+                && output.as_ref().is_err_and(|e| format!("{e:#}").contains("RESERVED_SCOPE"))
+            {
+                payload["expected"] = serde_json::Value::Null;
+                output = services
+                    .client()
+                    .call_until_deadline("harness::state::compare-and-set", payload, deadline)
+                    .await;
+            }
+            let output = output
                 .map_err(|error| {
                     RunError::setup(
                         phase,
