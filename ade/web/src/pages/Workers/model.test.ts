@@ -3,6 +3,7 @@ import type {
   ContainerEntry,
   DeclaredContainer,
   EditPatch,
+  EnvVar,
 } from './compose-api'
 import {
   alsoStarts,
@@ -865,6 +866,21 @@ describe('confirmStoredPatch', () => {
   ])('rejects a readback that differs from an observable patch %j', (patch) => {
     expect(confirmStoredPatch(entry, patch)).toBe(false)
   })
+
+  it.each([{ value: null }, {}])(
+    'cannot confirm a masked secret, sent as %j',
+    (masked) => {
+      const environment = [{ key: 'API_KEY', secret: true, ...masked }]
+      expect(
+        confirmStoredPatch(
+          { ...entry, environment: environment as EnvVar[] },
+          {
+            environment: { set: { API_KEY: 'new' }, unset: [] },
+          },
+        ),
+      ).toBeNull()
+    },
+  )
 
   it('compares environment sets and unsets by key, including empty values', () => {
     expect(

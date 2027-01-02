@@ -668,7 +668,7 @@ export function confirmStoredPatch(
     for (const [key, value] of Object.entries(set)) {
       const row = environment.get(key)
       if (!row) return false
-      if (row.secret && row.value === null) masked = true
+      if (row.secret && row.value == null) masked = true
       else if ((row.value ?? '') !== value) return false
     }
   }
