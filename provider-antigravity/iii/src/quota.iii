@@ -73,8 +73,8 @@ fn groups_from(at: String): QuotaGroup[] throws AgyError {
 /// What is not a limit as we know them is left out, and a group that has none.
 fn groups_in(answer: Json): QuotaGroup[] =
   answer.get("command").then(c => c.get("data")).then(d => d.get("groups")).or(null).items()
-    .map(g => QuotaGroup { name: g.get("name").then(n => n.string()).or(""), buckets: g.get("buckets").or(null).items().flat_map(b => bucket_of(b).map(x => [x]).or([])) })
-    .filter(g => !g.buckets.is_empty())
+  .map(g => QuotaGroup { name: g.get("name").then(n => n.string()).or(""), buckets: g.get("buckets").or(null).items().flat_map(b => bucket_of(b).map(x => [x]).or([])) })
+  .filter(g => !g.buckets.is_empty())
 fn bucket_of(b: Json): Bucket? {
   const window = b.get("window").then(w => w.string()).or("") ?> { "5h" => FiveHour, "weekly" => Week, _ => { return None } }
   const left = b.get("remaining_fraction") ?> { Some(Float(x)) => x, Some(Int(n)) => float(n), _ => { return None } }

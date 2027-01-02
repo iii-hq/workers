@@ -28,10 +28,9 @@
     "src/said.iii": "sha256:af1950ac98edac2160105bdca7e3dbc79cb9a1f742619c682df4692d8447dc88",
     "src/search.iii": "sha256:b41f12e3d10c71a9f6878f57de2f746a8f17066f17877dce49c25559b11b71a6",
     "src/since.iii": "sha256:bbad41ff905720b7f8723114fa37086ef3558b738cdd3a0964aa89b142d34d9d",
-    "src/stored.iii": "sha256:b54b8aa57ddae1b1200c72192bec224a36c3f47f7dbc7fcef163a25fd9e2ab34",
+    "src/stored.iii": "sha256:3480ab9b4611c86cd633b037e92fc2fe4a3945103a6231e7800f4113905abe09",
     "src/telling.iii": "sha256:1a139b88621ea3cdc41cbe8ece52203e00a840c324ae9574bccc00641b103832",
     "src/words.iii": "sha256:00db944a1e1fc38f3f2ea150dfc399be2e64e5ae2af3a1e48af23c7a9aba6ac8",
-    "ops.json": "sha256:fbd60afe2f3681c4a54fe27aad0f06dca28213ba911a97e10b8aa41189930a2b",
     "skill.md": "sha256:34355723d6cd0b7a6b34661517d81c18f0190d2df1b9818e0bcface391e12720",
     "widgets.json": "sha256:72dccf8c1b363f3bf2948de3f19cf892cecd01d46d4938fa7977790a2c831a54"
   },
@@ -250,8 +249,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `engine::functions::list` does",
-          "nobody says what `engine::workers::list` does",
-          "nobody says what `session::get` does"
+          "nobody says what `engine::workers::list` does"
         ],
         "varies": true
       },
@@ -338,6 +336,63 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "delete",
           "name": "home:Harnesses",
           "place": {
@@ -408,14 +463,6 @@
           "function": "engine::workers::list",
           "from": {
             "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
             "grade": "unknown"
           }
         }
@@ -4287,8 +4334,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
-          "nobody says what `engine::workers::list` does",
-          "nobody says what `session::get` does"
+          "nobody says what `engine::workers::list` does"
         ],
         "varies": true
       },
@@ -4354,6 +4400,63 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "delete",
           "name": "home:Harnesses",
           "place": {
@@ -4408,14 +4511,6 @@
           "function": "engine::workers::list",
           "from": {
             "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
             "grade": "unknown"
           }
         }
@@ -6143,8 +6238,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
-          "nobody says what `engine::workers::list` does",
-          "nobody says what `session::get` does"
+          "nobody says what `engine::workers::list` does"
         ],
         "varies": true
       },
@@ -6192,6 +6286,63 @@
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "delete",
@@ -6272,14 +6423,6 @@
           "function": "engine::workers::list",
           "from": {
             "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
             "grade": "unknown"
           }
         }
@@ -6706,8 +6849,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
-          "nobody says what `engine::workers::list` does",
-          "nobody says what `session::get` does"
+          "nobody says what `engine::workers::list` does"
         ],
         "varies": true
       },
@@ -6781,6 +6923,63 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "delete",
           "name": "home:Harnesses",
           "place": {
@@ -6843,14 +7042,6 @@
           "function": "engine::workers::list",
           "from": {
             "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
             "grade": "unknown"
           }
         }

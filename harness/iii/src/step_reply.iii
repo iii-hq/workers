@@ -63,9 +63,9 @@ fn reply_origin(r: TurnRecord, fit: FittedRequest, tools: AgentFunction[]): Json
   const own: Json = fit.annotations
   const tools_json: Json = tools
   const sent: Json = fit.messages.map(m => for_model(m, Some(r.session_id), []))
-  return own.and("turn_id", r.turn_id).and("req", { system_sha: json_sha(or_null(fit.prompt)), tools_sha: json_sha(tools_json), messages_sha: json_sha(sent), n: fit.messages.len() })
+  return own.and("turn_id", r.turn_id).and("build", embed("dist/commit.txt")).and("req", { system_sha: json_sha(or_null(fit.prompt)), tools_sha: json_sha(tools_json), messages_sha: json_sha(sent), n: fit.messages.len() })
 }
-fn json_sha(j: Json): String = j.text().sha256().hex()
+fn json_sha(j: Json): String = j.canonical().sha256().hex()
 fn change_cause(c: RowChange, pruned: Bool): String? = if c.index == 0 { Some("system_prompt") } else if pruned { Some("prune") } else { None }
 
 /// The place that the reply streams into. A step that comes again writes over its first reply; what that one cost stays in a row of its own.

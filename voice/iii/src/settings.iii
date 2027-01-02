@@ -234,7 +234,7 @@ fn absolute(path: String): String {
   const p = path.trim()
   if p.starts_with("/") { return p }
   if p.starts_with("~/") { return "${env("HOME").or("")}/${p.slice(2, p.len())}" }
-  return "${env("III_COMPOSE_DIR").or(env("PWD").or("")).replace_match("/+$", _ => "")}/${p}"
+  return "${worker_folder()}/${p}"
 }
 /// Every file, since a person names the folder of the models and the recording to write.
 resource Disk = folder("/")

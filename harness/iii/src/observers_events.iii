@@ -9,7 +9,6 @@ export fn on_engine_change as "on-engine-change"(output: EngineChangeEvent?, ..)
   kick_turns()
   kick_foreign_turns()
   kick_needs_you()
-  note_engine_change()
   // Only then there can be new functions.
   if event == "worker_metadata_updated" {
     refresh_catalog() with { wait: false }

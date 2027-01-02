@@ -19,7 +19,7 @@ fn dispatch_cards(): Unit {
   while Dispatching.delete("asked") { dispatch_once() }
 }
 fn dispatch_once(): Unit {
-  const b = board() ?> { Ok(b) => b, Err(e) => { 
+  const b = board() ?> { Ok(b) => b, Err(e) => {
     log.warn("dispatch: board read failed", { error: e.message })
     return
   } }

@@ -242,7 +242,7 @@ fn open_agents(): AgentState[] = items_of(records(), "handoffs").flat_map(h => h
 })
 
 type StoredChoice = { console_hash: String, file_hash: String, choice: OverrideChoice }
-fn hash_of(j: Json): String = canonical(j).sha256().hex()
+fn hash_of(j: Json): String = j.canonical().sha256().hex()
 fn overrides_now(env: String): OverrideConfirmation[] = latest_check().filter(c => c.environment_id == env).map(c => c.plan.confirmations.overrides).or([])
 /// A choice holds while both values are the ones that the person saw.
 fn choices_of(env: String): Map<String, OverrideChoice> {

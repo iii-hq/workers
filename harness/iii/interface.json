@@ -38,7 +38,7 @@
     "src/autocompact.iii": "sha256:aa95eae9d253149be2a22dbbd9dd611f6c8a99bc6dba3a3771992c42b3827e73",
     "src/bindings.iii": "sha256:e3dffb28b282deacbbec7f1a4a65703c8c676bc328c9aa2acf9dfdf38405503b",
     "src/bindings_compose.iii": "sha256:baf1003897321bf25859e45f06eb033812a555bf2731ca78ee4eebb4874ae16c",
-    "src/bindings_expiry.iii": "sha256:878e8a77a9aac2febe7960665f526531a81bad2c71d00e6a2153f8610e5f8fb7",
+    "src/bindings_expiry.iii": "sha256:f29c8dc81099a4ae92ebf8a581fe5da73fbd67c6a782e3275cc7fff832478b96",
     "src/bindings_fired.iii": "sha256:ef1ada591ac38cba4a89eae148f547899871d9142991f3d368bf2bb5f0d1b009",
     "src/bindings_gc.iii": "sha256:2acb41d9d6ba45c669202e4ad8ea2191c4e8e105d70a399ed1307c859e12e38e",
     "src/bindings_migrate.iii": "sha256:0ee208f69675330f7cecd20e3c4cbeb120fa7803ffcb35f6f7c152e146f00ac3",
@@ -57,7 +57,7 @@
     "src/context_items_files.iii": "sha256:a3b8e956e1ef7a4ad99886b9f03d433f6d1d002b5d00a09896d7ba4880f2fb3b",
     "src/context_items_scan.iii": "sha256:9e7b0397ca1840d1d7e79f9d5a6d7ab66e660a8f13006e2b8b4fa98f64341f80",
     "src/context_judge.iii": "sha256:51c72fd1d8462f00963d5aa0b34cff5bc47c88912aca7e742e3dfa9f97157732",
-    "src/context_language.iii": "sha256:517887d8db65f10a7d5ee5b2c9bed7c03bbd00b30d7a4029abdf91120e95813d",
+    "src/context_language.iii": "sha256:a690e3ca412a533b364091055fdf5cee614f14ee83ea4de9bae4f471640f7878",
     "src/context_path.iii": "sha256:e75c51f58c5db18e0310d25d8d2bacde9277bd0f69a7f6dc021eb0e8cb9fa944",
     "src/context_policy.iii": "sha256:83b430af798918420b5d4fb67f33847c21c296754505eead37226d994fdd00b7",
     "src/context_snapshot.iii": "sha256:b03167152d1b3b8707f596bc32c38679629f75e4d1f0209c11ffededf8ac08c6",
@@ -69,8 +69,8 @@
     "src/deletion_cleanup.iii": "sha256:9ef5617eddbebdc6d72279c706f10fc8f3eba18174d3ded88f6ee0271fecdbb7",
     "src/deletion_guard.iii": "sha256:4eb8c8f95d982cfba3b71ac16abba997be1b7c4c46d5f675d788575d80d65098",
     "src/discovery.iii": "sha256:56c38b2356a6b66cb3ff8293b136e0e7cdff8100b9774193698cdb08b418f6c2",
-    "src/engine.iii": "sha256:a42fda94d39c0df2d634d8f3e0163661a9b9d262afd5c93a8a4a5aa1c8900f50",
-    "src/events.iii": "sha256:6b14435d76fb5d552eb235448ba208d1c06a9cc48a8f95cec5fba87373987ef9",
+    "src/engine.iii": "sha256:432e49248f77da61e705b9abdd5a81ea737b8215393c11becb22bb8815f638a7",
+    "src/events.iii": "sha256:ee986cbed685096683611b2125cc2fb88c4bcd4548537ff5d9d544e18694e78b",
     "src/files.iii": "sha256:c3912e993a548e46c54c65d715525e7ced32264f9868c7c4864dba86ecf6ea6d",
     "src/filesystem.iii": "sha256:66010bf2084d0df9ba65cc9ff24091a6b296f1635a54aacebe1605b421fca352",
     "src/filters.iii": "sha256:ede4baa4fac1beb3ca005aea980d5ea097f0dca24382fcf13ebad0eb05100ed0",
@@ -82,6 +82,7 @@
     "src/hooks_events.iii": "sha256:ecb8662b4ca32fe5ab1efa4cd2a341de0aa779787aff38ef075924c7ec7ce704",
     "src/hooks_recall.iii": "sha256:c3172e0372b492113e2a5ef85802c1c702303fa43f5efd50ac436ca8b4b3ef56",
     "src/ids.iii": "sha256:a0b747c389770d16249d97e70e673cdc30b97ea187a5c70b81b49acbcc640f86",
+    "src/language_detect.iii": "sha256:4b02c8515f1dd875ad9977b724f0d61f428c50fab2ae3c8afe3d01c9d7dfd001",
     "src/ledger.iii": "sha256:02add1b2ffe4e5cca1383f4e07271649475c0e09a12872b4c7c8769fbd0ce5ce",
     "src/limits.iii": "sha256:82559132c923ab7c19364bb0ffaa95778db584637e3d6982ffae506bec273435",
     "src/limits_does.iii": "sha256:561c771a9edb3587faeff9c9aa61831297334697ae9e229d68a543f58c39571f",
@@ -97,12 +98,12 @@
     "src/observers.iii": "sha256:d05c6546f79d2597451791852d88b45307deb902c353bad69fb5cebc6f280a99",
     "src/observers_calls.iii": "sha256:68e3d96bfc97198fec5b4352ff7a97f93212e9afda4da5d50f4ca5c8349e83f9",
     "src/observers_deliver.iii": "sha256:43ac1fbdd0d6457610ce773a9a0352aaab424fb99ba0e352f73704e57f03a299",
-    "src/observers_events.iii": "sha256:c5e88a3d1060024933a1027f815db865afd48b4b810d12593a428191214db741",
+    "src/observers_events.iii": "sha256:025c09df0d337d4dd33c1bd86ef6cc89ddfa9aa70fbe19b24329ee5589f29b80",
     "src/observers_guard.iii": "sha256:5c04076eb5144e4291f5480a6b97396a62221d51be78881c7118781246e7e1d8",
     "src/observers_hooks.iii": "sha256:1a9cc9f5553426d09a7cfeca3567efd87ffdd0c2580ac7935ec731bcb74ce2a8",
     "src/observers_list.iii": "sha256:f38c4199bfd769520f4021e2af8517683a57942bfb2e68ae67ccb17025ebc505",
     "src/observers_tests.iii": "sha256:631d1fde77fe047f7cc92bca5648f8a38ea0d94a6fb40526bc563d5c67df9783",
-    "src/observers_timer.iii": "sha256:4ec00ad6e07061fcf59048b0b6cfa34040b01b6791147e5df32f3ea576b10293",
+    "src/observers_timer.iii": "sha256:40050cfb36c732d238307dafcf35cec2ed77fd54471d15e375a7f56b6d5557a6",
     "src/pipe.iii": "sha256:0fe4c520a24592044a3c1056413c849b0e79b29be3a1d95ba2c2bdb1b655d0f4",
     "src/policy.iii": "sha256:9d481f6146a9961782f7581cd0125f085e26269661d994610ff05558baaf07c8",
     "src/projects.iii": "sha256:1971373da5b22e2bb80b0f754f2f48d701a9a19cf1bf54f2230749232b112d56",
@@ -120,7 +121,7 @@
     "src/send_request.iii": "sha256:9ea49001b80f22bb3dc0af02de3ae9c214000120760d9b175cd8f492215978fb",
     "src/send_start.iii": "sha256:831f1bf890ba6d5f2b614086602da2c9e0fbca6286dedc58b4aa2069d918005b",
     "src/sessions.iii": "sha256:cfea115cdfc5732bf75a2deb72a1d8a298a3e570947f99a9e226e476e0c7e8b1",
-    "src/settings.iii": "sha256:e6322fbfdaea313dc1bf67dc933a4e320bccd7ab811a92da27f55723a51a32fd",
+    "src/settings.iii": "sha256:9ec7ec8ce6070a74c6c6e46b12061b398ddf569b9b805218f7812ccd13c493e2",
     "src/sidechat.iii": "sha256:0b9fb4529a16bd3a2bdedc3208fd6cd9c4e2453d895359ced4a895127e12c563",
     "src/sidechat_consult.iii": "sha256:2a1d0e0442cc5d4daf89fe68931e8c053e80f643a684c097b0d324d9cb71605b",
     "src/sidechat_judge.iii": "sha256:ed52c808abc72ee45b52d094a276a70ab02067a336378aef99e0ac6a044cea8f",
@@ -133,14 +134,14 @@
     "src/sidechat_translate.iii": "sha256:06c61198e6cace141dd9dd1d3805f9db8758d735998330f18050cebe4e8c029f",
     "src/sidechat_voice.iii": "sha256:99da60bbf82b506c028965f75b13972b3be36667e597719bc3b643758a93fb8e",
     "src/skills.iii": "sha256:3d5be4235d0204d8437695f01a379a0716ce1509b2a45504e97916407cddd56a",
-    "src/start.iii": "sha256:29df4348c353ed72ebfb0aa7806cf593fe7ed6dc97346e5f535963bf4a4bc3d3",
+    "src/start.iii": "sha256:36e0a9ff85a0b793f8579ab05f5e54e90a9089704731dbfbd51ed8b8bf318980",
     "src/state.iii": "sha256:313bc1b2ff7c77f282da7397fa1b586deb0a611a02e23c4acf6b89cc0b147fc6",
     "src/status.iii": "sha256:42acbaaf934aa26e042086da75522986fdd36f6ee9ec6f06cdbdb4cc672ae553",
     "src/step.iii": "sha256:fac8e430b0a979bc8d02c59415d840ababc7109fe4fac660ed78aba85cd31e42",
     "src/step_context.iii": "sha256:32916a29f67adc2e2915b183baba727fc9afc82cccfa52bcbc8ddaf15dab1427",
     "src/step_finish.iii": "sha256:51023064b39d7465fc81f80e148ce0aa2a776fd96355aeaeaf818c6dadd23486",
     "src/step_notices.iii": "sha256:f74e0a3181c86325f646a75b257eadceb9a0a93c9bb3a9cc9462ff4963045905",
-    "src/step_reply.iii": "sha256:c2cf4412f1308b4c37ded201d38d76001cd916ae1bc8400019369fd0a66863b6",
+    "src/step_reply.iii": "sha256:ddddd3d153a41d8a882c449977f495cc10e23312d15e4621b3d826f15b7c8080",
     "src/step_tools.iii": "sha256:4a2912dad62be91dc14a3477b670a15a54023214bfd773c8218b4532484574af",
     "src/stop.iii": "sha256:3b52d5ead1a20313c4d20d2c70bb7b1832fbee5be5c35447b2a90e6d1235d0b1",
     "src/subagents_alive.iii": "sha256:d602f5db9df53809d9fd8300bcd33cd15e100039ad8af48b17d50a0487558d05",
@@ -158,7 +159,7 @@
     "src/sweep.iii": "sha256:943942039fe8c4cb6c56f7c9baa95b78218ba1e33ddb265eb06dc1feaab3e255",
     "src/switch.iii": "sha256:00384539ee29ee88e7ea7d6ca672378062fece6dba8b68004618370f8c1d3a13",
     "src/titles.iii": "sha256:c96760e3f13b65b5ed28baf63faee4681286e6671f9989e010579348c5d76800",
-    "src/turn.iii": "sha256:24b320ae20c3ca0757a3e8b564edbe201b79a238c30e853ac1d854cd614371a8",
+    "src/turn.iii": "sha256:26eaa92653b8dd9498604d1b6b4bb88e74ac41079b5ac0ae50cdb35fc3c1030d",
     "src/turn_aid.iii": "sha256:b43296b47508f1f80211f3fbb42ff162a45397cbdf3204b2ba11fd17c2a77749",
     "src/turn_calls.iii": "sha256:3ced22410abbaf796eaee8b9d4cd0e4335583a327dad32c7ab03c6442ebe02a6",
     "src/turn_drain.iii": "sha256:a429a63093eeee448fcb3dae71249f0ff7351141ee6d56ca1dac08335179d8af",
@@ -170,9 +171,11 @@
     "src/usage.iii": "sha256:445b9be5724acecc14320981387ba8814bb945465edb8ee7e959227cf8df5af0",
     "src/usage_daily.iii": "sha256:2949c6f1d55a4012a12a14a73b8d2966f29e9543605e1295b52b1c38a65ceb46",
     "src/window.iii": "sha256:6d07b7ccaf37fdf59303db641e9255934071073110009c218fcfb323b515b7ac",
+    "dist/commit.txt": "sha256:360fc30b1590977b43a859eb78ad4bc26f2bfc722bfda73be4824edf86b752ef",
     "dist/default-prompt.txt": "sha256:05c76f4742303212e2a4035e982f5391401ef3f8d2796cc77503e9dd1a10687c",
     "dist/page.js": "sha256:75f8f1386af7889f211cf6da8761fd9e23f963681f1f700f7ea60ae234b7364a",
-    "dist/styles.css": "sha256:dd13d1b9edb812debd4e8ab0250064fff64df743f54940f78e01cb09a3123971"
+    "dist/styles.css": "sha256:dd13d1b9edb812debd4e8ab0250064fff64df743f54940f78e01cb09a3123971",
+    "languages.json": "sha256:3c6e89d95450262d32c876478f285308feff2e4b0d4d7ef5c4835b6236140337"
   },
   "functions": [
     {
@@ -3021,22 +3024,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "harness::projects::on-changed",
           "evidence": "in code"
@@ -3401,22 +3388,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -4169,22 +4140,6 @@
           "name": "harness:OwnersSeen",
           "place": {
             "memory": "OwnersSeen"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -8456,22 +8411,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:OwnerDoubts",
           "place": {
@@ -11200,9 +11139,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -12255,22 +12192,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -12705,6 +12626,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -12725,22 +12668,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -13160,19 +13087,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -13786,25 +13700,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -15613,9 +15511,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -16673,22 +16569,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -17118,6 +16998,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -17138,22 +17040,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -17573,19 +17459,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -18199,25 +18072,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -18724,9 +18581,7 @@
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
           "nobody says what `engine::workers::info` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -19784,22 +19639,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -20234,6 +20073,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -20254,22 +20115,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -20689,19 +20534,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -21323,25 +21155,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -25644,22 +25460,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::patch-meta",
           "evidence": "in code"
@@ -27124,12 +26924,7 @@
           "nobody says what `engine::functions::list` does",
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::list` does",
-          "nobody says what `state::set` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -28061,6 +27856,102 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::list",
           "from": {
@@ -28071,6 +27962,17 @@
         {
           "kind": "call",
           "function": "state::set",
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
           "from": {
             "function": "harness::delete-session-tree-run",
             "grade": "declared"
@@ -28915,28 +28817,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "write",
           "name": "harness:RoutesNow",
           "place": {
@@ -29740,28 +29620,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "read",
           "name": "harness:JudgePauses",
           "place": {
@@ -29878,25 +29736,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -30160,49 +29999,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::list",
-          "from": {
-            "function": "state::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -30440,12 +30239,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::list` does",
-          "nobody says what `state::set` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -31216,7 +31010,103 @@
           "function": "state::delete",
           "from": {
             "function": "approval::on-session-deleted",
-            "grade": "declared"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
           }
         },
         {
@@ -31224,7 +31114,7 @@
           "function": "state::list",
           "from": {
             "function": "approval::on-session-deleted",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -31232,7 +31122,18 @@
           "function": "state::set",
           "from": {
             "function": "approval::on-session-deleted",
-            "grade": "declared"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::on-session-deleted",
+            "grade": "confirmed"
           }
         },
         {
@@ -31240,7 +31141,7 @@
           "function": "approval::on-pending-resolved",
           "from": {
             "function": "approval::on-session-deleted",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -31978,22 +31879,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:RoutesNow",
           "place": {
@@ -32674,22 +32559,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:JudgePauses",
           "place": {
@@ -32794,19 +32663,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -33297,49 +33153,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::list",
-          "from": {
-            "function": "state::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -34531,22 +34347,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:SandboxAdapters",
           "place": {
             "memory": "SandboxAdapters"
@@ -34840,22 +34640,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -35094,22 +34878,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -35377,22 +35145,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -35830,9 +35582,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -36127,6 +35877,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -36147,22 +35919,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -36333,19 +36089,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "delete",
           "name": "harness:AskTimers",
           "place": {
@@ -36429,14 +36172,6 @@
           "name": "harness:RoutesNow",
           "place": {
             "memory": "RoutesNow"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -37022,22 +36757,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -37395,6 +37114,14 @@
           "name": "harness:LivenessNext",
           "place": {
             "memory": "LivenessNext"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Bells",
+          "place": {
+            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -38410,25 +38137,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -38844,9 +38555,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -39487,6 +39196,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -39507,22 +39238,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -40273,19 +39988,6 @@
         },
         {
           "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
           "function": "harness::on-message-returned",
           "evidence": "in code"
         },
@@ -40340,22 +40042,6 @@
             "function": "harness::turn",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -41454,25 +41140,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -46837,22 +46507,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:DefaultPriced",
           "place": {
             "memory": "DefaultPriced"
@@ -47417,22 +47071,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -48515,9 +48153,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -48767,6 +48403,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -48978,22 +48636,6 @@
           "name": "harness:RoutesNow",
           "place": {
             "memory": "RoutesNow"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -50610,22 +50252,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:SummariesOnTheWay",
           "place": {
             "memory": "SummariesOnTheWay"
@@ -50649,19 +50275,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask-relay",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -51140,25 +50753,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -51359,9 +50956,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -51525,6 +51120,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -51654,22 +51271,6 @@
           "name": "harness:RoutesNow",
           "place": {
             "memory": "RoutesNow"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -53444,22 +53045,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:SummariesOnTheWay",
           "place": {
             "memory": "SummariesOnTheWay"
@@ -53490,19 +53075,6 @@
           "name": "harness:Validators",
           "place": {
             "memory": "Validators"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -53987,25 +53559,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -54218,9 +53774,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -54472,22 +54026,6 @@
           "name": "harness:RoutesNow",
           "place": {
             "memory": "RoutesNow"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -56189,6 +55727,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -56209,22 +55769,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -56284,19 +55828,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -56858,25 +56389,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -59320,9 +58835,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -59535,6 +59048,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -59648,22 +59183,6 @@
           "name": "harness:RoutesNow",
           "place": {
             "memory": "RoutesNow"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -61405,22 +60924,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:SummariesOnTheWay",
           "place": {
             "memory": "SummariesOnTheWay"
@@ -61451,19 +60954,6 @@
           "name": "harness:Validators",
           "place": {
             "memory": "Validators"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -61948,25 +61438,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -62061,106 +61535,6 @@
       ]
     },
     {
-      "id": "harness::on-config-change",
-      "description": "Runs after configuration::on-updated",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `configuration::get` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "configuration::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::chat-settings::on-changed",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SweepSeen",
-          "place": {
-            "memory": "SweepSeen"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:SweepSeen",
-          "place": {
-            "memory": "SweepSeen"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "observe",
-          "function": "cron::on-tick",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:ChatNow",
-          "place": {
-            "memory": "ChatNow"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "configuration::get",
-          "from": {
-            "function": "configuration::get",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "invalid_settings",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
       "id": "harness::on-engine-change",
       "description": "Internal: re-run the harness's recovery passes (binding reconciliation, orphaned-turn re-drive, catalog refresh) when engine workers connect, disconnect, or announce their registrations.",
       "request": {
@@ -62211,10 +61585,8 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `sandbox::adapter::info` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -62236,14 +61608,6 @@
           "name": "harness:Passes",
           "place": {
             "memory": "Passes"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -63156,6 +62520,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -63253,22 +62639,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -64586,14 +63956,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:SummariesOnTheWay",
           "place": {
             "memory": "SummariesOnTheWay"
@@ -64624,19 +63986,6 @@
           "name": "harness:Validators",
           "place": {
             "memory": "Validators"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -65010,14 +64359,6 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "sandbox::adapter::info",
           "from": {
             "function": "sandbox::adapter::info",
@@ -65029,14 +64370,6 @@
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -67783,6 +67116,106 @@
       "observer_args": true
     },
     {
+      "id": "harness::own-on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "harness:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "harness:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::chat-settings::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "harness:SweepSeen",
+          "place": {
+            "memory": "SweepSeen"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "harness:SweepSeen",
+          "place": {
+            "memory": "SweepSeen"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "harness:ChatNow",
+          "place": {
+            "memory": "ChatNow"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invalid_settings",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "id": "harness::projects::assign",
       "description": "Internal control-plane: move conversations { session_ids, project: <id> | \"none\" } and their sub-agents and side chats into a project, or keep them out of every project. Answers { updated }.",
       "request": {
@@ -67839,22 +67272,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -68393,22 +67810,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -69018,22 +68419,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -69777,22 +69162,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -70175,22 +69544,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -70850,22 +70203,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -71198,9 +70535,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -71733,22 +71068,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -73144,6 +72463,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -73164,22 +72505,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -73244,19 +72569,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -73826,25 +73138,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -74400,9 +73696,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -75348,22 +74642,6 @@
           "name": "harness:Items",
           "place": {
             "memory": "Items"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -76683,6 +75961,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -76703,22 +76003,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -76756,19 +76040,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -77007,25 +76278,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -77698,12 +76953,7 @@
           "nobody says what `engine::functions::list` does",
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::list` does",
-          "nobody says what `state::set` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -78635,6 +77885,102 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::list",
           "from": {
@@ -78645,6 +77991,17 @@
         {
           "kind": "call",
           "function": "state::set",
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
           "from": {
             "function": "harness::delete-session-tree-run",
             "grade": "declared"
@@ -79489,28 +78846,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "write",
           "name": "harness:RoutesNow",
           "place": {
@@ -80314,28 +79649,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "read",
           "name": "harness:JudgePauses",
           "place": {
@@ -80452,25 +79765,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -80734,49 +80028,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::list",
-          "from": {
-            "function": "state::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -83943,9 +83197,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -84686,22 +83938,6 @@
             "function": "session::patch-meta",
             "grade": "confirmed"
           }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -86229,6 +85465,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -86249,22 +85507,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -86302,19 +85544,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -86553,25 +85782,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -86783,10 +85996,8 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
           "nobody says what `shell::kill-session-jobs` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to",
           "only the run says which namespace the call of `shell::kill-session-jobs` goes to"
@@ -87545,22 +86756,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:RoutesNow",
           "place": {
@@ -88667,6 +87862,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -88687,22 +87904,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -88852,19 +88053,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -89431,14 +88619,6 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
@@ -89450,14 +88630,6 @@
           "function": "shell::kill-session-jobs",
           "from": {
             "function": "shell::kill-session-jobs",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -89887,9 +89059,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -90289,22 +89459,6 @@
         {
           "kind": "call",
           "function": "directory::skills::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
           "evidence": "in code"
         },
         {
@@ -91848,6 +91002,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -91868,22 +91044,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -91959,19 +91119,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -92524,25 +91671,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -94136,10 +93267,8 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
           "nobody says what `shell::kill-session-jobs` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to",
           "only the run says which namespace the call of `shell::kill-session-jobs` goes to"
@@ -94719,22 +93848,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:RoutesNow",
           "place": {
@@ -96015,6 +95128,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -96035,22 +95170,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -96200,19 +95319,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -96790,14 +95896,6 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
@@ -96809,14 +95907,6 @@
           "function": "shell::kill-session-jobs",
           "from": {
             "function": "shell::kill-session-jobs",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -97051,9 +96141,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -98455,6 +97543,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -98475,22 +97585,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -98540,28 +97634,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "from": {
             "function": "harness::turn",
@@ -98764,19 +97836,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -99737,25 +98796,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -99938,9 +98981,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -101342,6 +100383,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -101362,22 +100425,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -101427,28 +100474,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "from": {
             "function": "harness::turn",
@@ -101651,19 +100676,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -102624,25 +101636,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -103176,22 +102172,6 @@
           "name": "harness:SandboxAdapters",
           "place": {
             "memory": "SandboxAdapters"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -103975,9 +102955,7 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::get` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],
@@ -104991,22 +103969,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:SkillsNow",
           "place": {
             "memory": "SkillsNow"
@@ -105627,6 +104589,28 @@
           }
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::evaluate",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::fx::check",
           "from": {
@@ -105647,22 +104631,6 @@
           "name": "harness:env.III_COMPOSE_FILE",
           "place": {
             "variable": "III_COMPOSE_FILE"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -105863,19 +104831,6 @@
           "name": "harness:Recoveries",
           "place": {
             "memory": "Recoveries"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "evidence": "in code"
         },
@@ -106423,25 +105378,9 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -106973,22 +105912,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -108504,7 +107427,29 @@
           "function": "state::list",
           "from": {
             "function": "approval::list-pending",
-            "grade": "declared"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "approval::list-pending",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "approval::list-pending",
+            "grade": "confirmed"
           }
         },
         {
@@ -108923,22 +107868,6 @@
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.III_COMPOSE_DIR",
-          "place": {
-            "variable": "III_COMPOSE_DIR"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -110959,8 +109888,93 @@
           }
         },
         {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
           "from": {
             "function": "harness::delete-session-tree-run",
             "grade": "declared"
@@ -111630,28 +110644,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "read",
           "name": "harness:SettledWords",
           "place": {
@@ -111667,25 +110659,6 @@
           "name": "harness:Validators",
           "place": {
             "memory": "Validators"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:OnTheWay",
-          "place": {
-            "memory": "OnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -111814,14 +110787,6 @@
         },
         {
           "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "sandbox::adapter::info",
           "from": {
             "function": "sandbox::adapter::info",
@@ -111833,38 +110798,6 @@
           "function": "secrets::resolve",
           "from": {
             "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::list",
-          "from": {
-            "function": "state::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -111886,13 +110819,8 @@
           "nobody says what `engine::fx::check` does",
           "nobody says what `engine::observers::dispose` does",
           "nobody says what `engine::observers::list` does",
-          "nobody says what `engine::workers::list` does",
           "nobody says what `sandbox::adapter::info` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::list` does",
-          "nobody says what `state::set` does",
           "`Disk` is every file of the machine",
           "only the run says which namespace the call of `*` goes to"
         ],

@@ -3,7 +3,7 @@
   "worker": "devin",
   "source": {
     "iii.worker.yaml": "sha256:f7c7f30fcc409f4a64c482243320a99a89262e1bc715487026811132b16d8564",
-    "src/agent.iii": "sha256:a9a43c74fd45546c6cfe98154fba8c9b0d1232c149622bd812b041e5a5f4ebe0",
+    "src/agent.iii": "sha256:b9c236224b8218515cb5bfd9495bcc9d5cb011945717a241152f9a7e89c857e7",
     "src/api.iii": "sha256:9f1e6a50d9d8ce79585e5385f81ed7b7c84568f6860c57351ab4ffcef849e612",
     "src/feeds.iii": "sha256:4cc5fecf9988f98aaf45c188ccb52b578c716bf27fe3bd5bf3ac3a8b703e9e24",
     "src/http.iii": "sha256:01ee2c686997107aa59b02732a00b8e6001b6cb11283c88602c722020007444e",
@@ -862,16 +862,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `session::append` does",
-          "nobody says what `session::ensure` does",
-          "nobody says what `session::set-status` does",
-          "nobody says what `session::update-message` does",
           "nobody says what `shell::program::open` does",
           "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
-          "nobody says what `shell::program::write` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `shell::program::write` does"
         ],
         "varies": true
       },
@@ -916,6 +910,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "iii:functions",
           "place": {
@@ -951,6 +967,80 @@
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -1027,9 +1117,224 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::on-events",
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "session::set-status",
           "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::set-status",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1037,12 +1342,34 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "devin:env.PWD",
+          "kind": "write",
+          "name": "session-manager:Written",
           "place": {
-            "variable": "PWD"
+            "memory": "Written"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "session::append",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Written",
+          "place": {
+            "memory": "Written"
+          },
+          "from": {
+            "function": "session::append",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::append",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1085,6 +1412,14 @@
         },
         {
           "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::update-message",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
           "function": "devin::on-raw-event",
           "evidence": "in code"
         },
@@ -1097,38 +1432,6 @@
           "kind": "call",
           "function": "shell::program::status",
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "session::append",
-          "from": {
-            "function": "session::append",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::ensure",
-          "from": {
-            "function": "session::ensure",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::set-status",
-          "from": {
-            "function": "session::set-status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::update-message",
-          "from": {
-            "function": "session::update-message",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -1159,22 +1462,6 @@
           "function": "shell::program::write",
           "from": {
             "function": "shell::program::write",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -1813,12 +2100,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::list` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -1827,11 +2112,25 @@
           "evidence": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "state::list",
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
           "from": {
             "function": "state::list",
-            "grade": "unknown"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::list",
+            "grade": "confirmed"
           }
         }
       ]
@@ -1919,16 +2218,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `session::append` does",
-          "nobody says what `session::ensure` does",
-          "nobody says what `session::set-status` does",
-          "nobody says what `session::update-message` does",
           "nobody says what `shell::program::open` does",
           "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
-          "nobody says what `shell::program::write` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `shell::program::write` does"
         ],
         "varies": true
       },
@@ -1973,9 +2266,105 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
@@ -2084,9 +2473,224 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::on-events",
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::ensure",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "session::set-status",
           "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::set-status",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -2094,12 +2698,34 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "devin:env.PWD",
+          "kind": "write",
+          "name": "session-manager:Written",
           "place": {
-            "variable": "PWD"
+            "memory": "Written"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "session::append",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Written",
+          "place": {
+            "memory": "Written"
+          },
+          "from": {
+            "function": "session::append",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::append",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -2142,6 +2768,14 @@
         },
         {
           "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::update-message",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
           "function": "devin::on-raw-event",
           "evidence": "in code"
         },
@@ -2154,38 +2788,6 @@
           "kind": "call",
           "function": "shell::program::status",
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "session::append",
-          "from": {
-            "function": "session::append",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::ensure",
-          "from": {
-            "function": "session::ensure",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::set-status",
-          "from": {
-            "function": "session::set-status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::update-message",
-          "from": {
-            "function": "session::update-message",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -2216,22 +2818,6 @@
           "function": "shell::program::write",
           "from": {
             "function": "shell::program::write",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -2322,12 +2908,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -2337,19 +2921,33 @@
         },
         {
           "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
           "name": "devin:Live",
           "place": {
             "memory": "Live"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
         }
       ]
     },

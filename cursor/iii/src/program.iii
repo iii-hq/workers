@@ -55,9 +55,7 @@ fn take_output(run: String, sequence: Int, stream: String?, data: String?, exit_
 /// The folder of a program, seen from the folder of this worker, which is not that of the one who runs it.
 fn from_here(cwd: String): String? {
   if cwd.starts_with("/") { return Some(cwd) }
-  const here = env("PWD").or("")
-  if here == "" { return if cwd == "" { None } else { Some(cwd) } }
-  return Some(if cwd == "" { here } else { "${here.replace_match("/+$", "")}/${cwd}" })
+  return Some(if cwd == "" { worker_folder() } else { "${worker_folder()}/${cwd}" })
 }
 
 /// Starts a program, gives it `input` and closes its input.

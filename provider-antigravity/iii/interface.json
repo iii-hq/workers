@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:ffe284d71838736d50bad83253b22ad46b4930594108728ea3e18febbe91aa8e",
     "src/accounts.iii": "sha256:f6488e8f055a149de4dd10642dd00d45f9e73028d339e814c0f945c38302adcf",
-    "src/agy.iii": "sha256:4a913b7b54c0655f8ad9ab58ac4af96cb1be46bea51f164c3a92f6ef8d8c7dd7",
+    "src/agy.iii": "sha256:d3ac6d5099af319558f552ce111a4cf72927b1790ee45a6551f76b5c740e1293",
     "src/chat.iii": "sha256:596bf3ac28a0d8adc5a6d73c5e08c9737ef69d1ef5bf332f1c280e038f5c2842",
     "src/frames.iii": "sha256:1ea8478a167cab22692972ed91494adf6678d826212187028cdffedf94601539",
     "src/hidden.iii": "sha256:cd0ae78a9732332adf6e7d75a5c8751b1fa0917a14f4de02b182b1ccda75567e",
@@ -12,7 +12,7 @@
     "src/printed.iii": "sha256:09dc347e40f5aedbb8065ac845c9f812787d9a5432a627616d26f2ac97bd83dc",
     "src/programs.iii": "sha256:c9a25880bfd5825dc6de452f555d6d552c35012dd2a20ecaee6c4fb781576041",
     "src/prompt.iii": "sha256:c0febe0068e73fa62aae9a4e7b1f36c789b719ba893538a01c3bc7ab01872a04",
-    "src/quota.iii": "sha256:25a70b641311c549428e6fa9196bbf7bfc18d2e054e8984f7cc046453f287c14",
+    "src/quota.iii": "sha256:6a106dd47861e421acb1272486f2753f129e6a17eb7e4eadf8b4efb17bd8a31c",
     "src/salvage.iii": "sha256:d5c71e18f53c9c1ab5b9d97eec7cbb709f99c155eca546a8ba863ffbe9d3ace7",
     "src/screens.iii": "sha256:bd78d4b8bd17b351cc9625d04ba31e646e005bfbf7901665506027bf44d2a4f0",
     "src/sign_in.iii": "sha256:908aa56a8924d0643837c874108c35b8af579dce13f0d2f49f6d988d2614845a",
@@ -39,9 +39,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::run` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],
@@ -440,6 +441,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -453,6 +593,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -461,17 +623,78 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-antigravity:env.PWD",
+          "name": "state:Open",
           "place": {
-            "variable": "PWD"
+            "memory": "Open"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -498,9 +721,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -509,14 +748,6 @@
           "function": "shell::program::run",
           "from": {
             "function": "shell::program::run",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -596,9 +827,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::run` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],
@@ -989,6 +1221,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -1002,6 +1373,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -1010,17 +1403,78 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-antigravity:env.PWD",
+          "name": "state:Open",
           "place": {
-            "variable": "PWD"
+            "memory": "Open"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1047,9 +1501,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -1058,14 +1528,6 @@
           "function": "shell::program::run",
           "from": {
             "function": "shell::program::run",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -2149,14 +2611,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "provider-antigravity:Quota",
           "place": {
@@ -2722,9 +3176,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::run` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],
@@ -3153,14 +3608,6 @@
         },
         {
           "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "provider-antigravity:LastListing",
           "place": {
             "memory": "LastListing"
@@ -3221,6 +3668,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -3234,6 +3820,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -3242,9 +3850,78 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -3266,9 +3943,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -3277,14 +3970,6 @@
           "function": "shell::program::run",
           "from": {
             "function": "shell::program::run",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -4198,13 +4883,14 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::open` does",
           "nobody says what `shell::program::run` does",
           "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],
@@ -4658,14 +5344,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "delete",
           "name": "provider-antigravity:Talks",
           "place": {
@@ -4777,6 +5455,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -4790,6 +5607,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -4798,9 +5637,78 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -4822,9 +5730,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -4865,14 +5789,6 @@
           "function": "shell::program::write",
           "from": {
             "function": "shell::program::write",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -5783,14 +6699,6 @@
         },
         {
           "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "provider-antigravity:LastListing",
           "place": {
             "memory": "LastListing"
@@ -6206,9 +7114,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::run` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],
@@ -6583,6 +7492,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -6596,6 +7644,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -6604,17 +7674,78 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-antigravity:env.PWD",
+          "name": "state:Open",
           "place": {
-            "variable": "PWD"
+            "memory": "Open"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -6641,9 +7772,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -6652,14 +7799,6 @@
           "function": "shell::program::run",
           "from": {
             "function": "shell::program::run",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -6700,9 +7839,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::run` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],
@@ -6772,14 +7912,6 @@
           "name": "provider-antigravity:env.HOME",
           "place": {
             "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -7101,6 +8233,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -7114,6 +8385,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -7122,9 +8415,78 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -7151,9 +8513,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -7162,14 +8540,6 @@
           "function": "shell::program::run",
           "from": {
             "function": "shell::program::run",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -7812,14 +9182,6 @@
           "name": "provider-antigravity:Registered",
           "place": {
             "memory": "Registered"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -9138,14 +10500,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "shell::program::run",
           "evidence": "in code"
@@ -9831,6 +11185,145 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -9844,6 +11337,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Tokens",
           "place": {
@@ -9852,9 +11367,78 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -9885,14 +11469,6 @@
           "name": "provider-antigravity:UsageRead",
           "place": {
             "memory": "UsageRead"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-antigravity:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -9964,9 +11540,25 @@
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -9975,14 +11567,6 @@
           "function": "shell::program::run",
           "from": {
             "function": "shell::program::run",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         },
@@ -10001,9 +11585,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::register` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `shell::program::run` does",
-          "nobody says what `state::get` does",
           "nobody says what `state::set` does",
           "`Home` is every file of the machine"
         ],

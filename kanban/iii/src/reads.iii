@@ -94,10 +94,8 @@ type ConfigInfo = {
   /// How many observers `kanban::on-change` and `kanban::on-comment` have.
   observers: ObserverCounts,
 }
-/// Where a place of this worker is on the disk. A relative one is from the folder that the program was started in, which
-/// Compose also gives in `III_COMPOSE_DIR`.
-fn whole_path(path: String): String = if path.starts_with("/") { path } else { "${project_root()}/${path}" }
-fn project_root(): String = env("III_COMPOSE_DIR").filter(d => d != "").or(env("PWD").or(""))
+/// Where a place of this worker is on the disk.
+fn whole_path(path: String): String = if path.starts_with("/") { path } else { "${worker_folder()}/${path}" }
 /// Resolved kanban settings: the folder the board file lives in, the columns, and the numbering prefix.
 export fn config_info as "config::info"(): ConfigInfo {
   const s = settings()
@@ -107,7 +105,7 @@ export fn config_info as "config::info"(): ConfigInfo {
     data_path: config.data_path,
     data_path_resolved: whole_path(Data.path),
     board_file: whole_path(board_file().path),
-    project_root: project_root(),
+    project_root: worker_folder(),
     id_prefix: s.id_prefix,
     default_status: s.default_status,
     done_status: s.done_status,

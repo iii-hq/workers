@@ -234,15 +234,9 @@ fn number_in(u: Json, a: String, b: String): Json? = [u.get(b), u.get(a)].compac
 
 // ── ids that stay the same when Cursor tells something again
 
-/// JSON with its keys in order.
-fn canonical(j: Json): String = j ?> {
-  List(all) => "[${all.map(x => canonical(x)).join(",")}]"
-  Object(all) => "{${all.keys().sorted().map(k => "${text_json(k).text()}:${canonical(all.get(k).or(null))}").join(",")}}"
-  _ => j.text()
-}
 /// `turn`: what names the turn. `mark`: what stands in front of the content, `acp:` or nothing.
 fn stable_id(agent: String, turn: String, mark: String, content: Json, mut seen: Map<String, Int>): String {
-  const print_ = hash(canonical(content))
+  const print_ = hash(content.canonical())
   const n = seen.get(print_).or(0)
   seen.set(print_, n + 1)
   return "cursor-${hash("${agent}:${turn}:${mark}${print_}:${n}").take(40)}"
@@ -273,5 +267,5 @@ test "states, numbers and ids" {
   expect whole("-1") throws Failed
   let seen: Map<String, Int> = map()
   const a = stable_id("a", "t", "", { b: 1, a: [null] }, mut seen)
-  expect canonical({ b: 1, a: [null] }) == "{\"a\":[null],\"b\":1}" && a != stable_id("a", "t", "", { a: [null], b: 1 }, mut seen) && a.len() == 47
+  expect a != stable_id("a", "t", "", { a: [null], b: 1 }, mut seen) && a.len() == 47
 }

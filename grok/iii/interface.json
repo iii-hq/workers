@@ -3,7 +3,7 @@
   "worker": "grok",
   "source": {
     "iii.worker.yaml": "sha256:892fe42d403be990b62727a5b50d85abef5786d909c88f875aded1ce4e1c3e55",
-    "src/agent.iii": "sha256:a9a43c74fd45546c6cfe98154fba8c9b0d1232c149622bd812b041e5a5f4ebe0",
+    "src/agent.iii": "sha256:b9c236224b8218515cb5bfd9495bcc9d5cb011945717a241152f9a7e89c857e7",
     "src/args.iii": "sha256:e4f62ca147b7d087fa8b38331270cc326add73c5e30ec1aada0d01e94e262597",
     "src/events.iii": "sha256:32779abfec03a48b57f43ac2ff013fe176464cfc03c0ebb6f7313c61d44295c7",
     "src/feeds.iii": "sha256:6f2dcfcdc1c53cfc7d34598a3052ec9f52afc200b5280b91582416a4b335f396",
@@ -392,9 +392,7 @@
           "nobody says what `shell::program::open` does",
           "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
-          "nobody says what `shell::program::write` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `shell::program::write` does"
         ],
         "varies": true
       },
@@ -439,6 +437,28 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "iii:functions",
           "place": {
@@ -474,6 +494,80 @@
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -517,14 +611,6 @@
           "name": "grok:Iii_config",
           "place": {
             "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "grok:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -608,22 +694,6 @@
             "function": "shell::program::write",
             "grade": "unknown"
           }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -696,12 +766,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::list` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -710,11 +778,25 @@
           "evidence": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "state::list",
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
           "from": {
             "function": "state::list",
-            "grade": "unknown"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::list",
+            "grade": "confirmed"
           }
         }
       ]
@@ -811,9 +893,7 @@
           "nobody says what `shell::program::open` does",
           "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
-          "nobody says what `shell::program::write` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `shell::program::write` does"
         ],
         "varies": true
       },
@@ -858,9 +938,105 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
@@ -936,14 +1112,6 @@
           "name": "grok:Iii_config",
           "place": {
             "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "grok:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -1025,22 +1193,6 @@
           "function": "shell::program::write",
           "from": {
             "function": "shell::program::write",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -1131,12 +1283,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -1146,19 +1296,33 @@
         },
         {
           "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
           "name": "grok:Live",
           "place": {
             "memory": "Live"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
         }
       ]
     },

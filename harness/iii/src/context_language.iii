@@ -1,9 +1,6 @@
 // The language that a session answers in. It is found once, in the person's own first prose, and then stays.
 
 const LANGUAGE_KEY = "response_language"
-/// No language is found yet: the library has nothing that tells one from another. A session then stays without one, as it does in the
-/// Rust worker while the messages are too short to tell, and the prompt's own rule holds.
-fn detected_language(m: Message): ResponseLanguage? = None
 fn language_in(metadata: Map<String, Json>): ResponseLanguage? = metadata.get(LANGUAGE_KEY).then(v => v.read<ResponseLanguage>()).filter(l => l.code.trim() != "" && l.name.trim() != "")
 fn language_metadata(l: ResponseLanguage): Json = { code: l.code, name: l.name }
 fn language_line(l: ResponseLanguage): String = "Response language: ${l.name} (from the user's first message). Write every user-facing text in it — progress messages, every agent_call `description`, harness::ask questions and the final answer — unless the user explicitly asks for another language. Never infer it from names, paths or the locale."

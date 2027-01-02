@@ -49,7 +49,7 @@ fn read_file(path: String, scope: FsScope?): Bytes throws PdfError {
 fn read_up_to(f: File, most: Int): Bytes throws FileError = if most > 0 { f.read_part(0, most + 1) } else { f.read() }
 fn unread(path: String, e: Failure): PdfError = refused("${path}: ${e.message}")
 fn outside(f: File): PdfError = refused("${f.path} is outside this session's filesystem scope")
-fn place(path: String): File = Disk.at(if path.starts_with("/") { path } else { "${env("PWD").or("")}/${path}" })
+fn place(path: String): File = Disk.at(if path.starts_with("/") { path } else { "${worker_folder()}/${path}" })
 /// Whole names count: `/w/project-old` is not in `/w/project`. A grant that is not there any more allows nothing.
 fn is_inside(f: File, scope: FsScope): Bool = [scope.root].concat(scope.grants.or([])).any(named => place(named).real() ?> {
   Ok(base) => f.path == base.path || base.path == "/" || f.path.starts_with("${base.path}/")

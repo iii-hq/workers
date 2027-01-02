@@ -41,7 +41,7 @@ fn find_agy(saved: String, said: String?, in_home: Bool): Agy {
   return if in_home { { path: "${without_end(home_path())}/.local/bin/agy", source: Home_ } } else { { path: "agy", source: Path } }
 }
 /// A turn runs agy in a folder of its own, so a relative path starts where the worker runs. A name alone is for PATH.
-fn from_here(path: String): String = if path.starts_with("/") || !path.contains("/") { path } else { "${without_end(env("PWD").or(""))}/${if path.starts_with("./") { path.slice(2, path.len()) } else { path }}" }
+fn from_here(path: String): String = if path.starts_with("/") || !path.contains("/") { path } else { "${worker_folder()}/${if path.starts_with("./") { path.slice(2, path.len()) } else { path }}" }
 fn without_end(path: String): String = path.replace_match(r"/+\.?$", "")
 
 // ── what it sees

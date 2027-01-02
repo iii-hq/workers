@@ -227,15 +227,14 @@ fn in_words(code: String, message: String): String = code ?> {
 fn default_root(): String? = config.default_filesystem_root ?> {
   Some("off") => None
   Some(path) => Some(path)
-  None => project_folder()
+  None => Some(worker_folder())
 }
-fn project_folder(): String? = env("III_COMPOSE_DIR").filter(d => d != "").or(env("PWD").or("")) ?> { "" => None, dir => Some(dir) }
 /// A path of the settings: `~/` is the home folder, and what is relative is in the folder of the project.
 fn settled_path(raw: String): String {
   const path = raw.trim()
   if path.starts_with("/") { return path }
   if path == "~" || path.starts_with("~/") { return filled(env("HOME")).map(h => "${h}${path.slice(1, path.len())}").or(path) }
-  return "${project_folder().or(".")}/${path.replace_match(r"^(\./)+", m => "")}"
+  return "${worker_folder()}/${path.replace_match(r"^(\./)+", m => "")}"
 }
 test "a field of the chat that can't be read keeps its default" {
   const c = chat_in({ default_model: { model: "a::b", thinking_level: null }, folder_preload: 3, later: 1 })

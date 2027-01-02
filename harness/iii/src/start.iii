@@ -15,12 +15,14 @@ fn start() execution { in_order } {
   rebuild_asks_at_boot()
   announce_ready()
   log.info("harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache")
+  // This worker's own functions are in the list only now.
+  spawn refresh_catalog()
   spawn heal_asks_at_start()
   spawn start_bindings()
   spawn look_at_sessions()
   spawn migrate_ledgers()
   spawn watch_turns()
-  watch_approvals()
+  spawn watch_approvals()
 }
 fn look_at_sessions() execution { in_order } {
   sweep_statuses()

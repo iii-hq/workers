@@ -6,7 +6,7 @@ export event on_ready as "on-ready"(
   status: String,
   timestamp: Int,
 ) for ()
-joins (id, _asked) => { tell_ready(id) with { wait: false } }
+joins (id, _asked) => { if ReadySince.get("") != None { on_ready("ready", now()) with { only: id } } }
 
 /// A harness turn began executing (first loop step). For UIs and infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning session as a `[notification] child …` notification, except a cancelled child, and a successful one when the spawn result says only failures report.
 export event on_turn_started as "on-turn-started"(
@@ -118,18 +118,6 @@ resource ReadySince = memory<Bool>() aside
 fn announce_ready() {
   ReadySince.set("", true)
   on_ready("ready", now())
-}
-/// Who comes later hears it too, alone, as soon as it is active.
-fn tell_ready(observer_id: String) {
-  for attempt in 1..6 {
-    if ReadySince.get("") == None { return }
-    const e = call("harness::on-ready", { status: "ready", timestamp: now() }) with { through: observer_id, timeout: 5000 } ?> { Ok(_) => { return }, Err(e) => e }
-    if e.code != "OBSERVER_NOT_ACTIVE" {
-      log.warn("ready event for a new observer failed", { observer: observer_id, error: e.message })
-      return
-    }
-    sleep(100 * attempt)
-  }
 }
 
 // ── telling

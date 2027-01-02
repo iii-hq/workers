@@ -265,7 +265,7 @@ export fn question_answer as "question::answer"(
 fn keep_answer(ticket_id: String, comment_id: String, a: Answer): Outcome throws Refusal {
   using turn_ = turn("board") then turn_.give()
   let e = begin()?
-  const known = e.board.ticket_named(ticket_id)?.comments.find(c => c.parent_id == Some(comment_id)  && c.answer != None).then(c => c.answer)
+  const known = e.board.ticket_named(ticket_id)?.comments.find(c => c.parent_id == Some(comment_id) && c.answer != None).then(c => c.answer)
   known ?> { Some(k) => { return k.outcome }, None => {} }
   const added = add_to(mut e.board, ticket_id, Comment { id: uuid(), ticket_id, parent_id: comment_id, body: a.answer_text, author: answer_author(a), created_at: e.at, answer: a }, e.at)?
   finish_comments(e, [added])?

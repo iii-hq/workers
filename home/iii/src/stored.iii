@@ -123,14 +123,9 @@ fn mark_brought(mut s: Stored, device: DeviceName, view: String, at: Int) {
 fn print_of(ops: Json[]): String {
   const space = "6ba7b8129dad11d180b400c04fd430c8".from_hex().or("".bytes())
   const list: Json = ops
-  const hash = space.concat(sorted_json(list).text().bytes()).sha1().hex()
+  const hash = space.concat(list.canonical().bytes()).sha1().hex()
   const variant = (hash.slice(16, 17).int_of(16).or(0).mod(4) + 8).text(16)
   return "${hash.slice(0, 12)}5${hash.slice(13, 16)}${variant}${hash.slice(17, 32)}"
-}
-fn sorted_json(j: Json): Json throws Never = j ?> {
-  Object(o) => json_map(o.map_values(v => sorted_json(v)))
-  List(l) => l.map(v => sorted_json(v))
-  _ => j
 }
 
 test "taking back goes there and back again" {

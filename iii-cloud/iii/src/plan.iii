@@ -109,21 +109,13 @@ fn with_skipped(p: Problem, names: String[], codes: String[]): Problem {
 // Two plans are the same when these are.
 const DIGEST_KEYS = ["overrides", "settings", "workers", "groups", "resources", "variables", "issues", "deploy_issues"]
 const SOURCE_KEYS = ["manifest_sha256", "lock_sha256"]
-/// JSON with its names in order, so that the same plan gives the same text.
-fn canonical(j: Json): String throws Never = j ?> {
-  Object(all) => {
-    let keys = all.keys()
-    keys.sort_by(k => k)
-    return "{${keys.map(k => "${json_of(k).text()}:${canonical(all.get(k).or(null))}").join(",")}}"
-  }
-  List(all) => "[${all.map(x => canonical(x)).join(",")}]"
-  other => other.text()
-}
+/// The same plan gives the same text.
 fn plan_digest(plan: Json): String {
   let all: Map<String, Json> = map()
   for k in DIGEST_KEYS { all.set(k, plan.get(k).or(null)) }
   for k in SOURCE_KEYS { all.set(k, part(plan, ["source", k]).or(null)) }
-  return canonical(all).sha256().hex()
+  const whole: Json = all
+  return whole.canonical().sha256().hex()
 }
 fn differing_keys(a: Json, b: Json): String[] = DIGEST_KEYS.filter(k => a.get(k).or(null) != b.get(k).or(null)).concat(SOURCE_KEYS.filter(k => part(a, ["source", k]) != part(b, ["source", k])))
 
@@ -165,7 +157,8 @@ test "a problem of the plan" {
 test "a credential in the file is not repeated" {
   const issue: Json = { code: "LITERAL_CREDENTIAL", severity: "block", message: "KEY holds sk-natal-0099", context: { value: "sk-natal-0099" }, excerpt: { start_line: 4, lines: ["  KEY: sk-natal-0099"] } }
   const p = problem_of(issue, {})
-  expect !canonical(p).contains("sk-natal")
+  const told: Json = p
+  expect !told.text().contains("sk-natal")
 }
 test "the same plan has the same digest" {
   const a: Json = { workers: [{ name: "a", b: 1 }], other: 1 }

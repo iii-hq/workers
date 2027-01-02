@@ -8,7 +8,7 @@
     "src/reading.iii": "sha256:127b4c3cb02c8eb76f34f2e4817b586c454868c7db31ab091a853611977bdefd",
     "src/screens.iii": "sha256:a6721a3fff13424f232d8dac347f280202a97a9e3e9190ce4333c13c2efe021f",
     "src/settings.iii": "sha256:b1524af713451edbcb39130567f1daff7339ca935ad0c0c941f85ae5489eceb6",
-    "src/source.iii": "sha256:71344c474e461212f9b40a72bec4a6b3f60388fb5ff16ca1db513c9170567568",
+    "src/source.iii": "sha256:0d3c4bd66888a2c47b89af63954d3b8ecb65b336c03c8a0a96c05a15748c19a6",
     "dist/page.js": "sha256:6367b9f82e9d3fa08cfe008bb942ea968f9347f4cb49ddc70f243eb4868eb06e",
     "dist/styles.css": "sha256:8c32b1fc7d24c01cf7777c18f6e0801a938b1261ca72a54f0270255ceb79778e"
   },
@@ -198,14 +198,6 @@
           "name": "pdf:Iii_config",
           "place": {
             "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "pdf:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -461,14 +453,6 @@
         },
         {
           "kind": "read",
-          "name": "pdf:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "pdf:Disk",
           "place": {
             "folder": "/"
@@ -696,14 +680,6 @@
         },
         {
           "kind": "read",
-          "name": "pdf:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "pdf:Disk",
           "place": {
             "folder": "/"
@@ -861,14 +837,6 @@
           "name": "pdf:Iii_config",
           "place": {
             "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "pdf:env.PWD",
-          "place": {
-            "variable": "PWD"
           },
           "evidence": "in code"
         },
@@ -1258,14 +1226,6 @@
         {
           "kind": "call",
           "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "pdf:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
           "evidence": "in code"
         },
         {

@@ -20,7 +20,11 @@ export fn turn_step as "turn"(
   const marks: Json = { "iii.session.id": session_id, "iii.message.id": turn_id, "iii.tag.kind": if depth > 0 { "harness.subagent" } else { "harness.turn" }, "iii.own_namespace": own_namespace() }
   const named_ = marks.also("iii.tag.message", preview).also("iii.session.name", hints.title)
     .also("iii.tag.display_name", preview.filter(_ => depth > 0).map(p => "Sub-agent · ${p}")).also("iii.judge.provider", hints.judge_provider)
-  return step_with_tries(session_id, turn_id, int(step)) with { baggage: named_ }
+  trace_note(named_)
+  const done = step_with_tries(session_id, turn_id, int(step)) with { baggage: named_ }
+  trace_note({ "iii.turn.status": done.status })
+  if done.status == Failed { trace_failed("harness turn failed") }
+  return done
 }
 fn step_with_tries(session_id: String, turn_id: String, step: Int): StepDone throws HarnessError execution { in_order } {
   using here = entered(session_id) then step_ends(here)

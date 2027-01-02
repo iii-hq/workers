@@ -32,15 +32,17 @@ fn cancel_deadline(id: String) { Timers.delete(deadline_of(id)) }
 fn schedule_deadline(b: Binding) {
   const due = b.lifecycle.expires_at ?> { Some(at) => at, None => return }
   if Timers.get(deadline_of(b.id)) != None { return }
-  retire_at(b.id, due, due, 0, set_timer(deadline_of(b.id))) with { wait: false }
+  retire_at(b.id, due, due, 0, set_timer(deadline_of(b.id))) with { wait: false, trace: trace_of_its_own() }
 }
+/// What a timer does is a trace of its own, and not a part of the one in which the timer was set.
+fn trace_of_its_own(): String = uuid().replace("-", "")
 fn retire_at(id: String, at: Int, due: Int, attempt: Int, number: Int) {
   if timer_runs_out(deadline_of(id), number, at) { retire_due(id, due, attempt) }
 }
 /// Looks again later, each time after twice as long. False when it was often enough; the next pass does it then.
 fn recheck_later(id: String, due: Int, attempt: Int): Bool {
   if attempt >= RECHECKS { return false }
-  retire_at(id, now() + RECHECK_BASE_MS * 2.pow(attempt), due, attempt + 1, set_timer(deadline_of(id))) with { wait: false }
+  retire_at(id, now() + RECHECK_BASE_MS * 2.pow(attempt), due, attempt + 1, set_timer(deadline_of(id))) with { wait: false, trace: trace_of_its_own() }
   return true
 }
 
@@ -108,7 +110,7 @@ fn sweep_bindings(): Int {
 fn kick_bindings() {
   const running = Passes.get("") != None
   Passes.set("", running)
-  if !running { sweep_until_done() with { wait: false } }
+  if !running { sweep_until_done() with { wait: false, trace: trace_of_its_own() } }
 }
 fn sweep_until_done() {
   sweep_bindings()

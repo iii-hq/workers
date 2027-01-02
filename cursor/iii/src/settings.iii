@@ -44,7 +44,7 @@ fn api_key(): String throws CursorTrouble {
 /// An absolute path without `.`, `..` and double `/`, seen from the folder of this worker.
 fn resolved(path: String): String {
   let parts: String[] = []
-  const whole = if path.starts_with("/") { path } else { "${env("PWD").or("")}/${path}" }
+  const whole = if path.starts_with("/") { path } else { "${worker_folder()}/${path}" }
   for p in whole.split("/") {
     if p == ".." { const _up = parts.pop() } else if p != "" && p != "." { parts.push(p) }
   }
