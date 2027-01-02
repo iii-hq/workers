@@ -68,6 +68,7 @@ impl Manager {
             let _ = accepted.await;
         }
         let row = load_row(host, id).await;
+        let local = conv.is_some() || matches!(&row, Ok(Some(_)));
         if let Some(conv) = conv {
             let owned = match &row {
                 Ok(Some(row)) if row.agent == conv.key => match &row.acp_session_id {
@@ -85,6 +86,9 @@ impl Manager {
                 false
             });
             self.end_conversation(conv, owned).await;
+        }
+        if local {
+            crate::gateway::profile::forget(&self.options, id).await;
         }
         lock(&self.runs.tasks).remove(id);
         let session = match row {

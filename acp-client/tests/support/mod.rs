@@ -617,6 +617,10 @@ pub async fn boot_with_options(
     options
         .uploads_cache
         .get_or_insert_with(|| uploads.path().to_path_buf());
+    // A deletion must never clean up profiles from the working directory.
+    options
+        .gateway_profiles
+        .get_or_insert_with(|| uploads.path().join("gateway-profiles"));
     let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();

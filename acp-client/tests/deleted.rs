@@ -210,3 +210,43 @@ async fn deletion_during_the_first_save_leaves_no_turn_to_resume() {
     assert_eq!(s.host.state_value(SESSION_SCOPE, "old"), None);
     s.manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn deletion_removes_only_the_deleted_chats_private_gateway_folders() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("profiles");
+    let mut options = support::options(fast_run(), None);
+    options.gateway_profiles = Some(root.clone());
+    let s = support::boot_with_options(json!({"prompts":[reply()]}), json!({}), json!({}), options)
+        .await;
+    s.host.answer("session::get", Value::Null);
+    idle(&s, "old").await;
+    let hash = |id: &str| format!("{:x}", Sha256::digest(id.as_bytes()));
+    let entry = root.join("cline/fake");
+    let old = entry.join(hash("old"));
+    let other = entry.join(hash("other"));
+    let shared = root.join("goose/fake").join(hash("old"));
+    let outside = dir.path().join("outside").join(hash("old"));
+    for path in [&old, &other, &shared, &outside] {
+        fs::create_dir_all(path.join("data")).unwrap();
+        fs::write(path.join("data/session"), "kept").unwrap();
+    }
+    #[cfg(unix)]
+    symlink(&other, old.join("link")).unwrap();
+    #[cfg(unix)]
+    symlink(dir.path().join("outside"), root.join("cline/another")).unwrap();
+    delete(&s, "old").await;
+    assert!(!old.exists());
+    for path in [&other, &shared, &outside] {
+        assert_eq!(
+            fs::read_to_string(path.join("data/session")).unwrap(),
+            "kept"
+        );
+    }
+    s.manager.shutdown().await;
+}

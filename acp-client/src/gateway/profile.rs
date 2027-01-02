@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod cleanup;
+pub(crate) use cleanup::forget;
 mod picker;
 pub(crate) use picker::append;
 use sha2::{Digest, Sha256};
@@ -97,13 +99,16 @@ impl Kind {
         PROFILES.iter().copied().find(|kind| (kind.matches)(entry))
     }
 
-    pub(crate) fn home(&self, options: &ManagerOptions, entry: &AgentEntry) -> PathBuf {
+    fn root(&self, options: &ManagerOptions) -> PathBuf {
         options
             .gateway_profiles
             .clone()
             .unwrap_or_else(|| iii_worker_paths::resolve_path("data/acp-client"))
             .join(self.name)
-            .join(&entry.key)
+    }
+
+    pub(crate) fn home(&self, options: &ManagerOptions, entry: &AgentEntry) -> PathBuf {
+        self.root(options).join(&entry.key)
     }
 
     pub(crate) fn chat_home(
@@ -114,7 +119,7 @@ impl Kind {
     ) -> PathBuf {
         let root = self.home(options, entry);
         if self.per_chat {
-            root.join(format!("{:x}", Sha256::digest(chat.as_bytes())))
+            root.join(chat_folder(chat))
         } else {
             root
         }
@@ -123,6 +128,10 @@ impl Kind {
     fn provider(&self, speaks: Speaks) -> Option<&'static str> {
         self.provider.map(|name| name(speaks))
     }
+}
+
+fn chat_folder(chat: &str) -> String {
+    format!("{:x}", Sha256::digest(chat.as_bytes()))
 }
 
 pub(crate) fn gateway_session(fingerprint: &str) -> bool {
