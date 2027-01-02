@@ -115,7 +115,7 @@ impl Worker {
     /// who got a message, which has an end of its own, is not counted.
     pub(crate) async fn catch_up(self: &Arc<Self>, id: &str) {
         let mut left = 40;
-        while left > 0 {
+        loop {
             let reads = self.with(id, |s| {
                 let looks = s.looks_until.is_some_and(|until| until > Instant::now());
                 s.busy.then_some(looks)
@@ -124,6 +124,9 @@ impl Worker {
                 break;
             };
             if !looks {
+                if left == 0 {
+                    break;
+                }
                 left -= 1;
             }
             sleep_ms(25).await;

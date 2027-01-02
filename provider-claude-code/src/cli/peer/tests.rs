@@ -1235,7 +1235,7 @@ async fn a_name_is_looked_for_in_the_senders_own_folder() {
 // got a message is looked up.
 #[tokio::test(start_paused = true)]
 async fn a_reply_waits_for_who_got_the_message() {
-    use tokio::time::{Duration, Instant, sleep};
+    use tokio::time::{Duration, Instant, sleep_until};
     const NAME: &str = "Release checklist";
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("slot");
@@ -1253,18 +1253,25 @@ async fn a_reply_waits_for_who_got_the_message() {
     assert_eq!(*seen.lock().unwrap(), Some(true), "while it is looked up");
     assert_eq!(looks(&w), Some(false), "and not after");
 
-    // The reader is at it for `reads`, and for `lookup` of that it looks up.
-    for (reads, lookup, waits) in [(2_500, 2_500, 2_500), (2_500, 500, 1_500), (600, 0, 600)] {
+    // The reader is at it for `reads`, and looks up from `begins` to `ends`
+    // of that: also when that begins as the rest of the wait is about to end.
+    for (reads, begins, ends, waits) in [
+        (2_500, 0, 2_500, 2_500),
+        (1_900, 990, 1_900, 1_900),
+        (2_500, 0, 500, 1_500),
+        (600, 0, 0, 600),
+    ] {
         let now = Instant::now();
-        w.with("c1", |s| {
-            s.busy = true;
-            s.looks_until = Some(now + Duration::from_millis(lookup));
-        });
+        let at = move |ms: u64| now + Duration::from_millis(ms);
+        w.with("c1", |s| s.busy = true);
         let reader = w.clone();
         let done = tokio::spawn(async move {
-            sleep(Duration::from_millis(reads)).await;
+            sleep_until(at(begins)).await;
+            reader.with("c1", |s| s.looks_until = Some(at(ends)));
+            sleep_until(at(reads)).await;
             reader.with("c1", |s| s.busy = false);
         });
+        tokio::task::yield_now().await;
         w.catch_up("c1").await;
         let waited = now.elapsed().as_millis() as u64;
         assert!(waited.abs_diff(waits) <= 50, "{waited} of {waits} ms");
