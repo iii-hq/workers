@@ -1,5 +1,8 @@
 // A vault and settings that are none: both in the memory of the test.
 
+fn actor(): String? = Some(mode("caller"))
+fn from_our_route(): Bool = mode("route") != ""
+
 resource Vault = memory<String>() aside
 resource Stored = memory<Json>() aside
 fn ask_vault(id: String, input: Json): Json throws VaultError {

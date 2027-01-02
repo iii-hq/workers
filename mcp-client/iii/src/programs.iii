@@ -81,9 +81,8 @@ fn exit_text(e: ExitInfo, last: String?): String {
   const head = e.code.or(None) ?> { Some(c) => "exited with code ${c}", None => e.signal.or(None) ?> { Some(s) => "killed by signal ${s}", None => "exited" } }
   return last ?> { Some(l) => "${head}: ${l}", None => head }
 }
-/// Who waits for an answer hears that there is none any more.
 fn program_over(conn: String, p: Pipe, e: ExitInfo) {
-  Closed.set(conn, true)
+  conn_over(conn)
   note_exit(p.server, e)
   Servers.get(p.server) ?> { Some(s) if s.conn == conn => leave_ready(p.server, Unavailable, AtConnect, Exited, exit_text(e, p.last)), _ => {} }
 }
@@ -120,12 +119,12 @@ fn program_up(name: String, run: Int, command: String, args: Word[], vars: Named
     Ok(g) => g
     Err(e) => {
       // When it takes no more it is over, and how comes a moment later.
-      if e.code == "OtherError" && ended_as(conn) == None { over_of(conn).take(END_WITHIN) ?> { _ => {} } }
+      if e.code == "other_error" && ended_as(conn) == None { over_of(conn).take(END_WITHIN) ?> { _ => {} } }
       const over = ended_as(conn)
       close_conn(conn) with { wait: false }
       over ?> {
         Some(text) => fail(name, run, Unavailable, AtConnect, Exited, text)
-        None => fail(name, run, Unavailable, AtConnect, HandshakeFailed, if e.code == "Silent" { "no MCP handshake after ${START_WITHIN / 1000} s" } else { "MCP handshake failed: ${e.message}" })
+        None => fail(name, run, Unavailable, AtConnect, HandshakeFailed, if e.code == "silent" { "no MCP handshake after ${START_WITHIN / 1000} s" } else { "MCP handshake failed: ${e.message}" })
       }
       throw NotUp { wait: None }
     }
@@ -137,9 +136,9 @@ fn note_start(name: String, pid: Int?) {
 fn greet_program(c: Conn, until: Int): Greeting throws McpError {
   const key = "${c.id} 0"
   Waited.set(key, true)
-  using over = key then { Waited.delete(over); Arrived.delete(over) }
+  using over = key then { Waited.delete(over); answer_box(over).close() }
   tell_program(c, hello_of(), until)
-  const v = arrived(c, key, until)
+  const v = arrived(key, until)
   const result = if v.get("error") != None { result_in(v) } else { v.get("result").filter(r => is_object(r) && r.text_at("protocolVersion") != None) ?> { Some(r) => r, None => throw BadAnswer { why: "unexpected response" } } }
   const now_ = Conn { ..c, protocol: result.text_at("protocolVersion").or("") }
   tell_program(now_, { jsonrpc: "2.0", method: "notifications/initialized" }, until)
@@ -166,7 +165,7 @@ test "what a program writes" {
   Waited.set("c 1", true)
   hide("s", "s3cr3t")
   expect hear_program("c", Line { text: "no" }) && hear_program("c", Line { text: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"a\":\"é\"}}" })
-  expect Arrived.get("c 1").then(v => v.get("result")) == Some({ a: "é" })
+  expect answer_box("c 1").take(0).then(v => v.get("result")) == Some({ a: "é" })
   expect hear_program("c", ErrorLine { text: "one" }) && hear_program("c", ErrorLine { text: "key s3cr3t" })
   expect ring_of("s").lines.len() == 2 && ring_of("s").lines[0].text == "one" && !ring_of("s").lines[1].text.contains("s3cr3t")
   expect !hear_program("c", Said::Ended { well: false, code: 3, signal: None, how: "", lost: false, errors: "" })

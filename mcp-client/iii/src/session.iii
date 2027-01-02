@@ -3,22 +3,21 @@
 
 const VERSION = "0.2.7"
 const SPEAKS = "2025-11-25"
-const JSON_MOST = 16777216
-const EVENT_MOST = 16777216
 const ERROR_MOST = 65536
 const AFTER_MOST = 128
 const AT_ONCE = 16
 const REDIRECTS = 10
 const CONTROL_WITHIN = 5000
 const GET_WITHIN = 30000
+const LOOK_EVERY = 500
 const FOREVER = 1000000000000
 
 /// `signer`: the sign-in whose token each request carries, or "". `session`: what the server calls this connection, or "".
 type Conn = { id: String, server: String, url: Web, headers: Header[], signer: String, session: String, protocol: String, generation: String? }
 resource Conns = memory<Conn>() aside
 resource Numbers = memory<Int>() aside
-/// What the server said, by the connection and the number of the request.
-resource Arrived = memory<Json>() aside
+/// Where the answer to a request goes, by the connection and the number of the request. `null`: the connection is over.
+fn answer_box(key: String): Mailbox<Json> = mailbox("answer ${key}")
 
 enum McpError {
   /// A JSON-RPC error: it was heard and not done.
@@ -45,17 +44,17 @@ fn exchange(c: Conn, g: Going, until: Int): Coming throws McpError {
   const t = token ?> { Some(t) => t, None => { return judged(asked_once(g, until)) } }
   const r = asked_once(with_header(g, bearer(t)), until)
   if r.status != 401 || header_in(r.headers, "www-authenticate") == None { return judged(r) }
-  const fresh = renewed(c.signer) ?> { Ok(f) => f, Err(NotSignedIn) => t, Err(VaultSilent { why: _ }) => { r.c.close(); throw SignInLost { vault: true } }, Err(_) => { r.c.close(); throw SignInLost { vault: false } } }
+  const fresh = renewed(c.signer) ?> { Ok(f) => f, Err(NotSignedIn) => t, Err(VaultSilent { why: _ }) => { let_go(r.id); throw SignInLost { vault: true } }, Err(_) => { let_go(r.id); throw SignInLost { vault: false } } }
   if fresh == t { return judged(r) }
-  r.c.close()
+  let_go(r.id)
   return judged(asked_once(with_header(g, bearer(fresh)), until))
 }
 fn with_header(g: Going, h: Header): Going = Going { ..g, headers: g.headers.concat([h]) }
 fn asked_once(g: Going, until: Int): Coming throws McpError = fetch(g, until) ?> { Ok(r) => r, Err(e) => throw lost(e.code, e.message) }
 fn lost(code: String, why: String): McpError = code ?> {
-  "TooSlow" => Silent
-  "CutOff" => OtherError { why: "Transport closed" }
-  "TooLong" => OtherError { why }
+  "too_slow" => Silent
+  "session_over" => OtherError { why: "Transport closed" }
+  "too_long" => OtherError { why }
   _ => NotReached { why }
 }
 /// Only within the same origin, and only with what keeps the request as it is.
@@ -64,7 +63,7 @@ fn followed(first: Going, until: Int): Coming throws McpError {
   for _ in 0..REDIRECTS + 1 {
     const r = asked_once(g, until)
     const to = if r.status == 307 || r.status == 308 { header_in(r.headers, "location").then(l => joined_url(g.url, l)).filter(u => same_origin(u, first.url)) } else { None }
-    to ?> { Some(u) => { r.c.close(); g = Going { ..g, url: u } }, None => { return r } }
+    to ?> { Some(u) => { let_go(r.id); g = Going { ..g, url: u } }, None => { return r } }
   }
   throw NotReached { why: "exceeded ${REDIRECTS} redirects" }
 }
@@ -72,7 +71,7 @@ fn followed(first: Going, until: Int): Coming throws McpError {
 fn judged(r: Coming): Coming throws McpError {
   if r.status != 401 && r.status != 403 { return r }
   const h = header_in(r.headers, "www-authenticate") ?> { Some(h) => h, None => { return r } }
-  r.c.close()
+  let_go(r.id)
   if r.status == 401 { throw Challenged { header: h } }
   throw Scoped { scope: scope_in(h) }
 }
@@ -85,9 +84,13 @@ fn status_error(r: Coming): McpError? {
   if r.status != 429 && r.status < 500 { return None }
   return Some(HttpStatus { status: r.status, after: header_in(r.headers, "retry-after").filter(a => a.len() <= AFTER_MOST) })
 }
-fn status_line(status: Int): String {
-  const reason = reason_of(status)
-  return "HTTP ${status} ${if reason == "Status" { "<unknown status code>" } else { reason }}"
+fn status_line(status: Int): String = "HTTP ${status} ${reason_of(status)}"
+fn reason_of(status: Int): String = status ?> {
+  100 => "Continue", 101 => "Switching Protocols", 200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non Authoritative Information", 204 => "No Content", 205 => "Reset Content", 206 => "Partial Content"
+  300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
+  400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed", 413 => "Payload Too Large", 415 => "Unsupported Media Type", 418 => "I'm a teapot", 421 => "Misdirected Request", 422 => "Unprocessable Entity", 426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large"
+  500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout"
+  _ => "<unknown status code>"
 }
 fn headers_for(c: Conn): Header[] {
   let out: Header[] = [{ name: "accept", value: "text/event-stream, application/json" }]
@@ -107,30 +110,30 @@ fn post(c: Conn, message: Json, until: Int): Posted throws McpError {
   const slot = Numbers.get("posts ${c.id}").or(0)
   Numbers.set("posts ${c.id}", slot + 1)
   using t = turn("post ${c.id} ${slot % AT_ONCE}") then t.give()
-  const g = Going { method: "POST", url: c.url, headers: headers_for(c).concat([{ name: "content-type", value: "application/json" }]), body: message.text(), of: c.id, only: None }
+  const g = Going { method: "POST", url: c.url, headers: headers_for(c).concat([{ name: "content-type", value: "application/json" }]), body: message.text(), of: c.id }
   const r = exchange(c, g, until)
-  if r.status == 202 || r.status == 204 { r.c.close(); return Taken }
-  if r.status == 404 && c.session != "" { r.c.close(); return Forgotten }
+  if r.status == 202 || r.status == 204 { let_end(r.id) with { wait: false }; return Taken }
+  if r.status == 404 && c.session != "" { let_go(r.id); return Forgotten }
   const kind = kind_of(r)
   const session = header_in(r.headers, "mcp-session-id").or("")
-  if !is_ok(r) { return One { message: refusal_of(r, c.id, kind == "application/json", until), session } }
+  if !is_ok(r) { return One { message: refusal_of(r, kind == "application/json", until), session } }
   if kind == "text/event-stream" && (awaits || header_in(r.headers, "content-length") != Some("0")) { return Flow { r, session } }
   if kind == "application/json" {
-    const text = readable(body_in(r, c.id, JSON_MOST, until))
-    const v = text.json() ?> { Some(v) if is_message(v) => v, _ => { if !awaits { return Taken }; throw BadAnswer { why: "could not parse JSON response as ServerJsonRpcMessage" } } }
+    const v = body_in(r, until).json() ?> { Some(v) if is_message(v) => v, _ => { if !awaits { return Taken }; throw BadAnswer { why: "could not parse JSON response as ServerJsonRpcMessage" } } }
     return One { message: v, session }
   }
-  r.c.close()
+  let_go(r.id)
   if !awaits { return Taken }
   throw OtherError { why: "Unexpected content type: ${header_in(r.headers, "content-type") ?> { Some(k) => "Some(${json_of_text(k).text()})", None => "None" }}" }
 }
-fn body_in(r: Coming, of: String, most: Int, until: Int): Bytes throws McpError = all_of(r, of, most, false, until) ?> { Ok(b) => b, Err(e) => throw lost(e.code, e.message) }
+fn body_in(r: Coming, until: Int): String throws McpError = body_of(r, until) ?> { Ok(b) => b, Err(e) => throw lost(e.code, e.message) }
 /// A JSON-RPC error can come with any status but that of a refused sign-in, and then it is the answer.
-fn refusal_of(r: Coming, of: String, is_json: Bool, until: Int): Json throws McpError {
+fn refusal_of(r: Coming, is_json: Bool, until: Int): Json throws McpError {
   const status = status_error(r)
-  if r.status == 429 || !is_json { status ?> { Some(e) => { r.c.close(); throw e }, None => {} } }
+  if r.status == 429 || !is_json { status ?> { Some(e) => { let_go(r.id); throw e }, None => {} } }
   const plain = is_json && r.status != 401 && r.status != 403
-  const body = all_of(r, of, if plain { JSON_MOST } else { ERROR_MOST }, !plain, until) ?> { Ok(b) => readable(b), Err(TooLong { most: _ }) => "", Err(e) => throw lost(e.code, e.message) }
+  const whole = body_of(r, until) ?> { Ok(b) => b, Err(TooLong { most: _ }) => "", Err(e) => throw lost(e.code, e.message) }
+  const body = if plain || whole.len() <= ERROR_MOST { whole } else { whole.bytes().slice(0, ERROR_MOST).lossy() }
   if plain { body.json() ?> { Some(v) if v.get("error").map(e => is_object(e)).or(false) => { return v }, _ => {} } }
   status ?> { Some(e) => throw e, None => {} }
   throw BadAnswer { why: "${status_line(r.status)}: ${body}" }
@@ -138,48 +141,21 @@ fn refusal_of(r: Coming, of: String, is_json: Bool, until: Int): Json throws Mcp
 
 // ── a stream of events
 
-type Event = { data: String, id: String? }
-/// `open`: pieces of a line whose end has not come.
-type Events = { r: Coming, open: Bytes[], size: Int, data: String[], id: String?, last: String?, wait: Int?, ready: Event[] }
-fn events_of(r: Coming): Events = { r, open: [], size: 0, data: [], id: None, last: None, wait: None, ready: [] }
-/// The next one. None when the stream is over. `Silent` when none came for a moment.
-fn next_event(mut s: Events, of: String, until: Int): Event? throws FetchError {
-  if !s.ready.is_empty() { return Some(s.ready.remove(0)) }
-  const b = next_part(mut s.r, of, until) ?> { Ok(Some(b)) => b, Ok(None) => { return None }, Err(e) => throw e }
-  if b.len() == 0 { return Some({ data: "", id: None }) }
-  s.size += b.len()
-  if s.size > EVENT_MOST { throw TooLong { most: EVENT_MOST } }
-  s.open.push(b)
-  const end = last_line_end(b)
-  if end == 0 { return Some({ data: "", id: None }) }
-  const whole = joined(s.open)
-  const cut = whole.len() - (b.len() - end)
-  s.open = if end == b.len() { [] } else { [b.slice(end, b.len())] }
-  for line in readable(whole.slice(0, cut)).replace("\r\n", "\n").split("\n").drop_last_() { take_line(mut s, line) }
-  return Some(if s.ready.is_empty() { { data: "", id: None } } else { s.ready.remove(0) })
-}
-fn drop_last_(all: String[]): String[] = all.take(all.len() - 1)
-fn last_line_end(b: Bytes): Int {
-  let i = b.len()
-  while i > 0 { if b.at(i - 1) == 10 { return i }; i -= 1 }
-  return 0
-}
-fn take_line(mut s: Events, line: String) {
-  if line == "" {
-    if !s.data.is_empty() || s.id != None { s.ready.push({ data: s.data.join("\n"), id: s.id }) }
-    s.data = []
-    s.id = None
-    s.size = 0
-    return
-  }
-  const field = line.before(":")
-  const value = if line.contains(":") { line.after(":") } else { "" }
-  const v = if value.starts_with(" ") { value.slice(1, value.len()) } else { value }
-  field ?> {
-    "data" => s.data.push(v)
-    "id" => { s.id = Some(v); s.last = Some(v) }
-    "retry" => { if v.matches("^[0-9]{1,9}$") { s.wait = v.int() } }
-    _ => {}
+/// `last`: where to go on from, and `wait`: how many ms before that, as the server said.
+type Events = { r: Coming, last: String?, wait: Int? }
+fn events_of(r: Coming): Events = { r, last: None, wait: None }
+/// What the next one says. None when the stream is over.
+fn next_event(mut s: Events, until: Int): String? throws FetchError {
+  while true {
+    next_piece(s.r.id, until)? ?> {
+      Event { event: _, data, id, retry } => {
+        if id != None { s.last = id }
+        if retry != None { s.wait = retry }
+        if data.trim() != "" { return Some(data) }
+      }
+      Over { rest: _ } => { return None }
+      _ => {}
+    }
   }
 }
 
@@ -198,7 +174,7 @@ fn heard_from(c: Conn, v: Json) {
         }
       }
     }
-    None => id ?> { Some(i) => { if Waited.get("${c.id} ${number_of(i)}") != None { Arrived.set("${c.id} ${number_of(i)}", v) } }, None => {} }
+    None => id ?> { Some(i) => { if Waited.get("${c.id} ${number_of(i)}") != None { answer_box("${c.id} ${number_of(i)}").put(v) } }, None => {} }
   }
 }
 /// The requests that somebody still waits for: an answer to another one is for nobody.
@@ -214,11 +190,10 @@ fn reply_to(c: Conn, id: Json, method: String) {
     _ => { error: { code: -32601, message: method } }
   }
   const base: Json = { jsonrpc: "2.0", id }
-  post(c, out.over(base), uptime() + CONTROL_WITHIN) ?> { Ok(Flow { r, session: _ }) => { r.c.close() }, Ok(_) => {}, Err(e) => log.debug("an answer to an MCP server did not arrive", { server: c.server, error: e.code }) }
+  post(c, out.over(base), uptime() + CONTROL_WITHIN) ?> { Ok(Flow { r, session: _ }) => { let_go(r.id) }, Ok(_) => {}, Err(e) => log.debug("an answer to an MCP server did not arrive", { server: c.server, error: e.code }) }
 }
-fn event_heard(c: Conn, e: Event): Bool {
-  if e.data.trim() == "" { return true }
-  e.data.json() ?> { Some(v) if is_message(v) => { heard_from(c, v); return true }, _ => {} }
+fn event_heard(c: Conn, data: String): Bool {
+  data.json() ?> { Some(v) if is_message(v) => { heard_from(c, v); return true }, _ => {} }
   return false
 }
 
@@ -239,12 +214,12 @@ fn listen_to(id: String, session: String) execution { in_order } {
     first = false
     let s = events_of(r)
     while true {
-      next_event(mut s, id, uptime() + FOREVER) ?> {
-        Ok(Some(e)) => { if e.data != "" { times = 0 }; if Conns.get(id).map(x => x.session == session).or(false) { event_heard(c, e) } else { s.r.c.close(); return } }
+      next_event(mut s, uptime() + FOREVER) ?> {
+        Ok(Some(e)) => { times = 0; if Conns.get(id).map(x => x.session == session).or(false) { event_heard(c, e) } else { let_go(s.r.id); return } }
         _ => break
       }
     }
-    s.r.c.close()
+    let_go(s.r.id)
     last = s.last ?> { Some(l) => Some(l), None => last }
     times = wait_again(times, s.wait, id)
   }
@@ -252,15 +227,15 @@ fn listen_to(id: String, session: String) execution { in_order } {
 /// Twice as long each time, unless the server says how long.
 fn wait_again(times: Int, said_: Int?, id: String): Int {
   let left = said_.or(1000 * (2).pow(min(times, 22)))
-  while left > 0 && !is_closed(id) { pause(min(left, LOOK_EVERY)); left -= LOOK_EVERY }
+  while left > 0 && !is_closed(id) { sleep(min(left, LOOK_EVERY)); left -= LOOK_EVERY }
   return times + 1
 }
 fn get_stream(c: Conn, last: String?): Coming throws McpError {
   const more: Header[] = last ?> { Some(l) => [{ name: "last-event-id", value: l }], None => [] }
-  const r = exchange(c, { method: "GET", url: c.url, headers: headers_for(c).concat(more), body: "", of: c.id, only: None }, uptime() + GET_WITHIN)
-  if r.status == 405 { r.c.close(); throw HttpStatus { status: 405, after: None } }
-  if !is_ok(r) { const e = status_error(r).or(BadAnswer { why: status_line(r.status) }); r.c.close(); throw e }
-  if !["text/event-stream", "application/json"].contains(kind_of(r)) { r.c.close(); throw OtherError { why: "Unexpected content type" } }
+  const r = exchange(c, { method: "GET", url: c.url, headers: headers_for(c).concat(more), body: "", of: c.id }, uptime() + GET_WITHIN)
+  if r.status == 405 { let_go(r.id); throw HttpStatus { status: 405, after: None } }
+  if !is_ok(r) { const e = status_error(r).or(BadAnswer { why: status_line(r.status) }); let_go(r.id); throw e }
+  if !["text/event-stream", "application/json"].contains(kind_of(r)) { let_go(r.id); throw OtherError { why: "Unexpected content type" } }
   return r
 }
 
@@ -274,9 +249,9 @@ fn rpc(id: String, method: String, params: Json?, within: Int): Json throws McpE
   Numbers.set(id, n)
   const key = "${id} ${n}"
   Waited.set(key, true)
-  using over = key then { Waited.delete(over); Arrived.delete(over) }
+  using over = key then { Waited.delete(over); answer_box(over).close() }
   const base: Json = { jsonrpc: "2.0", id: n, method }
-  const message = params ?> { Some(p) => base.over({ params: p }), None => base }
+  const message = base.over({ params: params.or({}).over({ _meta: { progressToken: n - 1 } }) })
   const v = answer_from(c, key, message, until)? ?> { Some(v) => v, None => answer_again(c, key, message, until)? }
   return result_in(v)
 }
@@ -292,38 +267,35 @@ fn result_in(v: Json): Json throws McpError {
 fn answer_from(c: Conn, key: String, message: Json, until: Int): Json? throws McpError {
   post(c, message, until)? ?> {
     One { message: v, session: _ } => { return Some(v) }
-    Taken => { return Some(arrived(c, key, until)?) }
+    Taken => { return Some(arrived(key, until)?) }
     Flow { r, session: _ } => { return Some(from_stream(c, key, r, until)?) }
     Forgotten => { return None }
   }
 }
 /// It took the request, and answers on another stream.
-fn arrived(c: Conn, key: String, until: Int): Json throws McpError {
-  while true {
-    Arrived.get(key) ?> { Some(v) => { return v }, None => {} }
-    if is_closed(c.id) { throw OtherError { why: "Transport closed" } }
-    if uptime() >= until { throw Silent }
-    pause(20)
-  }
+fn arrived(key: String, until: Int): Json throws McpError {
+  const v = answer_box(key).take(max(until - uptime(), 0)) ?> { Some(v) => v, None => throw Silent }
+  if v == null { throw OtherError { why: "Transport closed" } }
+  return v
 }
 fn from_stream(c: Conn, key: String, first: Coming, until: Int): Json throws McpError {
   let s = events_of(first)
   let times = 0
   while true {
-    next_event(mut s, c.id, until) ?> {
-      Ok(Some(e)) => { if !event_heard(c, e) { s.r.c.close(); throw OtherError { why: "Transport closed" } } }
+    next_event(mut s, until) ?> {
+      Ok(Some(e)) => { if !event_heard(c, e) { let_go(s.r.id); throw OtherError { why: "Transport closed" } } }
       Ok(None) | Err(NoWay { why: _ }) => {
-        s.r.c.close()
+        let_go(s.r.id)
         // Without the name of an event there is nothing to go on from.
         if s.last == None { throw OtherError { why: "Transport closed" } }
         times = wait_again(times, s.wait, c.id)
         if uptime() >= until { throw Silent }
         const last = s.last
-        get_stream(c, last) ?> { Ok(r) => { s = Events { ..events_of(r), last } }, Err(Challenged { header: _ }) | Err(Scoped { scope: _ }) | Err(HttpStatus { status: 405, after: _ }) => throw OtherError { why: "Transport closed" }, Err(_) => {} }
+        get_stream(c, last) ?> { Ok(r) => { s = { r, last, wait: None } }, Err(Challenged { header: _ }) | Err(Scoped { scope: _ }) | Err(HttpStatus { status: 405, after: _ }) => throw OtherError { why: "Transport closed" }, Err(_) => {} }
       }
-      Err(e) => { s.r.c.close(); throw lost(e.code, e.message) }
+      Err(e) => { let_go(s.r.id); throw lost(e.code, e.message) }
     }
-    Arrived.get(key) ?> { Some(v) => { s.r.c.close(); return v }, None => {} }
+    answer_box(key).take(0) ?> { Some(v) => { let_end(s.r.id) with { wait: false }; return v }, None => {} }
   }
 }
 
@@ -348,7 +320,7 @@ fn greet_server(c: Conn, until: Int): Greeting throws McpError {
   const now_ = Conn { ..c, session: first.session, protocol: result.text_at("protocolVersion").or("") }
   const ready: Json = { jsonrpc: "2.0", method: "notifications/initialized" }
   post(now_, ready, until)? ?> {
-    Flow { r, session: _ } => { r.c.close(); throw BadAnswer { why: "expect accepted or json" } }
+    Flow { r, session: _ } => { let_go(r.id); throw BadAnswer { why: "expect accepted or json" } }
     Forgotten => throw OtherError { why: "Session expired (HTTP 404)" }
     _ => {}
   }
@@ -358,10 +330,9 @@ type First = { v: Json, session: String }
 fn first_answer(c: Conn, r: Coming, until: Int): Json throws McpError {
   let s = events_of(r)
   while true {
-    const e = next_event(mut s, c.id, until) ?> { Ok(Some(e)) => e, Ok(None) => { s.r.c.close(); throw BadAnswer { why: "empty sse stream" } }, Err(e) => { s.r.c.close(); throw lost(e.code, e.message) } }
-    if e.data.trim() == "" { continue }
-    const v = e.data.json() ?> { Some(v) if is_message(v) => v, _ => { s.r.c.close(); throw BadAnswer { why: "no JSON" } } }
-    if v.get("method") == None { s.r.c.close(); return v }
+    const e = next_event(mut s, until) ?> { Ok(Some(e)) => e, Ok(None) => { let_go(s.r.id); throw BadAnswer { why: "empty sse stream" } }, Err(e) => { let_go(s.r.id); throw lost(e.code, e.message) } }
+    const v = e.json() ?> { Some(v) if is_message(v) => v, _ => { let_go(s.r.id); throw BadAnswer { why: "no JSON" } } }
+    if v.get("method") == None { let_end(s.r.id) with { wait: false }; return v }
   }
 }
 /// Connects to a server, and gives its hello. From then on it is heard until `close_conn`.
@@ -387,19 +358,24 @@ fn begin_again(old: Conn, until: Int): Conn throws McpError {
   if g.c.session != "" { listen_to(g.c.id, g.c.session) with { wait: false } }
   return g.c
 }
+/// Who waits for an answer hears that there is none any more.
+fn conn_over(id: String) {
+  close_all(id)
+  for key in Waited.keys() { if key.starts_with("${id} ") { answer_box(key).put(null) } }
+}
 fn close_conn(id: String) {
   const c = Conns.get(id) ?> { Some(c) => c, None => { return } }
   Conns.delete(id)
-  Closed.set(id, true)
+  conn_over(id)
   end_pipe(id)
   Numbers.delete(id)
   Numbers.delete("posts ${id}")
   if c.session != "" {
     // This one is for the session, and it goes on without the connection that it ends.
-    exchange(c, { method: "DELETE", url: c.url, headers: headers_for(c), body: "", of: "", only: None }, uptime() + CONTROL_WITHIN) ?> { Ok(r) => { r.c.close() }, Err(e) => log.debug("the session of an MCP server was not ended", { server: c.server, error: e.code }) }
+    exchange(c, { method: "DELETE", url: c.url, headers: headers_for(c), body: "", of: "" }, uptime() + CONTROL_WITHIN) ?> { Ok(r) => let_end(r.id), Err(e) => log.debug("the session of an MCP server was not ended", { server: c.server, error: e.code }) }
   }
   // By then nothing looks at it any more.
-  pause(CALL_WITHIN)
+  sleep(CALL_WITHIN)
   Closed.delete(id)
 }
 

@@ -40,7 +40,7 @@ fn let_in(l: Listener) {
 fn visit(c: Connection) {
   using open = c then open.close()
   while true {
-    const a = next_request(c, -1) ?> { Ok(a) => a, Err(e) => { refuse(c, e.code ?> { "Gone" => Gone, "HeadTooLarge" => HeadTooLarge, _ => NoRequest { why: e.message } }); return } }
+    const a = next_request(c, -1) ?> { Ok(a) => a, Err(e) => { refuse(c, e.code ?> { "gone" => Gone, "head_too_large" => HeadTooLarge, _ => NoRequest { why: e.message } }); return } }
     const r = visited(c, a)
     const sent_ = r.rpc ?> { Some(rpc) => answer_json(c, a, r.status, r.headers, rpc), None => answer(c, a, r.status, r.headers, "".bytes()) }
     // What was not read of a body is not read as the next request.

@@ -145,7 +145,7 @@ fn run_server(name: String, run: Int) {
     const began = held != None || s.status.stage == Some(AtConnect) || s.status.stage == Some(AtTools)
     const ms = wait ?> { Some(w) => w, None => if is_stdio(s) && began { scheduled(name, held.or(false)) } else { const w = again; again = min(w * 2, AGAIN_MOST); w } }
     let left = ms
-    while left > 0 && is_run(name, run) { pause(min(left, LOOK_EVERY)); left -= LOOK_EVERY }
+    while left > 0 && is_run(name, run) { sleep(min(left, LOOK_EVERY)); left -= LOOK_EVERY }
     Servers.get(name) ?> { Some(s) if s.run == run => Servers.set(name, Server { ..s, facts: Facts { ..s.facts, next_restart_at: None } }), _ => {} }
   }
 }
@@ -164,7 +164,7 @@ fn hold(name: String, run: Int): Bool {
   return now_.steady
 }
 fn steady_after(name: String, run: Int, conn: String) {
-  pause(STABLE_AFTER)
+  sleep(STABLE_AFTER)
   const s = Servers.get(name) ?> { Some(s) if s.run == run && s.status.state == Ready => s, _ => { return } }
   Servers.set(name, Server { ..s, steady: true, facts: if is_stdio(s) { with_fresh_budget(s.facts) } else { s.facts } })
   if is_stdio(s) { emit(name, ProcessOf) }
@@ -530,19 +530,20 @@ fn relist_templates(name: String) {
 fn reconcile(name: String, wanted: Wanted[], ours: (String) => Bool): Bool {
   const old = Registered.list().filter(w => w.server == name && (ours(w.def.id) || wanted.any(n => n.def.id == w.def.id))).map(w => w.def)
   const p = plan_of(old, wanted.map(w => w.def))
-  for id in p.remove { Registered.delete(id); withdraw_own(id) }
+  for id in p.remove { Registered.delete(id); take_back(id) }
   for id in p.change.concat(p.add) {
     const w = wanted.find(w => w.def.id == id) ?> { Some(w) => w, None => continue }
-    if Registered.get(id) != None { withdraw_own(id) }
+    if Registered.get(id) != None { take_back(id) }
     Registered.set(id, w)
-    offer_own({ type: "registerfunction", id, description: w.def.description, request_format: w.def.request_format, response_format: w.def.response_format, metadata: w.def.metadata })
+    offer(call_server, id, given: { id }, about: w.def.description, metadata: w.def.metadata, request: w.def.request_format, response: w.def.response_format)
   }
   for id in p.no_longer_read_only { log.warn("`${id}` is no longer marked read-only by its server; an approval-gate allow rule for it stays in force until someone updates the rules") }
   const changed = !(p.remove.is_empty() && p.change.is_empty() && p.add.is_empty())
   if changed { emit(name, ToolsOf) }
   return changed
 }
-fn unregister_all(name: String) { for w in Registered.list() { if w.server == name { Registered.delete(w.def.id); withdraw_own(w.def.id) } } }
+fn take_back(id: String) { const gone = withdraw(id); if !gone { log.debug("a function was not there any more", { id }) } }
+fn unregister_all(name: String) { for w in Registered.list() { if w.server == name { Registered.delete(w.def.id); take_back(w.def.id) } } }
 
 // ── a call
 
@@ -616,7 +617,7 @@ fn reopened(s: Server, entry: Entry): String? {
   }
   return done
 }
-fn close_later(conn: String) { pause(OLD_CONN_FOR); close_conn(conn) }
+fn close_later(conn: String) { sleep(OLD_CONN_FOR); close_conn(conn) }
 
 enum CallFailed { CallFailed { why: String } says "${why}" }
 /// Asks the server on behalf of a caller. A refused credential is read again once, and then the call goes out again.
@@ -642,9 +643,9 @@ fn ask_server(name: String, first: String, method: String, params: Json?, within
   }
 }
 /// Calls one of the functions that a server has in the mesh.
-fn call_server(id: String, input: Json): Json throws CallFailed {
-  const w = Registered.get(id) ?> { Some(w) => w, None => throw CallFailed { why: "`${id.before("::")}` MCP server was removed" } }
-  return answer_for(w, input) ?> { Ok(v) => v, Err(e) => throw CallFailed { why: clean(w.server, e.message) } }
+fn call_server(id: String, all input: Json): Json throws Unable {
+  const w = Registered.get(id) ?> { Some(w) => w, None => throw Unable { why: "`${id.before("::")}` MCP server was removed" } }
+  return answer_for(w, input) ?> { Ok(v) => v, Err(e) => throw Unable { why: clean(w.server, e.message) } }
 }
 fn answer_for(w: Wanted, input: Json): Json throws CallFailed {
   const name = w.server

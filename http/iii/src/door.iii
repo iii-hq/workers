@@ -149,7 +149,7 @@ fn serve_connection(c: Connection, public: Bool) {
     if !goes_on || !a.keep || Doors.len() == 0 { return }
   }
 }
-fn refuse_request(c: Connection, e: Failure) = refuse(c, e.code ?> { "Gone" => Gone, "HeadTooLarge" => HeadTooLarge, _ => NoRequest { why: e.message } })
+fn refuse_request(c: Connection, e: Failure) = refuse(c, e.code ?> { "gone" => Gone, "head_too_large" => HeadTooLarge, _ => NoRequest { why: e.message } })
 /// A client that goes away ends the wait for its answer.
 fn watch_connection(c: Connection) {
   while is_there(c, within: 1000) { sleep(20) }

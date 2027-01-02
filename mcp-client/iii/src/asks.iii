@@ -1,5 +1,9 @@
-// What this worker asks the secrets worker and the configuration worker. In a file of its own, as the tests that connect to
-// a server have another one.
+// What this worker asks the secrets worker and the configuration worker, and who asks it. In a file of its own, as the tests
+// that connect to a server have another one.
+
+/// The worker that calls. An observer is none, whatever it observes.
+fn actor(): String? = if observer() != None { None } else { caller().then(c => c.worker_name) }
+fn from_our_route(): Bool = observer() != None && observer() == Route.get("")
 
 fn ask_vault(id: String, input: Json): Json throws VaultError = call(id, input) with { timeout: 10000 } ?> { Ok(r) => r, Err(e) => throw vault_error(e.code, call_words(e.code, e.message)) }
 

@@ -6,6 +6,7 @@
  ],
  "iii": [
   "ide",
+  "iii:http-client",
   "iii:programs"
  ],
  "ready": [

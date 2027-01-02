@@ -51,7 +51,7 @@ fn is_under(host: String, of: String): Bool {
   return name == "*" || name != "" && (host == name || host.ends_with(".${name}"))
 }
 
-type Request = { method: String, url: Url, headers: Header[], body: Bytes }
+type Request = { method: String, url: Url, headers: Header[], body: Bytes, only: Reach[]? }
 /// How an answer starts.
 type Head = { status: Int, reason: String, headers: Header[] }
 fn head_value(h: Head, name: String): String? = h.headers.find(x => x.name == name).map(x => x.value)
@@ -60,14 +60,22 @@ fn is_good(h: Head): Bool = h.status >= 200 && h.status < 300
 type Answer = { c: Connection, place: String, head: Head, left: Int, chunked: Bool, over: Bool, reusable: Bool }
 
 enum HttpError {
+  OutOfReach { address: String, reach: Reach } says "the address ${address} is not one that the call may reach"
   /// A value that would end the header it is in.
   BadHeader { name: String } says "the header ${name} holds a character that no header can hold"
   NotHttp { why: String } says "the answer is no HTTP: ${why}"
 }
 fn place_of(u: Url, proxy: Url?): String = "${if u.tls { "tls" } else { "tcp" }} ${u.host}:${u.port} ${proxy.map(p => url_text(p)).or("")}"
 
-/// A connection to it: one that is free, or a new one. `used`: it served another call before.
-fn connection_to(u: Url): { c: Connection, place: String, proxied: Bool } throws NetError {
+/// A connection to it: one that is free, or a new one. `only`: a name can lead anywhere, so the address counts that it led to.
+/// A proxy looks it up by itself, and then only an address in the URL can be looked at.
+fn connection_to(u: Url, only: Reach[]?): { c: Connection, place: String, proxied: Bool } throws NetError | HttpError {
+  if u.host.matches(r"^(\d+\.){3}\d+$|^\[") { within_reach("${u.host}:${u.port}", only)? }
+  const to = connected(u)
+  if proxy_for(u) == None { within_reach(to.c.peer(), only) ?> { Ok(_) => {}, Err(e) => { to.c.close(); throw e } } }
+  return to
+}
+fn connected(u: Url): { c: Connection, place: String, proxied: Bool } throws NetError {
   const proxy = proxy_for(u)
   const place = place_of(u, proxy)
   const proxied = proxy != None && !u.tls

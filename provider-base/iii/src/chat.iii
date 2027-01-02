@@ -238,7 +238,8 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         a.native_stop = Some("${status} ${reason}".trim())
         []
       }
-      Event { event, data } => on_data(mut a, data, d, event.or(""))
+      // One without data only says where to go on from.
+      Event { event, data } => if data == "" { [] } else { on_data(mut a, data, d, event.or("")) }
       Body { text } => {
         if limit == None && goes_without_priority(mut a, refused.or(0), text, d) { return relay(run, mut a, Call { ..c, body: without(without(c.body, "service_tier"), "speed"), betas: c.betas.filter(b => Some(b) != d.claude.then(w => w.fast_beta)) }, d) }
         if refused == Some(401) && !c.renewed {
@@ -260,6 +261,8 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         const explained = d.explains.find(x => [code, refused.map(s => "${s}"), named.string()].contains(Some(x.code)))
         [limit_reached(a, d, refused.or(0), text).or(broke(a, kind, explained.map(x => if x.reasoned { "${x.why}${reason_in(text)}" } else { x.why }).or(why)))]
       }
+      // It did not ask for the body as it comes.
+      Data { data: _ } => []
       Silence { ms } => if ms >= silence(d) && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [if d.silent_in_calls && !a.parts.is_empty() { heartbeat(a) } else { Ping }] }
       Over { rest } => on_rest(mut a, rest, d)
       Unasked { code, why } => [broke(a, Permanent, code ?> {

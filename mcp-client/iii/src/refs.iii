@@ -37,6 +37,7 @@ fn swap(name: String, expected: String?, value: String): Bool throws VaultError 
   const r = ask_vault("secrets::compare-and-set", input)?
   return r.get("swapped").then(v => v.bool()) ?> { Some(v) => v, None => throw VaultAway { why: "secrets::compare-and-set answered without `swapped`" } }
 }
+fn word_of(v: Json, key: String): String = v.text_at(key).or("")
 fn json_of_text(s: String): Json = s
 /// As the SDK says what went wrong with a call.
 fn call_words(code: String, message: String): String = if code == "TIMEOUT" { "invocation timed out" } else { "remote error (${code}): ${message}" }
@@ -66,3 +67,5 @@ test "references and names of secrets" {
   for no in ["X-Workspace", "MONKEY", "PATH", "Tokens"] { expect !looks_secret(no) }
   expect is_about({ name: Some("A"), ref: None, action: None }, ["env://A"]) && !is_about({ name: Some("A"), ref: Some("secret://A"), action: None }, ["env://A"])
 }
+/// The first that says something.
+fn first_of(a: String?, b: String?): String? = a.filter(x => x != "") ?> { Some(x) => Some(x), None => b.filter(x => x != "") }

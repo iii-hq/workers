@@ -99,7 +99,7 @@ fn serve_connection(c: Connection) {
   while true {
     const a = next_request(c, HEAD_WITHIN) ?> {
       Ok(a) => a
-      Err(e) => { if e.code == "NoRequest" || e.code == "HeadTooLarge" { refuse(c, if e.code == "HeadTooLarge" { HeadTooLarge } else { NoRequest { why: e.message } }) }; return }
+      Err(e) => { if e.code == "no_request" || e.code == "head_too_large" { refuse(c, if e.code == "head_too_large" { HeadTooLarge } else { NoRequest { why: e.message } }) }; return }
     }
     if !serve(c, a) || !a.keep || Open_.len() == 0 { return }
   }

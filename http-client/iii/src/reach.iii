@@ -1,0 +1,78 @@
+// What an address leads to: a URL that somebody else gave can name a machine that only this one can reach.
+
+enum Reach {
+  Everybody "everybody"
+  ThisMachine "this_machine"
+  /// A private network, or that of a provider of connections.
+  PrivateNet "private"
+  /// This very link, where clouds tell a machine its secrets, groups of machines, and what means nothing.
+  NoPlace "special"
+}
+/// `127.0.0.1:443` or `[::1]:443`, as a connection names its other side.
+fn within_reach(address: String, only: Reach[]?) throws HttpError {
+  const host = address.slice(0, address.last_index_of(":").or(address.len()))
+  const reach = reach_of(host)
+  if only.map(all => !all.contains(reach)).or(false) { throw OutOfReach { address: host, reach } }
+}
+fn reach_of(host: String): Reach {
+  const r = if host.starts_with("[") { groups_of(host.slice(1, host.len() - 1)).map(g => reach6(g)) } else { bytes_of(host).map(b => reach4(b)) }
+  return r.or(NoPlace)
+}
+/// `bits`: how many of the first ones say where it is.
+type Net = { from: Int[], bits: Int, reach: Reach }
+const NETS = [
+  Net { from: [127, 0, 0], bits: 8, reach: ThisMachine },
+  { from: [10, 0, 0], bits: 8, reach: PrivateNet },
+  { from: [172, 16, 0], bits: 12, reach: PrivateNet },
+  { from: [192, 168, 0], bits: 16, reach: PrivateNet },
+  { from: [100, 64, 0], bits: 10, reach: PrivateNet },
+  { from: [0, 0, 0], bits: 8, reach: NoPlace },
+  { from: [169, 254, 0], bits: 16, reach: NoPlace },
+  { from: [192, 0, 0], bits: 24, reach: NoPlace },
+  { from: [192, 0, 2], bits: 24, reach: NoPlace },
+  { from: [198, 18, 0], bits: 15, reach: NoPlace },
+  { from: [198, 51, 100], bits: 24, reach: NoPlace },
+  { from: [203, 0, 113], bits: 24, reach: NoPlace },
+  { from: [224, 0, 0], bits: 3, reach: NoPlace },
+]
+fn reach4(b: Int[]): Reach = NETS.find(n => front(b) >> (24 - n.bits) == front(n.from) >> (24 - n.bits)).map(n => n.reach).or(Everybody)
+fn front(b: Int[]): Int = b[0] * 65536 + b[1] * 256 + b[2]
+fn reach6(g: Int[]): Reach {
+  const six = g.take(6)
+  if six == [0, 0, 0, 0, 0, 0] && g[6] == 0 && g[7] < 2 { return if g[7] == 1 { ThisMachine } else { NoPlace } }
+  // These carry an IPv4 address, and a gateway delivers to it.
+  if six == [0, 0, 0, 0, 0, 0xffff] || six == [0x64, 0xff9b, 0, 0, 0, 0] || six == [0, 0, 0, 0, 0, 0] { return reach4(bytes_in(g[6], g[7])) }
+  if g[0] == 0x2002 { return reach4(bytes_in(g[1], g[2])) }
+  if g[0] >> 9 == 0xfc00 >> 9 { return PrivateNet }
+  return if g[0] >> 6 == 0xfe80 >> 6 || g[0] >= 0xfec0 || g[0] == 0x2001 && g[1] == 0 || g.take(3) == [0x64, 0xff9b, 1] { NoPlace } else { Everybody }
+}
+fn bytes_in(a: Int, b: Int): Int[] = [a / 256, a % 256, b / 256, b % 256]
+fn bytes_of(text: String): Int[]? {
+  const all = text.split(".").map(p => if p.matches(r"^(0|[1-9]\d{0,2})$") { p.int().filter(n => n < 256) } else { None }).compact()
+  return if all.len() == 4 && text.count(".") == 3 { Some(all) } else { None }
+}
+/// The eight of an IPv6 address. The last two can stand there as an IPv4 address.
+fn groups_of(text: String): Int[]? {
+  const four = text.split(":").last().or("")
+  const t = if four.contains(".") { const b = bytes_of(four)?; "${text.slice(0, text.len() - four.len())}${(b[0] * 256 + b[1]).text(16)}:${(b[2] * 256 + b[3]).text(16)}" } else { text }
+  const left = hex_in(t.before("::"))?
+  const right = hex_in(if t.contains("::") { t.after("::") } else { "" })?
+  const room = 8 - left.len() - right.len()
+  if if t.contains("::") { room < 1 } else { room != 0 } { return None }
+  return Some(left.concat((0..room).map(_ => 0)).concat(right))
+}
+fn hex_in(text: String): Int[]? {
+  if text == "" { return Some([]) }
+  const all = text.split(":")
+  return if all.all(p => p.matches("^[0-9a-fA-F]{1,4}$")) { Some(all.map(p => p.int_of(16).or(0))) } else { None }
+}
+
+test "where an address leads" {
+  for a in ["127.0.0.1", "127.9.9.9", "[::1]", "[::ffff:127.0.0.1]"] { expect reach_of(a) == ThisMachine }
+  for a in ["10.1.2.3", "172.16.0.1", "172.31.0.1", "192.168.1.1", "100.64.0.1", "[fd00::1]", "[::ffff:10.0.0.1]", "[2002:a00:1::]"] { expect reach_of(a) == PrivateNet }
+  for a in ["169.254.169.254", "0.0.0.0", "224.0.0.1", "255.255.255.255", "198.19.0.1", "[fe80::1]", "[::]", "[ff02::1]", "[::ffff:169.254.169.254]", "[64:ff9b::a9fe:a9fe]", "[64:ff9b:1::1]", "x", "1.2.3", "[1::2::3]", "[1:2]", "01.2.3.4"] { expect reach_of(a) == NoPlace }
+  for a in ["1.1.1.1", "172.32.0.1", "100.128.0.1", "[2606:4700::1111]", "[::ffff:1.1.1.1]"] { expect reach_of(a) == Everybody }
+  expect within_reach("127.0.0.1:80", Some([Everybody, PrivateNet])) throws OutOfReach
+  within_reach("127.0.0.1:80", None)?
+  within_reach("[::1]:80", Some([ThisMachine]))?
+}

@@ -80,7 +80,7 @@ class Mesh:
         for p in s.ps:
             try: p.wait(5)
             except subprocess.TimeoutExpired: p.kill()
-    def logs(s): return {n: open(f"{s.d}/{n}").read()[-3000:] for n in os.listdir(s.d) if n.endswith(".log")}
+    def logs(s): return {n: open(f"{s.d}/{n}").read()[-int(os.environ.get("LOGS_MOST", 3000)):] for n in os.listdir(s.d) if n.endswith(".log")}
 def reason(e):
     """What an error says. Its code is the name of a type in iii, and mostly `invocation_failed` in Rust."""
     try: return json.loads(e.strip().removeprefix("Error: "))["message"].removeprefix("handler error: ")

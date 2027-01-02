@@ -19,13 +19,13 @@ enum OauthError {
 }
 /// What a person reads when a sign-in fails. Nothing of what the other side said is in it.
 fn login_error_text(code: String, message: String): String = code ?> {
-  "WrongIssuer" => "sign-in refused: the answer did not come from the expected authorization server"
-  "CodeRefused" => "sign-in failed: the authorization server refused the code"
-  "AnswerRefused" => "sign-in failed: the authorization response was not accepted"
-  "NoRegistration" => "sign-in could not start: client registration failed; set auth.client_id for this server"
-  "NoPkce" => "sign-in could not start: the authorization server does not support PKCE S256"
-  "NoMetadata" => "sign-in could not start: the server's OAuth metadata could not be read"
-  "VaultSilent" => if message.ends_with(SCOPE_REFUSED) { "sign-in refused: the provider granted more scopes than the entry permits" } else { "the sign-in session could not be saved: the secrets worker did not answer" }
+  "wrong_issuer" => "sign-in refused: the answer did not come from the expected authorization server"
+  "code_refused" => "sign-in failed: the authorization server refused the code"
+  "answer_refused" => "sign-in failed: the authorization response was not accepted"
+  "no_registration" => "sign-in could not start: client registration failed; set auth.client_id for this server"
+  "no_pkce" => "sign-in could not start: the authorization server does not support PKCE S256"
+  "no_metadata" => "sign-in could not start: the server's OAuth metadata could not be read"
+  "vault_silent" => if message.ends_with(SCOPE_REFUSED) { "sign-in refused: the provider granted more scopes than the entry permits" } else { "the sign-in session could not be saved: the secrets worker did not answer" }
   _ => "sign-in failed"
 }
 
@@ -53,30 +53,24 @@ fn new_signer(url: String, k: Keeper): Signer throws OauthError {
 
 fn is_local_name(u: Web): Bool { const h = bare_name(u); return h == "localhost" || h.ends_with(".localhost") }
 fn bare_name(u: Web): String = if u.host.ends_with(".") { u.host.slice(0, u.host.len() - 1) } else { u.host }
-fn is_loop(u: Web): Bool = is_local_name(u) || reach_of(u.host) == Some(Here)
+fn is_loop(u: Web): Bool = is_local_name(u) || reach_of(u.host) == Some(ThisMachine)
 /// What a document names may be on this machine or in this network only if the server is on this machine too.
 fn may_name(base: Web, u: Web, nearby: Bool): Bool {
   if u.scheme != "https" && u.scheme != "http" { return false }
   return reach_of(u.host) ?> {
     Some(Everybody) => true
-    Some(Nearby) => nearby
-    Some(Here) => is_loop(base)
-    Some(Nobody) => false
+    Some(PrivateNet) => nearby
+    Some(ThisMachine) => is_loop(base)
+    Some(NoPlace) => false
     None => if is_local_name(u) { is_loop(base) } else { !["metadata", "metadata.google.internal", "metadata.azure.internal"].contains(bare_name(u)) }
   }
 }
 fn reaches(base: Web, to: Web): Reach[]? {
   if reach_of(to.host) != None && to.host == base.host { return None }
-  const own = if is_loop(base) { [Here, Nearby] } else { reach_of(base.host).filter(r => r == Nearby) ?> { Some(r) => [r], None => [] } }
+  const own = if is_loop(base) { [ThisMachine, PrivateNet] } else { reach_of(base.host).filter(r => r == PrivateNet) ?> { Some(r) => [r], None => [] } }
   return Some([Everybody].concat(own))
 }
-type Page = { status: Int, headers: Header[], body: String }
-fn oauth_ask(base: Web, method: String, to: Web, headers: Header[], body: String): Page throws FetchError {
-  const until = uptime() + OAUTH_WITHIN
-  const r = fetch({ method, url: to, headers, body, of: "", only: reaches(base, to) }, until)
-  const head = r.headers
-  return { status: r.status, headers: head, body: readable(all_of(r, "", OAUTH_MOST, false, until)) }
-}
+fn oauth_ask(base: Web, method: String, to: Web, headers: Header[], body: String): Page throws FetchError = page_from(method, to, headers, body, reaches(base, to), OAUTH_MOST, OAUTH_WITHIN)
 /// A document about the server. One that can not be had now is not the same as none.
 fn look_up(base: Web, first: Web): Page throws OauthError {
   let at = first
@@ -205,7 +199,7 @@ fn by_document_of(given: Signer, at: Web, v: Json): Signer? throws OauthError {
   if all.is_empty() { return None }
   for name in all {
     const u = (web_of(name) ?> { Some(u) => Some(u), None => joined_url(at, name) }) ?> { Some(u) => u, None => continue }
-    const nearby = is_loop(s.base) || same_origin(s.base, u) && u.host.starts_with("[f") && reach_of(u.host) == Some(Nearby)
+    const nearby = is_loop(s.base) || same_origin(s.base, u) && u.host.starts_with("[f") && reach_of(u.host) == Some(PrivateNet)
     if !may_name(s.base, u, nearby) { log.warn("an MCP server names a place to sign in that is not allowed", { host: u.host }); continue }
     const g = if u.path.contains("/.well-known/") { grounds_at(s.base, u, None)? } else { grounds_near(s.base, u, Some(web_text(u)))? }
     g ?> { Some(g) => { return Some(Signer { ..s, grounds: Some(g) }) }, None => {} }
@@ -290,8 +284,8 @@ fn register_at(base: Web, first: Web, body: String): Page throws FetchError {
 // ── the way of a person there and back
 
 /// `verifier`: what only who began the sign-in knows.
-type Started = { s: Signer, url: String, state: String, verifier: String, scopes: String[] }
-fn started(s: Signer, scopes: String[]): Started throws OauthError {
+type Begun = { s: Signer, url: String, state: String, verifier: String, scopes: String[] }
+fn started(s: Signer, scopes: String[]): Begun throws OauthError {
   const g = grounds_of(s)?
   check_grounds(g)
   const verifier = random_bytes(32).base64url()
@@ -307,7 +301,7 @@ fn started(s: Signer, scopes: String[]): Started throws OauthError {
 fn accepts(g: Grounds, received: String?): Bool = received ?> { None => !g.names_itself, Some(r) => g.issuer == Some(r) }
 
 /// The code of a callback for the tokens, which are kept then.
-fn finished(l: Started, callback: Web): Signer throws OauthError {
+fn finished(l: Begun, callback: Web): Signer throws OauthError {
   const code = last_pair(callback, "code") ?> { Some(c) => c, None => throw AnswerRefused }
   const g = grounds_of(l.s)?
   const issuer = last_pair(callback, "iss")
@@ -448,12 +442,10 @@ fn minted(server: String, url: String, secret: String, body: String): String thr
   return token
 }
 fn mint(url: String, secret: String, body: String): String throws MintFailed {
-  const until = uptime() + OAUTH_WITHIN
   const to = web_of(url) ?> { Some(u) => u, None => throw MintFailed { error: no_mint() } }
-  const r = fetch({ method: "POST", url: to, headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }, { name: "accept", value: "application/json" }], body, of: "", only: None }, until) ?> { Ok(r) => r, Err(_) => throw MintFailed { error: no_mint() } }
-  const text = all_of(r, "", OAUTH_MOST, false, until) ?> { Ok(b) => readable(b), Err(_) => throw MintFailed { error: no_mint() } }
-  const v = text.json().or(null)
-  if !is_ok(r) {
+  const r = page_from("POST", to, [{ name: "content-type", value: "application/x-www-form-urlencoded" }, { name: "accept", value: "application/json" }], body, None, OAUTH_MOST, OAUTH_WITHIN) ?> { Ok(r) => r, Err(_) => throw MintFailed { error: no_mint() } }
+  const v = r.body.json().or(null)
+  if r.status < 200 || r.status >= 300 {
     const words_ = first_of(v.text_at("error_description"), v.text_at("error"))
     throw MintFailed { error: refused_mint(words_ ?> { Some(w) => scrub(w, [secret]).chars().take(200).join(""), None => "HTTP ${r.status}" }) }
   }

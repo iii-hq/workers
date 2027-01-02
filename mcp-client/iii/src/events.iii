@@ -17,7 +17,7 @@ fn emit(server: String, kind: EventKind) {
 }
 fn tell_rest(key: String, server: String, kind: EventKind) {
   while true {
-    pause(TOGETHER)
+    sleep(TOGETHER)
     if Told.get(key) != Some(true) { Told.delete(key); return }
     Told.set(key, false)
     tell_now(server, kind)

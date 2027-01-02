@@ -123,13 +123,12 @@ fn v6_text(g: Int[]): String {
 
 /// Who can have an address: everybody, this machine, or this network. `Nobody` is for what no answer should come from, such
 /// as the address where a cloud gives out its keys.
-enum Reach { Everybody, Here, Nearby, Nobody }
 fn reach_v4(a: Int[]): Reach {
   const x = a[0]
   const y = a[1]
-  if x == 127 { return Here }
-  if x == 10 || x == 172 && y >= 16 && y < 32 || x == 192 && y == 168 || x == 100 && y >= 64 && y < 128 { return Nearby }
-  if x == 0 || x == 169 && y == 254 || x == 198 && (y == 18 || y == 19) || x >= 224 && x < 240 || a == [255, 255, 255, 255] { return Nobody }
+  if x == 127 { return ThisMachine }
+  if x == 10 || x == 172 && y >= 16 && y < 32 || x == 192 && y == 168 || x == 100 && y >= 64 && y < 128 { return PrivateNet }
+  if x == 0 || x == 169 && y == 254 || x == 198 && (y == 18 || y == 19) || x >= 224 && x < 240 || a == [255, 255, 255, 255] { return NoPlace }
   return Everybody
 }
 fn reach_v6(g: Int[]): Reach {
@@ -138,9 +137,9 @@ fn reach_v6(g: Int[]): Reach {
   const last = g[6] * 65536 + g[7]
   if front == [0, 0, 0, 0, 0, 65535] || front == [100, 65435, 0, 0, 0, 0] || front == [0, 0, 0, 0, 0, 0] && last > 1 { return reach_v4(low) }
   if g[0] == 8194 { return reach_v4([g[1] / 256, g[1] % 256, g[2] / 256, g[2] % 256]) }
-  if front == [0, 0, 0, 0, 0, 0] { return if last == 1 { Here } else { Nobody } }
-  if g[0] >= 64512 && g[0] < 65024 { return Nearby }
-  if g[0] >= 65152 && g[0] < 65216 || g[0] >= 65280 || g[0] == 8193 && g[1] == 0 || g[0] == 100 && g[1] == 65435 && g[2] == 1 { return Nobody }
+  if front == [0, 0, 0, 0, 0, 0] { return if last == 1 { ThisMachine } else { NoPlace } }
+  if g[0] >= 64512 && g[0] < 65024 { return PrivateNet }
+  if g[0] >= 65152 && g[0] < 65216 || g[0] >= 65280 || g[0] == 8193 && g[1] == 0 || g[0] == 100 && g[1] == 65435 && g[2] == 1 { return NoPlace }
   return Everybody
 }
 /// None: it is a name, and only the connection shows where it goes.
@@ -148,10 +147,8 @@ fn reach_of(host: String): Reach? {
   if host.starts_with("[") { return v6_of(host.slice(1, host.len() - 1)).map(g => reach_v6(g)) }
   return v4_of(host).map(a => reach_v4(a))
 }
-/// `127.0.0.1:443` or `[::1]:443`, as a connection names its other side.
-fn reach_of_peer(peer: String): Reach = reach_of(peer.slice(0, peer.last_index_of(":").or(peer.len()))).or(Nobody)
 /// Whether plain HTTP is good enough, as it never leaves this machine.
-fn is_here(u: Web): Bool = u.host == "localhost" || reach_of(u.host) == Some(Here) && !u.host.contains("ffff")
+fn is_here(u: Web): Bool = u.host == "localhost" || reach_of(u.host) == Some(ThisMachine) && !u.host.contains("ffff")
 
 test "a URL is read in one way or not at all" {
   const u = web_of("HTTPS://Example.COM:443/a/../b%2fc/./d?x=1 2#f".replace(" ", "%20"))?
@@ -163,9 +160,9 @@ test "a URL is read in one way or not at all" {
 test "what is on this machine" {
   for here in ["http://127.0.0.1:8080/mcp", "http://localhost/mcp", "http://[::1]:9/mcp"] { expect is_here(web_of(here)?) }
   for far in ["https://mcp.linear.app/mcp", "http://10.0.0.9/mcp", "https://localhost.evil.example/mcp"] { expect !is_here(web_of(far)?) }
-  for a in ["169.254.169.254", "0.0.0.0", "224.0.0.1", "[fe80::1]", "[::]", "[::ffff:169.254.169.254]", "[64:ff9b::a9fe:a9fe]"] { expect reach_of(host_in(a)?) == Some(Nobody) }
-  for a in ["10.1.2.3", "172.16.0.1", "192.168.1.1", "100.64.0.1", "[fd00::1]", "[::ffff:10.0.0.1]"] { expect reach_of(host_in(a)?) == Some(Nearby) }
-  expect reach_of("1.1.1.1") == Some(Everybody) && reach_of_peer("[2606:4700::1111]:443") == Everybody && reach_of_peer("127.0.0.1:1") == Here
+  for a in ["169.254.169.254", "0.0.0.0", "224.0.0.1", "[fe80::1]", "[::]", "[::ffff:169.254.169.254]", "[64:ff9b::a9fe:a9fe]"] { expect reach_of(host_in(a)?) == Some(NoPlace) }
+  for a in ["10.1.2.3", "172.16.0.1", "192.168.1.1", "100.64.0.1", "[fd00::1]", "[::ffff:10.0.0.1]"] { expect reach_of(host_in(a)?) == Some(PrivateNet) }
+  expect reach_of("1.1.1.1") == Some(Everybody)
 }
 test "where a place leads" {
   const u = web_of("https://a.example/x/y?q")?

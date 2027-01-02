@@ -10,7 +10,8 @@ they differ. The cases are in <worker>/iii/tests/beside.json, or are what `C` is
   apart      true: no case has to do with another, so eight run at a time
   cases      by name a list of steps: [function, input], {"sleep": ms}, {"settings": ..}, {"until": [function, input], "has": text}, {"file": name}: the lines of JSON in it, {"rows": [function, input], "key": text}:
              the rows of the answer that have that text in a field.
-             `LAST` in a step is the last `id` that a call answered
+             `LAST` in a step is the last `id` that a call answered. In beside.py a step can also be a function: it gets the mesh and what the
+             last call answered, and what it gives is an answer too
 """
 import concurrent.futures, json, os, shutil, sys, time
 from mesh import *
@@ -33,8 +34,9 @@ def play_some(kind, out, names):
         m.wait_for(worker, *put(m, C["ready"]))
         if settings: m.settings(worker, put(m, settings))
         def run(name):
-            out[name] = []; last = "LAST"
+            out[name] = []; last = "LAST"; said = None
             for s in cases[name]:
+                if callable(s): said = s(m, said); out[name].append(plain(said, C.get("vary", []))); continue
                 s = json.loads(json.dumps(s).replace("LAST", last))
                 if isinstance(s, list): said = m.call(*put(m, s)); last = said.get("id", last) if isinstance(said, dict) else last; out[name].append(plain(said, C.get("vary", [])))
                 elif "rows" in s:

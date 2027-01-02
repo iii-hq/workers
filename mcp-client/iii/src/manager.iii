@@ -35,7 +35,7 @@ fn retry_reload() {
   using _r = 0 then Retrying.delete("")
   let wait = 1000
   while Closed_.get("") == None {
-    pause(wait)
+    sleep(wait)
     reload_servers() ?> { Ok(_) => { return }, Err(_) => {} }
     wait = min(wait * 2, 30000)
   }
@@ -83,6 +83,7 @@ fn promote(key: String, print_: String) {
   approve_it(key, print_) ?> { Ok(_) => {}, Err(e) => log.warn("saving the approval of `${key}` failed, it stays unapproved: ${e.message}") }
 }
 
+/// Why a call could not be done.
 enum Unable { Unable "invocation_failed" { why: String } says "handler error: ${why}" }
 fn approve(name: String, given: String?) throws Unable {
   using t = turn("servers") then t.give()

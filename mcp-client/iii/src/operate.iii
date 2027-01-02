@@ -25,14 +25,11 @@ fn start() {
     public_callback = false
   }
   Managers.set("", rules_in(env("III_MCP_CLIENT_MANAGERS").or("{}"), env("III_MCP_CLIENT_BINDING_READERS"))?)
-  offer_all()
   const plain: Json = { method: "GET", path: CALLBACK_PATH }
-  const args = if public_callback { plain.over({ public_webhook: true }) } else { plain }
-  const route = watch({ function_id: "http::on-request", args }, OAUTH_CALLBACK, {})
+  const route = uuid()
   Route.set("", route)
-  watch({ function_id: "secrets::on-changed" }, ON_SECRET_CHANGE, { capture: ["output"] })
-  keep_link() with { wait: false }
-  say_when_no_route(route) with { wait: false }
+  observe(route, "http::on-request", to: oauth_callback, args: if public_callback { plain.over({ public_webhook: true }) } else { plain }, news: route_told)
+  observe(uuid(), "secrets::on-changed", to: on_secret_change, capture: ["output"])
   hold_approvals() with { wait: false }
   reload_after_change() ?> { Ok(_) => {}, Err(e) => log.warn("could not load all MCP servers", { error: e.message }) }
 }
@@ -40,164 +37,123 @@ fn stop() {
   Closed_.set("", true)
   for s in Servers.list() { stop_server(s.name) }
   for c in Pipes.keys() { end_pipe(c) }
-  cut_link()
 }
-fn say_when_no_route(route: String) {
-  if trouble_of(route, 30000) != None || state_of(route) != "active" { log.warn("the http worker did not take the sign-in callback route; only manual entries can finish sign-in by pasting the address on the MCP client page") }
+fn route_told(id: String, state: ObserverState) {
+  state ?> {
+    Failed { code, message } | Over { code, message } => log.warn("the http worker did not take the sign-in callback route; only manual entries can finish sign-in by pasting the address on the MCP client page", { code, error: message })
+    _ => {}
+  }
 }
 fn hold_approvals() {
   let wait = AGAIN_LEAST
   while Closed_.get("") == None {
     load_approvals() ?> { Ok(_) => { return }, Err(_) => {} }
-    pause(wait)
+    sleep(wait)
     wait = min(wait * 2, AGAIN_MOST)
   }
 }
 
-// ── the functions
+// ── the functions: secrets go through most of them, and nobody may observe those
 
-const OAUTH_CALLBACK = "mcp-client::oauth-callback"
-const ON_SECRET_CHANGE = "mcp-client::on-secret-change"
+type Refusal = { code: Denied }
+fn refused(code: String): Refusal = { code: json_of_text(code).read<Denied>().or(NotNow) }
 
-fn offer_all() {
-  const none_: Json = {}
-  const state: Json = { state: { type: "string", enum: ["disabled", "config_error", "unapproved", "connecting", "ready", "unavailable", "auth_failed", "needs_login"] } }
-  const text: Json = { type: "string" }
-  const maybe: Json = { type: ["string", "null"] }
-  const flag: Json = { type: "boolean" }
-  const session: Json = { server: maybe, manual_server: maybe, manual_fingerprint: maybe }
-  offer_one("managed::binding", false, "Read the current managed sign-in without its credentials.", shape({ server: text }, ["server"]), reply(shape({ server: text, fingerprint: text, signed_in: flag, generation: maybe, identity: { type: "null" } }, ["server", "fingerprint", "signed_in", "identity"])))
-  const expected: Json = { type: "object", additionalProperties: false, properties: { fingerprint: text, generation: text, identity: { type: "null" } }, required: ["fingerprint", "generation", "identity"] }
-  offer_one("managed::invoke", false, "Call a read-only tool on the expected managed sign-in.", shape({ server: text, tool: text, arguments: { type: "object", additionalProperties: true }, expect: expected }, ["server", "tool", "arguments", "expect"]), reply(shape({ result: true }, ["result"])))
-  const row = shape({ server: text, fingerprint: text, conflict: flag, stale: flag }, ["server", "fingerprint", "conflict", "stale"])
-  const lists: Json = { templates: { type: "array", items: shape({ prefix: text, entry: true }, ["prefix", "entry"]) }, servers: { type: "array", items: row } }
-  offer_one("managed::list", false, "List only entries managed by the calling worker and report console name conflicts.", shape(none_, []), reply(shape(lists, ["templates", "servers"])))
-  offer_one("managed::remove", false, "Sign out and remove an owned entry with the exact reviewed fingerprint.", shape({ server: text, fingerprint: text }, ["server", "fingerprint"]), reply(shape({ removed: flag }, ["removed"])))
-  offer_one("managed::put", false, "Save an owned HTTP OAuth entry without changing console settings or approving it.", shape({ server: text, entry: true, fingerprint: text }, ["server", "entry", "fingerprint"]), reply(shape({ server: text, fingerprint: text, created: flag }, ["server", "fingerprint", "created"])))
-  offer_one("servers::approve", true, "Approve an MCP server entry: the given fingerprint (from mcp-client::config::validate), else the entry as loaded. Only an approved entry runs.", shape({ server: text, fingerprint: maybe }, ["server"]), shape({ approved: flag }, ["approved"]))
-  offer_one("servers::reconnect", true, "Connect an MCP server again now, with a fresh backoff. A disabled, unapproved or invalid entry is returned as it is.", shape(session, []), shape(state, ["state"]))
-  const line = shape({ ts: { type: "integer", minimum: 0 }, text }, ["ts", "text"])
-  offer_one("process::logs", false, "The last 500 stderr lines of a stdio MCP server, with its secrets redacted, and how many older lines were dropped. An http server has none.", shape({ server: text }, ["server"]), shape({ lines: { type: "array", items: line }, dropped: { type: "integer", minimum: 0 } }, ["lines", "dropped"]))
-  const change = shape({ name: maybe, ref: maybe, action: maybe }, [])
-  offer_one("on-secret-change", true, "Internal: reconnect the MCP servers that send a secret:// or env:// value that was set, rotated or deleted.", shape({ input: true, output: change }, []), shape({ ok: flag }, ["ok"]))
-  offer_one("login::start", false, "Start the sign-in of an MCP server that asks for one: the authorize URL to open in a browser, the redirect URI and when the sign-in expires. Starting again replaces the pending one.", shape(session, []), shape({ authorize_url: text, redirect_uri: text, expires_at: { type: "integer", minimum: 0 } }, ["authorize_url", "redirect_uri", "expires_at"]))
-  const done: Json = { server: text }
-  offer_one("login::complete", false, "Finish a sign-in with the whole address the browser ended on; the server is found from that address, then connected.", shape({ callback_url: text }, ["callback_url"]), shape(done.over(state), ["server", "state"]))
-  offer_one("login::cancel", true, "Drop the pending sign-in of an MCP server; nothing pending is not an error.", shape({ server: text }, ["server"]), shape(none_, []))
-  offer_one("login::sign-out", true, "Sign an MCP server out: its session ends and is cleared from the vault; its functions stay registered and answer that a sign-in is required.", shape(session, []), shape(state, ["state"]))
-  const strings_: Json = { type: "object", additionalProperties: text }
-  offer_one("oauth-callback", false, "Internal: the sign-in callback route on the http worker; finishes the sign-in the address's state started and answers one of four fixed pages: connected, not confirmed, access denied or could not complete.", shape({ query_params: strings_ }, []), shape({ status_code: { type: "integer", minimum: 0 }, headers: strings_, body: text }, ["status_code", "headers", "body"]))
+enum BindingSaid by fields {
+  Bound_ { server: String, fingerprint: String, signed_in: Bool, generation: String??, identity: Json }
+  NotBound { error: Refusal }
 }
-fn shape(properties: Json, required: String[]): Json = if required.is_empty() { { type: "object", properties } } else { { type: "object", properties, required } }
-const DENIED = ["BINDING_MISMATCH", "TOOL_REFUSED", "MANUAL_CONFLICT", "FINGERPRINT_MISMATCH", "NOT_OWNER", "INVALID_ENTRY", "UNAVAILABLE"]
-fn reply(good: Json): Json = { anyOf: [good, shape({ error: shape({ code: { type: "string", enum: DENIED } }, ["code"]) }, ["error"])] }
-fn offer_one(name: String, observable: Bool, description: String, request_format: Json, response_format: Json) {
-  offer_own({ type: "registerfunction", id: "mcp-client::${name}", observable, description, request_format, response_format, metadata: { internal: true } })
+/// Read the current managed sign-in without its credentials.
+export fn binding as "managed::binding"(server: String): BindingSaid execution { unobservable } metadata { internal: true } = managed_binding(actor(), server) ?> {
+  Ok(b) => Bound_ { server: b.server, fingerprint: b.fingerprint, signed_in: b.signed_in, generation: b.generation, identity: b.identity }
+  Err(e) => NotBound { error: refused(e.code) }
+}
+enum InvokeSaid by fields { Invoked { result: Json }, NotInvoked { error: Refusal } }
+/// Call a read-only tool on the expected managed sign-in.
+export fn invoke as "managed::invoke"(all r: Invoke): InvokeSaid execution { unobservable } metadata { internal: true } = managed_invoke(actor(), r) ?> {
+  Ok(r) => Invoked { result: r.result }
+  Err(e) => NotInvoked { error: refused(e.code) }
+}
+enum ListSaid by fields { Listed { templates: Template[], servers: Row[] }, NotListed { error: Refusal } }
+/// List only entries managed by the calling worker and report console name conflicts.
+export fn owned as "managed::list"(): ListSaid execution { unobservable } metadata { internal: true } = managed_list(actor()) ?> {
+  Ok(l) => Listed { templates: l.templates, servers: l.servers }
+  Err(e) => NotListed { error: refused(e.code) }
+}
+enum RemoveSaid by fields { Removed_ { removed: Bool }, NotRemoved { error: Refusal } }
+/// Sign out and remove an owned entry with the exact reviewed fingerprint.
+export fn remove as "managed::remove"(all r: Named_): RemoveSaid execution { unobservable } metadata { internal: true } = managed_remove(actor(), r) ?> {
+  Ok(r) => Removed_ { removed: r.removed }
+  Err(e) => NotRemoved { error: refused(e.code) }
+}
+enum PutSaid by fields { Saved_ { server: String, fingerprint: String, created: Bool }, NotSaved { error: Refusal } }
+/// Save an owned HTTP OAuth entry without changing console settings or approving it.
+export fn put as "managed::put"(all p: Put): PutSaid execution { unobservable } metadata { internal: true } = managed_put(actor(), p) ?> {
+  Ok(s) => Saved_ { server: s.server, fingerprint: s.fingerprint, created: s.created }
+  Err(e) => NotSaved { error: refused(e.code) }
 }
 
-enum MeshError {
-  NoFunction "function_not_found" { id: String } says "Function ${id} not found"
-  BadInput "deserialization_error" { why: String } says "Failed to parse invoke input: ${why}"
+/// Approve an MCP server entry: the given fingerprint (from mcp-client::config::validate), else the entry as loaded. Only an approved entry runs.
+export fn approve_entry as "servers::approve"(server: String, fingerprint: String?): { approved: Bool } metadata { internal: true } throws Unable {
+  const who = actor()
+  using t = session_of(server) then free(t)
+  check_access(who, server, Some(fingerprint))?
+  approve(server, fingerprint)?
+  return { approved: true }
 }
-/// The worker that calls. An observer is none, whatever it observes.
-fn actor(frame: Json): String? {
-  if present(frame, "activation") != None { return None }
-  const c = present(frame, "caller")?
-  c.text_at("worker_id").filter(id => id != "")?
-  return c.text_at("worker_name")
-}
-type Of = { server: String, .. }
-type Approve = { server: String, fingerprint: String?, .. }
-type Session = { server: String?, manual_server: String?, manual_fingerprint: String?, .. }
-type Complete = { callback_url: String, .. }
-type Callback = { query_params: Map<String, String>?, .. }
-
-fn as_of(v: Json): Of throws MeshError = v.read<Of>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Of>().or("") } }
-fn as_invoke(v: Json): Invoke throws MeshError = (v.get("expect").then(e => e.misread<Expect>()) ?> { Some(why) => throw BadInput { why }, None => v }).misread<Invoke>() ?> { Some(why) => throw BadInput { why }, None => as_whole_invoke(v)? }
-fn as_whole_invoke(v: Json): Invoke throws MeshError = v.read<Invoke>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Invoke>().or("") } }
-fn as_named(v: Json): Named_ throws MeshError = v.read<Named_>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Named_>().or("") } }
-fn as_put(v: Json): Put throws MeshError = v.read<Put>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Put>().or("") } }
-fn as_approve(v: Json): Approve throws MeshError = v.read<Approve>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Approve>().or("") } }
-fn as_session(v: Json): Session throws MeshError = v.read<Session>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Session>().or("") } }
-fn as_complete(v: Json): Complete throws MeshError = v.read<Complete>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Complete>().or("") } }
-fn as_secretchange(v: Json): SecretChange throws MeshError = v.read<SecretChange>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<SecretChange>().or("") } }
-fn as_callback(v: Json): Callback throws MeshError = v.read<Callback>() ?> { Some(r) => r, None => throw BadInput { why: v.misread<Callback>().or("") } }
-
-/// What a call of one of these, or of a function of a server, answers.
-fn own_function(id: String, frame: Json): Json throws MeshError | Unable {
-  const data = frame.get("data").or(null)
-  if id.starts_with("mcp::") { return call_server(id, data) ?> { Ok(v) => v, Err(e) => throw Unable { why: e.message } } }
-  return id ?> {
-    "mcp-client::managed::binding" => replied(managed_binding(actor(frame), as_of(data)?.server) ?> { Ok(b) => Right { value: b }, Err(e) => Wrong { code: e.code } })
-    "mcp-client::managed::invoke" => replied(managed_invoke(actor(frame), as_invoke(data)?) ?> { Ok(r) => Right { value: r }, Err(e) => Wrong { code: e.code } })
-    "mcp-client::managed::list" => replied(managed_list(actor(frame)) ?> { Ok(l) => Right { value: l }, Err(e) => Wrong { code: e.code } })
-    "mcp-client::managed::remove" => replied(managed_remove(actor(frame), as_named(data)?) ?> { Ok(r) => Right { value: r }, Err(e) => Wrong { code: e.code } })
-    "mcp-client::managed::put" => replied(managed_put(actor(frame), as_put(data)?) ?> { Ok(s) => Right { value: s }, Err(e) => Wrong { code: e.code } })
-    "mcp-client::servers::approve" => { approve_as(actor(frame), as_approve(data)?)?; { approved: true } }
-    "mcp-client::servers::reconnect" => reconnect_as(actor(frame), chosen(as_session(data)?)?)?
-    "mcp-client::login::start" => start_as(actor(frame), chosen(as_session(data)?)?)?
-    "mcp-client::login::sign-out" => sign_out_as(actor(frame), chosen(as_session(data)?)?)?
-    "mcp-client::login::cancel" => { cancel_as(actor(frame), as_of(data)?.server)?; {} }
-    "mcp-client::login::complete" => {
-      const d = login_finish(as_complete(data)?.callback_url, None, false, false) ?> { Ok(d) => d, Err(LoginFailed { why, refused: _ }) => throw Unable { why } }
-      { server: d.server, state: d.state }
-    }
-    "mcp-client::process::logs" => {
-      const name = as_of(data)?.server
-      if Servers.get(name) == None { throw Unable { why: "no server named `${name}`" } }
-      const r = ring_of(name)
-      { lines: r.lines, dropped: r.dropped }
-    }
-    "mcp-client::on-secret-change" => present(data, "output") ?> {
-      Some(o) => { secret_changed(as_secretchange(o)?); { ok: true } }
-      None => { ok: false }
-    }
-    "mcp-client::oauth-callback" => answer_callback(as_callback(data)?.query_params.or(map()), is_our_route(frame))
-    _ => throw NoFunction { id }
-  }
-}
-fn is_our_route(frame: Json): Bool = present(frame, "activation").then(a => a.text_at("observer_id")).filter(o => Route.get("") == Some(o)) != None
-enum Replied { Right { value: Json }, Wrong { code: String } }
-fn replied(r: Replied): Json = r ?> { Right { value } => value, Wrong { code } => { error: { code } } }
-
-/// Which server a call is about. `manual`: the fingerprint of an entry of the settings, when the caller says it is one.
-type Chosen = { name: String, manual: String? }
-fn chosen(s: Session): Chosen throws Unable {
-  if s.manual_server == None && s.manual_fingerprint == None { s.server ?> { Some(n) => { return { name: n, manual: None } }, None => {} } }
-  if s.server == None { s.manual_server ?> { Some(n) if s.manual_fingerprint != None => { return { name: n, manual: s.manual_fingerprint } }, _ => {} } }
-  throw Unable { why: "expected a server or a manual server and fingerprint" }
-}
-fn turn_for(c: Chosen): Turn? = if c.manual != None { Some(turn("session ${c.name}")) } else { session_of(c.name) }
-fn check_chosen(who: String?, c: Chosen) throws Unable { c.manual ?> { Some(fp) => check_manual(c.name, fp)?, None => check_access(who, c.name, None)? } }
-fn reconnect_as(who: String?, c: Chosen): Json throws Unable {
+/// Connect an MCP server again now, with a fresh backoff. A disabled, unapproved or invalid entry is returned as it is.
+export fn reconnect_server as "servers::reconnect"(server: String?, manual_server: String?, manual_fingerprint: String?): { state: State } metadata { internal: true } throws Unable {
+  const who = actor()
+  const c = chosen(server, manual_server, manual_fingerprint)?
   using t = turn_for(c) then free(t)
   check_chosen(who, c)?
   return { state: reconnect(c.name)? }
 }
-fn start_as(who: String?, c: Chosen): Json throws Unable {
+/// The last 500 stderr lines of a stdio MCP server, with its secrets redacted, and how many older lines were dropped. An http server has none.
+export fn logs as "process::logs"(server: String): Ring execution { unobservable } metadata { internal: true } throws Unable {
+  if Servers.get(server) == None { throw Unable { why: "no server named `${server}`" } }
+  return ring_of(server)
+}
+/// Internal: reconnect the MCP servers that send a secret:// or env:// value that was set, rotated or deleted.
+export fn on_secret_change as "on-secret-change"(output: SecretChange?): { ok: Bool } metadata { internal: true } {
+  const change = output ?> { Some(o) => o, None => { return { ok: false } } }
+  secret_changed(change)
+  return { ok: true }
+}
+/// Start the sign-in of an MCP server that asks for one: the authorize URL to open in a browser, the redirect URI and when the sign-in expires. Starting again replaces the pending one.
+export fn start_login as "login::start"(server: String?, manual_server: String?, manual_fingerprint: String?): LoginStart execution { unobservable } metadata { internal: true } throws Unable {
+  const who = actor()
+  const c = chosen(server, manual_server, manual_fingerprint)?
   using t = turn_for(c) then free(t)
   check_chosen(who, c)?
   return login_start(c.name)?
 }
-fn sign_out_as(who: String?, c: Chosen): Json throws Unable {
+/// Finish a sign-in with the whole address the browser ended on; the server is found from that address, then connected.
+export fn complete_login as "login::complete"(callback_url: String): LoginDone execution { unobservable } metadata { internal: true } throws LoginFailed = login_finish(callback_url, None, false, false)?
+/// Drop the pending sign-in of an MCP server; nothing pending is not an error.
+export fn cancel_login as "login::cancel"(server: String): {} metadata { internal: true } throws Unable {
+  const who = actor()
+  using t = session_of(server) then free(t)
+  check_access(who, server, None)?
+  login_cancel(server)?
+  return {}
+}
+/// Sign an MCP server out: its session ends and is cleared from the vault; its functions stay registered and answer that a sign-in is required.
+export fn sign_out_server as "login::sign-out"(server: String?, manual_server: String?, manual_fingerprint: String?): { state: State } metadata { internal: true } throws Unable {
+  const who = actor()
+  const c = chosen(server, manual_server, manual_fingerprint)?
   using t = turn_for(c) then free(t)
   check_chosen(who, c)?
   return { state: sign_out(c.name)? }
 }
-fn approve_as(who: String?, a: Approve) throws Unable {
-  using t = session_of(a.server) then free(t)
-  check_access(who, a.server, Some(a.fingerprint))?
-  approve(a.server, a.fingerprint)?
-}
-fn cancel_as(who: String?, name: String) throws Unable {
-  using t = session_of(name) then free(t)
-  check_access(who, name, None)?
-  login_cancel(name)?
-}
+/// Internal: the sign-in callback route on the http worker; finishes the sign-in the address's state started and answers one of four fixed pages: connected, not confirmed, access denied or could not complete.
+export fn oauth_callback as "oauth-callback"(query_params: Map<String, String>?): CallbackPage execution { unobservable } metadata { internal: true } = answer_callback(query_params.or(map()), from_our_route())
 
-test "who calls" {
-  expect actor({ caller: { worker_id: "w1", worker_name: "ide" } }) == Some("ide") && actor({ caller: { worker_id: "", worker_name: "ide" } }) == None
-  expect actor({ caller: { worker_id: "w1", worker_name: "ide" }, activation: { observer_id: "o" } }) == None && actor(null) == None
-  Route.set("", "o1")
-  expect is_our_route({ activation: { observer_id: "o1" } }) && !is_our_route({ activation: { observer_id: "o2" } }) && !is_our_route(null)
+/// Which server a call is about. `manual`: the fingerprint of an entry of the settings, when the caller says it is one.
+type Chosen = { name: String, manual: String? }
+fn chosen(server: String?, manual_server: String?, print_: String?): Chosen throws Unable {
+  if manual_server == None && print_ == None { server ?> { Some(name) => { return { name, manual: None } }, None => {} } }
+  if server == None { manual_server ?> { Some(name) if print_ != None => { return { name, manual: print_ } }, _ => {} } }
+  throw Unable { why: "expected a server or a manual server and fingerprint" }
 }
+fn turn_for(c: Chosen): Turn? = if c.manual != None { Some(turn("session ${c.name}")) } else { session_of(c.name) }
+fn check_chosen(who: String?, c: Chosen) throws Unable { c.manual ?> { Some(fp) => check_manual(c.name, fp)?, None => check_access(who, c.name, None)? } }

@@ -5,7 +5,7 @@ const CALLBACK_PATH = "/mcp-client/oauth/callback"
 const NONE_WAITING = "no sign-in is waiting for this address; start again"
 const NO_STATE = "this address holds no sign-in state; paste the whole address the browser ended on"
 
-type Login = { server: String, state: String, began: Int, expires_at: Int, managed: Bool, url: String, started: Started }
+type Login = { server: String, state: String, began: Int, expires_at: Int, managed: Bool, url: String, started: Begun }
 resource Logins = memory<Login>() aside
 fn drop_login(server: String): Bool {
   const mine = Logins.list().filter(l => l.server == server)
@@ -68,7 +68,7 @@ fn login_start(name: String): LoginStart throws Unable {
 type WebWay = { url: Word, auth: Auth }
 type Asks = { scopes: String[], client: String?, secret: String?, document: String?, params: Pair[] }
 /// Looks up who signs in for this server, and has a client there: the one of the entry, its document, or a new one.
-fn begun(url: String, k: Keeper, challenge: String?, back: String, a: Asks): Started throws OauthError {
+fn begun(url: String, k: Keeper, challenge: String?, back: String, a: Asks): Begun throws OauthError {
   const s = constrained(found_grounds(new_signer(url, k)?, challenge)?, k.ceiling)?
   const g = grounds_of(s)?
   const scopes = if a.scopes.is_empty() { first_scopes(s, g) } else { with_offline(g, a.scopes) }
@@ -102,7 +102,7 @@ fn login_finish(address: String, until: Int?, refuse_code: Bool, native: Bool): 
   const back = u ?> { Some(u) => u, None => throw no_login() }
   exchange_login(name, state, back, refuse_code, native)?
   const limit = min(uptime() + HANDSHAKE_WITHIN + LIST_WITHIN, until.or(uptime() + HANDSHAKE_WITHIN + LIST_WITHIN))
-  while state_now(name) == Connecting && uptime() < limit { pause(20) }
+  while state_now(name) == Connecting && uptime() < limit { sleep(20) }
   return { server: name, state: state_now(name) }
 }
 fn exchange_login(name: String, state: String, back: Web, refuse_code: Bool, native: Bool) throws LoginFailed {
@@ -154,12 +154,13 @@ fn texts_of(o: Outcome): Texts = o ?> {
   Failed_ => { heading: "Sign-in could not be completed", next: "This sign-in may be invalid, expired or already used. Return to MCP Client and check the server. If it is not connected, start the sign-in again." }
 }
 /// One of four fixed pages. Nothing of the address is in it.
-fn callback_page(o: Outcome): Json {
+type CallbackPage = { status_code: Int, headers: Map<String, String>, body: String }
+fn callback_page(o: Outcome): CallbackPage {
   const t = texts_of(o)
   return { status_code: 200, headers: { "cache-control": "no-store", "content-type": "text/html; charset=utf-8" }, body: CALLBACK_PAGE.replace("{{heading}}", t.heading).replace("{{next_step}}", t.next) }
 }
 fn callback_address(query: Map<String, String>, back: String): String = "${back}?${form(["code", "state", "iss"].map(k => query.get(k).map(v => pair(k, v))).compact())}"
-fn answer_callback(query: Map<String, String>, native: Bool): Json {
+fn answer_callback(query: Map<String, String>, native: Bool): CallbackPage {
   const until = uptime() + CALLBACK_WITHIN
   const denied = query.get("error") == Some("access_denied")
   return callback_page(login_finish(callback_address(query, redirect_uri()), Some(until), denied && query.has("code"), native) ?> {
@@ -185,7 +186,7 @@ test "what a browser brings back" {
   query.set("code", "a b")
   query.set("error", "x")
   expect callback_address(query, "http://127.0.0.1:3111/cb") == "http://127.0.0.1:3111/cb?code=a+b&state=s%261"
-  const body = callback_page(Denied_).get("body").then(b => b.string()).or("")
+  const body = callback_page(Denied_).body
   expect body.contains("Access denied") && !body.contains("{{")
   expect public_url_in(" https://x.example ") == "https://x.example" && public_url_in("http://localhost:3111/") == "http://localhost:3111"
   for bad in ["nope", "http://x.example", "https://x.example/a", "https://u@x.example", "https://x.example?q"] { expect public_url_in(bad) throws CanNotStart }
