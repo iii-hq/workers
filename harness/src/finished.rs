@@ -165,6 +165,9 @@ pub enum State {
 #[derive(Clone, Default)]
 pub struct Observers {
     by_session: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// The looks and status writes under way, for tests that count what they do.
+    #[cfg(test)]
+    looking: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Observers {
@@ -267,7 +270,11 @@ pub(crate) fn follow_observers(deps: &Deps) {
 /// finished with that. Detached: the caller may hold the session's lock.
 pub(crate) fn look(deps: &Deps, session_id: &str) {
     let (deps, session_id) = (deps.clone(), session_id.to_string());
+    #[cfg(test)]
+    let under_way = end_tests::UnderWay::of(&deps);
     tokio::spawn(async move {
+        #[cfg(test)]
+        let _under_way = under_way;
         if let Err(error) = show_wait(&deps, &session_id).await {
             tracing::warn!(%session_id, %error, "a list of sessions may not say what this one waits for");
         }
@@ -684,7 +691,7 @@ fn cut_text(result: Option<Value>) -> (Option<Value>, bool) {
 
 #[cfg(test)]
 #[path = "finished_tests.rs"]
-mod end_tests;
+pub(crate) mod end_tests;
 
 #[cfg(test)]
 mod tests {

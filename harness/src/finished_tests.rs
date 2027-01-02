@@ -7,6 +7,35 @@ use crate::bindings::Binding;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, report_req, start};
 use crate::functions::ext_turn::{self, ExtTurnRecord, swap_record};
 use crate::types::turn::TurnStatus;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// One look or status write, from before it is spawned until it is over.
+pub(crate) struct UnderWay(Arc<AtomicUsize>);
+
+impl UnderWay {
+    pub(crate) fn of(deps: &Deps) -> Self {
+        let looking = deps.finished.looking.clone();
+        looking.fetch_add(1, Ordering::SeqCst);
+        Self(looking)
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Until every one of them that was set going is over.
+pub(crate) async fn looked(deps: &Deps) {
+    for _ in 0..1_000 {
+        if deps.finished.looking.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("a look or a status write does not end");
+}
 
 /// `s1` with its turn over, and that turn.
 async fn ended() -> (Stack, String) {
@@ -64,7 +93,7 @@ async fn store(stack: &Stack, binding: &Binding) {
 async fn the_lists_say_what_a_done_session_still_waits_for() {
     let (stack, _) = ended().await;
     // What the turn's end set going finds no `done` yet.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    looked(&stack.deps).await;
     store(&stack, &tests::binding(true, 0)).await;
     let shown = async |status: &str, reason: Option<&str>| {
         let before = stack.calls("session::set-status").len();
@@ -141,17 +170,16 @@ async fn asking_for_the_status_leaves_what_the_lists_say() {
         let answer = crate::functions::status::answer(&stack.deps, request).await;
         let waits = answer.unwrap().unwrap().waits_for;
         assert_eq!(waits, Some(WaitsFor::Observer));
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        stack.calls("session::set-status")
+        looked(&stack.deps).await;
     };
     let waits = Some("not finished: it waits for an event or a timer");
-    assert_eq!(asked("done", waits).await, Vec::<Value>::new());
+    asked("done", waits).await;
+    assert_eq!(stack.calls("session::set-status"), Vec::<Value>::new());
     // A status that fell behind its turn is still put right.
-    let written = asked("working", Some("running tools")).await;
+    asked("working", Some("running tools")).await;
     assert_eq!(
-        written,
-        [json!({ "session_id": "s1", "status": "done" })],
-        "its turn is over"
+        stack.calls("session::set-status"),
+        [json!({ "session_id": "s1", "status": "done" })]
     );
 }
 

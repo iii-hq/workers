@@ -223,7 +223,11 @@ pub async fn reconcile(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
 /// a turn that started since owns the status now.
 pub fn spawn_project(deps: &Deps, record: TurnRecord) {
     let deps = deps.clone();
+    #[cfg(test)]
+    let under_way = crate::finished::end_tests::UnderWay::of(&deps);
     tokio::spawn(async move {
+        #[cfg(test)]
+        let _under_way = under_way;
         let _guard = deps.locks.guard(&record.session_id).await;
         let cfg = deps.cfg().await;
         let current = match crate::state::get_turn_unhydrated(

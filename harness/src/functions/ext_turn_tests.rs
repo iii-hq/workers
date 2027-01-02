@@ -2035,7 +2035,7 @@ async fn status_between_turns_keeps_the_last_record() {
     .await
     .unwrap();
     // The turn's end looks once what the session waits for.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    crate::finished::end_tests::looked(&stack.deps).await;
     let reads = stack.calls("session::get").len();
 
     let answer = crate::functions::status::handle(
