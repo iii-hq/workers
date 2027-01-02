@@ -25,6 +25,7 @@ pub mod manifest;
 pub mod proxy;
 pub mod rbac;
 pub mod server;
+pub mod sessions;
 
 pub fn worker_name() -> &'static str {
     "rbac-proxy"

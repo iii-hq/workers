@@ -158,6 +158,8 @@ rbac:
   # session_max_age_ms: 3600000  # close / and /otel sessions after an hour
   #                              # (see Ending sessions: session_max_age_ms)
   # direct_calls_only: true  # refuse queued calls (see below)
+  # sessions_ended_by: my-keys   # the worker that may end a key's sessions
+  #                              # (see Ending sessions at once: end-sessions)
   expose_functions:
     - match("api::*")        # wildcard, anchored both ends, * = any run of chars
     - match("*::public")
@@ -484,6 +486,44 @@ rbac:
   is refused by `configuration::set` and fails the load of a stored value.
 - Like the other `rbac.*` keys, a change applies to the sessions opened after
   it; an open session keeps the bound (or no bound) it was admitted under.
+
+### Ending sessions at once: `end-sessions`
+
+The worker that keeps the keys can end what one of them opened when it takes it
+back. `rbac.sessions_ended_by` names that worker, by the name it connects to the
+engine with, in `default`. Everything else is refused with `FORBIDDEN`: other
+workers, observers and every session of a proxy, whatever `expose_functions`
+matches. Unset, nobody may.
+
+```js
+// in the worker named "my-keys", after the key stopped being valid
+await worker.call({ function_id: "rbac-proxy::end-sessions", payload: { key_digest } })
+// -> { ended: 2, still_closing: 0 }
+```
+
+- **`key_digest`** is the SHA-256 of the key (the bearer without `Bearer `) in
+  lowercase hex. The sessions of every other key stay, also in the same
+  namespace, and so does a session that sent no `Authorization` header at all.
+- **An upgrade has one `Authorization` header at most, as text.** With
+  `sessions_ended_by` set, it holds a bearer (`Bearer`, a space, the key). Any
+  other is refused before the auth function is asked.
+- **Take the key back first, then end its sessions.** A client reconnects by
+  itself, and the auth function decides anew. A session that is being
+  authenticated while this is called ends too.
+- The client gets a close frame with code **4003**, reason `session ended`, and
+  the session's engine connection closes with it, so the engine drops its
+  functions and channels. Telemetry sessions (`/otel`) end as well. The answer
+  comes once they are gone, or after 3 seconds with what is `still_closing`;
+  nothing more is relayed for those.
+- **Channels** (`/ws/channels/*`) are checked by the engine, not signed in here.
+  One that was opened with the same bearer ends with it, and one that was opened
+  without a bearer stays.
+- `CALLER_NOT_VERIFIED` means that the engine gave no list of its workers to
+  check the caller against. No session was ended: call again.
+- Keep `session_max_age_ms` set beside it, for the case that this call never
+  arrives.
+- A proxy started with an instance name has it under
+  `rbac-proxy::<instance>::end-sessions`.
 
 ## Observers
 

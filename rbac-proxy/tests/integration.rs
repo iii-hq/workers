@@ -1901,6 +1901,99 @@ async fn second_instance_child() {
 }
 
 #[test]
+fn the_named_worker_ends_a_keys_sessions_and_nobody_else_does() {
+    run_isolated_child("end_sessions_child");
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by the_named_worker_ends_a_keys_sessions_and_nobody_else_does"]
+async fn end_sessions_child() {
+    if std::env::var_os("RBAC_PROXY_E2E_CHILD").is_none() {
+        eprintln!(
+            "skipping: runs only as the isolated child of the_named_worker_ends_a_keys_sessions_and_nobody_else_does"
+        );
+        return;
+    }
+    let rbac = format!("{AUTH_FUNCTION_RBAC}  sessions_ended_by: my-keys\n");
+    let Some(h) = boot_env(&rbac, "", &[]).await else {
+        eprintln!("skipping: prerequisites not met (see logs above)");
+        return;
+    };
+    let seed = std::fs::read_to_string(h.dir.join("seed.yaml")).expect("read the seed");
+    let engine_url = seed
+        .lines()
+        .find_map(|line| line.strip_prefix("engine_url: "))
+        .expect("the seed names the engine");
+    let worker = |name: &str, namespace: Option<&str>| {
+        register_worker(
+            engine_url,
+            InitOptions {
+                metadata: Some(WorkerMetadata {
+                    runtime: "rust".to_string(),
+                    name: name.to_string(),
+                    ..WorkerMetadata::default()
+                }),
+                namespace: namespace.map(str::to_string),
+                ..InitOptions::default()
+            },
+        )
+    };
+    let end = async |by: &IIIClient, key_digest: &str| {
+        let payload = json!({ "key_digest": key_digest });
+        let request = call("rbac-proxy::end-sessions", payload).namespace("default");
+        by.call(request).await.map_err(|error| match error {
+            Error::Remote { code, .. } => code,
+            other => panic!("no answer of the function: {other}"),
+        })
+    };
+    let ping = json!({ "type": "invokefunction", "function_id": "api::echo",
+        "invocation_id": "33333333-3333-3333-3333-333333333333", "data": {} });
+    let answered = |frame: &Value| frame["type"] == "invocationresult";
+
+    let mut lost = raw_client_with(h.proxy_port, "Bearer lost").await;
+    let mut kept = raw_client_with(h.proxy_port, "Bearer kept").await;
+    request(&mut lost, ping.clone(), answered).await;
+    request(&mut kept, ping.clone(), answered).await;
+    let digest = rbac_proxy::sessions::key_digest("Bearer lost").expect("a digest");
+
+    let keeper = worker("my-keys", None);
+    // Registered after the port is bound, so the first call may come too early.
+    let mut wrong = end(&keeper, "lost").await;
+    for _ in 0..50 {
+        if wrong == Err("INVALID_KEY_DIGEST".to_string()) {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        wrong = end(&keeper, "lost").await;
+    }
+    assert_eq!(wrong, Err("INVALID_KEY_DIGEST".to_string()));
+    for (name, namespace) in [("another", None), ("my-keys", Some("elsewhere"))] {
+        let refused = end(&worker(name, namespace), &digest).await;
+        assert_eq!(
+            refused,
+            Err("FORBIDDEN".to_string()),
+            "{name} {namespace:?}"
+        );
+    }
+    // Nobody was let in so far.
+    request(&mut lost, ping.clone(), answered).await;
+
+    let ended = end(&keeper, &digest).await;
+    assert_eq!(ended, Ok(json!({ "ended": 1, "still_closing": 0 })));
+    let code = timeout(Duration::from_secs(5), async {
+        loop {
+            match lost.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => return u16::from(frame.code),
+                Some(Ok(_)) => {}
+                other => panic!("ended without its close frame: {other:?}"),
+            }
+        }
+    });
+    assert_eq!(code.await.expect("the session stayed open"), 4003);
+    request(&mut kept, ping, answered).await;
+}
+
+#[test]
 fn a_second_proxy_with_ids_in_use_stops() {
     run_isolated_child("ids_in_use_child");
 }

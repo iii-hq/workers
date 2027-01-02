@@ -612,6 +612,7 @@ mod tests {
         );
         let ids = FunctionIds::for_instance(Some("second")).unwrap();
         crate::functions::register_all(&iii, &state, &ids);
+        crate::functions::register_end_sessions(&iii, &state, &ids);
         observe_catalog_changes(&iii, state.catalog.clone(), &ids);
         observe_config_changes(&iii, cell, server.clone(), url.clone(), &ids);
 
@@ -647,7 +648,7 @@ mod tests {
                     ))
                 })
                 .collect();
-            if (registered.len() >= 3 && pairs.len() >= 2) || tokio::time::Instant::now() > deadline
+            if (registered.len() >= 4 && pairs.len() >= 2) || tokio::time::Instant::now() > deadline
             {
                 break (registered, pairs);
             }
@@ -658,6 +659,7 @@ mod tests {
         registered_sorted.sort();
         let mut want = vec![
             ids.status.clone(),
+            ids.end_sessions.clone(),
             ids.on_config_change.clone(),
             ids.on_functions_changed.clone(),
         ];

@@ -25,6 +25,8 @@ pub const MAX_INSTANCE_LEN: usize = 63;
 pub struct FunctionIds {
     /// The public health probe.
     pub status: String,
+    /// Ends the sessions of one key ([`crate::functions::end_sessions`]).
+    pub end_sessions: String,
     /// The target of the proxy's `configuration::on-updated` observer.
     pub on_config_change: String,
     /// The target of the proxy's `engine::on-functions-changed` observer.
@@ -57,6 +59,10 @@ impl FunctionIds {
     fn under(prefix: &str) -> Self {
         Self {
             status: format!("{prefix}::status"),
+            end_sessions: format!(
+                "{prefix}::{}",
+                crate::functions::end_sessions::END_SESSIONS_VERB
+            ),
             on_config_change: format!("{prefix}::on-config-change"),
             on_functions_changed: format!("{prefix}::on-functions-changed"),
         }

@@ -172,12 +172,13 @@ async fn main() -> Result<()> {
 
     // 5. Public function + catalog-cache feed.
     functions::register_all(&iii, &state, &ids);
-    // Before the other two: a proxy that stops never competes for them.
+    // Before the others: a proxy that stops never competes for them.
     if let Some(refusal) = refusals.at_startup(&iii).await {
         server.shutdown().await;
         iii.shutdown_async().await;
         anyhow::bail!(refusal);
     }
+    functions::register_end_sessions(&iii, &state, &ids);
     configuration::observe_catalog_changes(&iii, state.catalog.clone(), &ids);
 
     // 7. Config-change observer LAST (closes over the fully-built server handle).

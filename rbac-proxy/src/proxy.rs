@@ -42,6 +42,12 @@ pub const SESSION_EXPIRED_CLOSE_CODE: u16 = 4001;
 /// The close reason sent with [`SESSION_EXPIRED_CLOSE_CODE`].
 pub const SESSION_EXPIRED_REASON: &str = "session expired";
 
+/// The close code of a session ended by `rbac-proxy::end-sessions`: its
+/// credential was taken back, so signing in again is refused.
+pub const SESSION_ENDED_CLOSE_CODE: u16 = 4003;
+/// The close reason sent with [`SESSION_ENDED_CLOSE_CODE`].
+pub const SESSION_ENDED_REASON: &str = "session ended";
+
 /// When a session authenticated at `authenticated` must end under `rbac`:
 /// `None` when no bound is set, or when it lies beyond what the clock can
 /// represent.
@@ -122,9 +128,11 @@ pub async fn handle_connection(
     let cfg = state.config.read().await.clone();
     let ip = peer.ip().to_string();
 
+    let since = state.sessions.moment();
+
     // 1. Authenticate (control connection). Reject → error frame + Close,
     //    upstream is never opened.
-    let session = match rbac::resolve_session(
+    let rbac::SignedIn { session, key } = match rbac::resolve_session(
         &state.iii,
         Some(&cfg.rbac),
         &headers,
@@ -135,15 +143,17 @@ pub async fn handle_connection(
     )
     .await
     {
-        Ok(s) => Arc::new(s),
+        Ok(signed_in) => signed_in,
         Err(rej) => {
             reject(client, &rej.code, &rej.message).await;
             return;
         }
     };
+    let session = Arc::new(session);
     // The session's age counts from its authentication: the grants are the
     // auth function's answer of this moment.
     let deadline = session_deadline(&cfg.rbac, Instant::now());
+    let mut entered = state.sessions.enter(key.as_deref(), since);
 
     // 2. Dial the upstream engine listener.
     // Nagle off toward the engine too (small frames, see server.rs).
@@ -450,6 +460,16 @@ pub async fn handle_connection(
     // The expiry is looked at first on every wake, so neither direction can hold it off.
     let closed_by_proxy = tokio::select! {
         biased;
+        () = entered.ended() => {
+            tracing::info!("the session was ended; closing it");
+            // As at the expiry below: the engine connection goes first.
+            engine_writer.abort();
+            let _ = client_out.try_send(AxumMessage::Close(Some(AxumCloseFrame {
+                code: SESSION_ENDED_CLOSE_CODE,
+                reason: SESSION_ENDED_REASON.into(),
+            })));
+            true
+        }
         _ = session_expired(deadline) => {
             tracing::info!("the session reached rbac.session_max_age_ms; closing it");
             // The engine connection goes first, as above: what the session has
