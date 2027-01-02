@@ -188,6 +188,23 @@ describe('it stays where only the way there replaces it', () => {
     expect(why).toContain('.env')
   })
 
+  it('in a rebase that makes a merge anew which brought it', async () => {
+    rmSync(at('.env'))
+    sh(repo, 'switch', '-q', '-c', 'line')
+    commit(repo, 'd.txt', 'd', 'on')
+    sh(repo, 'switch', '-q', '-c', 'topic', 'main')
+    commit(repo, 'c.txt', 'c', 'two')
+    sh(repo, 'merge', '-q', '--no-ff', '--no-commit', 'line')
+    force(repo, '.env', 'theirs')
+    sh(repo, 'rm', '-q', '.env')
+    sh(repo, 'commit', '-q', '-m', 'stops tracking it')
+    writeFileSync(at('.env'), 'mine')
+    sh(repo, 'config', 'rebase.rebaseMerges', 'true')
+    const why = await refusal(() => rebaseCurrent(host, repo, 'topic', 'main'))
+    expect(read('.env')).toBe('mine')
+    expect(why).toContain('.env')
+  })
+
   it('in a pull after the remote branch went back', async () => {
     rmSync(at('.env'))
     sh(repo, 'switch', '-q', 'side')
@@ -236,6 +253,92 @@ describe('it stays where only the way there replaces it', () => {
     writeFileSync(at('logs', 'mine'), 'mine')
     await expect(mergeIntoCurrent(host, repo, 'main', 'side')).rejects.toThrow('logs/mine')
     await expect(checkoutBranch(host, repo, 'side')).rejects.toMatchObject({ files: ['logs'] })
+    expect(read('logs', 'mine')).toBe('mine')
+  })
+
+  it('under a name of another case, where the disk makes no difference', async () => {
+    sh(repo, 'switch', '-q', '--force', 'side')
+    sh(repo, 'rm', '-q', '.env')
+    writeFileSync(at('CLAUDE.md'), 'theirs')
+    mkdirSync(at('LOGS'))
+    writeFileSync(at('LOGS', 'new'), 'theirs')
+    sh(repo, 'add', '-f', 'CLAUDE.md', 'LOGS')
+    sh(repo, 'commit', '-q', '-m', 'brings them')
+    sh(repo, 'switch', '-q', 'main')
+    sh(repo, 'config', 'core.ignorecase', 'true')
+    for (const name of ['claude.md', 'logs']) {
+      writeFileSync(at(name), 'mine')
+      await expect(mergeIntoCurrent(host, repo, 'main', 'side')).rejects.toThrow(name)
+      rmSync(at(name))
+    }
+  })
+
+  describe('with a git that can’t merge without touching a file', () => {
+    /** As one before 2.38 answers. */
+    const old = {
+      iii: {
+        call: async (fn: string, payload: { args?: string[] }) =>
+          payload.args?.includes('merge-tree')
+            ? { exit_code: 129, stdout: '', stderr: 'usage: git merge-tree', timed_out: false, stdout_truncated: false }
+            : host.iii.call(fn, payload),
+      },
+    } as unknown as typeof host
+
+    it('in a merge and a revert', async () => {
+      await keeps(() => mergeIntoCurrent(old, repo, 'main', 'side'))
+      diverge()
+      await keeps(() => mergeIntoCurrent(old, repo, 'main', 'side'))
+      await keeps(() => refuseRevertOverIgnored(old, repo, 'main', 'side'))
+    })
+
+    it('and when the two parted more than once, it refuses', async () => {
+      diverge()
+      sh(repo, 'branch', 'mine')
+      sh(repo, 'switch', '-q', '-c', 'other', 'main~1')
+      commit(repo, 'c.txt', 'c', 'two')
+      sh(repo, 'merge', '-q', '--no-edit', 'mine')
+      sh(repo, 'switch', '-q', 'main')
+      sh(repo, 'merge', '-q', '--no-edit', 'other~1')
+      await expect(mergeIntoCurrent(old, repo, 'main', 'other')).rejects.toThrow('parted more than once')
+    })
+
+    it('and where a folder may have been renamed, it refuses; else it goes on', async () => {
+      mkdirSync(at('a'))
+      commit(repo, 'a/one', 'one', 'a folder')
+      sh(repo, 'branch', 'plain')
+      sh(repo, 'switch', '-q', '-c', 'adds')
+      commit(repo, 'a/two', 'two', 'adds to it')
+      sh(repo, 'switch', '-q', 'main')
+      sh(repo, 'mv', 'a', 'b')
+      sh(repo, 'commit', '-q', '-m', 'renames it')
+      await expect(mergeIntoCurrent(old, repo, 'main', 'adds')).rejects.toThrow('a is gone on one side')
+      sh(repo, 'switch', '-q', 'adds')
+      await expect(mergeIntoCurrent(old, repo, 'adds', 'main')).rejects.toThrow('a is gone on one side')
+      sh(repo, 'switch', '-q', 'plain')
+      commit(repo, 'c.txt', 'c', 'two')
+      await mergeIntoCurrent(old, repo, 'plain', 'adds')
+      expect([read('a', 'two'), read('.env')]).toEqual(['two', 'mine'])
+    })
+  })
+
+  it('a folder whose first name alone is more than an answer holds', async () => {
+    sh(repo, 'switch', '-q', '--force', 'side')
+    sh(repo, 'rm', '-q', '.env')
+    force(repo, 'logs', 'theirs')
+    sh(repo, 'switch', '-q', 'main')
+    mkdirSync(at('logs'))
+    writeFileSync(at('logs', 'mine'), 'mine')
+    const short = {
+      iii: {
+        call: async (fn: string, payload: { args?: string[] }) => {
+          const out = (await host.iii.call(fn, payload)) as { stdout: string }
+          return payload.args?.includes('--others')
+            ? { ...out, stdout: out.stdout.slice(0, 3), stdout_truncated: true }
+            : out
+        },
+      },
+    } as unknown as typeof host
+    await expect(mergeIntoCurrent(short, repo, 'main', 'side')).rejects.toThrow('log')
     expect(read('logs', 'mine')).toBe('mine')
   })
 
