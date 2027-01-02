@@ -1954,7 +1954,11 @@ async fn end_unstarted(
             return Ok(true);
         }
     }
-    let end = not_started(target, "it could not be saved".into());
+    let not_saved = NotTaken {
+        why: "it could not be saved".into(),
+        refused: false,
+    };
+    let end = not_started(target, not_saved);
     finalize_locked(deps, session_id, turn_id, end).await
 }
 
