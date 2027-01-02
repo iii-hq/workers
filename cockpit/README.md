@@ -20,6 +20,9 @@ It was the worker `home` until 0.2: see [coming from `home`](#coming-from-home).
 iii call compose::add worker=cockpit
 ```
 
+In `worker-compose.yaml` its container has to be called `cockpit`, as this calls it: under another name the Dashboard is
+refused, with the name it needs, as State keeps it for a worker of that name alone.
+
 It needs the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker, which comes with it. The first device
 that connects brings the Dashboard it had; the others open the same one, and a layout you had arranged on another device
 becomes a view with that device's name.
@@ -208,7 +211,7 @@ chose for the Context, and the last 200 changes, which can still be undone.
 
 - **While a `home` of before 0.3 runs, it has the Dashboard** and this worker has no function of it. This one moves the
   records and answers once `home` 0.3 is there, which that update brings, or the older one has been gone for 10 seconds.
-  That happens once.
+  It waits those 10 seconds too when the container of `home` has another name. That happens once.
 - **The ids of before still answer**: `home::get`, `home::apply`, `home::chat::*`, `home::context::*` and the others are
   the same functions, and each event is told under both names. They are marked internal, so an agent that looks for what
   it can do finds the new ones alone. A refusal has the code of the id that was called: `HOME_STALE`, `COCKPIT_STALE`.

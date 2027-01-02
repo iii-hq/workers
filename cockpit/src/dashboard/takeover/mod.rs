@@ -26,7 +26,7 @@ use crate::dashboard::bus::{Bus, EngineBus, Outgoing};
 use crate::dashboard::functions::{self, APPLY_FN, Home};
 use crate::dashboard::records::{TIMEOUT, Unavailable};
 use crate::dashboard::served::Names;
-use crate::identity::{self, NAME};
+use crate::identity;
 use records::{Found, Inheritance};
 
 /// What only a `home` of 0.3 or later has, which serves nothing. The engine has
@@ -140,8 +140,9 @@ impl Takeover {
                 return Err(error);
             }
         };
+        let own = identity::name();
         let apply = before(APPLY_FN);
-        let older = served.get(&apply).is_some_and(|worker| worker != NAME);
+        let older = served.get(&apply).is_some_and(|worker| *worker != own);
         let free = match older {
             true => None,
             false => self.free.or_else(|| Some(Instant::now())),
@@ -170,8 +171,8 @@ impl Takeover {
             self.register(Names::Before);
             served = self.served().await?;
         }
-        let has = served.get(&apply).is_some_and(|worker| worker == NAME);
-        let held = served.into_iter().filter(|(_, worker)| worker == NAME);
+        let has = served.get(&apply).is_some_and(|worker| *worker == own);
+        let held = served.into_iter().filter(|(_, worker)| *worker == own);
         self.bus
             .tells_before(held.map(|(function_id, _)| function_id).collect());
 

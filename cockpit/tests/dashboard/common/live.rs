@@ -156,8 +156,14 @@ impl Live {
     }
 
     pub fn start_home(&mut self) {
+        self.start_home_as("");
+    }
+
+    /// As Compose starts the container `name`; it has none by itself.
+    pub fn start_home_as(&mut self, name: &str) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cockpit"));
         command.arg("--url").arg(self.url());
+        command.env("III_WORKER_NAME", name);
         self.home = self.spawn("home", &mut command);
     }
 
