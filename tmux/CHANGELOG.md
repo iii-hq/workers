@@ -81,6 +81,9 @@
   moment earlier or later in each answer. So the shown time jumped between, say,
   17:00 and 16:59, and a limit card somebody put away came back. A reset named
   within two seconds of a whole minute is now that minute.
+- **A change of the settings no longer shows a mix.** For a moment the overview could have
+  parts of the old and of the new settings, for example that `tmux` can be installed here
+  while it named another program as missing.
 
 ## 0.5.0
 

@@ -233,7 +233,12 @@ impl Collector {
     /// running server's when a collection read it (what the server accepts
     /// decides, e.g. pane options from 3.0), else the client's.
     pub async fn tmux(&self) -> Result<Tmux, String> {
-        let config = self.config();
+        self.tmux_with(&self.config()).await
+    }
+
+    /// The same for who has read the configuration already: read again, it can be
+    /// another one by now.
+    async fn tmux_with(&self, config: &WorkerConfig) -> Result<Tmux, String> {
         let resolved = self.binary.get(&config.tmux_binary).await?;
         let server = self
             .server_version
@@ -242,7 +247,7 @@ impl Collector {
             .clone();
         Ok(Tmux {
             path: resolved.path,
-            socket: Socket::from_config(&config),
+            socket: Socket::from_config(config),
             timeout: Duration::from_millis(config.command_timeout_ms),
             version: server.unwrap_or(resolved.version),
         })
@@ -378,7 +383,7 @@ impl Collector {
         };
         let mut raw = RawSnapshot::default();
         let mut listed = true;
-        let tmux = match self.tmux().await {
+        let tmux = match self.tmux_with(&config).await {
             Ok(mut tmux) => {
                 info.available = true;
                 info.path = Some(tmux.path.to_string_lossy().into_owned());
@@ -907,6 +912,68 @@ mod tests {
         let _ = child.wait();
         assert!(!reused, "the scan before is reused");
         assert!(rescanned, "scanned again");
+    }
+
+    /// A mix of the two would be one more change for whoever observes, and wrong.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_overview_is_of_one_configuration() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "tmux-two-configurations-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [old, new] = ["3.4", "3.5"].map(|version| {
+            let program = dir.join(version);
+            std::fs::write(&program, format!("#!/bin/sh\necho 'tmux {version}'\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Arc::new(WorkerConfig {
+                tmux_binary: program.to_string_lossy().into_owned(),
+                ports_interval_ms: 300_000,
+                ..WorkerConfig::default()
+            })
+        });
+        let config = WorkerConfig::clone(&old).into_shared();
+        let collector = Collector::sandboxed(config.clone(), ConsoleClients::default());
+        /// Also when an overview panics: the scope waits for its thread.
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let done = AtomicBool::new(false);
+        let (mut read, mut mixed) = (0, None);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    config.store(new.clone());
+                    std::thread::yield_now();
+                    config.store(old.clone());
+                    std::thread::yield_now();
+                }
+            });
+            let _done = Done(&done);
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    for _ in 0..60 {
+                        let tmux = collector.overview().await.sessions.tmux;
+                        if let (Some(path), Some(version)) = (tmux.path, tmux.version) {
+                            read += 1;
+                            if !path.ends_with(&version) {
+                                mixed = Some((path, version));
+                            }
+                        }
+                    }
+                })
+            });
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(read > 0, "no overview found its tmux");
+        assert_eq!(mixed, None);
     }
 
     // Only where an official build exists is the answer known without looking
