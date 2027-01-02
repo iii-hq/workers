@@ -2,6 +2,9 @@
 //
 // Prices are from https://ai.google.dev/pricing, read 2026-11-19. Check them before a release.
 
+import { look, offer, Offered } from provider-base
+import { Model, Pricing, SpeedTier } from router
+
 type Price = { id: String, input: Float, cached: Float, output: Float }
 /// Each is for its name, and for any that goes on after it with `-`. The longest one counts.
 fn prices(): Price[] = [
@@ -29,6 +32,7 @@ fn goes_on(model: String, id: String): Bool = model == id || model.starts_with("
 /// Which model answers, and is paid for, when this one is asked.
 fn answers_as(model: String): String = model ?> { "gemini-3.5-flash" => "gemini-3.6-flash", "gemini-3.7-flash" => "gemini-3.8-flash", _ => model }
 fn price_of(model: String): Price? = prices().filter(p => goes_on(answers_as(model), p.id)).max_by(p => p.id.len())
+fn speeds_of(id: String): SpeedTier[]? = if can_be_fast(id) { Some([{ speed: "fast", description: Some("Priority inference: faster, more reliable responses at up to 2x the token price (Tier 2/3 projects)"), pricing: card_times(id, 2.0) }]) } else { None }
 fn can_be_fast(model: String): Bool = FAST_ONES.any(id => goes_on(answers_as(model), id))
 /// What the model takes, the least first.
 fn levels_of(model: String): String[] {
@@ -36,25 +40,7 @@ fn levels_of(model: String): String[] {
   return if WITH_MINIMAL.any(id => goes_on(model, id)) { ["minimal", "low", "medium", "high"] } else { ["low", "medium", "high"] }
 }
 
-type ListCard = { input: Float, output: Float, cache_read: Float }
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String?,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_thinking: Bool,
-  supports_xhigh: Bool?,
-  supports_thinking_off: Bool,
-  reasoning_efforts: { effort: String }[]?,
-  supports_tools: Bool,
-  supports_vision: Bool,
-  supports_cache: Bool,
-  supports_structured_output: Bool,
-  pricing: ListCard?,
-  speeds: { speed: String, description: String, pricing: ListCard? }[]?,
-}
-fn card_times(model: String, by: Float): ListCard? = price_of(model).map(p => ListCard { input: p.input * by, output: p.output * by, cache_read: p.cached * by })
+fn card_times(model: String, by: Float): Pricing? = price_of(model).map(p => Pricing { input: p.input * by, output: p.output * by, cache_read: p.cached * by })
 
 /// Parts of a name that say that it is not for a conversation.
 const NOT_FOR_CHAT = ["-tts", "-image", "-audio", "embedding", "-live", "robotics", "computer-use", "decision", "omni", "nano-banana", "transcribe"]
@@ -62,7 +48,7 @@ const NOT_FOR_CHAT = ["-tts", "-image", "-audio", "embedding", "-live", "robotic
 fn is_for_chat(id: String): Bool = id.starts_with("gemini-") && !id.starts_with("gemini-2.5-") && !NOT_FOR_CHAT.any(part => id.contains(part))
 
 fn model_of(row: Json): Model? {
-  const name = text_in(row, "name")?
+  const name = row.get("name").then(n => n.string())?
   const id = if name.starts_with("models/") { name.slice(7, name.len()) } else { name }
   if !is_for_chat(id) { return None }
   const thinks = row.get("thinking") != Some(false)
@@ -70,10 +56,10 @@ fn model_of(row: Json): Model? {
   return Some({
     id,
     provider: PROVIDER,
-    display_name: text_in(row, "displayName"),
-    context_window: count_in(row, "inputTokenLimit").or(1048576),
+    display_name: row.get("displayName").then(n => n.string()),
+    context_window: row.get("inputTokenLimit").then(n => n.int()).or(1048576),
     // The router asks for as much as this says when nobody says less.
-    max_output_tokens: min(count_in(row, "outputTokenLimit").or(MOST_TOKENS), MOST_TOKENS),
+    max_output_tokens: min(row.get("outputTokenLimit").then(n => n.int()).or(MOST_TOKENS), MOST_TOKENS),
     supports_thinking: thinks,
     supports_xhigh: if thinks { Some(levels.contains("xhigh")) } else { None },
     supports_thinking_off: false,
@@ -83,42 +69,30 @@ fn model_of(row: Json): Model? {
     supports_cache: true,
     supports_structured_output: true,
     pricing: card_times(id, 1.0),
-    speeds: if can_be_fast(id) { Some([{ speed: "fast", description: "Priority inference: faster, more reliable responses at up to 2x the token price (Tier 2/3 projects)", pricing: card_times(id, 2.0) }]) } else { None },
+    speeds: speeds_of(id),
   })
 }
-fn models_of(list: Json): Model[] = inside_of(list, "models").items().map(model_of).compact()
-
-/// `…/interactions` has its list at `…/models`. For any other address there is none: a guess would send the key to where nobody
-/// meant it to go.
-fn list_url(api_url: String): String? {
-  const base = api_url.replace_match(r"/+$", "")
-  return if base.ends_with("/interactions") { Some("${base.slice(0, base.len() - 13)}/models?pageSize=1000") } else { None }
-}
-fn reconcile(models: Model[]) throws Refusal {
-  call("router::models::reconcile", { provider: PROVIDER, models, token: token() }) with { timeout: ROUTER_PATIENCE } ?> { Ok(_) => {}, Err(e) => throw RouterFailed { code: e.code, why: e.message } }
-}
+fn models_of(list: Json): Model[] = list.get("models").or(null).items().map(model_of).compact()
 
 /// Reconcile the Google Gemini catalog slice through the router: list the upstream models, enrich each with local metadata, and return the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const r = resolve()
-  // Somebody took the key away, and its models go with it.
-  const c = r.credential ?> { Some(c) => c, None => { return only(0) } }
-  const api_url = r.api_url.map(u => u.trim()).filter(u => u != "").or(GOOGLE)
-  const there = list_url(api_url) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no models endpoint for api_url ${api_url}: it must end in /interactions" } }
-  // Nothing can be done with a credential of this kind.
-  const key = c ?> { ApiKey { key } => key.trim(), Oauth => { return only(0) } }
-  const url = url_of(there) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "models fetch failed: ${api_url} is no address" } }
-  const said = ask({ method: "GET", url, headers: [{ name: KEY_HEADER, value: key }], body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
-  if !is_good(said.head) {
-    // A key that is not good any more is none. Anything else passes, and the list stays as it was.
-    if kind_of_error(Some(said.head.status), said.body) == AuthExpired { return only(0) }
-    throw UpstreamUnavailable { why: "models fetch http ${said.head.status}" }
-  }
-  const models = json_of(said.body) ?> { Some(j) => models_of(j), None => throw UpstreamUnavailable { why: "models response not json" } }
-  reconcile(models)
-  return { ok: true, count: models.len() }
+export fn refresh_models(): Offered metadata { internal: true } {
+  const found = look({ provider: PROVIDER, route: "models?pageSize=1000", own: own() })
+  // With a key that Google refuses no model can be used, which is no reason to keep the last list.
+  const look = if found.outcome == Authentication || found.outcome == Permission { { ..found, outcome: NotConfigured } } else { found }
+  return offer({ provider: PROVIDER, look, models: models_of(found.list.or(null)) })
 }
-fn only(count: Int): { ok: Bool, count: Int } throws Refusal {
-  reconcile([])
-  return { ok: true, count }
+
+test "a model costs what the longest name says, and fast twice that" {
+  expect price_of("gemini-3.1-pro-preview-customtools")?.output == 12.0
+  expect price_of("gemini-3.5-flash")?.id == "gemini-3.6-flash"
+  expect price_of("gemini-3.5-flash-lite")?.output == 2.5
+  expect price_of("gemini-3.8-flashy") == None
+  expect card_times("gemini-4-hydrogen", 2.0)?.input == 3.0
+  expect !can_be_fast("gemini-4-carbonate")
+}
+test "the list has what is for a conversation" {
+  const all = models_of({ models: [{ name: "models/gemini-3.8-flash", inputTokenLimit: 1000, outputTokenLimit: 999999, displayName: "F" }, { name: "models/gemini-3.8-flash-tts" }, { name: "models/gemini-2.5-pro" }, { name: "models/gemini-9", thinking: false }] })
+  expect all.map(m => m.id) == ["gemini-3.8-flash", "gemini-9"]
+  expect all[0].max_output_tokens == 65536
+  expect all[1].reasoning_efforts == None
 }

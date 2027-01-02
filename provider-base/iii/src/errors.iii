@@ -31,7 +31,7 @@ fn kind_of_status(status: Int): ErrorKind = status ?> {
   429 => RateLimited
   _ => if status >= 500 { Transient } else { Permanent }
 }
-const TOO_LONG = ["context length", "maximum context", "too many tokens", "exceeds context", "context window", "maximum prompt length", "prompt is too long"]
+const TOO_LONG = ["context length", "maximum context", "too many tokens", "exceeds context", "context window", "maximum prompt length", "prompt is too long", "token count exceeds"]
 fn is_too_long(text: String): Bool = says_one_of(text, TOO_LONG)
 fn says_one_of(text: String, all: String[]): Bool {
   const t = text.lower()
@@ -40,6 +40,7 @@ fn says_one_of(text: String, all: String[]): Bool {
 
 /// What an error means, from its code, then its type, then the status. `status`: None when it came in the middle of an answer.
 fn kind_of_error(status: Int?, body: String, d: Dialect): ErrorKind {
+  if d.speaks == Some(Interactions) { return google_error(body) ?> { Some(e) => kind_of_google(status, e), None => kind_of_google(status, { message: body }) } }
   const e = json_of(body).then(j => j.get("error")).or(null)
   // OpenRouter says the status again in `code`, also in the middle of an answer, and that one counts.
   const s = dig_count(e, "code").filter(c => c >= 400 && c < 600)

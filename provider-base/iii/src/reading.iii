@@ -139,7 +139,9 @@ fn dig_count(j: Json, path: String): Int? = dig(j, path).then(x => x.int()).filt
 fn first_count(j: Json, paths: String[]): Int? = paths.map(p => dig_count(j, p)).compact().first()
 
 /// What the data of one event changes, and what the router hears of it.
-fn on_data(mut a: Answering, data: String, d: Dialect): Frame[] {
+fn on_data(mut a: Answering, data: String, d: Dialect, event: String = ""): Frame[] {
+  // Google sends its `[DONE]` after the end, and says nothing with it.
+  if d.speaks == Some(Interactions) { return json_of(data).map(e => on_google(mut a, e, event)).or([]) }
   if data == "[DONE]" {
     if is_nothing(a, d) { return [nothing_came(a)] }
     return close_part(mut a).concat([Stopped { stop_reason: a.stop }, Done { message: said(a) }])

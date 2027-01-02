@@ -3,7 +3,7 @@
 What the model providers share, as a worker that they call. A provider says what is its own in a `Dialect` and hands over the
 writer of the router. One call answers a chat, and no token passes through the provider.
 
-- `chat`, `stop`: a chat in Chat Completions or in Responses, as the end of the address says, streamed to the router's `writer_ref`
+- `chat`, `stop`: a chat in Chat Completions, Responses, Anthropic's Messages or Google's Interactions, as the dialect or the end of the address says, streamed to the router's `writer_ref`
 - `join`, `on_ready`: registers a provider with `llm-router`, again each time that the router starts
 - `look`, `offer`: what a service lists as its models, and the list that the router gets
 - `send`, `ask`: one request to the service, with the provider's key and address

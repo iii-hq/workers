@@ -1,0 +1,62 @@
+// Google Gemini behind the router. `provider-base` speaks Interactions with it; what is known of its models is here.
+
+import { chat, join, stop, known, ChatRequest, Access, Declaration, Dialect, Known, Level, Speed } from provider-base
+
+const PROVIDER = "gemini"
+/// Thinking and answer together. Above this Google wants to be asked to go on, which nobody does here.
+const MOST_TOKENS = 65536
+/// `v1` does not serve the preview models or the `-latest` names.
+fn own(): Access = { url: "https://generativelanguage.googleapis.com/v1beta/interactions", key: env("GEMINI_API_KEY").or("").trim(), max_tokens: MOST_TOKENS, key_in: "x-goog-api-key" }
+
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
+  id: PROVIDER,
+  display_name: "Google Gemini",
+  credential_env_var: "GEMINI_API_KEY",
+  defaults: { api_url: own().url, max_tokens: MOST_TOKENS },
+  default_models: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-4-hydrogen"],
+  worker_id: "provider-gemini",
+  icon_svg: embed("icon.svg"),
+} })
+
+/// Stream a Google Gemini turn: resolve credentials, call the upstream Interactions API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true } {
+  const model_meta = if request.model_meta != None { request.model_meta } else { known({ provider: PROVIDER, model: request.model }) }
+  const thinks = thinking_for(request.thinking_level, request.model, model_meta)
+  return chat({
+    provider: PROVIDER,
+    request: { ..request, model_meta: Some(model_meta.or({ id: request.model, speeds: speeds_known(request.model) })) },
+    own: own(),
+    warnings: [thinks.warning].compact(),
+    more: { generation_config: { thinking_level: thinks.level, thinking_summaries: if thinks.at_all { Some("auto") } else { None } } },
+    // It can think for a quarter of an hour, and holds a call back until the whole of it is written.
+    dialect: Dialect { speaks: Interactions, name: "Google Gemini", most_tokens: MOST_TOKENS, first_word_ms: 900000, dead_after_ms: 900000, silent_in_calls: true },
+  })
+}
+/// For a model that the catalog does not have.
+fn speeds_known(model: String): Speed[]? = if can_be_fast(model) { Some([{ speed: "fast", pricing: card_times(model, 2.0).map(p => ({ input: p.input, output: p.output, cache_read: p.cache_read })) }]) } else { None }
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
+/// `at_all`: it thinks, and shows what it thinks. `level`: None leaves it to the model.
+type Thinks = { at_all: Bool, level: String?, warning: String? }
+/// The level that the model takes: this one, or the nearest that it has. Nothing for a model that does not think: a setting
+/// that it does not know can be refused.
+fn thinking_for(level: Level?, model: String, known: Known?): Thinks {
+  if !known.then(k => k.supports_thinking).or(model.starts_with("gemini-")) { return { at_all: false, warning: level.map(_ => "thinking_level ignored: ${model} is not a reasoning model") } }
+  const want = level.map(name_of) ?> { Some(l) => l, None => { return { at_all: true } } }
+  const all = levels_of(model)
+  if all.contains(want) { return { at_all: true, level: Some(want) } }
+  const near = if want == "xhigh" { all[all.len() - 1] } else { all[0] }
+  return { at_all: true, level: Some(near), warning: Some(if want == "off" { "thinking cannot be switched off on ${model}; ran at ${near}" } else { "thinking_level ${want} is not supported on ${model}; ran at ${near}" }) }
+}
+fn name_of(l: Level): String = l ?> { Off => "off", Minimal => "minimal", Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" }
+
+test "a level that the model lacks is the nearest one, and is told" {
+  expect thinking_for(Some(Minimal), "gemini-3.8-flash", None) == { at_all: true, level: Some("low"), warning: Some("thinking_level minimal is not supported on gemini-3.8-flash; ran at low") }
+  expect thinking_for(Some(Xhigh), "gemini-4-hydrogen", None) == { at_all: true, level: Some("xhigh") }
+  expect thinking_for(Some(Off), "gemini-3.6-flash", None) == { at_all: true, level: Some("minimal"), warning: Some("thinking cannot be switched off on gemini-3.6-flash; ran at minimal") }
+  expect !thinking_for(Some(High), "gemma-4", None).at_all
+  expect levels_of("gemini-3.6-flashy") == ["low", "medium", "high"]
+}

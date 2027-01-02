@@ -12,6 +12,8 @@ type Dialect = {
   wants_thinking_back: Bool = false,
   /// The field that says how long the answer may be.
   most_in: String = "max_tokens",
+  /// It gives no longer one than this.
+  most_tokens: Int?,
   /// It knows `stream_options`.
   counts_tokens: Bool = true,
   json: JsonMode = Schema,
@@ -21,6 +23,10 @@ type Dialect = {
   never_empty: Bool = false,
   /// The model has to write something by then, whatever else comes to keep the line open.
   first_word_ms: Int?,
+  /// It is silent while it writes a call. Once it has said something the router takes no ping for a sign of life, so the part that is open goes on with nothing new.
+  silent_in_calls: Bool = false,
+  /// A line that is silent for this long is dead. Most say something all the time, if only a comment.
+  dead_after_ms: Int = 120000,
   /// However long it says nothing, its answer is waited for.
   patient: Bool = false,
   /// The field for what brings conversations that start the same to the same cache.
@@ -49,12 +55,12 @@ type Explained = { code: String, why: String, reasoned: Bool = false }
 type Renewal = { by: String, account: String = "" }
 /// Another key, or `why` there is none. Without both the refusal stands.
 export type Renewed = { key: Secret?, why: String?, kind: ErrorKind? }
-enum Speech { Completions "chat_completions", Responses "responses", Messages "messages" }
+enum Speech { Completions "chat_completions", Responses "responses", Messages "messages", Interactions "interactions" }
 /// What a service makes of a reply that has to be JSON: it keeps to a schema, it takes the schema as llama.cpp does, or it only promises some object.
 enum JsonMode { Schema "schema", PlainSchema "plain_schema", Object "object" }
 
-/// A service says something all the time, and a line that is silent for this long is dead.
-fn silence(): Int = env("PROVIDER_READ_TIMEOUT_SECS").then(s => s.int()).filter(s => s > 0).or(120) * 1000
+/// The environment can say it for all.
+fn silence(d: Dialect): Int = env("PROVIDER_READ_TIMEOUT_SECS").then(s => s.int()).filter(s => s > 0).map(s => s * 1000).or(d.dead_after_ms)
 
 /// Asks the service of a provider for a chat completion and streams the answer to the router's `writer_ref`. Returns when the answer is over; what goes wrong is its last frame.
 export fn chat(
@@ -90,7 +96,7 @@ export fn chat(
     return { ok: true }
   }
   const c = call_of(request, dialect, to, more, headers, mut a)
-  if request.messages.is_empty() || c.body.get("messages").map(m => m.items().is_empty()).or(false) {
+  if request.messages.is_empty() || ["messages", "input"].any(f => c.body.get(f).map(m => m.items().is_empty()).or(false)) {
     out.send(broke(a, Permanent, "refusing to call ${provider} with an empty messages array (messages: at least one message is required)"))
     return { ok: true }
   }
@@ -140,10 +146,11 @@ fn is_stopped(r: Run): Bool = Runs.get(r.key).map(x => x.stopped || x.id != r.id
 type Call = { out: Sink<Frame>, url: String, to: Access, headers: Header[], betas: String[], body: Json, local_only: Bool, lowered: Int = 0, renewed: Bool = false }
 fn all_headers(c: Call, d: Dialect): Header[] = headers_with(c.to, c.headers.concat(if d.speaks == Some(Messages) { beta_headers(c.betas) } else { [] }))
 fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[], mut a: Answering): Call {
-  const most = if r.max_output_tokens == None { to.max_tokens } else { r.max_output_tokens }
+  const wanted = if r.max_output_tokens == None { to.max_tokens } else { r.max_output_tokens }
+  const most = if wanted == None { d.most_tokens } else { wanted.map(n => min(n, d.most_tokens.or(n))) }
   const speaks = d.speaks.or(if to.url.before("?").replace_match(r"/+$", "").ends_with("/responses") { Responses } else { Completions })
   const ways = d.claude.or({})
-  let body = speaks ?> { Completions => rows_body(r, d, most, mut a), Responses => items_body(r, d, most, mut a), Messages => messages_body(r, ways, most, mut a) }
+  let body = speaks ?> { Completions => rows_body(r, d, most, mut a), Responses => items_body(r, d, most, mut a), Messages => messages_body(r, ways, most, mut a), Interactions => steps_body(r, most, mut a) }
   body.set("model", r.model)
   body.set("stream", true)
   if a.fast != None { if speaks == Messages { body.set("speed", own_word(r, "speed").or("").trim()) } else { body.set("service_tier", "priority") } }
@@ -151,11 +158,13 @@ fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[]
   const session = r.session_id.then(affinity)
   d.session_in ?> { Some(f) => { own_word(r, f).or(session.or("")) ?> { "" => {}, s => { body.set(f, s) } } }, None => {} }
   // What the provider says counts more: OpenRouter has its own names for models.
-  more ?> { Object(all) => { for e in all.entries() { body.set(e.key, e.value) } }, _ => {} }
+  more ?> { Object(all) => { for e in all.entries() { body.set(e.key, both_of(body.get(e.key), e.value)) } }, _ => {} }
   const which = d.session_header.then(name => session.map(value => Header { name, value }))
-  const c = Call { out: r.writer_ref, url: speaks ?> { Completions => beside(to.url, "chat/completions").or(to.url), Responses => beside(to.url, "responses").or(to.url), Messages => beside(to.url, "messages").or(to.url) }, to, headers: headers.concat([which].compact()), betas: if a.fast == None { ways.betas } else { ways.betas.concat([ways.fast_beta].compact()) }, body, local_only: r.local_only.or(false) }
+  const c = Call { out: r.writer_ref, url: speaks ?> { Completions => beside(to.url, "chat/completions").or(to.url), Responses => beside(to.url, "responses").or(to.url), Messages => beside(to.url, "messages").or(to.url), Interactions => beside(to.url, "interactions").or(to.url) }, to, headers: headers.concat([which].compact()), betas: if a.fast == None { ways.betas } else { ways.betas.concat([ways.fast_beta].compact()) }, body, local_only: r.local_only.or(false) }
   return if d.holds_back { in_window(c, r.model_meta.then(k => k.context_window)) } else { c }
 }
+/// Two objects are put together, and anything else takes the place of what was there.
+fn both_of(was: Json?, more: Json): Json = was ?> { Some(Object(_)) => more ?> { Object(_) => was.or(null).over(more), _ => more }, _ => more }
 fn rows_body(r: ChatRequest, d: Dialect, most: Int?, mut a: Answering): Map<String, Json> {
   let body: Map<String, Json> = map()
   most ?> { Some(n) => { body.set(d.most_in, n) }, None => {} }
@@ -218,6 +227,8 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
     const frames = p ?> {
       Started { status, reason, headers } => if status >= 200 && status < 300 {
         a.started = true
+        // Google says here how it was served. When it does not, the higher price counts: nothing is reported too low.
+        if d.speaks == Some(Interactions) { note_tier(mut a, Some(headers.find(h => h.name == "x-gemini-service-tier").map(h => h.value).or("priority"))) }
         [Start { partial: said(a) }]
       } else {
         refused = Some(status)
@@ -225,7 +236,7 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         a.native_stop = Some("${status} ${reason}".trim())
         []
       }
-      Event { data } => on_data(mut a, data, d)
+      Event { event, data } => on_data(mut a, data, d, event.or(""))
       Body { text } => {
         if limit == None && goes_without_priority(mut a, refused.or(0), text, d) { return relay(run, mut a, Call { ..c, body: without(without(c.body, "service_tier"), "speed"), betas: c.betas.filter(b => Some(b) != d.claude.then(w => w.fast_beta)) }, d) }
         if refused == Some(401) && !c.renewed {
@@ -242,12 +253,12 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         on_refused(a.provider, a.model, kind, code)
         if limit != None { return Some(broke(a, RateLimited, used_up(a, d, text), limit)) }
         // A gateway can answer with a whole page.
-        const why = if text == "" { "${a.provider} http ${status}" } else if text.len() > 2000 { "${text.take(2000)}…" } else { text }
+        const why = if text == "" { "${a.provider} http ${status}" } else if d.speaks == Some(Interactions) && google_error(text) != None { google_error(text).then(e => dig_text(e, "message")).or(text) } else if text.len() > 2000 { "${text.take(2000)}…" } else { text }
         const named: Json = kind
         const explained = d.explains.find(x => [code, refused.map(s => "${s}"), named.string()].contains(Some(x.code)))
         [limit_reached(a, d, refused.or(0), text).or(broke(a, kind, explained.map(x => if x.reasoned { "${x.why}${reason_in(text)}" } else { x.why }).or(why)))]
       }
-      Silence { ms } => if ms >= silence() && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [Ping] }
+      Silence { ms } => if ms >= silence(d) && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [if d.silent_in_calls && !a.parts.is_empty() { heartbeat(a) } else { Ping }] }
       Over { rest } => on_rest(mut a, rest, d)
       Unasked { code, why } => [broke(a, Permanent, code ?> {
         "http-client/not_local" => "provider/not_local: the call is local_only and this provider's endpoint is not on this machine"
@@ -270,11 +281,13 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
   }
   return None
 }
+fn heartbeat(a: Answering): Frame = a.open.filter(k => a.parts[k].kind != IsCall).map(k => delta_of(a, k, "")).or(Ping)
 /// The last event can come without its empty line. When it is not whole, it was cut off.
 fn on_rest(mut a: Answering, rest: String, d: Dialect): Frame[] {
   const data = rest.lines().filter(l => l.starts_with("data:")).last().map(l => l.after(":").trim()).or("")
   if data != "[DONE]" && json_of(data) == None { return [at_the_end(a, rest, d)] }
-  const frames = on_data(mut a, data, d)
+  const event = rest.lines().filter(l => l.starts_with("event:")).last().map(l => l.after(":").trim()).or("")
+  const frames = on_data(mut a, data, d, event)
   return if frames.any(is_last) { frames } else { frames.concat([at_the_end(a, "", d)]) }
 }
 

@@ -67,7 +67,7 @@ enum Piece by "type" {
   Event "event" { event: String?, data: String }
   /// The whole body of an answer that is no success.
   Body "body" { text: String }
-  /// Nothing came for so long. It comes again every `quiet_ms` until something does.
+  /// There was nothing to tell for `quiet_ms`, and it comes again until there is. `ms`: for how long nothing came at all, which a comment that keeps the line open ends.
   Silence "silence" { ms: Int }
   /// It is over. `rest`: what came after the last whole event.
   Over "over" { rest: String }
@@ -109,16 +109,20 @@ export fn events(
   yield Started { status: a.head.status, reason: a.head.reason, headers: a.head.headers }
   const good = is_good(a.head)
   let text = EventText { bytes: "".bytes(), text: "" }
+  let told = uptime()
   while true {
-    const piece = next_piece(mut a, quiet_ms) ?> {
+    const piece = next_piece(mut a, max(told + quiet_ms - uptime(), 1)) ?> {
       Ok(Some(p)) => p
       Ok(None) => break
-      Err(NoAnswer) => { yield Silence { ms: uptime() - heard }; continue }
+      Err(NoAnswer) => { told = uptime(); yield Silence { ms: told - heard }; continue }
       Err(e) => { yield CutOff { why: e.message }; return }
     }
     heard = uptime()
-    const whole = take_in(mut text, piece)
-    if good { for e in whole { event_in(e) ?> { Some(e) => { yield e }, None => {} } } }
+    // A refusal is told whole, even one in the form of an event.
+    const all = take_in(mut text, piece, good).map(event_in).compact()
+    if !all.is_empty() { told = uptime() }
+    for e in all { yield e }
+    if uptime() - told >= quiet_ms { told = uptime(); yield Silence { ms: 0 } }
   }
   give_back(a)
   if !good { yield Body { text: all_of(text) } }
@@ -148,14 +152,14 @@ fn done_with(c: Connection) { if !Idle.list().any(all => all.any(i => i.c == c))
 /// What came and is no whole event yet. `bytes`: the start of a character that is not whole.
 type EventText = { bytes: Bytes, text: String }
 /// Puts a piece to it, and takes out the blocks that are whole: an empty line ends each of them.
-fn take_in(mut t: EventText, piece: Bytes): String[] {
+fn take_in(mut t: EventText, piece: Bytes, in_events: Bool = true): String[] {
   const all = t.bytes.concat(piece)
   const whole = whole_characters(all)
   t.bytes = all.slice(whole, all.len())
   const more = lossy(all.slice(0, whole))
   t.text = "${t.text}${more}"
   if t.text.contains("\r\n") { t.text = t.text.replace("\r\n", "\n") }
-  if !t.text.contains("\n\n") { return [] }
+  if !in_events || !t.text.contains("\n\n") { return [] }
   let blocks = t.text.split("\n\n")
   t.text = blocks.pop().or("")
   return blocks

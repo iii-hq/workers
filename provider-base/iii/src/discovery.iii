@@ -31,8 +31,9 @@ fn looked(s: Sent): Look {
   const body = s.json.or(null)
   const http_status = Some(s.status)
   if !is_good(s) { return refused_list(s.status, body) }
-  return body.get("data") ?> {
-    Some(List(rows)) => { outcome: if rows.is_empty() { Empty } else { Success }, http_status, list: Some(body), ids: rows.map(r => dig_text(r, "id")).compact() }
+  // Google calls them `models`, and each of them by its `name`.
+  return [body.get("data"), body.get("models")].compact().first() ?> {
+    Some(List(rows)) => { outcome: if rows.is_empty() { Empty } else { Success }, http_status, list: Some(body), ids: rows.map(r => dig_text(r, "id").or(dig_text(r, "name").or(""))).filter(i => i != "") }
     _ => { outcome: InvalidResponse, http_status }
   }
 }
@@ -49,6 +50,7 @@ fn refused_list(status: Int, body: Json): Look {
   const unpaid = code == Some(InsufficientCredits) || code == Some(SpendingLimitExceeded) || says_one_of(refusal_says(body, "message"), NO_MONEY)
   const outcome = status ?> {
     401 => Authentication
+    400 if google_error(body.text()).map(is_bad_key).or(false) => Authentication
     402 | 403 if unpaid => Billing
     403 => Permission
     429 => RateLimit

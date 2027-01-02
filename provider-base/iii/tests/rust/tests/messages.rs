@@ -522,8 +522,156 @@ fn chat_events(r: &mut Rng) -> Vec<String> {
     }
     all
 }
+/// The same in the way of Google's Interactions: one step after the other.
+fn google_events(r: &mut Rng) -> Vec<(String, Value)> {
+    let mut out = vec![
+        json!({"event_type": "interaction.created", "interaction": {"id": "i_1", "status": "in_progress"}}),
+    ];
+    let counts = |r: &mut Rng| {
+        let mut c = json!({});
+        for name in [
+            "total_input_tokens",
+            "total_output_tokens",
+            "total_thought_tokens",
+            "total_cached_tokens",
+        ] {
+            r.maybe(&mut c, 2, name, |r| json!(r.n(9000)));
+        }
+        c
+    };
+    for i in 0..r.n(5) {
+        let text = |r: &mut Rng| json!({"type": "text", "text": word(r)});
+        let (step, deltas): (Value, Vec<Value>) = match r.n(8) {
+            0..3 => (
+                if r.one_in(4) {
+                    json!({"type": "model_output", "content": r.many(2, text)})
+                } else {
+                    json!({"type": "model_output"})
+                },
+                r.many(6, text),
+            ),
+            3 | 4 => {
+                let mut step = json!({"type": "thought"});
+                r.maybe(&mut step, 5, "signature", |_| json!("c2ln"));
+                r.maybe(&mut step, 5, "summary", |r| json!(r.many(2, text)));
+                let mut all = r.many(
+                    3,
+                    |r| json!({"type": "thought_summary", "content": text(r)}),
+                );
+                if !r.one_in(4) {
+                    all.push(json!({"type": "thought_signature", "signature": "YWJj"}));
+                }
+                (step, all)
+            }
+            5 | 6 => {
+                let whole = any_object(r, 2);
+                let args = whole.to_string();
+                let cut = (0..=r.n(args.len() as u64 + 1) as usize)
+                    .rev()
+                    .find(|c| args.is_char_boundary(*c))
+                    .unwrap();
+                let mut step = json!({"type": "function_call", "id": r.of(IDS), "name": r.of(NAMES).replace("::", "__"), "arguments": {}});
+                if r.one_in(4) {
+                    step["arguments"] = whole;
+                    (step, vec![])
+                } else {
+                    (
+                        step,
+                        vec![
+                            json!({"type": "arguments_delta", "arguments": &args[..cut]}),
+                            json!({"type": "arguments_delta", "arguments": &args[cut..]}),
+                        ],
+                    )
+                }
+            }
+            _ => (
+                json!({"type": "google_search_call", "id": "x"}),
+                vec![json!({"type": "text_annotation", "x": 1})],
+            ),
+        };
+        if !r.one_in(15) {
+            out.push(json!({"event_type": "step.start", "index": i, "step": step}));
+        }
+        for d in deltas {
+            out.push(json!({"event_type": "step.delta", "index": i, "delta": d}));
+        }
+        if !r.one_in(15) {
+            let mut stop = json!({"event_type": "step.stop", "index": i});
+            r.maybe(&mut stop, 3, "usage", counts);
+            out.push(stop);
+        }
+    }
+    let words = [
+        "rate_limit_exceeded",
+        "invalid_request",
+        "safety",
+        "malformed_function_call",
+        "quota_exceeded",
+        "image_safety",
+        "odd",
+    ];
+    if r.one_in(15) {
+        let code = if r.one_in(3) {
+            json!(r.of(&[429, 400, 503, 13]))
+        } else {
+            json!(r.of(&words))
+        };
+        out.push(json!({"event_type": "error", "error": {"code": code, "message": r.of(&["slow", "The input token count exceeds the maximum", "no"])}}));
+    }
+    if !r.one_in(12) {
+        let status = *r.of(&[
+            "completed",
+            "completed",
+            "requires_action",
+            "incomplete",
+            "requires_continuation",
+            "failed",
+            "cancelled",
+            "odd",
+        ]);
+        let mut i = json!({"id": "i_1", "status": status, "usage": counts(r)});
+        if status == "failed" && !r.one_in(3) {
+            i["errors"] = json!([{"code": r.of(&words), "message": "it failed"}]);
+        }
+        out.push(json!({"event_type": "interaction.completed", "interaction": i}));
+    }
+    out.into_iter()
+        .map(|e| (e["event_type"].as_str().unwrap().to_string(), e))
+        .collect()
+}
+fn google_refuses(r: &mut Rng) -> (&'static str, String) {
+    let status = *r.of(&[
+        "400 Bad Request",
+        "401 Unauthorized",
+        "402 Payment Required",
+        "403 Forbidden",
+        "404 Not Found",
+        "413 Payload Too Large",
+        "429 Too Many Requests",
+        "500 Internal Server Error",
+        "503 Service Unavailable",
+    ]);
+    let e = json!({"error": match r.n(5) {
+        0 => json!({"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT", "details": [{"@type": "x", "reason": "API_KEY_INVALID"}]}),
+        1 => json!({"code": 429, "message": "Your prepayment credits are depleted.", "status": "RESOURCE_EXHAUSTED"}),
+        2 => json!({"code": "invalid_request", "message": "The input token count exceeds the maximum number of tokens allowed"}),
+        3 => json!({"code": r.of(&["not_found", "authentication", "too_many_requests", "new_word", "api_error"]), "message": "no"}),
+        _ => json!({"code": 400, "message": "Request contains an invalid argument."}),
+    }});
+    let body = match r.n(5) {
+        0 => format!("event: error\ndata: {e}\n\n"),
+        1 => json!([e]).to_string(),
+        2 => r.of(&["", "no", "<html>gateway</html>"]).to_string(),
+        _ => e.to_string(),
+    };
+    (status, body)
+}
 fn an_answer(r: &mut Rng, who: &str, chat: bool) -> Reply {
-    if r.one_in(8) {
+    if who == "gemini" && r.one_in(6) {
+        let (status, body) = google_refuses(r);
+        return sent(r, status, "", body.as_bytes(), false);
+    }
+    if who != "gemini" && r.one_in(8) {
         let bodies = [
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too high"}}"#,
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 300000 tokens"}}"#,
@@ -552,7 +700,8 @@ fn an_answer(r: &mut Rng, who: &str, chat: bool) -> Reply {
             status
         };
         let mut headers = "content-type: application/json\r\n".to_string();
-        if r.one_in(2) {
+        // Who is not Anthropic does not say these. Here they are read from anybody.
+        if r.one_in(2) && !chat {
             headers += &format!(
                 "anthropic-ratelimit-unified-status: {}\r\n",
                 r.of(&["rejected", "Rejected", "allowed"])
@@ -575,6 +724,16 @@ fn an_answer(r: &mut Rng, who: &str, chat: bool) -> Reply {
     let mut body = String::new();
     let all: Vec<(Option<String>, String)> = if chat {
         chat_events(r).into_iter().map(|e| (None, e)).collect()
+    } else if who == "gemini" {
+        google_events(r)
+            .into_iter()
+            .map(|(name, mut e)| {
+                if r.one_in(4) {
+                    e.as_object_mut().unwrap().remove("event_type");
+                }
+                (Some(name), e.to_string())
+            })
+            .collect()
     } else {
         events(r)
             .into_iter()
@@ -589,7 +748,7 @@ fn an_answer(r: &mut Rng, who: &str, chat: bool) -> Reply {
     };
     for (name, e) in all {
         if let Some(name) = name
-            && !r.one_in(9)
+            && (!r.one_in(9) || !e.contains(&name))
         {
             body += &format!("event: {name}{line}");
         }
@@ -613,13 +772,14 @@ fn an_answer(r: &mut Rng, who: &str, chat: bool) -> Reply {
         }
         _ => {}
     }
-    sent(
-        r,
-        "200 OK",
-        "content-type: text/event-stream\r\n",
-        &bytes,
-        lost,
-    )
+    let mut headers = "content-type: text/event-stream\r\n".to_string();
+    if who == "gemini" && r.one_in(2) {
+        headers += &format!(
+            "x-gemini-service-tier: {}\r\n",
+            r.of(&["priority", "standard", "Priority", ""])
+        );
+    }
+    sent(r, "200 OK", &headers, &bytes, lost)
 }
 
 // ── one side
@@ -630,6 +790,7 @@ async fn start_rust(who: &str, url: &str) {
     match who {
         "anthropic" => real_anthropic::register::register_provider(iii).await,
         "claude-code" => real_claude_code::register::register_provider(iii).await,
+        "gemini" => real_gemini::register::register_provider(iii).await,
         "command-code" => real_command_code::register::register_provider(iii).await,
         _ => unreachable!("{who}"),
     }
@@ -709,6 +870,7 @@ impl Side {
                             .filter(|(n, _)| {
                                 [
                                     "x-api-key",
+                                    "x-goog-api-key",
                                     "authorization",
                                     "anthropic-version",
                                     "anthropic-beta",
@@ -966,6 +1128,11 @@ fn in_our_way(v: &mut Value) {
             }
             // One way to say that an answer was cut off, for all that end with an event.
             if let Some(e) = o.get("error_message").and_then(|e| e.as_str()) {
+                let e = if e.starts_with("gemini http ") {
+                    &e[..e.len().min(15)]
+                } else {
+                    e
+                };
                 let same = e.replace("Command Code http", "command-code http").replace(
                     "its last event [phase=sse-decode reason=no_completion]",
                     "the completion event [phase=sse-decode reason=no_terminator]",
@@ -981,6 +1148,16 @@ fn in_our_way(v: &mut Value) {
                     "".into()
                 } else {
                     same
+                };
+                // A part that began and said nothing is no output there.
+                let same = same.replace(
+                    "any output [phase=sse-decode reason=empty]",
+                    "the completion event [phase=sse-decode reason=no_terminator]",
+                );
+                // A character that was cut counts as what stands for it.
+                let same = match same.split_once("event frame (") {
+                    Some((before, _)) => before.into(),
+                    None => same,
                 };
                 if same.contains("prompt is too long") {
                     o.insert("error_kind".into(), json!("context_overflow"));
@@ -1055,6 +1232,13 @@ fn in_our_way(v: &mut Value) {
                 let m = m.replace("status: 400 Bad Request", "status: 400");
                 o.insert("message".into(), json!(m));
             }
+            if let Some(Value::Array(steps)) = o.get_mut("input") {
+                for run in steps.chunk_by_mut(|a, b| {
+                    a["type"] == "function_result" && b["type"] == "function_result"
+                }) {
+                    run.sort_by_key(|s| s["call_id"].to_string());
+                }
+            }
             // Two messages of the user in a row are one.
             if let Some(Value::Array(turns)) = o.get_mut("messages") {
                 let mut out: Vec<Value> = vec![];
@@ -1081,9 +1265,17 @@ fn in_our_way(v: &mut Value) {
             if o.get("default_models") == Some(&json!([])) {
                 o.remove("default_models");
             }
+            // A call that never started has no id.
+            if o.get("id") == Some(&json!("")) {
+                o.remove("id");
+            }
             // An empty piece of a call is not told here.
             if let Some(Value::Array(f)) = o.get_mut("frames") {
                 f.retain(|f| f["type"] != "functioncall_delta" || f["delta"] != "");
+                // And so it is with each empty piece, for what comes from Google.
+                if f.iter().any(|f| f["partial"]["provider"] == "gemini") {
+                    f.retain(|f| f["delta"] != "");
+                }
                 // A usage without a number is not told by the Rust worker of Command Code. What counts is in the last frame.
                 if f.iter().any(|f| f["partial"]["provider"] == "command-code") {
                     f.retain(|f| f["type"] != "usage");
@@ -1291,6 +1483,33 @@ fn as_asked_of(who: &str, r: &mut Rng, mut call: Value, accounts: bool) -> Value
             call["provider_options"]["account"] = json!(r.of(&["main", "global", " "]));
         }
     }
+    if who == "gemini" {
+        for name in ["system_sections", "cache_intent"] {
+            call.as_object_mut().unwrap().remove(name);
+        }
+        call["model"] = json!(r.of(GOOGLES));
+        // The Rust worker warns of a picture in a result that another one replaced, and sends neither.
+        let all = call["messages"].as_array_mut().unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for i in (0..all.len()).rev() {
+            if let Some(id) = all[i]["function_call_id"].as_str()
+                && !seen.insert(id.to_string())
+            {
+                all.remove(i);
+            }
+        }
+        for m in call["messages"].as_array_mut().unwrap() {
+            if m["provider"] == "anthropic" {
+                m["provider"] = json!("gemini");
+            }
+            for b in m["content"].as_array_mut().unwrap() {
+                if b["type"] == "image" && r.one_in(4) {
+                    b["mime"] =
+                        json!(r.of(&["image/heic", "image/webp", "image/x-icon", "image/bmp"]));
+                }
+            }
+        }
+    }
     if who == "command-code" {
         // It takes none of these two, and here they get a word of their own.
         call.as_object_mut().unwrap().remove("provider_options");
@@ -1304,6 +1523,32 @@ fn as_asked_of(who: &str, r: &mut Rng, mut call: Value, accounts: bool) -> Value
         call["model"] = json!(format!("command-code/{id}"));
     }
     call
+}
+const GOOGLES: &[&str] = &[
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-carbonate",
+    "gemini-3.1-pro-preview-customtools",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-3.8-flash-tts",
+    "gemini-2.5-pro",
+    "gemini-9",
+    "gemma-4",
+];
+#[tokio::test(flavor = "multi_thread")]
+async fn same_gemini() {
+    let mut less = key(json!({"type": "api_key", "key": " sk-2 \n"}));
+    less["max_tokens"] = json!(900_000);
+    let worlds = [
+        (
+            key(json!({"type": "api_key", "key": "sk-1"})),
+            "/v1beta/interactions",
+        ),
+        (less, "/gateway/interactions"),
+    ];
+    both_ask_and_say_the_same("gemini", &worlds).await
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn same_command_code() {
@@ -1347,6 +1592,8 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
             "",
             if who == "command-code" {
                 br#"{"data":[{"id":"gpt-6","context_length":4000}]}"#
+            } else if who == "gemini" {
+                b"{\"models\":[]}"
             } else {
                 b"{\"data\":[]}"
             },
@@ -1385,7 +1632,8 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
             done[0] += 1;
             done[3] += a["frames"].as_array().map_or(0, |f| f.len());
             // Nothing is left of such a conversation, and Anthropic is not asked for its refusal here.
-            let nothing = a["asked"][0]["body"]["messages"] == json!([]) && b["asked"] == json!([]);
+            let nothing =
+                (a["asked"][0]["body"]["messages"] == json!([])) && b["asked"] == json!([]);
             if !nothing
                 && !both_refuse(&a, &b)
                 && let Some(d) = differ(String::new(), &a, &b)
@@ -1409,7 +1657,7 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
                         .collect::<String>()
                 ));
             }
-            if i % 4 == 0 && who != "command-code" {
+            if i % 4 == 0 && !["command-code", "gemini"].contains(&who) {
                 let mut count = json!({});
                 for name in [
                     "model",
@@ -1474,6 +1722,17 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
                         .as_array_mut()
                         .unwrap()
                         .push(json!({"id": "gpt-6", "context_length": 4000}));
+                }
+                if who == "gemini" {
+                    let rows = r.many(6, |r| {
+                        let mut m = json!({"name": format!("models/{}", r.of(GOOGLES))});
+                        r.maybe(&mut m, 2, "displayName", word);
+                        r.maybe(&mut m, 2, "inputTokenLimit", |r| json!(r.n(1_000_000)));
+                        r.maybe(&mut m, 2, "outputTokenLimit", |r| json!(r.n(100_000)));
+                        r.maybe(&mut m, 2, "thinking", |r| json!(r.one_in(2)));
+                        m
+                    });
+                    list = json!({"models": rows});
                 }
                 // What a refusal means for the catalog is told in another way here: the tests of `provider-base` have it.
                 let reply = [sent(

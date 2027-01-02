@@ -6,16 +6,18 @@ Either one can take the place of the other.
 
 ```bash
 iiic build .
-iiic test .     # its own tests, with streams and errors recorded from Google
+iiic test .     # its own tests
 ```
+
+Nothing is missing.
+
+`provider-base` speaks Google's Interactions. Only the models, their prices, what each can think and the address are here.
 
 What differs:
 
-- `PROVIDER_GEMINI_HOSTS` (default: every host) limits which machines it may connect to, for example
-  `generativelanguage.googleapis.com:443`. A proxy or a gateway has to be in it too.
+- The machines that it may reach are set at `http-client`, with `HTTP_CLIENT_REACHES`.
 - The texts of a broken connection are its own, and not those of the Rust HTTP library.
-- It speaks HTTP/1.1 only.
-- A failure of the router during `refresh_models` has the code `provider/router_failed`.
-- It has no `--manifest` and no `--config`. The Rust worker ignores the second one with a warning.
+- It has no `--manifest` and no `--config`, and it follows no redirects.
 
-Nothing else is missing.
+Compared with the Rust worker by random calls on two engines, in `provider-base/iii/tests/rust/tests/messages.rs`. What
+Google really said is in `provider-base/iii/tests/fixtures/google`, for the tests of `provider-base`.

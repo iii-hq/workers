@@ -1,0 +1,410 @@
+// The fourth way to ask: Google's Interactions. A conversation is a list of steps there, where the `type` of each says whose it
+// is, and so is an answer. https://ai.google.dev/gemini-api/docs/interactions
+//
+// Nothing stays with Google, so all of it goes out every time. Each step depends only on its own message: then a turn starts
+// with the same bytes as the one before, and Google's cache finds them.
+
+enum Item by "type" {
+  ItemText "text" { text: String }
+  ItemPicture "image" { data: String, mime_type: String }
+}
+enum Step by "type" {
+  UserSays "user_input" { content: Item[] }
+  ModelThinks "thought" { signature: String }
+  ModelSays "model_output" { content: Item[] }
+  ModelCalls "function_call" { id: String, name: String, arguments: Json }
+  /// `name`: as in its call, or it is refused.
+  FunctionGives "function_result" { call_id: String, name: String, result: Item[], is_error: Bool }
+}
+/// A text with nothing in it is refused.
+const NOTHING = "(empty result)"
+/// A call without a thought before it is refused. This one in place of a thought is what Google names for calls of another model.
+const NO_SIGNATURE = "skip_thought_signature_validator"
+/// Any other kind is refused, and with it each later turn of the conversation.
+const GOOGLES_PICTURES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"]
+/// Only from the user, and not in what a function gave.
+const USERS_PICTURES = ["image/heic", "image/heif"]
+
+fn item_of_picture(p: Seen, kinds: String[], mut warnings: String[]): Item {
+  if kinds.contains(p.mime) { return ItemPicture { data: p.data, mime_type: p.mime } }
+  warnings.push("image omitted: unsupported type ${p.mime}")
+  return ItemText { text: "[image omitted: unsupported type ${p.mime}]" }
+}
+/// What the user said. Blanks are taken, and nothing at all is not.
+fn items_said(content: Block[], mut warnings: String[]): Item[] {
+  let out: Item[] = []
+  for b in content {
+    b ?> {
+      Words { text } if text != "" => { out.push(ItemText { text }) }
+      Picture { mime, data } => { out.push(item_of_picture({ mime, data }, GOOGLES_PICTURES.concat(USERS_PICTURES), mut warnings)) }
+      _ => {}
+    }
+  }
+  return out
+}
+fn items_given(g: Given, mut warnings: String[]): Item[] {
+  let out: Item[] = if g.text == "" { [] } else { [ItemText { text: g.text }] }
+  for p in g.pictures { out.push(item_of_picture(p, GOOGLES_PICTURES, mut warnings)) }
+  return if out.is_empty() { [ItemText { text: NOTHING }] } else { out }
+}
+/// What the model said, thought and called in one message. Each message starts with a thought, its own or the stand-in: then
+/// no call is without one, whatever stood before.
+fn steps_of(content: Block[], own: Bool): Step[] {
+  let out: Step[] = []
+  for b in content {
+    b ?> {
+      Words { text } if text != "" => { out.push(ModelSays { content: [ItemText { text }] }) }
+      Calls { id, function_id, arguments } => { out.push(ModelCalls { id, name: outside(function_id), arguments: arguments ?> { Object(_) => arguments, _ => arguments_of("") } }) }
+      // The signature goes back, and never the words. Another provider's Google can not check.
+      Thought { signature } if own => { signature ?> { Some(s) => { out.push(ModelThinks { signature: s }) }, None => {} } }
+      _ => {}
+    }
+  }
+  const thinks_first = out.first() ?> { Some(ModelThinks) | None => true, _ => false }
+  return if thinks_first { out } else { [ModelThinks { signature: NO_SIGNATURE }].concat(out) }
+}
+/// Google refuses a conversation that ends with the model's own words, which is what is left of an answer that was cut off, and
+/// one that starts with a call, which is how a shortened one can start. Empty when nothing is left.
+fn steps_sent(all: Message[], provider: String, mut warnings: String[]): Step[] {
+  let out: Step[] = []
+  for t in turns_of(all, {}) {
+    t ?> {
+      Asks { content } => {
+        const items = items_said(content, mut warnings)
+        if !items.is_empty() { out.push(UserSays { content: items }) }
+      }
+      Answers { content, by, given } => {
+        for s in steps_of(content, by == provider) { out.push(s) }
+        for g in given {
+          const name = content.map(b => b ?> { Calls { id, function_id } if id == g.id => Some(outside(function_id)), _ => None }).compact().last().or("")
+          out.push(FunctionGives { call_id: g.id, name, result: items_given(g, mut warnings), is_error: g.is_error })
+        }
+      }
+    }
+  }
+  const before = out.len()
+  while out.last().map(is_models_own).or(false) { out.pop() }
+  if out.len() < before { warnings.push("trailing partial assistant message dropped: the conversation must end with a user turn") }
+  const begins = out.first() ?> { Some(UserSays) | None => true, _ => false }
+  return if begins { out } else { [UserSays { content: [ItemText { text: "(continued from earlier in the conversation)" }] }].concat(out) }
+}
+fn is_models_own(s: Step): Bool = s ?> { ModelSays | ModelThinks => true, _ => false }
+
+/// A field that Google does not know is refused. `store`: nothing stays there, the router has the conversation.
+fn steps_body(r: ChatRequest, most: Int?, mut a: Answering): Map<String, Json> {
+  let body: Map<String, Json> = map()
+  let warnings = a.warnings
+  body.set("input", steps_sent(r.messages, a.provider, mut warnings))
+  a.warnings = warnings
+  body.set("store", false)
+  // What it thinks counts as a part of the answer.
+  most ?> { Some(n) => { body.set("generation_config", { max_output_tokens: n }) }, None => {} }
+  r.system_prompt.filter(p => p != "") ?> { Some(p) => { body.set("system_instruction", p) }, None => {} }
+  const tools = r.tools.or([]).map(f => ({ type: "function", name: outside(f.name), description: f.description, parameters: f.parameters ?> { Object(_) => Some(as_google_reads(f.parameters)), _ => None } }))
+  if !tools.is_empty() { body.set("tools", tools) }
+  r.response_format ?> { Some(f) => { body.set("response_format", { type: "text", mime_type: "application/json", schema: f.schema.map(s => as_google_reads(s)) }) }, None => {} }
+  return body
+}
+
+/// Keys whose value has schemas by names, and the names mean nothing.
+const NAMED_SCHEMAS = ["properties", "definitions", "$defs", "patternProperties"]
+/// Keys whose value is no schema.
+const LITERALS = ["enum", "const", "default", "examples", "required"]
+/// A schema without `allOf` and `const`: Google takes both and does not look at them, so the model would never see what they
+/// say. What stands in `allOf` moves up, and `const` is an `enum` of one.
+fn as_google_reads(schema: Json): Json throws Never = schema ?> { Object(all) => object_as_read(all), List(all) => all.map(s => as_google_reads(s)), _ => schema }
+fn object_as_read(all: Map<String, Json>): Json throws Never {
+  let out: Map<String, Json> = map()
+  for e in all.entries() {
+    if e.key != "allOf" { out.set(e.key, if LITERALS.contains(e.key) { e.value } else if NAMED_SCHEMAS.contains(e.key) { named_as_read(e.value) } else { as_google_reads(e.value) }) }
+  }
+  out.get("const") ?> {
+    Some(only) => {
+      out.delete("const")
+      if !out.has("enum") { out.set("enum", [only]) }
+    }
+    None => {}
+  }
+  for m in all.get("allOf").or(null).items() { as_google_reads(m) ?> { Object(member) => move_up(mut out, member), _ => {} } }
+  return out
+}
+fn named_as_read(named: Json): Json throws Never = named ?> { Object(all) => all.map_values(s => as_google_reads(s)), _ => named }
+/// What the schema says itself counts. `properties` and `required` are put together.
+fn move_up(mut into: Map<String, Json>, member: Map<String, Json>) throws Never {
+  for e in member.entries() {
+    const own = into.get(e.key) ?> { Some(o) => o, None => { into.set(e.key, e.value); continue } }
+    if e.key == "required" {
+      into.set(e.key, own.items().concat(e.value.items().filter(n => !own.items().contains(n))))
+    } else if e.key == "properties" {
+      own ?> { Object(_) => e.value ?> { Object(_) => { into.set(e.key, own.over(e.value)) }, _ => {} }, _ => {} }
+    }
+  }
+}
+
+// ── what comes back
+
+/// What an event of Google's changes, and what the router hears of it. `name`: as the line before its data says it, for gateways
+/// that leave it out in the data.
+fn on_google(mut a: Answering, e: Json, name: String): Frame[] {
+  a.in_events = true
+  const index = dig_count(e, "index").or(0)
+  const type = dig_text(e, "event_type").or(name)
+  if type == "interaction.completed" {
+    const i = dig(e, "interaction").or(null)
+    return count_google(mut a, i.get("usage")).concat(on_completed(mut a, i))
+  }
+  if type == "error" { return [broke(a, kind_of_google(None, e.get("error").or(null)), dig_text(e, "error.message").or("upstream error"))] }
+  const frames = type ?> {
+    "step.start" => step_starts(mut a, index, e.get("step").or(null))
+    "step.delta" => step_goes_on(mut a, index, e.get("delta").or(null))
+    "step.stop" => if a.open != None && a.open == step_at(a, index) { close_part(mut a) } else { [] }
+    _ => []
+  }
+  return frames.concat(count_google(mut a, e.get("usage")))
+}
+fn step_at(a: Answering, index: Int): Int? = a.parts.find_index(p => p.index == index)
+/// Google sends one step after the other; a gateway that mixes them still has each piece land where it belongs. What comes for a
+/// step that has ended is kept, and seen where the next one starts or ends.
+fn step_open(mut a: Answering, kind: PartKind, index: Int, id: String? = None, name: String? = None): Frame[] = if step_at(a, index) != None || a.parts.len() >= MOST_PARTS { [] } else { open_part(mut a, kind, index, id, name) }
+fn step_more(mut a: Answering, kind: PartKind, index: Int, delta: String): Frame[] {
+  const started = step_open(mut a, kind, index)
+  const k = step_at(a, index).filter(k => a.parts[k].kind == kind) ?> { Some(k) => k, None => { return started } }
+  a.parts[k].pieces.push(delta)
+  return if a.open == Some(k) { started.concat([delta_of(a, k, delta)]) } else { started }
+}
+fn delta_of(a: Answering, k: Int, delta: String): Frame = a.parts[k].kind ?> { IsText => TextDelta { delta }, IsCall => CallDelta { delta, id: a.parts[k].id }, _ => ThinkingDelta { delta } }
+fn texts_in(list: Json?): String[] = list.or(null).items().filter(c => c.get("type") == Some("text")).map(c => dig_text(c, "text")).compact()
+fn step_starts(mut a: Answering, index: Int, step: Json): Frame[] {
+  const kind = dig_text(step, "type").or("") ?> { "thought" => IsThought, "function_call" => IsCall, "model_output" => IsText, _ => { return [] } }
+  let out: Frame[] = []
+  if kind == IsThought { out = step_open(mut a, kind, index) }
+  if kind == IsCall {
+    out = step_open(mut a, kind, index, Some(dig_text(step, "id").or_else(() => "call_${uuid().replace("-", "")}")), dig_text(step, "name"))
+    // What it is called with comes after this, and only from some gateways with it.
+    step.get("arguments") ?> { Some(Object(all)) if !all.is_empty() => { out = out.concat(step_more(mut a, kind, index, step.get("arguments").or(null).text())) }, _ => {} }
+  }
+  for t in texts_in(step.get(if kind == IsThought { "summary" } else { "content" })) { out = out.concat(step_more(mut a, kind, index, t)) }
+  return out.concat(step_signed(mut a, index, dig_text(step, "signature").filter(_ => kind == IsThought)))
+}
+fn step_goes_on(mut a: Answering, index: Int, d: Json): Frame[] {
+  const more = dig_text(d, "type").or("") ?> {
+    "text" => { kind: IsText, text: dig_text(d, "text") }
+    "thought_summary" => { kind: IsThought, text: dig_text(d, "content.text").filter(_ => dig_text(d, "content.type") == Some("text")) }
+    "arguments_delta" => { kind: IsCall, text: dig_text(d, "arguments") }
+    "thought_signature" => { return step_signed(mut a, index, dig_text(d, "signature")) }
+    _ => { return [] }
+  }
+  return more.text ?> { Some(t) => step_more(mut a, more.kind, index, t), None => [] }
+}
+/// Seen where the thought ends.
+fn step_signed(mut a: Answering, index: Int, signature: String?): Frame[] {
+  const s = signature ?> { Some(s) => s, None => { return [] } }
+  const started = step_open(mut a, IsThought, index)
+  step_at(a, index).filter(k => a.parts[k].kind == IsThought) ?> { Some(k) => { a.parts[k].signature = s }, None => {} }
+  return started
+}
+/// Each count is the sum so far. What the cache gave is in Google's input, and thinking is not in its output but costs the same,
+/// and the router works out the price from `output` alone.
+fn count_google(mut a: Answering, usage: Json?): Frame[] {
+  const u = usage ?> { Some(Object(_)) => usage.or(null), _ => { return [] } }
+  const was = a.usage.or({})
+  const cached = dig_count(u, "total_cached_tokens")
+  const thought = dig_count(u, "total_thought_tokens")
+  const n = Usage {
+    ..was,
+    input: later(was.input, dig_count(u, "total_input_tokens").map(i => max(i - cached.or(0), 0))),
+    output: later(was.output, dig_count(u, "total_output_tokens").map(o => o + thought.or(0))),
+    cache_read: later(was.cache_read, cached),
+    reasoning: later(was.reasoning, thought),
+  }
+  const fast = a.fast.filter(_ => a.served_fast).then(f => f.pricing).then(p => cost_of(n, p))
+  const all = Usage { ..n, cost_usd: if fast == None { was.cost_usd } else { fast } }
+  a.usage = Some(all)
+  return [Uses { usage: all }]
+}
+fn on_completed(mut a: Answering, i: Json): Frame[] {
+  const ended = close_part(mut a)
+  const status = dig_text(i, "status").or("")
+  a.finished = true
+  a.native_stop = Some(status)
+  const calls = a.parts.any(p => p.kind == IsCall && p.name != "")
+  if status == "failed" {
+    const e = i.get("errors").or(null).at(0).or(null)
+    return ended.concat([broke(a, kind_of_google(None, e), dig_text(e, "message").or("${a.provider} interaction failed"))])
+  }
+  if status == "cancelled" { return ended.concat([broke(a, Transient, "${a.provider} interaction was cancelled")]) }
+  if status == "requires_action" && !calls { a.warnings.push("${a.provider} ended with requires_action but sent no function call") }
+  if status == "requires_continuation" { a.warnings.push("${a.provider} asked for a continuation (requires_continuation); long-decode continuation is not implemented") }
+  a.stop = status ?> {
+    "incomplete" | "requires_continuation" => Length
+    "completed" | "requires_action" if calls => FunctionCall
+    // One that only thought is over too.
+    _ => End
+  }
+  return ended.concat([Stopped { stop_reason: a.stop }, Done { message: said(a) }])
+}
+
+// ── how it goes wrong
+
+/// The `error` in an answer of Google's: as JSON, as an event of a stream, or in a list of one.
+fn google_error(body: String): Json? {
+  const said = json_of(body) ?> { Some(j) => j, None => json_of(body.lines().filter(l => l.starts_with("data:")).last()?.after(":").trim())? }
+  return (said ?> { List(all) if !all.is_empty() => all[0], _ => said }).get("error")
+}
+/// A bad key is a 400, which alone would say that the key is good.
+fn is_bad_key(error: Json): Bool = error.get("details").or(null).items().any(d => dig_text(d, "reason") == Some("API_KEY_INVALID"))
+/// What one `error` means. In the middle of an answer there is no status.
+fn kind_of_google(status: Int?, error: Json): ErrorKind {
+  const message = dig_text(error, "message").or("")
+  const named = dig_text(error, "code").then(c => google_word(c, message))
+  if named != None { return named.or(Permanent) }
+  if is_bad_key(error) { return AuthExpired }
+  // Google's other form of an error has the HTTP status as its `code`. Its own `status` is not read: RESOURCE_EXHAUSTED can mean
+  // that there is no money left, which is no limit that passes.
+  const at = if status != None { status } else { dig_count(error, "code").filter(c => c >= 100 && c < 600) }
+  return at ?> { None => Transient, Some(s) => if kind_of_status(s) == Permanent && is_too_long(message) { ContextOverflow } else { kind_of_status(s) } }
+}
+fn google_word(code: String, message: String): ErrorKind? = code ?> {
+  "invalid_request" | "bad_request" => Some(if is_too_long(message) { ContextOverflow } else { Permanent })
+  "authentication" | "permission_denied" | "unauthorized" | "forbidden" => Some(AuthExpired)
+  "rate_limit_exceeded" | "too_many_requests" => Some(RateLimited)
+  // One for a day does not pass while the router waits.
+  "quota_exceeded" => Some(Permanent)
+  "not_found" | "model_not_found" | "payment_required" | "failed_precondition" | "parameter_unknown" | "out_of_range" | "already_exists" | "unimplemented" => Some(Permanent)
+  "safety" | "recitation" | "language" | "prohibited_content" | "spii" | "blocklist" | "jailbreak" | "content_blocked" | "missing_thought_signature" | "no_image" => Some(Permanent)
+  // The model slipped, and another try can go well.
+  "malformed_function_call" | "malformed_tool_call" | "unexpected_tool_call" | "too_many_tool_calls" => Some(Transient)
+  "aborted" | "cancelled" | "api_error" | "service_unavailable" | "deadline_exceeded" | "gateway_timeout" | "bad_gateway" | "request_timeout" | "internal_server_error" | "internal" => Some(Transient)
+  "payload_too_large" | "content_too_large" | "request_entity_too_large" => Some(ContextOverflow)
+  c if c.starts_with("image_") => Some(Permanent)
+  _ => None
+}
+
+// ── checked with what Google said
+
+fn google_answer(): Answering = answering("gemini", "gemini-test", [])
+fn calls_google(id: String, arguments: Json): Json = { type: "function_call", id, function_id: "agent_call", arguments }
+fn model_row(content: Json): Json = { role: "assistant", content, provider: "gemini" }
+fn steps_json(all: Json): Json {
+  let warnings: String[] = []
+  const j: Json = steps_sent(talk_of(all), "gemini", mut warnings)
+  return j
+}
+fn step_types(all: Json): String[] = all.items().map(s => dig_text(s, "type").or(""))
+fn kind_of_google_text(status: Int?, body: String): ErrorKind = kind_of_error(status, body, { speaks: Interactions })
+/// What a whole stream is for the router.
+fn google_says(body: String): Frame[] {
+  let a = google_answer()
+  let out: Frame[] = []
+  for block in body.split("\n\n") {
+    const name = block.lines().find(l => l.starts_with("event: ")).map(l => l.after("event: ")).or("")
+    for l in block.lines().filter(l => l.starts_with("data: ")) { for f in on_data(mut a, l.after("data: "), { speaks: Interactions }, name) { out.push(f) } }
+  }
+  return out
+}
+fn google_said(body: String): Said? = google_says(body).last()? ?> { Done { message } => Some(message), _ => None }
+
+test "four answers of Google's, and the conversation that Google took after them" {
+  let all: Json[] = [user_row("Look up the population of Lisbon, then Porto, then Braga with the tool, strictly one tool call per turn, then tell me the sum.")]
+  const gave = ["545000", "232000", "193000"]
+  const answers = [embed("tests/fixtures/google/loop_r0.sse"), embed("tests/fixtures/google/loop_r1.sse"), embed("tests/fixtures/google/loop_r2.sse"), embed("tests/fixtures/google/loop_r3.sse")]
+  for r in answers.indexed() {
+    const m = google_said(r.value)?
+    all.push(m)
+    gave.get(r.index) ?> {
+      Some(g) => { for b in m.content { b ?> { Calls { id } => { all.push(gives_it(id, g)) }, _ => {} } } }
+      None => {}
+    }
+  }
+  all.push(user_row("Which city was the largest?"))
+  expect steps_json(all) == embed("tests/fixtures/google/loop_replay.json").json()?.get("input")?
+}
+test "counts are what each part costs" {
+  const u = google_said(embed("tests/fixtures/google/cached_usage.sse"))?.usage?
+  expect u.cache_read == Some(34348)
+  expect u.input == Some(2054)
+  const m = google_said(embed("tests/fixtures/google/incomplete_thought_only.sse"))?
+  expect m.stop_reason == Length
+  expect m.content.len() == 1
+  expect google_said(embed("tests/fixtures/google/parallel_calls.sse"))?.content.count(b => b ?> { Calls => true, _ => false }) == 2
+}
+test "errors in each of Google's forms" {
+  expect kind_of_google_text(Some(400), embed("tests/fixtures/google/400_sse_framed.txt")) == Permanent
+  expect kind_of_google_text(Some(400), embed("tests/fixtures/google/400_bad_key.json")) == AuthExpired
+  expect kind_of_google_text(Some(402), embed("tests/fixtures/google/402_credits_depleted.json")) == Permanent
+  expect kind_of_google_text(Some(400), embed("tests/fixtures/google/400_overflow.json")) == ContextOverflow
+  expect kind_of_google_text(Some(400), embed("tests/fixtures/google/400_thinking_level.json")) == Permanent
+  expect kind_of_google_text(Some(404), embed("tests/fixtures/google/404_retired_model.json")) == Permanent
+  expect google_error(embed("tests/fixtures/google/400_sse_framed.txt")).then(e => dig_text(e, "message")) == Some("Request contains an invalid argument.")
+  expect kind_of_google(None, { code: 3 }) == Transient
+  expect kind_of_google(None, { code: 429 }) == RateLimited
+  expect kind_of_google(Some(429), { code: "brand_new", message: "m" }) == RateLimited
+  expect kind_of_google(Some(500), { code: "invalid_request" }) == Permanent
+}
+test "what comes for a part that has ended is in the next whole frame" {
+  let a = google_answer()
+  const f: Json = { type: "function_call", name: "f", arguments: {} }
+  on_google(mut a, { index: 1, step: f.over({ id: "a" }) }, "step.start")
+  on_google(mut a, { index: 2, step: f.over({ id: "b" }) }, "step.start")
+  expect on_google(mut a, { index: 1, delta: { type: "arguments_delta", arguments: "{\"x\":1}" } }, "step.delta").is_empty()
+  expect cut_short(a, "")?.contains("open_function_call")
+  const end = on_google(mut a, { index: 2 }, "step.stop")
+  expect end.len() == 1
+  expect content(a)[0] == Calls { id: "a", function_id: "f", arguments: { x: 1 } }
+  expect on_google(mut a, { index: 1 }, "step.stop").is_empty()
+}
+test "an answer that failed keeps what there is" {
+  const all = google_says("data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"so far\"}}\n\nevent: interaction.completed\ndata: {\"interaction\":{\"status\":\"failed\",\"errors\":[{\"code\":\"safety\",\"message\":\"blocked\"}]}}")
+  const e = all.last()? ?> { Broke { error } => Some(error), _ => None }
+  expect e?.error_kind == Some(Permanent)
+  expect e?.error_message == Some("blocked")
+  expect e?.content == [Words { text: "so far" }]
+}
+test "the router sees that it goes on" {
+  let a = google_answer()
+  expect heartbeat(a) == Ping
+  on_google(mut a, { index: 0, step: { type: "thought" } }, "step.start")
+  expect !a.parts.is_empty()
+  expect heartbeat(a) == ThinkingDelta { delta: "" }
+}
+
+test "a conversation starts with the user and ends with no words of the model" {
+  const thought: Json = { type: "thinking", text: "hm", signature: "s" }
+  expect step_types(steps_json([model_row([thought, calls_google("c", {})]), gives_it("c", "ok")])) == ["user_input", "thought", "function_call", "function_result"]
+  let warnings: String[] = []
+  const cut: Json = [user_row("hi"), model_row([thought, text_part("partial")])]
+  expect steps_sent(talk_of(cut), "gemini", mut warnings).len() == 1
+  expect warnings == ["trailing partial assistant message dropped: the conversation must end with a user turn"]
+  const nothing: Json = [model_row([text_part("x")])]
+  expect steps_sent(talk_of(nothing), "gemini", mut warnings).is_empty()
+}
+test "a call has a thought before it and one result after it, with the name of the call" {
+  const all = steps_json([user_row("go"), model_row([calls_google("c", "no object")]), user_row("wait"), gives_it("c", "1"), gives_it("c", "2")])
+  expect step_types(all) == ["user_input", "thought", "function_call", "function_result", "user_input"]
+  expect all.at(1)?.get("signature") == Some(NO_SIGNATURE)
+  expect all.at(2)?.get("arguments") == Some({})
+  expect all.at(3)?.get("name") == Some("agent_call")
+  expect dig(all.at(3)?, "result")?.at(0)?.get("text") == Some("2")
+  expect steps_json([user_row("go"), model_row([calls_google("c", {})])]).at(3)?.get("is_error") == Some(true)
+}
+test "a picture that Google does not take is told in words" {
+  let warnings: String[] = []
+  expect item_of_picture({ mime: "image/x-icon", data: "AAAA" }, GOOGLES_PICTURES, mut warnings) == ItemText { text: "[image omitted: unsupported type image/x-icon]" }
+  expect warnings == ["image omitted: unsupported type image/x-icon"]
+}
+test "what stands in allOf moves up, and const is an enum" {
+  const s: Json = { description: "parent", properties: { a: { type: "string" }, const: { const: "v" } }, required: ["a"], allOf: [{ "$ref": "#/X", description: "member", properties: { a: { type: "integer" }, b: { type: "integer" } }, required: ["b"] }, { "$ref": "#/Y", required: ["a", "c"] }] }
+  expect as_google_reads(s) == { description: "parent", "$ref": "#/X", properties: { a: { type: "string" }, b: { type: "integer" }, const: { enum: ["v"] } }, required: ["a", "b", "c"] }
+  const lit: Json = { default: { const: 1, allOf: [] } }
+  expect as_google_reads(lit) == lit
+}
+test "a downgrade is told, and the higher price counts otherwise" {
+  let a = google_answer()
+  a.fast = Some({ pricing: Some({ input: Some(1.0), output: Some(2.0) }) })
+  let b = a
+  note_tier(mut a, Some("Standard"))
+  expect a.warnings.len() == 1
+  note_tier(mut b, Some("priority"))
+  count_google(mut b, Some({ total_input_tokens: 1000000, total_output_tokens: 400000, total_thought_tokens: 100000 }))
+  expect b.usage?.cost_usd == Some(2.0)
+}

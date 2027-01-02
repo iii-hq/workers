@@ -1631,6 +1631,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-gemini"
+version = "0.2.7"
+dependencies = [
+ "clap",
+ "futures",
+ "iii-sdk",
+ "llm-router",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "provider-tests"
 version = "0.0.0"
 dependencies = [
@@ -1642,6 +1660,7 @@ dependencies = [
  "provider-anthropic",
  "provider-claude-code",
  "provider-command-code",
+ "provider-gemini",
  "reqwest",
  "serde",
  "serde_json",
