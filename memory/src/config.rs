@@ -56,6 +56,16 @@ pub struct WorkerConfig {
     #[serde(default = "default_true")]
     pub inject_memories: bool,
 
+    /// Also give the bank's rules and its pinned and recalled memories to the
+    /// agents of other harnesses (Claude Code, Codex, any ACP agent), beside
+    /// the person's message (`harness::hook::on-pre-prompt`). They go to the
+    /// model of that agent, which can be another company's than the one you
+    /// chat with in iii. Off unless set, and held off while `local_only` is
+    /// on: this worker cannot tell where such an agent's model runs.
+    /// `inject_rules` and `inject_memories` still count.
+    #[serde(default)]
+    pub other_agents: bool,
+
     /// Recall memories for sessions of kind `automation` too (workflow nodes,
     /// kanban dispatches, sentinel investigations and the like, and their
     /// sub-agents).
@@ -375,6 +385,10 @@ mod tests {
         assert_eq!(cfg.default_bank, "main");
         assert!(cfg.extraction_enabled);
         assert!(!cfg.agent_notes_in_captured);
+        assert!(
+            !cfg.other_agents,
+            "an upgrade sends nothing to another model"
+        );
     }
 
     #[test]

@@ -13,7 +13,8 @@
 //!   5. Register the two change functions (`memory::on-item-changed`,
 //!      `memory::on-bank-changed`), then the `memory::*` functions and the
 //!      internal hook handlers.
-//!   6. Observe the harness seams (`harness::hook::on-pre-generate`
+//!   6. Observe the harness seams (`harness::hook::on-pre-generate`, and
+//!      `harness::hook::on-pre-prompt` for the chats of other harnesses,
 //!      fail-OPEN — memory must never block a turn — and
 //!      `harness::on-turn-completed` for extraction), `session::on-deleted`,
 //!      `kanban::on-change` (closed tickets leave turns, see
@@ -111,6 +112,13 @@ fn seam_observers(extraction_id: String) -> Vec<(Source, &'static str, ObserverO
             Source::function("harness::hook::on-pre-generate")
                 .args(json!({ "priority": 100, "timeout_ms": 3_000, "on_error": "fail_open" })),
             hooks::PRE_GENERATE_FN,
+            ObserverOptions::default(),
+        ),
+        // Chats another harness runs: every one, as no `harnesses` are named.
+        (
+            Source::function("harness::hook::on-pre-prompt")
+                .args(json!({ "priority": 100, "timeout_ms": 3_000, "on_error": "fail_open" })),
+            hooks::pre_prompt::PRE_PROMPT_FN,
             ObserverOptions::default(),
         ),
         (
@@ -436,6 +444,10 @@ mod tests {
                     hooks::PRE_GENERATE_FN
                 ),
                 (
+                    "harness::hook::on-pre-prompt".to_string(),
+                    hooks::pre_prompt::PRE_PROMPT_FN
+                ),
+                (
                     "harness::on-turn-completed".to_string(),
                     hooks::TURN_COMPLETED_FN
                 ),
@@ -455,15 +467,15 @@ mod tests {
                 .args(json!({ "priority": 100, "timeout_ms": 3_000, "on_error": "fail_open" }))
         );
         assert_eq!(
-            seams[1].0,
+            seams[2].0,
             Source::function("harness::on-turn-completed").capture([Capture::Output])
         );
         assert_eq!(
-            seams[2].0,
+            seams[3].0,
             Source::function("session::on-deleted").capture([Capture::Output])
         );
         assert_eq!(
-            seams[3].0,
+            seams[4].0,
             Source::function("kanban::on-change").args(json!({ "ticket": "summary" }))
         );
     }
@@ -472,6 +484,7 @@ mod tests {
     fn each_seam_target_describes_the_function_it_observes() {
         let description = |target: &str| match target {
             hooks::PRE_GENERATE_FN => hooks::PRE_GENERATE_DESC,
+            hooks::pre_prompt::PRE_PROMPT_FN => hooks::pre_prompt::PRE_PROMPT_DESC,
             hooks::TURN_COMPLETED_FN => hooks::TURN_COMPLETED_DESC,
             hooks::SESSION_DELETED_FN => hooks::SESSION_DELETED_DESC,
             hooks::TICKET_CHANGED_FN => hooks::TICKET_CHANGED_DESC,

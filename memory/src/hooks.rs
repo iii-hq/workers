@@ -33,6 +33,8 @@ use crate::extract;
 use crate::store::{Bank, Evidence};
 use crate::types::{Memory, local_date, now_ms};
 
+pub mod pre_prompt;
+
 pub const PRE_GENERATE_FN: &str = "memory::hook::pre-generate";
 pub const TURN_COMPLETED_FN: &str = "memory::on-turn-completed";
 pub const EXTRACT_JOB_FN: &str = "memory::extract-job";
@@ -591,6 +593,8 @@ pub(crate) struct Injection {
     /// The appended `<memory>` message: the memories that fit the budget,
     /// the rules reminder, or both.
     pub message: Option<String>,
+    /// That rules reminder, the last lines of `message`.
+    pub reminder: Option<String>,
     /// `none` (no recall ran), `bm25-entity`, or `bm25-entity-semantic`.
     pub retrieval: &'static str,
 }
@@ -606,6 +610,7 @@ impl Injection {
             pinned: 0,
             pinned_skipped: Vec::new(),
             message: None,
+            reminder: None,
             retrieval: "none",
         }
     }
@@ -1036,7 +1041,8 @@ fn tell(
             .collect();
         out.message = Some(body);
     }
-    out.message = append_reminder(out.message.take(), bank, reminder);
+    out.message = append_reminder(out.message.take(), bank, reminder.clone());
+    out.reminder = reminder;
 }
 
 /// The pinned memories a turn opens with, whatever it asks: each source's

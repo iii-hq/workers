@@ -1,4 +1,5 @@
 //! Memory-owned seam registration. Payload metadata is never identity.
+use crate::hooks::pre_prompt;
 use crate::observed::{Delivered, delivered_event};
 use crate::{deps::Deps, error::MemoryError, hooks, request::Fits};
 use iii_sdk::errors::Error;
@@ -162,6 +163,19 @@ fn not_delivered(function_id: &str) -> Error {
 /// extract a session into any bank, or drop any session's extraction state.
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_pre_generate(iii, deps);
+
+    let d = deps.clone();
+    iii.register_function(
+        pre_prompt::PRE_PROMPT_FN,
+        RegisterFunction::new_async(move |input: Fits<pre_prompt::PrePromptInput>| {
+            let observed = iii_sdk::current_invocation()
+                .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
+            let d = d.clone();
+            async move { pre_prompt::pre_prompt(&d, input.get()?, observed).await }
+        })
+        .description(pre_prompt::PRE_PROMPT_DESC)
+        .metadata(json!({ "internal": true })),
+    );
 
     let d = deps.clone();
     iii.register_function(
