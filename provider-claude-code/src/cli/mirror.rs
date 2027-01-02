@@ -18,6 +18,8 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
+/// How much of a transcript's end is looked at, at first.
+const STRETCH: u64 = 256 * 1024;
 
 /// Claude Code's answer to a `/` with no name after it, all of the entry and
 /// with no tag: a person who sends these very words looks the same.
@@ -41,26 +43,43 @@ impl Worker {
         }
     }
 
+    /// Where the last whole line of a transcript ends: one Claude Code still
+    /// writes is read once it is whole.
+    pub fn transcript_end(&self, id: &str) -> Option<u64> {
+        let file = self.jsonl_path(id)?;
+        let size = std::fs::metadata(&file).ok()?.len();
+        let mut span = STRETCH;
+        loop {
+            let from = size.saturating_sub(span);
+            let bytes = read_at(&file, from, size - from).ok()?;
+            match bytes.iter().rposition(|b| *b == b'\n') {
+                Some(at) => return Some(from + at as u64 + 1),
+                None if from == 0 => return Some(0),
+                None => span *= 8,
+            }
+        }
+    }
+
     /// Starts following a transcript at its end, knowing the last entry it holds.
-    pub async fn skip_to_end(&self, id: &str) {
+    pub fn skip_to_end(&self, id: &str) {
+        if let Some(end) = self.transcript_end(id) {
+            self.skip_to(id, end);
+        }
+    }
+
+    /// Starts following a transcript at `end`, a line's, knowing the last
+    /// entry before it.
+    pub fn skip_to(&self, id: &str, end: u64) {
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        let Ok(meta) = std::fs::metadata(&file) else {
-            return;
-        };
-        let size = meta.len();
-        let tail = if size > 0 {
-            read_at(&file, size.saturating_sub(TAIL_CHECK), size.min(TAIL_CHECK)).ok()
-        } else {
-            None
-        };
+        let last = |most: u64| read_at(&file, end.saturating_sub(most), end.min(most));
+        let tail = (end > 0).then(|| last(TAIL_CHECK).ok()).flatten();
         // The newest timestamp in the last stretch of the file: a later reread skips what is older.
-        let stretch = read_at(&file, size.saturating_sub(256 * 1024), size.min(256 * 1024))
-            .unwrap_or_default();
+        let stretch = last(STRETCH).unwrap_or_default();
         let newest = newest_timestamp(&String::from_utf8_lossy(&stretch));
         self.with(id, |s| {
-            s.offset = size;
+            s.offset = end;
             s.partial.clear();
             s.tail_bytes = tail;
             if let Some(ts) = newest
@@ -98,6 +117,7 @@ impl Worker {
     /// One read of the transcript; false when reading it failed (a missing
     /// transcript has nothing to read).
     async fn poll_inner(self: &Arc<Self>, id: &str) -> bool {
+        self.follow_move(id);
         let Some(file) = self.jsonl_path(id) else {
             return true;
         };
@@ -220,6 +240,10 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
+        self.with(id, |s| {
+            crate::cli::message::prompt_read(s, entry);
+            crate::cli::put_back::follow(s, entry);
+        });
         // Sub-agents Claude Code says stopped without finishing.
         self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
@@ -227,10 +251,13 @@ impl Worker {
             Some("user") => self.on_user(id, entry).await,
             Some("system") => self.on_system(id, entry).await,
             // A message sent into the turn, taken by the model at its next step.
+            Some("attachment") if crate::cli::peer::origin(entry).is_some() => {
+                self.on_peer(id, entry, true).await
+            }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
             // Claude Code's name for the session, written again now and then.
-            Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
             Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
+            Some("continued-in") => self.on_continued_in(id, entry).await,
             _ => {}
         }
     }
@@ -293,6 +320,18 @@ impl Worker {
                 b["name"].as_str(),
             ) {
                 self.call_began(id, call, tool, &b["input"]);
+                if let ("SendMessage", Some(to)) = (tool, b["input"]["to"].as_str()) {
+                    let made = entry["timestamp"]
+                        .as_str()
+                        .and_then(crate::cli::background::timestamp_ms)
+                        .unwrap_or_else(now_ms);
+                    let going = crate::cli::peer::Going {
+                        to: to.into(),
+                        made,
+                        folder: self.claude_config(id).config_dir,
+                    };
+                    self.with(id, |s| s.sends.insert(call.into(), going));
+                }
             }
         }
         let msg_id = m["id"]
@@ -393,37 +432,26 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            // A sub-agent of Claude Code's that met its sign-in error: each
-            // line of Claude Code's own sign-in errors in its text says,
-            // for a failed one (`is_error`, as Claude Code writes a
-            // sub-agent's end on an API error), that its sign-in was
-            // refused, else that it was left out; every other line stays
-            // (what it did before, a line about a "/login" page). Claude
-            // Code's words reach no one (`accounts.rs`).
-            let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
-                let mut raw = b["content"].clone();
-                without_sign_in_texts(&mut raw, b["is_error"] == true);
-                map_result_content(&raw)
-            } else {
-                map_result_content(&b["content"])
-            };
-            self.append(
-                id,
-                format!("cc_r_{call}"),
-                json!({
-                    "role": "function_result",
-                    "function_call_id": call,
-                    "function_id": function,
-                    "content": content,
-                    "is_error": b["is_error"] == true,
-                    "timestamp": now_ms(),
-                }),
-            )
-            .await;
+            let content = result_content(&function, b);
+            let mut result = json!({
+                "role": "function_result",
+                "function_call_id": call,
+                "function_id": function,
+                "content": content,
+                "is_error": b["is_error"] == true,
+                "timestamp": now_ms(),
+            });
+            if let Some(recipient) = self.recipient(id, &call, b).await {
+                result["details"] = json!({ "recipient": recipient });
+            }
+            self.append(id, format!("cc_r_{call}"), result).await;
         }
     }
 
     pub(crate) async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
+        if crate::cli::peer::origin(entry).is_some() {
+            return self.on_peer(id, entry, true).await;
+        }
         if entry["isMeta"] == true
             || entry["isCompactSummary"] == true
             || entry["isVisibleInTranscriptOnly"] == true
@@ -444,6 +472,7 @@ impl Worker {
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
+                s.stop_owed = None;
                 crate::cli::steer::turn_ended(s);
                 s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
             });
@@ -461,16 +490,16 @@ impl Worker {
         let Some(text) = self.on_steered_prompt(id, &text).await else {
             return;
         };
-        static COMMAND: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
-        static OUTPUT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
         // Slash commands and their output (older Claude Code writes them as user entries).
-        if COMMAND.is_match(&text) {
+        if is_command(&text) {
             return self.on_command(id, &text).await;
         }
-        if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
+        if is_command_output(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
+        }
+        // A `!` message, or a command run in the terminal's shell mode.
+        if self.on_shell(id, entry, &text).await {
+            return;
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
         if text.starts_with("<task-notification") {
@@ -518,10 +547,7 @@ impl Worker {
             return;
         }
         // Other notes Claude Code adds are not prompts the person wrote.
-        static NOTES: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^<(local-command|system-reminder|bash-|user-memory)").unwrap()
-        });
-        if NOTES.is_match(&text) {
+        if is_note(&text) {
             return;
         }
         let ours = self.with(id, |s| {
@@ -607,23 +633,10 @@ impl Worker {
         if handled != Some(false) {
             return;
         }
-        static NAME: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?s)<command-name>(.*?)</command-name>").unwrap());
-        static ARGS: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
-        let name = NAME.captures(text).map(|c| c[1].trim().to_string());
-        let args = ARGS
-            .captures(text)
-            .map(|c| c[1].trim().to_string())
-            .filter(|a| !a.is_empty());
         if self.quiet(id) {
             return;
         }
-        if let Some(name) = name.filter(|n| !n.is_empty()) {
-            let line = match args {
-                Some(args) => format!("Command in the terminal: {name} {args}"),
-                None => format!("Command in the terminal: {name}"),
-            };
+        if let Some(line) = command_line(text) {
             self.notice(id, &line).await;
         }
     }
@@ -635,11 +648,9 @@ impl Worker {
 
     /// What a slash command printed. A Chat turn that was only that command ends here.
     async fn on_command_output(self: &Arc<Self>, id: &str, text: &str) {
-        static TAGS: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"</?local-command-std(out|err)>").unwrap());
         static COMPACTED: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^\s*Compacted\b").unwrap());
-        let output = TAGS.replace_all(text, "").into_owned();
+        let output = command_printed(text);
         // "Compacted (ctrl+o to see full summary)": the compaction's notice says it already.
         let recent = self
             .with(id, |s| now_ms().saturating_sub(s.compacted_at) < 120_000)
@@ -656,6 +667,18 @@ impl Worker {
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
+            // What a Stop was owed for ended (`Worker::gate`).
+            let stopped = self.with(id, |s| {
+                let stopped =
+                    s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
+                if stopped {
+                    crate::cli::steer::turn_ended(s);
+                }
+                stopped
+            });
+            if stopped == Some(true) {
+                return self.end_turn(id, "cancelled", json!({}), false).await;
+            }
             // No Chat turn: the one for this (a typed prompt, a wake) has not
             // started yet, and ends as soon as it does.
             match self
@@ -680,6 +703,10 @@ impl Worker {
             }
             return;
         }
+        // What became of a message from another session.
+        if self.on_told(id, entry) {
+            return;
+        }
         let text = entry["content"]
             .as_str()
             .unwrap_or_default()
@@ -688,29 +715,17 @@ impl Worker {
         if subtype == "compact_boundary" {
             // Claude Code compacted the conversation: by /compact, or by itself near the end of its window.
             let meta = &entry["compactMetadata"];
-            let (pre, post) = (meta["preTokens"].as_u64(), meta["postTokens"].as_u64());
-            let sizes = match (pre, post) {
-                (Some(pre), Some(post)) => {
-                    format!(" (from {} to {} tokens)", k_tokens(pre), k_tokens(post))
-                }
-                _ => String::new(),
-            };
+            let post = meta["postTokens"].as_u64();
             let (turn, model) = self
                 .with(id, |s| {
                     s.compacted_at = now_ms();
                     (s.turn_id(), s.launch.as_ref().and_then(|l| l.model.clone()))
                 })
                 .unwrap_or((None, None));
-            let line = if meta["trigger"] == "auto" {
-                format!("Claude Code compacted the conversation on its own{sizes}.")
-            } else {
-                format!("Claude Code compacted the conversation{sizes}.")
-            };
-            self.notice(id, &line).await;
+            self.notice(id, &compacted_line(meta)).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size =
-                    crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
+                let size = self.compact_window(id, &model);
                 self.call_void(
                     "harness::turn::report",
                     json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),
@@ -767,6 +782,89 @@ impl Worker {
 
 /// The tools that run Claude Code's own sub-agents, as the Chat names them.
 const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
+
+/// What the Chat gets of `block`, the result of a call of `function`. A
+/// sub-agent of Claude Code's that met its sign-in error: each line of
+/// Claude Code's own sign-in errors in its text says, for a failed one
+/// (`is_error`, as Claude Code writes a sub-agent's end on an API error),
+/// that its sign-in was refused, else that it was left out; every other line
+/// stays (what it did before, a line about a "/login" page). Claude Code's
+/// words reach no one (`accounts.rs`).
+pub(crate) fn result_content(function: &str, block: &Value) -> Value {
+    if !SUBAGENT_TOOLS.contains(&function) {
+        return map_result_content(&block["content"]);
+    }
+    let mut raw = block["content"].clone();
+    without_sign_in_texts(&mut raw, block["is_error"] == true);
+    map_result_content(&raw)
+}
+
+/// Whether `text`, a user entry's, is a slash command as Claude Code files
+/// it, and what one printed (older Claude Code writes both as user entries).
+pub(crate) fn is_command(text: &str) -> bool {
+    static COMMAND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
+    COMMAND.is_match(text)
+}
+
+pub(crate) fn is_command_output(text: &str) -> bool {
+    static OUTPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
+    OUTPUT.is_match(text)
+}
+
+/// Whether `text` is another note Claude Code adds, not a prompt the person
+/// wrote.
+pub(crate) fn is_note(text: &str) -> bool {
+    static NOTES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^<(local-command|system-reminder|bash-|user-memory)").unwrap()
+    });
+    NOTES.is_match(text)
+}
+
+/// Before a command typed in the terminal, in what the Chat says of it.
+pub(crate) const TYPED: &str = "Command in the terminal: ";
+
+/// What the Chat says of the slash command `text` files, typed in the
+/// terminal.
+pub(crate) fn command_line(text: &str) -> Option<String> {
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<command-name>(.*?)</command-name>").unwrap());
+    static ARGS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap());
+    let said = |tag: &Regex| {
+        tag.captures(text)
+            .map(|c| c[1].trim().to_string())
+            .filter(|said| !said.is_empty())
+    };
+    let name = said(&NAME)?;
+    Some(match said(&ARGS) {
+        Some(args) => format!("{TYPED}{name} {args}"),
+        None => format!("{TYPED}{name}"),
+    })
+}
+
+/// What a slash command printed, without the tags around it.
+pub(crate) fn command_printed(text: &str) -> String {
+    static TAGS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"</?local-command-std(out|err)>").unwrap());
+    TAGS.replace_all(text, "").into_owned()
+}
+
+/// What the Chat says of a compaction, from its boundary's `compactMetadata`.
+pub(crate) fn compacted_line(meta: &Value) -> String {
+    let sizes = match (meta["preTokens"].as_u64(), meta["postTokens"].as_u64()) {
+        (Some(pre), Some(post)) => {
+            format!(" (from {} to {} tokens)", k_tokens(pre), k_tokens(post))
+        }
+        _ => String::new(),
+    };
+    if meta["trigger"] == "auto" {
+        format!("Claude Code compacted the conversation on its own{sizes}.")
+    } else {
+        format!("Claude Code compacted the conversation{sizes}.")
+    }
+}
 
 /// A sub-agent's result `content` without Claude Code's own sign-in words:
 /// each line of its sign-in errors ("Agent terminated early due to an API
@@ -835,6 +933,7 @@ mod tests {
             entry_id: "e1".into(),
             turn_id: "t1".into(),
             text: Some(text.into()),
+            typed: None,
             held: false,
         });
         s

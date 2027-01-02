@@ -1,6 +1,6 @@
-import { Card, type Host, IconButton } from '@iii-dev/console-ui'
+import { Button, Card, type Host, IconButton } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { ExternalLink, Maximize, X } from '@iii-workers/icons'
+import { ExternalLink, Hand, Maximize, X } from '@iii-workers/icons'
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -16,6 +16,7 @@ import {
 } from '../lib/browser'
 import { cn } from '../lib/cn'
 import { useBrowserEvent } from '../lib/events'
+import { useWaitingHandoffs } from '../lib/handoffs'
 import { shouldOpenBrowserSession } from '../lib/session-open'
 import { useLiveFrames } from '../page/useLiveFrames'
 import {
@@ -64,6 +65,10 @@ import {
  * sideways like a hand of cards (and shows the front card's controls:
  * expand into the browser page, hide); tapping any card in the fan brings
  * it to the front and folds the deck again.
+ *
+ * The deck shows only while no browser page is on screen. A tab that waits
+ * for a person comes to the front, with a button to the page, where the
+ * request and its answer are.
  */
 
 const WIDTH_KEY = 'browser-ui:overlay:width'
@@ -157,6 +162,8 @@ export function BrowserOverlay({ host }: { host: Host }) {
     },
   })
 
+  const askingTabs = new Set(useWaitingHandoffs(host).map((h) => h.session_id))
+
   // The cards outlive an emptied deck by one exit transition.
   const [shown, setShown] = useState<readonly string[]>([])
   useEffect(() => {
@@ -169,7 +176,8 @@ export function BrowserOverlay({ host }: { host: Host }) {
   }, [sessions])
   const front = sessions[sessions.length - 1] ?? null
 
-  // Cards with a picture; the deck reveals once the front one has its own.
+  // Cards with a picture; the deck reveals once the front one has its own,
+  // or at once when its tab waits for a person: its page may be stuck.
   const [ready, setReady] = useState<ReadonlySet<string>>(() => new Set())
   const onReady = useCallback((id: string, hasFrame: boolean) => {
     setReady((current) => {
@@ -180,7 +188,7 @@ export function BrowserOverlay({ host }: { host: Host }) {
       return next
     })
   }, [])
-  const open = front !== null && ready.has(front)
+  const open = front !== null && (ready.has(front) || askingTabs.has(front))
 
   const [expanded, setExpanded] = useState(false)
   useEffect(() => {
@@ -489,6 +497,7 @@ export function BrowserOverlay({ host }: { host: Host }) {
               depth={depth}
               live={depth === 0 || expanded}
               expanded={expanded}
+              asking={askingTabs.has(sessionId)}
               width={width}
               onReady={onReady}
               onClick={onCardClick}
@@ -520,6 +529,8 @@ interface CardProps {
   /** Stream frames; a folded-away card keeps its last picture instead. */
   live: boolean
   expanded: boolean
+  /** The tab waits for a person to do something in it. */
+  asking: boolean
   /** The deck's pinched width; a card may be narrower to respect the height cap. */
   width: number
   onReady: (sessionId: string, hasFrame: boolean) => void
@@ -536,6 +547,7 @@ function PreviewCard({
   depth,
   live,
   expanded,
+  asking,
   width,
   onReady,
   onClick,
@@ -586,6 +598,22 @@ function PreviewCard({
       >
         {frame ? <img src={frame.dataUrl} alt="" draggable={false} /> : null}
       </button>
+      {isFront && asking ? (
+        <div className="br-ui-pip-asking">
+          <Button
+            variant="primary"
+            size="sm"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation()
+              onExpand()
+            }}
+          >
+            <Hand size={16} aria-hidden />
+            Waiting for you
+          </Button>
+        </div>
+      ) : null}
       {isFront ? (
         <div
           className="br-ui-pip-controls"

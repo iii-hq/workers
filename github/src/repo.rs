@@ -15,6 +15,9 @@
 //! the host of the call, as data: `tests/repo_host.rs` puts addresses in each
 //! of them and sees where the real gh goes.
 //!
+//! A [`Program`] chooses no server; it is checked here to work on GitHub's
+//! answer alone.
+//!
 //! These types can only be made by checking, so a request that has one cannot
 //! forget to. What they refuse is never repeated: errors go into the traces.
 
@@ -120,6 +123,22 @@ checked! {
     "head must be the name of a branch, or \"owner:branch\" for one of a fork"
 }
 
+checked! {
+    /// A branch of the repository of the call.
+    Branch,
+    is_branch,
+    "a branch must be the name of one, like \"fix/cart\""
+}
+
+checked! {
+    /// A jq program over GitHub's answer alone: the words `env` and `ENV` are
+    /// refused, except as the field `.env`.
+    Program,
+    reads_no_environment,
+    "jq must be a program without the words env and ENV, which are refused \
+     inside strings and comments too; a field of that name works as .env"
+}
+
 impl Repo {
     /// Host (only when the call named one), owner and name.
     pub fn parts(&self) -> (Option<&str>, &str, &str) {
@@ -177,6 +196,21 @@ fn is_host(text: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
         && port.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+/// Whether `env` and `ENV` stand only where they name a field, right after a
+/// single dot. They count inside a string too, because `\(...)` runs there.
+fn reads_no_environment(program: &str) -> bool {
+    let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    ["env", "ENV"]
+        .iter()
+        .flat_map(|name| program.match_indices(name))
+        .all(|(at, name)| {
+            let (before, after) = (&program[..at], &program[at + name.len()..]);
+            before.ends_with(in_word)
+                || after.starts_with(in_word)
+                || (before.ends_with('.') && !before.ends_with(".."))
+        })
 }
 
 #[cfg(test)]
@@ -296,6 +330,46 @@ mod tests {
     }
 
     #[test]
+    fn a_program_reads_no_environment() {
+        for text in [
+            ".env",
+            ".a.env",
+            ".[0].ENV|tostring",
+            ".environment",
+            ".my_env",
+            ".env_name",
+            ".items[].url",
+            r#""\(.env)""#,
+        ] {
+            assert_eq!(text.parse::<Program>().unwrap().as_str(), text);
+        }
+        for text in [
+            "env",
+            "env.X",
+            "$ENV.X",
+            "$ ENV",
+            ".|env",
+            ". env",
+            ".\nenv",
+            "..env",
+            "1.|env",
+            "1|[env]",
+            "{env}",
+            "{$ENV}",
+            r#""\(env)""#,
+            "#x\nenv",
+            "try env catch .",
+            "def f: env; f",
+            // Harmless, and refused all the same: the check goes by words.
+            r#".["env"]"#,
+            r#"select(.name == "env")"#,
+        ] {
+            let refusal = text.parse::<Program>().unwrap_err();
+            assert!(refusal.contains("works as .env"), "{text:?}");
+        }
+    }
+
+    #[test]
     fn the_parts_of_a_repository() {
         assert_eq!(Repo("o/r".into()).parts(), (None, "o", "r"));
         let of_a_host = Repo("ghe.example.com/o/r".into());
@@ -323,6 +397,7 @@ mod tests {
         for refusal in [
             serde_json::from_str::<Word>(r#""-U0VDUkVU""#).unwrap_err(),
             serde_json::from_str::<Head>(r#""//U0VDUkVU""#).unwrap_err(),
+            serde_json::from_str::<Program>(r#""env|\"U0VDUkVU\"""#).unwrap_err(),
         ] {
             assert!(!refusal.to_string().contains("U0VDUkVU"), "{refusal}");
         }

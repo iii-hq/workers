@@ -1,7 +1,10 @@
 name: CI
 
+# A draft pull request runs only the light checks: `discover` selects none of
+# the heavy jobs, and marking the pull request ready starts a full run.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -33,7 +36,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pytest-xdist pyyaml
-      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
+      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS), and
+      # those ask pnpm.
+      - run: npm install --global --silent pnpm@11
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
@@ -116,9 +121,15 @@ jobs:
         id: bucket
         env:
           BASE: ${{ steps.base.outputs.ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/discover_changed_workers.py --base "$BASE"
+          args=(--base "$BASE")
+          if [[ "$DRAFT" == true ]]; then
+            args+=(--draft)
+            echo "::notice title=Draft pull request::only the light checks run; gh pr ready runs the rest"
+          fi
+          python3 .github/scripts/discover_changed_workers.py "${args[@]}"
 
       # A new push repeats only the workers whose content changed since they
       # last passed on a pull request, in the last seven days. The push to
@@ -151,6 +162,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+
+      # A warning only, on the schema file of a new function.
+      - name: New functions for the Dashboard's chat
+        continue-on-error: true
+        run: python3 .github/scripts/new_for_home.py --base HEAD^1
 
       - name: Validate workers
         env:
@@ -238,16 +257,20 @@ jobs:
       - name: Detect bundled frontends
         id: frontends
         shell: bash
+        env:
+          WORKER: ${{ matrix.worker }}
         run: |
           set -euo pipefail
           roots=(.)
           while IFS= read -r dependency; do
             roots+=("../$dependency")
           done < <(
-            grep -oE 'path *= *"\.\./[A-Za-z0-9_-]+"' Cargo.toml \
+            grep -oE 'path *= *"\.\./[A-Za-z0-9_/-]+"' Cargo.toml \
               | sed 's|.*"\.\./||; s|"||' \
               | sort -u
           )
+          # Its end-to-end tests run State, whose build embeds its frontends.
+          if [[ "$WORKER" == cockpit ]]; then roots+=(../state); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -297,20 +320,11 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer; canvas: the page, the cards and the scenes. Installed by the
-      # pre-build.
+      # renderer. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'canvas'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
-
-      # What a canvas holds asks no other server until the person taps: the
-      # built page in a real browser. Playwright is ade/web's.
-      - name: UI browser test (canvas)
-        if: matrix.worker == 'canvas'
-        run: |
-          (cd ../ade/web && pnpm exec playwright install --with-deps chromium)
-          (cd ui && pnpm test:browser)
 
       - name: UI lint (iii-cloud)
         if: matrix.worker == 'iii-cloud'
@@ -381,6 +395,11 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
+      - name: Provision libjpeg-turbo build tools (image-resize)
+        if: matrix.worker == 'image-resize'
+        run: sh scripts/provision-build-tools.sh
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -403,9 +422,12 @@ jobs:
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
-      # (tests/support/engine.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
+      # (tests/support/engine.rs). provider-claude-code: so does its test of
+      # who receives an install's status (src/register.rs). cockpit: a widget
+      # from the agent that writes it to the finger that touches it
+      # (tests/widgets/whole.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, cockpit)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'cockpit'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -418,6 +440,15 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
+
+      # canvas: what canvas::check measures in a page is measured in a real
+      # browser (tests/measure.rs), and skipped where there is none. The one
+      # without a window is enough. Node is there for the native-ui bundle.
+      - name: Install Chromium for the canvas tests
+        if: matrix.worker == 'canvas'
+        run: |
+          npx --yes playwright@1.61.1 install --with-deps --only-shell chromium
+          echo "CANVAS_TEST_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
@@ -461,8 +492,8 @@ jobs:
 
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron)
-        if: matrix.worker == 'cron'
+      - name: Install pinned iii engine and build State (cron, cockpit)
+        if: matrix.worker == 'cron' || matrix.worker == 'cockpit'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -487,6 +518,81 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
+
+      # tailscale: a new key's value handed to the real `secrets` worker over a
+      # real engine. Without both the suite above skips it.
+      - name: Install pinned iii engine and build secrets (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets
+          secrets_bin="$GITHUB_WORKSPACE/secrets/target/debug/secrets"
+          [[ -x "$secrets_bin" ]] || { echo "::error::secrets worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SECRETS_BIN=$secrets_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: New keys end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_secrets
+
+      # The Dashboard, and a page that an agent made kept on it.
+      - name: End to end (cockpit)
+        if: matrix.worker == 'cockpit'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: |
+          set -euo pipefail
+          # A filter that finds nothing passes: a module that gets another name
+          # would take its tests out of here unseen. `grep` fails then.
+          of_it() {
+            cargo test --locked --test "$1" "$2" -- --list | grep ': test$'
+            cargo test --locked --test "$1" "$2"
+          }
+          of_it dashboard e2e::
+          of_it widgets off_the_dashboard
+
+      # identity, chat-client: several machines against engines the tests start
+      # themselves, with real workers next to them. Without those the suite above
+      # skips.
+      - name: Install pinned iii engine and build the workers next to it (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKERS: secrets rbac-proxy ${{ matrix.worker == 'chat-client' && 'identity chat-server' || '' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          for worker in $WORKERS; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
+            built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
+            [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
+            name=$(echo "$worker" | tr 'a-z-' 'A-Z_')
+            echo "III_${name}_BIN=$built" >> "$GITHUB_ENV"
+          done
+
+      - name: End to end (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
@@ -532,6 +638,23 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --target x86_64-unknown-linux-musl
 
+      # This runner's disk cannot clone files, and cloning is another call on
+      # Linux than on a Mac: the fast checkout's tests get a disk that can.
+      - name: Fast checkout on Btrfs (ide)
+        if: matrix.worker == 'ide'
+        env:
+          III_TEST_MUST_CLONE: "1"
+        run: |
+          sudo apt-get install -y btrfs-progs \
+            || { sudo apt-get update && sudo apt-get install -y btrfs-progs; }
+          truncate -s 3G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir /mnt/btrfs
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/btrfs
+          sudo chmod 1777 /mnt/btrfs
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --test worktree_fast_checkout
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --lib -- worktree::
+
       # Boots the worker against a live engine as the registry publish does.
       # Voice boots its release archive instead (interface-smoke below).
       - name: Interface boot smoke
@@ -540,6 +663,30 @@ jobs:
         with:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The smoke action installed the pinned CLI. Use a fresh engine for
+      # the handoff so only the test's workers can answer its calls.
+      - name: Test Web page reader on a dedicated engine
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: bash tests/run-page-reader-engine.sh
+
+      # Opens the console the smoke just booted, with 129 worker page files, and
+      # fails when a visit asks for more files or bytes than the limits in
+      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      - name: Cold start limits (ade)
+        if: github.event_name == 'pull_request' && matrix.worker == 'ade'
+        working-directory: ade/web
+        env:
+          COLD_START_ADE_BIN: ${{ github.workspace }}/ade/target/debug/ade
+        run: |
+          set -euo pipefail
+          III_ENGINE_BIN="$(command -v iii)"
+          export III_ENGINE_BIN
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:cold-start || {
+            tail -n 100 "$GITHUB_WORKSPACE"/target/console-stress/cold-start-logs/*/*.log
+            exit 1
+          }
 
       # The next push to this pull request skips the worker if nothing it is
       # built or tested from changed (discover). main never skips.
@@ -705,7 +852,10 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      # This disk can clone files, so the fast checkout's tests must not skip.
       - name: Run tests
+        env:
+          III_TEST_MUST_CLONE: "1"
         run: cargo test --locked --all-features
 
   sandbox-libkrun-vm-linux:
@@ -1121,12 +1271,13 @@ jobs:
 
       # The testkit enables every provider feature, including the Codex
       # provider's bundled UI, so make that build dependency available before
-      # Cargo reaches provider-openai-codex/build.rs.
-      - name: Setup pnpm (provider testkit UI)
-        if: matrix.crate == 'provider-integration-testkit'
+      # Cargo reaches provider-openai-codex/build.rs. widget-compiler embeds the
+      # SDK of a widget, and is held to what Babel gives in Node.
+      - name: Setup pnpm (provider testkit UI, widget-compiler)
+        if: matrix.crate == 'provider-integration-testkit' || matrix.crate == 'widget-compiler'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
-      - name: Setup Node (provider testkit UI)
-        if: matrix.crate == 'provider-integration-testkit'
+      - name: Setup Node (provider testkit UI, widget-compiler)
+        if: matrix.crate == 'provider-integration-testkit' || matrix.crate == 'widget-compiler'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -1136,6 +1287,11 @@ jobs:
       - name: Pre-build provider testkit UI
         if: matrix.crate == 'provider-integration-testkit'
         working-directory: provider-openai-codex/ui
+        run: pnpm install --frozen-lockfile && pnpm build
+
+      - name: Pre-build the SDK of a widget
+        if: matrix.crate == 'widget-compiler'
+        working-directory: crates/widget-compiler/native-ui
         run: pnpm install --frozen-lockfile && pnpm build
 
       # llama-native (and llama-runtime through it) compiles llama.cpp (curl,
@@ -1240,7 +1396,51 @@ jobs:
       - name: Native apps tests
         # One app at a time: each runs its files side by side already, and five at once
         # on 4 cores took a script past even the scaled deadline.
-        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' test
+        # iii cloud's are in the job below.
+        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
+
+      - name: Every widget has its row in the cockpit worker's table
+        # cockpit/src/dashboard/widgets.json: what a widget answers, the words to find it by
+        # and its settings as one sentence. Without a row a widget works with
+        # what it declares, so a change of another worker is only told the row
+        # to add; one of cockpit's own fails.
+        env:
+          OF_COCKPIT: ${{ contains(fromJSON(needs.discover.outputs.source_changed), 'cockpit') }}
+        run: |
+          pnpm --filter '@iii-workers/*-native-ui' exec node build.mjs
+          warn=()
+          if [[ "$OF_COCKPIT" != true ]]; then warn=(--warn); fi
+          node cockpit/tests/dashboard/declared.mjs "${warn[@]}"
+
+  # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
+  # its own, beside the one above, so that no other app waits for them. Same gate and setup.
+  native-ui-iii-cloud:
+    name: "native-ui: iii cloud's screens"
+    needs: discover
+    if: needs.discover.outputs.native_ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # As in native-ui: the test host's deadlines are wall time, and a shared runner is slower.
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the SDK and the app
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui...' install --frozen-lockfile
+
+      - name: Tests
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust
@@ -1334,6 +1534,37 @@ jobs:
 
       - name: Docs build (every example through buildNativeUi, then next build)
         run: pnpm --filter '@iii-dev/native-ui-docs' build
+
+      - name: Docs static build (what iii.dev serves)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build:static
+
+  # iii.dev/components is part of iii.dev's static site: deploy-website.yml of
+  # iii-hq/iii builds this repository's main and uploads it to the site's
+  # bucket. This asks for that deploy when a push changed the site and the job
+  # above passed (it is skipped with it). The III_CI_APP GitHub App must be
+  # installed on iii-hq/iii with Actions: write.
+  native-ui-docs-publish:
+    name: "native-ui-docs: publish to iii.dev"
+    needs: native-ui-docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint a token that can run iii-hq/iii's workflows
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: iii
+          permission-actions: write
+
+      - name: Deploy iii.dev
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh workflow run deploy-website.yml --repo iii-hq/iii --ref main
 
   # ──────────────────────────────────────────────────────────────
   # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The
@@ -1825,120 +2056,6 @@ jobs:
           bucket: ${{ vars.CI_CACHE_BUCKET }}
           access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
-
-  # ──────────────────────────────────────────────────────────────
-  # Harness E2E (non-required). A pull request from this repository that
-  # changes a worker of the harness release graph runs the E2E `pr` suite with
-  # those workers built from the PR head. It warns and never gates: the job
-  # turns red when the stack did not pass, and no branch rule waits for it.
-  # The verdict is read from the run's summary, not its conclusion. A newer
-  # push cancels this job, which cancels the run it started. Branches under
-  # `eval/` are written by the eval worker's fixer: the run executes the PR
-  # head with provider keys, so it is left to a person to start by hand there.
-  # ──────────────────────────────────────────────────────────────
-  harness-e2e:
-    name: harness e2e (pr suite)
-    needs: discover
-    if: >-
-      github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && !startsWith(github.head_ref, 'eval/')
-      && needs.discover.outputs.changed_workers != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Mint a token that can run iii-hq/harness-e2e
-        id: app
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ secrets.III_CI_APP_ID }}
-          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
-          owner: iii-hq
-          repositories: harness-e2e
-          permission-actions: write
-
-      - name: Run the pr suite on the workers built from this PR
-        id: e2e
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8d40a4ead930cae748b6d1d822312633583ec514
-        with:
-          token: ${{ steps.app.outputs.token }}
-          comment-token: ${{ github.token }}
-          pins: ${{ needs.discover.outputs.changed_workers }}
-          commit: ${{ github.event.pull_request.head.sha }}
-          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
-
-      - name: Turn red when the stack did not pass
-        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
-        env:
-          SUMMARY: ${{ steps.e2e.outputs.summary }}
-        run: |
-          echo "::warning::Harness E2E: ${SUMMARY:-no verdict}"
-          exit 1
-
-  # ──────────────────────────────────────────────────────────────
-  # Memory E2E (non-required). A pull request from this repository that
-  # changes memory or memory-consolidate runs harness-e2e's `memory` and
-  # `memory-learning` suites, with the changed ones of the two built from the
-  # PR head and the rest released: on stacks/memory.yaml when only memory
-  # changed, else on stacks/memory-consolidated.yaml, where each attempt's bank
-  # is consolidated before the session reads it. A PR that changes both is
-  # therefore not comparable with a memory-only run. Neither worker is in the
-  # harness graph, so the pr suite above never builds them. Like that job it
-  # warns and never gates; each suite keeps its own PR comment.
-  # ──────────────────────────────────────────────────────────────
-  memory-e2e:
-    name: memory e2e (${{ matrix.suite }})
-    needs: discover
-    if: >-
-      github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && !startsWith(github.head_ref, 'eval/')
-      && (contains(fromJSON(needs.discover.outputs.changed_workers), 'memory')
-      || contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [memory, memory-learning]
-    steps:
-      - name: Mint a token that can run iii-hq/harness-e2e
-        id: app
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ secrets.III_CI_APP_ID }}
-          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
-          owner: iii-hq
-          repositories: harness-e2e
-          permission-actions: write
-
-      - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
-        id: e2e
-        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml and keeps the OpenAI key out of the memory stacks.
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
-        with:
-          token: ${{ steps.app.outputs.token }}
-          comment-token: ${{ github.token }}
-          pins: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory') && '["memory","memory-consolidate"]' || '["memory-consolidate"]' }}
-          commit: ${{ github.event.pull_request.head.sha }}
-          suite: ${{ matrix.suite }}
-          stack: ${{ contains(fromJSON(needs.discover.outputs.changed_workers), 'memory-consolidate') && 'memory-consolidated' || 'memory' }}
-          comment-pr: ${{ github.repository }}#${{ github.event.pull_request.number }}
-
-      - name: Turn red when the suite did not pass
-        if: steps.e2e.outputs.status != 'passed' && steps.e2e.outputs.status != 'skipped'
-        env:
-          SUITE: ${{ matrix.suite }}
-          SUMMARY: ${{ steps.e2e.outputs.summary }}
-        run: |
-          echo "::warning::Memory E2E (${SUITE}): ${SUMMARY:-no verdict}"
-          exit 1
 
   # ──────────────────────────────────────────────────────────────
   # Go per-worker formatting, vet, tests, and the release build.

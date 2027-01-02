@@ -3,6 +3,8 @@
 //! The older wrappers hand gh's stderr on as text. These say what happened
 //! with a `code` (see [`classify`]), so a screen can offer what helps.
 
+use std::time::Duration;
+
 use iii_sdk::errors::Error;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -58,11 +60,27 @@ pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
 /// Something GitHub kept from an answer that still came.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Problem {
-    /// `missing_scope`, `saml` (the organization wants the token authorized)
-    /// or `forbidden`.
+    /// `missing_scope`, `saml` (the organization wants the token authorized),
+    /// `forbidden`, or `not_answered` for a part GitHub failed to give this
+    /// time.
     pub code: String,
     /// GitHub's own words.
     pub message: String,
+}
+
+impl Problem {
+    pub fn of(error: &Error) -> Self {
+        match error {
+            Error::Remote { code, message, .. } => Self {
+                code: code.clone(),
+                message: message.clone(),
+            },
+            other => Self {
+                code: "github_error".into(),
+                message: other.to_string(),
+            },
+        }
+    }
 }
 
 /// What a GraphQL read answered.
@@ -87,13 +105,30 @@ pub(crate) async fn graphql(
     let mut args = args(["api", "graphql", "--input", "-"]);
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
-    let out = run(cfg, &args, Some(body)).await?;
+    let mut out = run(cfg, &args, Some(body.clone())).await?;
+    // What only reads can be asked twice; what writes may have written.
+    if gave_up(&out) && !query.trim_start().starts_with("mutation") {
+        tokio::time::sleep(AGAIN_AFTER).await;
+        out = run(cfg, &args, Some(body)).await?;
+    }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
     let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
     match body {
         Some(body) => read_answer(body),
         None => Err(classify(&out)),
     }
+}
+
+/// Before a read that GitHub gave up on is asked again.
+const AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// GitHub's own side failed, or took more than the ten seconds it gives a
+/// query: it goes through as often as not when asked again.
+fn gave_up(out: &GhOutcome) -> bool {
+    out.exit_code != Some(0)
+        && ["HTTP 502", "HTTP 503", "HTTP 504"]
+            .iter()
+            .any(|code| out.stderr.contains(code))
 }
 
 /// A GraphQL answer with `errors` is still one when every error only keeps a
@@ -295,9 +330,9 @@ impl Rate {
         })
     }
 
-    /// How long a list may stand before it is read again. By GitHub's formula
-    /// a read of `github::pending` takes 25 of the hour's 5,000 points and one
-    /// of `github::repo::overview` 15: two minutes while most of them are
+    /// How long a list may stand before it is read again. A page of
+    /// `github::pending` takes 15 of the hour's 5,000 points, and so does one
+    /// of `github::repo::overview`: two minutes while most of them are
     /// there, and longer as they go. A screen reads at most twice as often
     /// after a write, and no more often than this once it is over two minutes.
     pub fn list_refresh_ms(rate: Option<&Self>, now: chrono::DateTime<chrono::Utc>) -> u64 {

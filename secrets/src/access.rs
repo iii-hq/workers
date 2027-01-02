@@ -53,8 +53,10 @@ pub fn parse_workers(list: &Value) -> HashMap<String, WorkerIdentity> {
         .flatten()
         .filter_map(|worker| {
             let id = worker.get("id")?.as_str()?;
-            let name = worker.get("name")?.as_str()?.trim();
-            if id.is_empty() || name.is_empty() {
+            // Preserve the registered name for exact comparisons. A padded
+            // name must never inherit another worker's access.
+            let name = worker.get("name")?.as_str()?;
+            if id.is_empty() || name.trim().is_empty() {
                 return None;
             }
             let namespace = worker
@@ -70,6 +72,13 @@ pub fn parse_workers(list: &Value) -> HashMap<String, WorkerIdentity> {
             ))
         })
         .collect()
+}
+
+/// The namespace this worker is in.
+pub fn own_namespace(iii: &IIIClient) -> String {
+    iii.namespace()
+        .filter(|namespace| !namespace.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned())
 }
 
 /// The name a caller is authorized as: its worker name, provided it lives in
@@ -90,13 +99,9 @@ pub struct CallerDirectory {
 
 impl CallerDirectory {
     pub fn new(iii: Arc<IIIClient>) -> Self {
-        let own_namespace = iii
-            .namespace()
-            .filter(|namespace| !namespace.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_NAMESPACE.to_owned());
         Self {
+            own_namespace: own_namespace(&iii),
             iii,
-            own_namespace,
             cache: RwLock::new(HashMap::new()),
         }
     }
@@ -185,10 +190,15 @@ mod tests {
             {"id":"b2","name":"llm-router","namespace":"other-project"},
             {"id":"c3","name":"ade"},
             {"id":"d4"},
+            {"id":"e5","name":"llm-router "},
             {"name":"orphan"}
         ]});
         let workers = parse_workers(&list);
-        assert_eq!(workers.len(), 3);
+        assert_eq!(workers.len(), 4);
+        assert_eq!(
+            authorized_name(&workers["e5"], "default"),
+            Some("llm-router ")
+        );
         assert_eq!(
             authorized_name(&workers["a1"], "default"),
             Some("llm-router")

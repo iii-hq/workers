@@ -24,7 +24,7 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { type Answer, takeBack, useTurn } from '../answers'
-import { useKept } from '../hand'
+import { useKeptAll } from '../hand'
 import { lineOf, type Question } from '../model/tidy'
 import { count } from '../model/time'
 import { clipped, quote } from '../model/words'
@@ -219,7 +219,8 @@ export function Ask(props: { question: Question; pick: number; onPick: (i: numbe
 }
 
 function Choice(props: { id: string; index: number; on: boolean; two: boolean; pick: () => void }) {
-  const m = useKept(() => props.id)
+  const kept = useKeptAll(() => [props.id])
+  const m = () => kept()[0] ?? null
   const said = createMemo(() => {
     const it = m()
     if (!it || it.agent) return it && props.two ? written(it) : null

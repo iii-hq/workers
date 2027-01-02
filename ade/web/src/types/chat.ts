@@ -142,6 +142,12 @@ export interface Attachment {
    * the place is not known.
    */
   offset?: number
+  /**
+   * Read after all the words of an older message, where a chip without a
+   * place was put too: its `offset` is the end, but nobody may have put it
+   * there, so the message shows it above the words.
+   */
+  trailing?: true
 }
 
 interface BaseMessage {
@@ -270,6 +276,20 @@ export interface FunctionCallMessage extends BaseMessage {
    */
   description?: string
   input: unknown
+  /**
+   * `input` is what the approval gate holds: the transcript has other
+   * arguments, or this window has no transcript of the call. The gate cuts
+   * long values and masks secrets; one that stands in the same place in the
+   * transcript is put back.
+   */
+  inputExcerpt?: boolean
+  /**
+   * What the agent wrote, where `input` may not be it: the approval gate holds
+   * another request, or the transcript doesn't say which part of the arguments
+   * was sent (a call under its target's own name that can be read as the
+   * wrapper's). A card must not show it as the request that runs.
+   */
+  writtenInput?: unknown
   output?: unknown
   durationMs?: number
   running?: boolean
@@ -306,6 +326,11 @@ export interface FunctionCallMessage extends BaseMessage {
     onceOnly?: boolean
   }
   /**
+   * When the approval gate held this call. The gate can hold one call again,
+   * so an answer names the hold the person was shown with it.
+   */
+  pendingAt?: number
+  /**
    * A placeholder from a paged transcript read: the call's arguments and
    * result were left out of the page (`TranscriptItem.elided`) because it
    * sits inside a collapsed activity run. The card draws a skeleton in
@@ -340,6 +365,32 @@ export interface ObserverWaiting {
   observers: number
   /** Their event text or label, oldest first; unnamed ones are only counted. */
   labels: string[]
+}
+
+/**
+ * What a chat waits on the person for: a yes or no (`approval`), an answer its
+ * turn holds for (`input`), one its agent asked for while it goes on working
+ * (`question`, iii's own), or something only the person can do, somewhere else
+ * (`action`: "Wake the Mac").
+ */
+export type ChatNeed = 'approval' | 'input' | 'question' | 'action'
+
+/** Why a chat's last turn failed (`SessionMeta.status_failure`). */
+export interface StatusFailure {
+  code: string
+  /** When a used-up limit resets (epoch ms), when the provider said it. */
+  resetsAtMs?: number
+}
+
+/** Since when a session has had its status and its phase, as this tab heard. */
+export interface StatusSince {
+  /** The status `since` belongs to. */
+  status: ConversationStatus
+  /** When the session took that status (epoch ms); absent when not heard. */
+  since?: number
+  /** The `status_reason` that `reasonSince` belongs to. */
+  reason?: string
+  reasonSince: number
 }
 
 export interface ObserverFiredData {
@@ -552,7 +603,8 @@ export type Message =
 /**
  * Loose patch shape passed to updateMessage(). Lists every patchable field
  * across every Message variant; consumers pass only what they need. `id`,
- * `role`, and `createdAt` are never patchable.
+ * `role`, and `createdAt` are never patchable. A patch that reads the message
+ * is passed as a function of it (`applyMessagePatch`).
  */
 export interface MessagePatch {
   content?: string
@@ -565,6 +617,12 @@ export interface MessagePatch {
   running?: boolean
   output?: unknown
   pendingApproval?: boolean
+  /** The gate's record of a waiting call, over what the transcript says. */
+  functionId?: string
+  unresolvedTarget?: boolean
+  input?: unknown
+  inputExcerpt?: boolean
+  writtenInput?: unknown
   /** Set during fcall-start dedupe so resolve handlers know which iii call to resolve. */
   functionCallId?: string
   sessionId?: string
@@ -575,6 +633,7 @@ export interface MessagePatch {
     errorCode?: string
     onceOnly?: boolean
   }
+  pendingAt?: number
   /** SystemMessage variant. */
   tone?: 'info' | 'warn' | 'error'
   kind?: 'notice' | 'compaction' | 'turn-failure' | 'working-dir' | 'skills'
@@ -659,6 +718,14 @@ export interface AgentProfileChangeOptions {
 
 export interface Conversation {
   /**
+   * The chat reads `working` only because this message was just sent; what
+   * it read before. Gone once the server reports a status.
+   */
+  awaitedTurn?: { messageId: string } & Pick<
+    Conversation,
+    'status' | 'statusReason' | 'statusFailure'
+  >
+  /**
    * The engine session_id (`console-<uuid>` for console-created chats).
    * Conversations are backed by the session-manager worker; this id is used
    * verbatim in `session::*` calls and event filters and `harness::send`.
@@ -667,16 +734,6 @@ export interface Conversation {
   title: string
   /** flips to true after the user explicitly renames; otherwise auto-derived */
   titleManual?: boolean
-  /**
-   * The conversation's one-line description (the session's `description`),
-   * written by the agent (`harness::set-description`) or by the user in
-   * Conversation details. Absent when empty.
-   */
-  description?: string
-  /** Who wrote the description (`metadata.description_by`). */
-  descriptionBy?: 'agent' | 'user'
-  /** When the description last changed (`metadata.description_at_ms`). */
-  descriptionAtMs?: number
   /**
    * The chat project it belongs to (`metadata.project_id`): a project id, or
    * `none` when it was kept out of every project on purpose. Absent: none
@@ -745,6 +802,12 @@ export interface Conversation {
    * `metadata.agent`. Such a chat cannot be switched.
    */
   legacyHarness?: true
+  /**
+   * The harnesses that ran this conversation before a `harness::switch`, by
+   * id, the one that ran last at the end (`SessionMeta.earlier_harnesses`).
+   * May name the current one: read it through `earlierHarnessIds`.
+   */
+  earlierHarnesses?: string[]
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**
@@ -769,6 +832,10 @@ export interface Conversation {
   started?: boolean
   /** Raw SessionMeta.metadata, retained because session::set-meta replaces it. */
   sessionMetadata?: Record<string, unknown>
+  /** The server holds a title for it. Only then does an empty one in an event
+   *  mean that it was cleared; else the chat keeps the one it has here until
+   *  one is stored. */
+  serverTitled?: boolean
   /** Last authoritative SessionMeta/event timestamp; excludes local UI edits. */
   serverMetaUpdatedAt?: number
   /** Last authoritative title/metadata timestamp for unordered events. */
@@ -801,12 +868,24 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /** Why the last turn failed, as a code; read it while `status` is `error`. */
+  statusFailure?: StatusFailure
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
    * Joined onto the list by the chat panel; absent when none.
    */
   waitingOn?: ObserverWaiting
+  /** An unsent chat a page opened in a column with its own words: not the
+      person's draft until they write in it. */
+  placedDraft?: true
+  /**
+   * What the session waits on the person for (`harness::needs-you::list`).
+   * Joined onto the list by the chat panel; absent when nothing does.
+   */
+  needsYou?: ChatNeed
+  /** When the current status began, for a change this tab heard. */
+  statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */
   draft?: boolean
   /**

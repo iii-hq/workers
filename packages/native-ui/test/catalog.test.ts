@@ -21,8 +21,8 @@ describe('the generated catalog', () => {
     for (const op of catalog.protocol.vmToHost) expect(ts).toContain(`  ${op.name}: ${op.code},`)
     for (const r of catalog.protocol.requests) expect(ts).toContain(`  ${r.name}: ${r.method},`)
     const props = files['src/generated/props.ts']
-    // List and DataGrid have props of their own over the generated ones (list.ts).
-    const base = (name: string) => (['List', 'DataGrid'].includes(name) ? `${name}Base` : name)
+    // List, Mosaic and DataGrid have props of their own over the generated ones (list.ts).
+    const base = (name: string) => (['List', 'DataGrid', 'Mosaic'].includes(name) ? `${name}Base` : name)
     for (const type of catalog.types) expect(props).toContain(`export interface ${base(type.name)}Props `)
     expect(props).toContain('onLongPress?: (x: number, y: number) => void')
     expect(props).toContain('onChange?: (checked: boolean) => void')
@@ -39,9 +39,14 @@ describe('the generated catalog', () => {
     const read = Object.entries(TYPES as unknown as Record<string, TypeSpec>).map(([name, t]) => ({
       name,
       tag: t.tag,
-      props: Object.entries(t.props).map(([n, [tag, type, e, d]]) => ({ n, tag, type, e: e ?? null, d: d ?? null })),
-      events: [...tagOf].filter(([, tag]) => t.events & (1 << tag)).map(([n]) => n),
-      slots: Object.entries(t.slots).map(([n, [slot, many, template]]) => ({ n, slot, many, template: !!template })),
+      props: Object.entries(t.props).map(([n, [tag, type, d, e]]) => ({ n, tag, type, e: e ?? null, d: d ?? null })),
+      events: [...tagOf].filter(([, tag]) => (t.events ?? 0) & (1 << tag)).map(([n]) => n),
+      slots: Object.entries(t.slots ?? {}).map(([n, [slot, many, template]]) => ({
+        n,
+        slot,
+        many,
+        template: !!template,
+      })),
     }))
     const said = catalog.types.map((t: any) => ({
       name: t.name,
@@ -57,6 +62,9 @@ describe('the generated catalog', () => {
       slots: t.slots.map((s: any) => ({ n: s.name, slot: s.slot, many: s.many, template: !!s.template })),
     }))
     expect(read).toEqual(said)
+    // What a type has none of takes no room: tens of them, in every bundle there is.
+    const nothing = (t: TypeSpec) => t.events === 0 || Object.keys(t.slots ?? { some: 1 }).length === 0
+    expect(Object.entries(TYPES as unknown as Record<string, TypeSpec>).filter(([, t]) => nothing(t))).toEqual([])
     // One bit per event: past 31 of them a number has no room for more.
     expect(Math.max(...tagOf.values())).toBeLessThan(31)
   })

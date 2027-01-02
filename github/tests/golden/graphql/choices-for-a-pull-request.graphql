@@ -1,0 +1,9 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { suggestedReviewers { isAuthor isCommenter reviewer { __typename login name } } }
+    labels(first: 100, orderBy: { field: NAME, direction: ASC }) { totalCount nodes { name color description } }
+    assignableUsers(first: 100) { totalCount nodes { __typename login name } }
+    milestones(first: 30, states: OPEN, orderBy: { field: DUE_DATE, direction: ASC }) { nodes { ...Progress } }
+  }
+}
+fragment Progress on Milestone { number title dueOn openIssueCount closedIssueCount }

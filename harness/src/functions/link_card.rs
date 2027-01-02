@@ -146,6 +146,9 @@ mod tests {
                             json!({"session_id": data["session_id"], "ticket": data["ticket"]})
                         }
                         "engine::workers::list" => json!({"workers": []}),
+                        "secrets::form::scrub" => {
+                            json!({"value": data["value"], "cut": 0, "any": false})
+                        }
                         other => panic!("unexpected function {other}"),
                     }
                 };
@@ -273,6 +276,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: vec![],
                 expose: Default::default(),
+                ..Default::default()
             }));
 
         let result = crate::functions::observe::invoke(

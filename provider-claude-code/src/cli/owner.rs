@@ -154,8 +154,10 @@ impl Worker {
     /// Follows the copy `new` of conversation `id` from its start, past
     /// what was handled. Answers whether the id changed.
     pub fn adopt_copy(self: &Arc<Self>, id: &str, new: &str) -> bool {
+        let left = self.with(id, |s| s.claude_session_id.clone()).flatten();
         let changed = self.with(id, |s| adopt(s, new)) == Some(true);
         if changed {
+            self.left_for_a_copy(left);
             self.save_state();
         }
         changed
@@ -170,7 +172,7 @@ impl Worker {
         claude: &str,
         cwd: Option<&str>,
     ) -> Option<String> {
-        let adopted = {
+        let (adopted, left) = {
             let mut w = self.world();
             if let Some(s) = w
                 .sessions
@@ -188,9 +190,11 @@ impl Worker {
                 // Two copies on their way: the id says nothing of which.
                 return None;
             }
+            let left = s.claude_session_id.clone();
             adopt(s, claude);
-            s.session_id.clone()
+            (s.session_id.clone(), left)
         };
+        self.left_for_a_copy(left);
         tracing::info!(session = %adopted, claude = %claude, "the copy's Claude session id, named by Claude Code");
         self.save_state();
         Some(adopted)
@@ -578,7 +582,7 @@ stop) touch '{root}/stopped' ;;
 rm) ;;
 --bg) rm -f '{root}/stopped'; touch '{root}/resumed'; echo 'backgrounded · ab12cd34' ;;
 attach)
-  if [ -e '{root}/resumed' ]; then printf '⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; sleep 5; exit 0; fi
+  if [ -e '{root}/resumed' ]; then printf '\033[?2004h⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; sleep 5; exit 0; fi
   stty raw -echo 2>/dev/null
   rule='▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔'
   belongs() {{
@@ -606,7 +610,7 @@ attach)
       else
         [ $sel = 0 ] || {{ screen=belongs; sel=0; belongs 0; continue; }}
         touch '{copied}'
-        printf '\033[2J\033[H⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'
+        printf '\033[?2004h\033[2J\033[H⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'
         sleep 5; exit 0
       fi
     fi
@@ -628,16 +632,18 @@ esac
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
             // No tmux on this engine: the account a notice names is left
             // out (`in_use.rs`).
-            crate::accounts::ACCOUNTS_LIST_FN => {
-                Err(crate::accounts::testing::tmux_error("function_not_found"))
-            }
+            crate::accounts::ACCOUNTS_LIST_FN => Err(iii_sdk::Error::Remote {
+                code: "function_not_found".into(),
+                message: "no function".into(),
+                stacktrace: None,
+            }),
             other => panic!("unexpected {other}"),
         });
         fake_worker_on(root, script, engine)
     }
 
     /// [`fake_worker_with`], its tmux answered by `engine`.
-    fn fake_worker_on(
+    pub(crate) fn fake_worker_on(
         root: &Path,
         script: &str,
         engine: crate::accounts::testing::FakeEngine,
@@ -705,6 +711,7 @@ esac
             })
             .unwrap();
         assert_eq!(claude.as_deref(), Some("u2"));
+        assert_eq!(w.terminals().answered, ["u1"]);
         assert_eq!(offset, 0);
         assert_eq!(floor.as_deref(), Some("2026-12-13T13:30:00.000Z"));
         assert!(pane::shows_prompt(&pane.screen()));
@@ -751,13 +758,18 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
+                limited: false,
+                auto_compact: None,
+                engine_url: None,
             });
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         let started = w.ensure_claude("c1", &want).await;
         assert!(
@@ -813,13 +825,18 @@ esac
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
+                limited: false,
+                auto_compact: None,
+                engine_url: None,
             })
         });
         let want = crate::cli::sess::Want {
             model: None,
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         let error = match w.ensure_claude("c1", &want).await {
             Err(crate::cli::turns::EnsureError::Failed(reason)) => reason,
@@ -998,6 +1015,7 @@ esac
         assert_eq!(claude.as_deref(), Some("u9"));
         assert!(!pending);
         assert_eq!(offset, 0);
+        assert_eq!(w.terminals().answered, ["u1"]);
         // Two copies on their way: an id without a folder says nothing.
         let mut other = crate::cli::sess::Sess::new("c2", "/home/dev/app");
         other.copy_pending = true;

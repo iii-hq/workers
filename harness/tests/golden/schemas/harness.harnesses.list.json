@@ -16,6 +16,11 @@
             "description": "Each turn runs on a Claude Code account (tmux's): the harness resolves it as it does for iii's `claude-code` turns (D139) and hands it to the worker as the turn's `account`, so the Chat's account controls, usage limit card and \"Continue in\" apply to the conversation.",
             "type": "boolean"
           },
+          "attachment_mentions": {
+            "default": false,
+            "description": "A message's words can hold `@attachment(id=\"…\")` where the person put a file, and its agent reads the file's name there. Without it an app leaves the token out of the words it sends.",
+            "type": "boolean"
+          },
           "attachments": {
             "default": false,
             "description": "Images and files attached to a message.",
@@ -23,7 +28,7 @@
           },
           "background": {
             "default": false,
-            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own loop has none.",
+            "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own are the jobs of `shell::exec_bg` ([`crate::background`]).",
             "type": "boolean"
           },
           "compact": {
@@ -39,6 +44,16 @@
           "effort": {
             "default": false,
             "description": "The effort (thinking) control.",
+            "type": "boolean"
+          },
+          "instructions": {
+            "default": false,
+            "description": "A send's `options.system_prompt` reaches its agent beside the agent's own system prompt, as the turn's `instructions` (chat-harnesses H47), and stays with the conversation. Without it the option is dropped.",
+            "type": "boolean"
+          },
+          "limits": {
+            "default": false,
+            "description": "It holds a conversation with limits (a function policy that asks the person, chat-harnesses H53) to them: a turn with `limited: true` lets its agent skip no permission question, and every shell command goes past `harness::limits::check`. Without it such a conversation still runs there, and only the agent's own rules hold it.",
             "type": "boolean"
           },
           "model": {
@@ -59,6 +74,16 @@
           "retry": {
             "default": false,
             "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
+            "type": "boolean"
+          },
+          "said": {
+            "default": false,
+            "description": "What was said aloud in the conversation and its agent has not read (home-views H63) reaches the agent beside the next message, as the turn's or the steer's `said`. Without it that is put at the head of the message itself.",
+            "type": "boolean"
+          },
+          "side_chats": {
+            "default": false,
+            "description": "Its conversations have side chats (`harness::side-chat::open`). In another harness's a side chat is an iii session that consults the conversation (chat-harnesses H34): the harness answers `<id>::permissions::check` with what the conversation may do now, and its transcript is in session-manager. A client shows no side chat where it is not set.",
             "type": "boolean"
           },
           "steer": {
@@ -119,6 +144,13 @@
           "id": {
             "description": "What a session records as its `harness` (a worker name; `iii` for this worker's own loop).",
             "type": "string"
+          },
+          "limits_detail": {
+            "description": "Why a harness that can hold a conversation to its limits doesn't declare `limits` now, for the person: a rule of theirs in its agent lets it past them (chat-harnesses H56).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "mark": {
             "description": "The provider mark that stands for the harness, by provider id (`claude-code`, `openai-codex`): it runs that provider's agent. A client that carries the mark draws it in its brand colour.",

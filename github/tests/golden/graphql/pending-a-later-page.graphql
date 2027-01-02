@@ -1,0 +1,5 @@
+query {
+  viewer { ...Who url }
+  rateLimit { limit remaining resetAt }
+}
+fragment Who on Actor { __typename login ... on User { name } }

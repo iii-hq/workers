@@ -54,7 +54,9 @@ describe('connection feedback', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
       'Unable to connect',
     )
-    expect(host.querySelector('button')?.textContent).toBe('Reload app')
+    expect(
+      [...host.querySelectorAll('button')].map((b) => b.textContent),
+    ).toEqual(['Switch engine', 'Reload app'])
   })
 
   it('bounds the wait even across repeated SDK reconnect attempts', async () => {
@@ -70,9 +72,9 @@ describe('connection feedback', () => {
     expect(host.textContent).toContain('Unable to connect')
     await act(async () => changeConnection('connected'))
     expect(host.textContent).toBe('')
+    // A drop after the first connect is EngineDisconnectOverlay's to show.
     await act(async () => changeConnection('reconnecting'))
-    expect(host.textContent).toContain('Connection lost. Reconnecting…')
-    expect(host.textContent).not.toContain('Unable to connect')
+    expect(host.textContent).toBe('')
   })
 
   it('shows offline even before the socket detects a break and clears on recovery', async () => {

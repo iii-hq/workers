@@ -1,10 +1,12 @@
 /**
  * The fake `docs::` functions behind the live examples: what `iii.call` and
  * `iii.on` reach in the browser preview instead of an engine. Deterministic
- * where a screenshot may see them, small, and with no network.
+ * where a screenshot may see them, small, and with no network but the site's
+ * own public/shots.
  */
 
 import { type CallHandler, HostError, type Json, type ObserverHandler } from '@iii-dev/native-ui-web/host'
+import { BASE_PATH } from './site'
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -48,6 +50,18 @@ function olderMessages(before: number, count: number): Json {
   return { messages: out, more: from > OLDEST }
 }
 
+// ── Files (the pictures and pages of Canvas, Compare and HtmlView) ──────────
+
+/** `length` bytes of public/shots/<path> from `offset`, in base64, as a worker answers for a file it has. */
+async function shot(path: string, offset: number, length: number): Promise<Json> {
+  const found = /^[a-z0-9-]+\.(webp|html)$/.test(path) ? await fetch(`${BASE_PATH}/shots/${path}`) : null
+  if (!found?.ok) throw new HostError('not_found', `There is no ${path}`)
+  const bytes = new Uint8Array(await found.arrayBuffer())
+  let part = ''
+  for (const byte of bytes.subarray(offset, offset + length)) part += String.fromCharCode(byte)
+  return { data: btoa(part), size: bytes.length, mime: path.endsWith('.html') ? 'text/html' : 'image/webp' }
+}
+
 // ── Calls ───────────────────────────────────────────────────────────────────
 
 export const calls: Record<string, CallHandler> = {
@@ -85,6 +99,9 @@ export const calls: Record<string, CallHandler> = {
     const before = Number(field(payload, 'before') ?? 200)
     return olderMessages(before, 20)
   },
+  /** A picture or a page, a part at a time. Every width `w` of a picture is the same one here. */
+  'docs::shots::file': (payload) =>
+    shot(String(field(payload, 'path')), Number(field(payload, 'offset') ?? 0), Number(field(payload, 'length') ?? 0)),
 }
 
 // ── Observed functions ──────────────────────────────────────────────────────

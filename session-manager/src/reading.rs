@@ -9,11 +9,15 @@
 //! text; anything else is binary. A text file whose bytes are not UTF-8 is
 //! binary too ([`AttachmentKind::of_bytes`]).
 //!
-//! Every recipe is one `fp::pipe` that starts from `session::get-attachment`,
-//! so the bytes travel worker to worker and never through the model.
+//! Every recipe is `fp::pipe` calls that start from `session::get-attachment`,
+//! so the bytes travel worker to worker and never through the model: one call
+//! for a file one message carries, a series that saves it part by part for a
+//! larger one.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::functions::get_attachment::{MAX_LENGTH, MAX_WHOLE_BYTES};
 
 use crate::types::AttachmentMeta;
 
@@ -231,24 +235,87 @@ pub struct TextWindow {
 /// The window `[offset, offset + max_chars)` of `text`; `max_chars` is
 /// clamped to `1..=MAX_MAX_CHARS` and defaults to `DEFAULT_MAX_CHARS`.
 pub fn text_window(text: &str, offset: Option<u64>, max_chars: Option<u64>) -> TextWindow {
-    let max_chars = max_chars
-        .unwrap_or(DEFAULT_MAX_CHARS)
-        .clamp(1, MAX_MAX_CHARS);
-    let total = text.chars().count() as u64;
-    let start = offset.unwrap_or(0).min(total);
-    let end = start.saturating_add(max_chars).min(total);
-    let window: String = text
-        .chars()
-        .skip(start as usize)
-        .take((end - start) as usize)
-        .collect();
-    let next_offset = (end < total).then_some(end);
-    TextWindow {
-        text: window,
-        offset: start,
-        next_offset,
-        total_chars: total,
-        truncated: next_offset.is_some(),
+    let mut scan = WindowScan::new(offset, max_chars);
+    scan.read(text);
+    scan.window()
+}
+
+/// [`text_window`] of a file read piece by piece, holding no more of it than
+/// the window. Every piece is read: the window's place is in characters, and
+/// a file is text only when all of it is UTF-8.
+pub struct WindowScan {
+    offset: u64,
+    max_chars: u64,
+    text: String,
+    /// Characters read so far.
+    chars: u64,
+    /// The bytes of a character cut by the end of the last piece.
+    cut: Vec<u8>,
+}
+
+impl WindowScan {
+    pub fn new(offset: Option<u64>, max_chars: Option<u64>) -> Self {
+        Self {
+            offset: offset.unwrap_or(0),
+            max_chars: max_chars
+                .unwrap_or(DEFAULT_MAX_CHARS)
+                .clamp(1, MAX_MAX_CHARS),
+            text: String::new(),
+            chars: 0,
+            cut: Vec::new(),
+        }
+    }
+
+    /// Read the file's next bytes; `false` when they are not UTF-8.
+    #[must_use]
+    pub fn push(&mut self, piece: &[u8]) -> bool {
+        let joined;
+        let bytes = if self.cut.is_empty() {
+            piece
+        } else {
+            joined = [&std::mem::take(&mut self.cut), piece].concat();
+            &joined
+        };
+        let whole = match std::str::from_utf8(bytes) {
+            Ok(_) => bytes.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => return false,
+        };
+        self.cut = bytes[whole..].to_vec();
+        self.read(std::str::from_utf8(&bytes[..whole]).expect("checked above"));
+        true
+    }
+
+    fn read(&mut self, text: &str) {
+        let count = text.chars().count() as u64;
+        let end = self.offset.saturating_add(self.max_chars);
+        let from = self.offset.saturating_sub(self.chars);
+        let to = end.saturating_sub(self.chars).min(count);
+        if from < to {
+            self.text
+                .extend(text.chars().skip(from as usize).take((to - from) as usize));
+        }
+        self.chars += count;
+    }
+
+    /// The window, once the whole file was read; `None` when it ends inside
+    /// a character, so it is not UTF-8.
+    pub fn finish(self) -> Option<TextWindow> {
+        self.cut.is_empty().then(|| self.window())
+    }
+
+    fn window(self) -> TextWindow {
+        let total = self.chars;
+        let start = self.offset.min(total);
+        let end = start.saturating_add(self.max_chars).min(total);
+        let next_offset = (end < total).then_some(end);
+        TextWindow {
+            text: self.text,
+            offset: start,
+            next_offset,
+            total_chars: total,
+            truncated: next_offset.is_some(),
+        }
     }
 }
 
@@ -326,7 +393,90 @@ pub fn save_call(meta: &AttachmentMeta) -> String {
     )
 }
 
+/// Adds stdin (base64) to `$0` as its part number `$1`. The first part makes
+/// the folder; the last one checks the whole copy and prints its path, or that
+/// it is not the file.
+fn part_script(meta: &AttachmentMeta, first: bool, last: bool) -> String {
+    let mut script = String::new();
+    if first {
+        script.push_str(r#"mkdir -p -m 700 "${0%/*}"; "#);
+    }
+    script.push_str(&format!(
+        r#"base64 -d | dd of="$0" bs={MAX_LENGTH} seek=$1 conv=notrunc"#
+    ));
+    if last {
+        script.push_str(&format!(
+            r#"; case $( (sha256sum || shasum -a 256) < "$0") in {}*) echo "$0";; *) echo "the copy is not the file: make every call again";; esac"#,
+            meta.sha256
+        ));
+    }
+    script
+}
+
+/// Parts one `fp::pipe` moves: three of its twelve steps each.
+const PARTS_IN_A_CALL: u64 = 4;
+
+/// The most calls a series asks of an agent: 256 MiB.
+const MAX_PART_CALLS: u64 = 8;
+
+/// The `fp::pipe` calls that, one after the other, save a file larger than one
+/// message carries, [`MAX_LENGTH`] bytes a part; `None` when they would be
+/// more than [`MAX_PART_CALLS`]. The folder is named by the attachment's id,
+/// which is random, since no call knows what an earlier one printed.
+pub fn save_part_calls(meta: &AttachmentMeta) -> Option<Vec<String>> {
+    let parts = meta.size.div_ceil(MAX_LENGTH).max(1);
+    if parts > PARTS_IN_A_CALL * MAX_PART_CALLS {
+        return None;
+    }
+    let copy = format!(
+        "/tmp/iii-{}/{}",
+        meta.attachment_id,
+        saved_file_name(&meta.name)
+    );
+    let step = |part: u64| {
+        format!(
+            r#"{{"function":"session::get-attachment","payload":{{"session_id":{},"attachment_id":{},"offset":{},"length":{MAX_LENGTH}}}}},{{"function":"fp::get","payload":{{"path":"/data"}}}},{{"function":"{SHELL_EXEC}","payload":{{"command":"sh","args":["-c",{},{},"{part}"]}},"into":"/stdin"}}"#,
+            quoted(&meta.session_id),
+            quoted(&meta.attachment_id),
+            part * MAX_LENGTH,
+            quoted(&part_script(meta, part == 0, part + 1 == parts)),
+            quoted(&copy),
+        )
+    };
+    let calls = (0..parts)
+        .step_by(PARTS_IN_A_CALL as usize)
+        .map(|first| {
+            let steps: Vec<String> = (first..parts.min(first + PARTS_IN_A_CALL))
+                .map(step)
+                .collect();
+            // The last script's words, whole: a name may be long.
+            format!(
+                r#"fp::pipe {{"through":[{}],"preview_chars":2000}}"#,
+                steps.join(",")
+            )
+        })
+        .collect();
+    Some(calls)
+}
+
+/// Whether one message carries the file's bytes.
+pub fn fits_a_message(meta: &AttachmentMeta) -> bool {
+    meta.size <= MAX_WHOLE_BYTES
+}
+
+/// Why a converter is not offered a large file.
+pub fn too_large(meta: &AttachmentMeta) -> String {
+    format!(
+        "it is {}, and one message carries at most {}",
+        human_size(meta.size),
+        human_size(MAX_WHOLE_BYTES)
+    )
+}
+
 fn markdown_sentence(meta: &AttachmentMeta, f: &RecipeFunctions) -> String {
+    if !fits_a_message(meta) {
+        return format!("{PDF_TO_MARKDOWN} cannot take it: {}.", too_large(meta));
+    }
     if !f.pdf_to_markdown {
         return format!(
             "Converting it needs {PDF_TO_MARKDOWN}, which this engine does not have: install the pdf worker."
@@ -353,10 +503,23 @@ pub fn save_sentence(meta: &AttachmentMeta, lead: &str, f: &RecipeFunctions) -> 
             );
         }
     }
-    format!(
-        "{lead} {} prints the copy's path (or its error) as value_preview; open that path with commands run through shell::exec.",
-        save_call(meta),
-    )
+    if fits_a_message(meta) {
+        return format!(
+            "{lead} {} prints the copy's path (or its error) as value_preview; open that path with commands run through shell::exec.",
+            save_call(meta),
+        );
+    }
+    match save_part_calls(meta) {
+        Some(calls) => format!(
+            "{lead} it is too large for one message, so make these {} calls in order, one at a time: {} The last one's value_preview has the copy's path in stdout (or that the copy is not the file); open that path with commands run through shell::exec.",
+            calls.len(),
+            calls.join(" then ")
+        ),
+        None => format!(
+            "No call saves a copy of it: it is {}, too large even in parts.",
+            human_size(meta.size)
+        ),
+    }
 }
 
 /// What a converted office document's text does not say: the embedded images
@@ -540,6 +703,39 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_in_pieces_is_the_window_of_the_whole_text() {
+        // 1, 2, 3 and 4 bytes a character.
+        let text = "aé€𝄞bé";
+        for size in 1..=text.len() {
+            for (offset, max_chars) in [(0, 3), (1, 1), (2, 2), (4, 9), (6, 1), (99, 5)] {
+                let mut scan = WindowScan::new(Some(offset), Some(max_chars));
+                for piece in text.as_bytes().chunks(size) {
+                    assert!(scan.push(piece), "pieces of {size}");
+                }
+                assert_eq!(
+                    scan.finish().expect("ends on a character"),
+                    text_window(text, Some(offset), Some(max_chars)),
+                    "pieces of {size}, window ({offset}, {max_chars})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_scan_tells_a_cut_character_from_one_that_is_not_utf8() {
+        // The file ends inside a character.
+        let mut scan = WindowScan::new(None, None);
+        assert!(scan.push(b"caf\xc3"));
+        assert_eq!(scan.finish(), None);
+        // A piece's end cuts nothing: the next byte does not continue it.
+        let mut scan = WindowScan::new(None, None);
+        assert!(scan.push(b"caf\xc3"));
+        assert!(!scan.push(b"e"));
+        let mut scan = WindowScan::new(None, None);
+        assert!(!scan.push(b"caf\xe9 au lait"));
+    }
+
+    #[test]
     fn saved_names_stay_in_the_folder() {
         assert_eq!(saved_file_name("bundle.zip"), "bundle.zip");
         assert_eq!(saved_file_name("../../etc/passwd"), ".._.._etc_passwd");
@@ -676,6 +872,108 @@ mod tests {
         let (_, stdout) = run_save("a.docx", cwd.path(), b"PK", "/nonexistent");
         assert!(stdout.contains("mktemp"), "{stdout}");
         assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    }
+
+    /// The scripts of a series of save calls, run in order over `bytes` cut
+    /// where each call's `offset` and `length` say: the last one's stdout.
+    #[cfg(unix)]
+    fn run_part_calls(meta: &AttachmentMeta, bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let mut stdout = String::new();
+        for call in save_part_calls(meta).expect("few enough calls") {
+            let call: serde_json::Value =
+                serde_json::from_str(call.strip_prefix("fp::pipe ").unwrap()).unwrap();
+            let steps = call["through"].as_array().unwrap();
+            assert!(steps.len() <= 12, "fp::pipe takes 12 steps");
+            for part in steps.chunks(3) {
+                let range = &part[0]["payload"];
+                let start = range["offset"].as_u64().unwrap() as usize;
+                let end = (start + range["length"].as_u64().unwrap() as usize).min(bytes.len());
+                let exec = &part[2]["payload"];
+                assert_eq!(part[2]["into"], "/stdin");
+                let args = exec["args"].as_array().unwrap();
+                let mut sh = Command::new("/bin/sh")
+                    .args(args.iter().map(|arg| arg.as_str().unwrap()))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let data = base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]);
+                sh.stdin.take().unwrap().write_all(data.as_bytes()).unwrap();
+                stdout = String::from_utf8(sh.wait_with_output().unwrap().stdout).unwrap();
+            }
+        }
+        stdout
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_large_file_is_saved_part_by_part_and_checked() {
+        use sha2::{Digest, Sha256};
+
+        // Five parts, so two calls; the last one is short.
+        let bytes: Vec<u8> = (0..4 * MAX_LENGTH as u32 / 4 + 3)
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let meta = AttachmentMeta {
+            attachment_id: format!("a_{}", uuid::Uuid::new_v4().simple()),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            ..meta("a \"b\" $HOME.bin", "")
+        };
+        assert_eq!(save_part_calls(&meta).unwrap().len(), 2);
+
+        let stdout = run_part_calls(&meta, &bytes);
+        let copy = std::path::PathBuf::from(stdout.trim_end_matches('\n'));
+        assert_eq!(copy.file_name().unwrap(), "a \"b\" $HOME.bin");
+        assert!(std::fs::read(&copy).unwrap() == bytes, "the same bytes");
+
+        // Bytes that are not the file's are told, not given a path.
+        let mut other = bytes;
+        *other.last_mut().unwrap() ^= 1;
+        let stdout = run_part_calls(&meta, &other);
+        assert!(stdout.starts_with("the copy is not the file"), "{stdout}");
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::remove_dir(copy.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_file_over_one_message_is_offered_only_the_calls_that_work() {
+        let at_most = AttachmentMeta {
+            size: MAX_WHOLE_BYTES,
+            ..meta("scan.pdf", "application/pdf")
+        };
+        let read = |meta: &AttachmentMeta| {
+            how_to_read(AttachmentKind::Pdf, meta, &RecipeFunctions::ALL).unwrap()
+        };
+        assert!(read(&at_most).contains(&markdown_call(&at_most)));
+        assert!(read(&at_most).contains(&save_call(&at_most)));
+
+        let over = AttachmentMeta {
+            size: MAX_WHOLE_BYTES + 1,
+            ..at_most
+        };
+        let text = read(&over);
+        assert!(text.contains("pdf::to-markdown cannot take it: it is 47 MB"));
+        assert!(!text.contains(&save_call(&over)), "{text}");
+        for call in save_part_calls(&over).unwrap() {
+            assert!(text.contains(&call), "{text}");
+        }
+
+        // The largest upload by default is within what a series saves.
+        let upload = |size| AttachmentMeta {
+            size,
+            ..over.clone()
+        };
+        assert_eq!(save_part_calls(&upload(200 << 20)).unwrap().len(), 7);
+        assert_eq!(save_part_calls(&upload(256 << 20)).unwrap().len(), 8);
+        let beyond = read(&upload((256 << 20) + 1));
+        assert!(beyond.contains("No call saves a copy of it: it is 256 MB"));
+        assert!(!beyond.contains("fp::pipe {"), "{beyond}");
     }
 
     #[test]

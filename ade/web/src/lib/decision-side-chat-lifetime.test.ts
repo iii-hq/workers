@@ -51,10 +51,16 @@ function setup(
         const pages = options.pages ?? [copies]
         const index = payload?.cursor ? Number(payload.cursor) : 0
         return {
-          sessions: (pages[index] ?? []).map((row) => ({
-            session_id: row.id,
-            metadata: row.sessionMetadata,
-          })),
+          sessions: (pages[index] ?? [])
+            .map((row) => ({
+              session_id: row.id,
+              metadata: row.sessionMetadata,
+            }))
+            .filter(({ metadata }) =>
+              Object.entries(payload?.metadata ?? {}).every(
+                ([key, value]) => metadata?.[key] === value,
+              ),
+            ),
           ...(index + 1 < pages.length
             ? { next_cursor: String(index + 1) }
             : {}),
@@ -153,6 +159,21 @@ describe('decision side chat lifetime', () => {
     harness.stop()
   })
 
+  it('never lists the sessions that are no copies', async () => {
+    const harness = setup([copy('copy', 's/q', 'question')])
+    harness.reconnect()
+    await tick()
+    const lists = harness.call.mock.calls.filter(
+      ([id]) => id === 'session::list',
+    )
+    expect(lists).toHaveLength(4)
+    for (const [, payload] of lists)
+      expect(payload?.metadata).toEqual({
+        side_chat_question_kind: expect.stringMatching(/^(question|held)$/),
+      })
+    harness.stop()
+  })
+
   it('preserves kept copies and skips cleanup when a source read fails', async () => {
     const kept = copy('kept', 's/q', 'question', true)
     const unknown = copy('unknown', 's/missing', 'question')
@@ -188,6 +209,7 @@ describe('decision side chat lifetime', () => {
     await tick()
     expect(harness.call).toHaveBeenCalledWith('session::list', {
       limit: 200,
+      metadata: { side_chat_question_kind: 'question' },
       cursor: '1',
     })
     expect(harness.remove).toHaveBeenCalledWith('listed-on-page-two')

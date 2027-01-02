@@ -161,7 +161,7 @@ export function DiscoverCard({ capabilities, view }: { capabilities: string[]; v
         </section>
       ) : null}
       {empty ? (
-        <EmptyState title="No functions matched" description={view.guidance} />
+        <EmptyState title="No candidates returned" description={view.guidance} />
       ) : (
         <>
           {view.workers.map((worker) => (

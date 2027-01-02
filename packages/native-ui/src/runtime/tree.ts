@@ -120,11 +120,19 @@ export function nodeById(id: unknown): ElementNode | undefined {
 
 /**
  * The catalogue version the app declared in `defineApp` (what its `ready`
- * says), and the one its widgets run at (0 without widgets): a widget's
- * declaration states its own minimum (at least 4), so what catalogue 4
- * added needs no newer catalogue for the app's pages.
+ * says), and the one its widgets and messages run at (0 without either):
+ * their declarations state their own minimum (at least 4, or 10 for a
+ * message), so what catalogue 4 or later added needs no newer catalogue for
+ * the app's pages.
  */
 export const appCatalog = { version: 1, widgets: 0 }
+
+/**
+ * The catalogue the iii app draws (0 until its `init`), and whether the
+ * script asked for it (`iii.env.catalog`): one that asks can use a piece
+ * newer than it declares where the app draws it, and do without elsewhere.
+ */
+export const hostCatalog = { version: 0, asked: false }
 
 /** The catalogue that added widgets: what it added runs at a widget's catalogue. */
 const WIDGETS_SINCE = 4
@@ -132,20 +140,27 @@ const WIDGETS_SINCE = 4
 /** What only a widget's view uses (the widget surface). */
 const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
 
+/** Whether the app, or for what catalogue 4 or later added one of its widgets, declares catalogue `since`. */
+export const declares = (since: number): boolean =>
+  since <= (since >= WIDGETS_SINCE ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version)
+
 /**
  * Warns once when `name` (a type, `Type.prop`, `Type.slot` or `Type.onEvent`) is newer
  * than the declared catalogue: an iii app of that older catalogue would
  * still run the bundle, and draw a placeholder or ignore the prop. A node
  * can't tell a widget's view from a page, so in an app with widgets what
  * catalogue 4 or later added is checked against the widgets' catalogue (a
- * page that uses `Stat.chart` gets the older look on an older app).
+ * page that uses `Stat.chart` gets the older look on an older app). A script
+ * that asks what the app draws (`iii.env.catalog`) is warned only where it
+ * uses a piece all the same: in an app that doesn't draw it. What only a
+ * widget's view uses is no question of the catalogue, and always warned of.
  */
 export function checkSince(name: string, since: number | undefined = SINCE[name]): void {
-  if (since === undefined) return
-  const declared = since >= WIDGETS_SINCE ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version
-  if (since > declared) {
+  if (since === undefined || declares(since)) return
+  const forWidgets = WIDGET_ONLY.has(name)
+  if (forWidgets || !hostCatalog.asked || since > hostCatalog.version) {
     warnOnce(
-      WIDGET_ONLY.has(name)
+      forWidgets
         ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
         : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
     )
@@ -162,6 +177,11 @@ export function createNode(typeName: string): ElementNode {
   checkSince(typeName)
   return new ElementNode(typeName, spec)
 }
+
+const NO_SLOTS: NonNullable<TypeSpec['slots']> = {}
+
+/** The slots a node's type has: the table leaves them out where there are none. */
+export const slotsOf = (node: ElementNode): NonNullable<TypeSpec['slots']> => node.spec.slots ?? NO_SLOTS
 
 export function createText(value: string): TextNode {
   return { kind: TEXT, value, parent: null }
@@ -292,8 +312,8 @@ function defaultsOf(node: ElementNode): Map<number, unknown> {
   let d = defaultsByType.get(node.typeName)
   if (!d) {
     d = new Map()
-    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3] ?? null)
-    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3] ?? null)
+    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[2] ?? null)
+    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[2] ?? null)
     defaultsByType.set(node.typeName, d)
   }
   return d
@@ -468,7 +488,7 @@ export function encodeProp(spec: PropSpec, value: unknown, label: string): unkno
   }
   if (value === undefined || value === null) return undefined
   if (isBinding(value)) return { $item: value.$item }
-  const [, type, enumName] = spec
+  const [, type, , enumName] = spec
   switch (type) {
     case 'bool':
       return Boolean(value)
@@ -513,7 +533,7 @@ export function setNamedProp(node: ElementNode, name: string, value: unknown): v
     return
   }
   const event = EVENT_PROPS[name]
-  if (event !== undefined && node.spec.events & (1 << event)) {
+  if (event !== undefined && (node.spec.events ?? 0) & (1 << event)) {
     setHandler(node, event, typeof value === 'function' ? (value as (...args: any[]) => void) : undefined)
     return
   }

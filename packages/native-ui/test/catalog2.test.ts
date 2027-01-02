@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { buildNativeUi } from '../src/build.mjs'
+import { CATALOG_VERSION } from '../src/generated/catalog'
 import { createTestHost, VmFailure } from '../src/testing/index.mjs'
 import { fixture, mounted, opsSince } from './helpers'
 
@@ -43,7 +44,7 @@ describe('the version an app declares', () => {
         "import { defineApp, Text } from '@iii-dev/native-ui'\ndefineApp({ catalog: 99, pages: { root: () => <Text>hi</Text> } })\n",
       )
       await expect(buildNativeUi({ entry, outfile: join(dir, 'app.js'), ns: 'demo' })).rejects.toThrow(
-        /catalog is a version from 1 to 6/,
+        `catalog is a version from 1 to ${CATALOG_VERSION} (`,
       )
     } finally {
       rmSync(dir, { recursive: true, force: true })

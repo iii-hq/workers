@@ -60,14 +60,68 @@ pub enum ExposeMode {
 
 /// The fail-closed dispatch policy (harness.md § Functions). Absent on the
 /// send => every call denied (a plain chat loop).
+///
+/// A call is judged in this order: `deny` refuses it, `ask_each` asks for it,
+/// `allow` runs it, `ask` asks for it, and a function no list reaches is
+/// refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionPolicy {
     #[serde(default)]
     pub allow: Vec<String>,
     #[serde(default)]
     pub deny: Vec<String>,
+    /// Functions that run only after the person says yes on a card. The card
+    /// may offer to always allow that function in the conversation. A policy
+    /// that has this list, even an empty one, stays with the conversation: a
+    /// later send without it does not replace it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Vec<String>>,
+    /// Functions reached by `allow` or `ask` that ask at every call, with no
+    /// way to always allow them. It grants nothing by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_each: Vec<String>,
+    /// Which edition of the policy this is, for a sender that changes it while
+    /// messages sent under an earlier one are still on their way: over a
+    /// conversation's that asks and has a number, one with a lower number, or
+    /// with none, changes nothing. It is a small counter of whoever owns the
+    /// policy, from 1 on, and never a clock: any other sender's would be behind
+    /// it for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    /// Whoever sends this knows that the conversation's harness may not hold it
+    /// to a policy that asks, and has the message go there all the same.
+    /// Without it, a harness that does not declare `limits` gets no message
+    /// under such a policy (`limits_not_held`). To say only where the person
+    /// was told so. iii holds every policy, whatever this says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unheld: bool,
     #[serde(default)]
     pub expose: ExposeMode,
+}
+
+impl FunctionPolicy {
+    /// Whether some call waits for the person under this policy: it is then
+    /// the conversation's own ([`TurnOptions::keep_asking_as`]).
+    pub fn asks(&self) -> bool {
+        self.ask.is_some() || !self.ask_each.is_empty()
+    }
+
+    /// Whether a message that brings this takes `kept`, the conversation's,
+    /// away from it.
+    pub fn replaces(&self, kept: &Self) -> bool {
+        // `None` is below every number.
+        !kept.asks() || self.asks() && self.rev >= kept.rev
+    }
+
+    /// The globs that wait for a yes.
+    pub fn asked(&self) -> &[String] {
+        self.ask.as_deref().unwrap_or_default()
+    }
+
+    /// Every glob a call may match, whether it runs or asks.
+    pub fn reach(&self) -> Vec<String> {
+        [self.allow.as_slice(), self.asked()].concat()
+    }
 }
 
 /// What holds a session to its folder: the folder, and what it could call.
@@ -189,6 +243,16 @@ pub struct BudgetLedger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnOptions {
     pub model: String,
+    /// `options.carry_on` of the send this turn answers. A new turn doesn't
+    /// inherit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
+    /// `carry_on` is there only because news started the turn: no send asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
+    /// When that was last asked (epoch ms): what somebody ended since then is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -302,6 +366,26 @@ fn default_max_transient_resumes() -> u32 {
 }
 
 impl TurnOptions {
+    /// The turn answers one more message, whose send asked at `asked_at` to be carried
+    /// on, or didn't. True when that is new.
+    pub(crate) fn carry_on_with(&mut self, asked_at: Option<i64>) -> bool {
+        let by_send = self.carry_on && !self.news;
+        let before = self.carry_on_at.filter(|_| by_send);
+        if asked_at.is_none() || (by_send && asked_at <= before) {
+            return false;
+        }
+        (self.carry_on, self.news, self.carry_on_at) = (true, false, asked_at);
+        true
+    }
+
+    /// Nobody sits in front of the turn, which news that came at `at` starts: where no
+    /// send asked for it, it is carried on all the same.
+    pub(crate) fn carry_on_news(&mut self, at: i64) {
+        if !self.carry_on {
+            (self.carry_on, self.news, self.carry_on_at) = (true, true, Some(at));
+        }
+    }
+
     /// The filesystem root this turn is scoped to:
     /// `metadata.fs_scope.root`.
     pub fn filesystem_root(&self) -> Option<&str> {
@@ -333,6 +417,18 @@ impl TurnOptions {
     pub fn stay_held_as(&mut self, prior: &TurnOptions) {
         if let Some(hold) = prior.hold() {
             self.stay_held_by(&hold);
+        }
+    }
+
+    /// A policy that asks ([`FunctionPolicy::asks`]) stays with its
+    /// conversation: a client sends `functions: { allow: ["*"] }` with every
+    /// message, which would otherwise undo it. Only another that asks
+    /// replaces it, and not an older one ([`FunctionPolicy::replaces`]).
+    pub fn keep_asking_as(&mut self, prior: Option<&FunctionPolicy>) {
+        if let Some(prior) = prior.filter(|prior| prior.asks())
+            && !(self.functions.as_ref()).is_some_and(|sent| sent.replaces(prior))
+        {
+            self.functions = Some(prior.clone());
         }
     }
 
@@ -527,7 +623,8 @@ pub struct TurnFailure {
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
-    /// `harness.unknown_account`, the account that is gone.
+    /// `harness.unknown_account`, the account that is gone; for a provider's own
+    /// code, that it wants a new sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TurnFailureDetails>,
 }
@@ -547,6 +644,9 @@ pub struct TurnFailureDetails {
     /// The tmux account id the turn ran on, or was pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider wants a new sign-in, whatever code it says so with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
 }
 
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
@@ -583,6 +683,11 @@ pub struct TurnRecord {
     /// taken when the stop or the message came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
+    /// The chat whose agent stopped it. The first stop decides: a later one,
+    /// a person's included, changes nothing. Absent on a turn a person
+    /// stopped, and when nobody knows who did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<crate::calling_chat::Sender>,
     /// When the last message of a person that this turn took in came. See
     /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -590,6 +695,11 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// Somebody asks for this turn now: they started the last answer again, or wrote
+    /// into it. It goes to the provider whatever is known of a usage limit. Once it
+    /// ends, whether that holds for the turn that follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_now: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -756,10 +866,10 @@ pub struct TurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
     /// Under the text contract, the reply text of the last step whose only
-    /// calls were descriptions and that went on to the model. If the step
+    /// calls were `harness::todo` lists and that went on to the model. If the step
     /// after it ends with no text, the turn completes with this reply instead
     /// of an empty result. Reset by every step with calls, except
-    /// description-only steps with no text, and by a newly read user message.
+    /// list-only steps with no text, and by a newly read user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_reply: Option<String>,
     pub created_at: i64,
@@ -977,6 +1087,9 @@ pub(crate) mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
+                news: false,
+                carry_on_at: None,
             },
             calls: Default::default(),
             parent: None,
@@ -997,8 +1110,10 @@ pub(crate) mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
@@ -1392,6 +1507,7 @@ pub(crate) mod tests {
                 allow: vec!["state::get".into()],
                 deny: vec!["shell::*".into()],
                 expose: ExposeMode::AgentCall,
+                ..Default::default()
             }),
         });
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();

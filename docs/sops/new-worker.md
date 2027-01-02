@@ -63,6 +63,12 @@ python3 .github/scripts/deployment_compiler.py compile-index \
   --output-dir /tmp/deployment-descriptor-index
 ```
 
+Check the warnings from `validate_worker.py` against
+[`DOCUMENTATION_GUIDELINES.md`](../../DOCUMENTATION_GUIDELINES.md) for an optional
+`skills/SKILL.md` and [`worker-readme.md`](../../worker-readme.md) for the README.
+These structure checks are advisory. A missing or empty README still fails
+validation when the worker source changes.
+
 Run the language suite that CI will select:
 
 - Rust: `cargo fmt --all -- --check`, clippy, and locked tests.
@@ -83,6 +89,17 @@ period, and begins with a verb ("Skip only the next run"); an event's says what
 happened ("A run ended"). In Rust, test them with
 [`crates/function-titles`](../../crates/function-titles/src/lib.rs), as `cron`
 and `state` do in `tests/titles.rs`.
+
+## Events and watches
+
+A worker whose data can change announces it: a private
+`<worker>::on-<what>` function that it calls after every change and anyone
+observes. A worker that reads something a person follows also has `watch`,
+`unwatch` and `watch-status`, so that a chat can be told when that one thing
+needs it. [`events-and-watches.md`](events-and-watches.md) has the names, the
+fields, and the rules for when a watch notifies and when it ends.
+
+## Startup defaults and screenshots
 
 If registration needs safe startup defaults, add `config.collect.yaml` beside
 `iii.worker.yaml`. The compiler records its SHA-256 in the immutable descriptor;

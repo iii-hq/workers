@@ -15,9 +15,12 @@
 //!   `side_chat_summaries` when its turn completes ([`record_summary_reply`]).
 //! - A side chat may be spoken: [`voice`]. Its summary may name, for each
 //!   conclusion, the message it was said in: [`summary`].
+//! - The side chat of a conversation another harness runs is no fork: it is
+//!   an iii session that consults it ([`consult`]).
 //! - `harness::delete-session-tree` deletes a conversation's side chats with
 //!   it, and `harness::context-items` lists them ([`side_chats_of`]).
 
+pub mod consult;
 pub mod summary;
 pub mod voice;
 
@@ -33,6 +36,7 @@ use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSumm
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
+use crate::linked_items::{LINKED_ITEMS_KEY, UNLINKED_KEY};
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
@@ -43,7 +47,11 @@ pub const OPEN_ID: &str = "harness::side-chat::open";
 pub const OPEN_DESC: &str = "Internal control-plane: open a side chat of a conversation, forked at one of its entries \
      (default: its last user or assistant message). The side chat runs on the conversation's \
      model, effort and account, and writes nothing into it. Refused for a side chat \
-     (`nested_side_chat`) and for a conversation with no turn yet (`nothing_to_fork`).";
+     (`nested_side_chat`) and for a conversation with no turn yet (`nothing_to_fork`). A \
+     conversation another harness runs, when that harness declares `side_chats`, gets a side chat \
+     that consults it instead: an iii session with nothing copied, which looks things up in it \
+     with a model of its own (`harness::side-chat::consult`) and may do what the conversation \
+     may; any other harness answers `side_chat_unsupported`.";
 
 pub const CLOSE_ID: &str = "harness::side-chat::close";
 pub const CLOSE_DESC: &str = "Internal control-plane: close a side chat. One in which nothing was sent is deleted \
@@ -110,15 +118,18 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 ];
 
 /// Keys that name or describe the conversation itself. A side chat has its
-/// own title and description, so it does not inherit who wrote them.
-const OWN_NAME_KEYS: [&str; 7] = [
+/// own title and no description, so it does not inherit who wrote them. The
+/// harness writes no description any more; older conversations have these.
+const OWN_NAME_KEYS: [&str; 9] = [
     "title_manual",
     "title_by",
     "description_by",
     "description_at_ms",
     "description_manual",
     "description_history",
-    crate::titles::HARNESS_DESCRIPTION_AT_MS,
+    "harness_description_at_ms",
+    crate::titles::WRITING_AT,
+    crate::titles::LEFT,
 ];
 
 const LOCKED_MESSAGE: &str =
@@ -399,9 +410,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
     match message {
         MessageInput::Text(text) => Some(text.clone()),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => Some(crate::types::content::ContentBlock::join_text(
-                &user.content,
-            )),
+            AgentMessage::User(user) => Some(crate::types::attachment_names::words(&user.content)),
             _ => None,
         },
     }
@@ -425,6 +434,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.recall_sent = false;
     record.message_preview = None;
     record.abort = false;
+    record.stopped_by = None;
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
@@ -606,6 +616,7 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())
@@ -643,6 +654,11 @@ pub async fn open(
         ));
     }
     crate::functions::delete_session_tree::ensure_live(deps, parent_id).await?;
+    let (route, _) =
+        crate::functions::harnesses::resolve_route(deps, None, Some(parent_id)).await?;
+    if let crate::functions::harnesses::Route::Foreign(target) = route {
+        return consult::open(deps, &target, &parent, req).await;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
     let Some(record) = crate::state::get_turn(&deps.iii, parent_id, timeout).await? else {
         return Err(nothing_to_fork(parent_id));
@@ -814,6 +830,7 @@ async fn discard_untagged(deps: &Deps, session: &SessionClient, side_chat_id: &s
     }
     let _ = crate::state::delete_turn(&deps.iii, side_chat_id, timeout).await;
     let _ = delete_lock(deps, side_chat_id).await;
+    let _ = consult::delete(deps, side_chat_id).await;
 }
 
 // ── the lock on send ──
@@ -838,12 +855,27 @@ pub(crate) async fn prepare_send(
     req: &mut SendRequest,
     caller_holds_session_lock: bool,
 ) -> Result<Option<SideChatSend>, HarnessError> {
+    let says_it_consults = metadata.contains_key(consult::SIDE_CHAT_CONSULTS);
     let Some(parent) = side_chat_parent(metadata) else {
-        return Ok(None);
+        return match says_it_consults {
+            true => Err(consult::no_record(session_id)),
+            false => Ok(None),
+        };
     };
     let timeout = deps.cfg().await.session_timeout_ms;
+    let consults = consult::record(deps, session_id).await?;
+    if consults.is_none() && says_it_consults {
+        // Never an ordinary side chat, which nothing would judge.
+        return Err(consult::no_record(session_id));
+    }
+    let is_consult = consults.is_some();
+    if let Some(record) = consults {
+        // No fork and no lock: its model is a setting.
+        consult::prepare_send(deps, record, req).await?;
+    }
     let lock = match load_lock(deps, session_id).await? {
         Some(lock) => Some(lock),
+        None if is_consult => None,
         None => {
             let _guard = if caller_holds_session_lock {
                 None
@@ -1133,6 +1165,35 @@ pub async fn close(
 
 pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepResponse, HarnessError> {
     let session = deps.session().await;
+    side_chat(&session, &req.session_id).await?;
+    if let Some(consults) = consult::record(deps, &req.session_id).await? {
+        // On its own it would be judged by nothing.
+        return Err(HarnessError::rejected(
+            "side_chat_unsupported",
+            format!(
+                "A side chat of a {} conversation stays with it: it may do what that conversation \
+                 may.",
+                consults.name
+            ),
+            json!({ "harness": consults.harness }),
+        ));
+    }
+    // What is linked was the conversation's all along (its root's, for a
+    // sub-agent); the side chat holds only a copy from when it was forked. Held
+    // until it has its own: a link or unlink meanwhile would be lost for it.
+    let (_held, links) = match crate::linked_items::hold(deps, &req.session_id).await {
+        Ok((guard, _, links)) => (guard, links),
+        // The chat above is gone, and with it what it was linked to: the
+        // old copy must not pass for it. Its own links are held then, which
+        // another keep and the first link after it wait for.
+        Err(HarnessError::InvalidRequest(why)) => {
+            tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
+            let own = crate::linked_items::hold_own(deps, &req.session_id).await;
+            (own, Map::new())
+        }
+        Err(error) => return Err(error),
+    };
+    // Again: another call may have kept it while this one waited.
     let (_, parent) = side_chat(&session, &req.session_id).await?;
     let parent = session.summary(&parent).await?;
     // Membership writes keep `updated_at` (D50): the kept conversation sorts
@@ -1155,6 +1216,14 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
                     .insert(crate::projects::METADATA_KEY.into(), json!(project));
             }
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
+        }
+    }
+    for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
+        match links.get(key) {
+            Some(links) => {
+                patch.set.insert(key.into(), links.clone());
+            }
+            None => patch.unset.push(key.into()),
         }
     }
     let meta = session.patch_meta(&req.session_id, &patch).await?;
@@ -1359,4 +1428,4 @@ async fn append_summary(session: &SessionClient, record: &TurnRecord) -> Result<
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

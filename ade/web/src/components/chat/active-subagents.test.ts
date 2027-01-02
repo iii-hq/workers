@@ -82,6 +82,20 @@ describe('collectSubagentDescendants', () => {
     expect(bounded.truncated).toBe(true)
   })
 
+  it('finds sub-agents behind a long list of chats', () => {
+    const result = collectSubagentDescendants(
+      [
+        ...Array.from({ length: 2_500 }, (_, index) =>
+          conversation(`chat-${index}`),
+        ),
+        conversation('child', { parentId: 'root' }),
+      ],
+      'root',
+    )
+    expect(result.descendants).toHaveLength(1)
+    expect(result.truncated).toBe(false)
+  })
+
   it('stops descending at the configured depth', () => {
     const result = collectSubagentDescendants(
       [
@@ -141,6 +155,14 @@ describe('deriveSubagentVisualStatus', () => {
       'completed',
     ],
     ['failed session', conversation('child', { status: 'error' }), 'failed'],
+    [
+      'session at its usage limit',
+      conversation('child', {
+        status: 'error',
+        statusFailure: { code: 'llm.usage_limit' },
+      }),
+      'limited',
+    ],
     [
       'failure diagnostic mentioning a stop',
       conversation('child', {
@@ -310,6 +332,11 @@ describe('buildActiveSubagentChipModel', () => {
         }),
         conversation('completed', { parentId: 'root', status: 'done' }),
         conversation('failed', { parentId: 'root', status: 'error' }),
+        conversation('limited', {
+          parentId: 'root',
+          status: 'error',
+          statusFailure: { code: 'llm.usage_limit' },
+        }),
         conversation('stopped', {
           parentId: 'root',
           status: 'done',
@@ -336,8 +363,9 @@ describe('buildActiveSubagentChipModel', () => {
     expect(model.terminal).toEqual({
       completed: 1,
       failed: 1,
+      limited: 1,
       stopped: 1,
-      total: 3,
+      total: 4,
     })
   })
 })

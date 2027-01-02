@@ -1,5 +1,5 @@
 {
-  "description": "Internal: the permission rules that apply to a claude-code conversation (permission-requests D3, D15), in four groups: session (This conversation: the rules the Chat allowed for it, kept by Claude Code until its session ends; state active | removing), local (This project · this machine: .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app? }. Also mode (the conversation's Claude Code permission mode) and directories (its added folders).",
+  "description": "Internal: the permission rules that apply to a claude-code conversation (permission-requests D3, D15), in four groups: session (This conversation: the rules the Chat allowed for it, kept by Claude Code until its session ends; state active | removing), local (This project · this machine: .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app?, kind? (peer_messages: other conversations' messages, held-messages §3) }. Also mode (the conversation's Claude Code permission mode) and directories (its added folders).",
   "function_id": "claude-code::permissions::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -80,6 +80,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "kind": {
+            "description": "A conversation rule that is no permission: peer_messages (what other conversations of this computer send is delivered without the person's review; removed at once).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "outside_app": {
             "description": "A local rule the Chat did not add.",

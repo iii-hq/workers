@@ -1,0 +1,166 @@
+{
+  "description": "Gives the canvas to another conversation, or to a new one: from then on it hears the notes and draws, and the one before doesn't. It is told what the canvas is for, what was asked and agreed, and what waits. A person does this.",
+  "function_id": "canvas::hand",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "HandTo": {
+        "additionalProperties": false,
+        "description": "An open conversation, by `session_id`; or a new one, by `harness`.",
+        "properties": {
+          "account": {
+            "default": null,
+            "description": "Of a new conversation. Missing: the harness's own choice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "default": null,
+            "description": "Where a new conversation works, on the engine's machine. Missing: the canvas's own folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness": {
+            "default": null,
+            "description": "The id canvas::agents gives.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "request_id": {
+        "default": null,
+        "description": "Up to 64 letters of the caller's own, new for each time a canvas is given. The same one within a day gets the first answer again, and starts no other conversation; with another `to` or other `words` it is refused.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "to": {
+        "$ref": "#/definitions/HandTo"
+      },
+      "words": {
+        "default": null,
+        "description": "What to tell the new agent first, in the person's words.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id",
+      "to"
+    ],
+    "title": "HandRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AgentView": {
+        "properties": {
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness_name": {
+            "description": "What people call the harness: \"Claude Code\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "Reach": {
+        "description": "Whether the person's notes reach the agent.",
+        "properties": {
+          "reach_you": {
+            "type": "boolean"
+          },
+          "why_not": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reach_you"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "agent": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/AgentView"
+          }
+        ],
+        "description": "Who has the canvas now."
+      },
+      "notes": {
+        "$ref": "#/definitions/Reach"
+      },
+      "stopped": {
+        "description": "The round the agent before was drawing: it was stopped there.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "agent",
+      "notes"
+    ],
+    "title": "HandResponse",
+    "type": "object"
+  }
+}

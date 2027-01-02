@@ -6,7 +6,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { Button, DropdownMenuItem, IconButton, Kbd } from '@iii-dev/console-ui'
 import { Bot, X } from '@iii-workers/icons'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ago, PAGE_ID } from './model'
 import { Dot, Spinner, useNow } from './parts'
 import type { Route } from './route'
@@ -32,12 +32,35 @@ export function routeOf(a: CloudAlert): Route {
   return { at: 'env', env: a.environment_id }
 }
 
+/**
+ * Takes up the project an environment is of, when it is another one (`project::use`), as the page does for its own
+ * switch. False when that failed: the page opens anyway, and says what it cannot show.
+ */
+export async function takeUp(host: Host, environment: string, project?: string | null): Promise<boolean> {
+  try {
+    const s = await host.iii.call<Status>('iii-cloud::status', {})
+    const here = s.project?.environments.some((e) => e.id === environment) || s.project?.environment?.id === environment
+    const recent = here ? undefined : s.recent_projects?.find((r) => r.cloud_project_id === project)
+    if (recent)
+      await host.iii.call('iii-cloud::project::use', {
+        path: recent.path,
+        cloud_project_id: recent.cloud_project_id,
+        environment_id: environment,
+        mode: recent.mode,
+      })
+    return true
+  } catch {
+    return false
+  }
+}
+
 const subscribePhone = (l: () => void) => {
   if (typeof window.matchMedia !== 'function') return () => undefined
   const q = window.matchMedia(PHONE)
   q.addEventListener('change', l)
   return () => q.removeEventListener('change', l)
 }
+export const usePhone = () => useSyncExternalStore(subscribePhone, onPhone, () => false)
 const onPhone = () => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches
 
 /**
@@ -91,29 +114,11 @@ export function useAlertActions(host: Host) {
     [host],
   )
   // Open the page where the alert is, and dismiss it once that worked: the person has seen it (an approval stays
-  // until it is decided). An environment of another project is taken up first (`project::use`), as the page does
-  // for its own switch; when that fails the page opens anyway and the alert stays.
+  // until it is decided). When its project can't be taken up the page opens anyway and the alert stays.
   const open = useCallback(
     async (a: CloudAlert) => {
       setBusy((b) => new Set(b).add(a.id))
-      let switched = true
-      try {
-        const s = await host.iii.call<Status>('iii-cloud::status', {})
-        const here =
-          s.project?.environments.some((e) => e.id === a.environment_id) ||
-          s.project?.environment?.id === a.environment_id
-        const recent = here ? undefined : s.recent_projects?.find((r) => r.cloud_project_id === a.cloud_project_id)
-        if (recent)
-          await host.iii.call('iii-cloud::project::use', {
-            path: recent.path,
-            cloud_project_id: recent.cloud_project_id,
-            environment_id: a.environment_id,
-            mode: recent.mode,
-          })
-      } catch {
-        // The page opens anyway: it says what it cannot show.
-        switched = false
-      }
+      const switched = await takeUp(host, a.environment_id, a.cloud_project_id)
       host.panels?.open({ pageId: PAGE_ID, context: routeOf(a) as never })
       if (switched && !waits(a)) await dismiss({ id: a.id })
       setBusy((b) => {
@@ -144,9 +149,10 @@ export function AlertRows({ host, alerts }: { host: Host; alerts: CloudAlert[] }
     ))
 }
 
-export function AlertOverlay({ host }: { host: Host }) {
+/** `first`: what is drawn above them, in the same place (`ProductionCards`). */
+export function AlertOverlay({ host, first = null }: { host: Host; first?: ReactNode }) {
   const alerts = useAlerts(host)
-  const phone = useSyncExternalStore(subscribePhone, onPhone, () => false)
+  const phone = usePhone()
   const [expanded, setExpanded] = useState(false)
   // The ages tick: "3 min ago" is not read once and left.
   useNow(60_000)
@@ -167,7 +173,7 @@ export function AlertOverlay({ host }: { host: Host }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [phone, top, dismiss])
-  if (alerts.length === 0) return null
+  if (alerts.length === 0 && !first) return null
   const open1 = (a: CloudAlert, size: 'sm' | 'lg') => (
     <Button
       size={size}
@@ -192,6 +198,7 @@ export function AlertOverlay({ host }: { host: Host }) {
     const list = expanded ? ranked : ranked.slice(0, 1)
     return (
       <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" data-phone="" aria-label="From iii cloud">
+        {first}
         {list.map((a, i) => (
           <div className="iii-cloud-alert" key={a.id} role="status">
             <Dot tone={tone(a)} />
@@ -217,6 +224,12 @@ export function AlertOverlay({ host }: { host: Host }) {
       </section>
     )
   }
+  if (alerts.length === 0)
+    return (
+      <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
+        {first}
+      </section>
+    )
   // One card, the most important alert; "N more" opens the rest in the same card.
   const list = expanded ? ranked : [top]
   const ask = (a: CloudAlert) => {
@@ -226,6 +239,7 @@ export function AlertOverlay({ host }: { host: Host }) {
   }
   return (
     <section className="iii-cloud-alerts" data-iii-ui="iii-cloud" aria-label="From iii cloud">
+      {first}
       <div className="iii-cloud-alertcard">
         {list.map((a) => (
           <div className="iii-cloud-alert" key={a.id} role="status">

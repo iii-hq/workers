@@ -38,6 +38,7 @@ use crate::clients::EngineClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::policy::CompiledPolicy;
+use crate::stack::boxed;
 use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
@@ -53,7 +54,8 @@ pub const OBSERVE_ID: &str = "harness::observe";
 pub const UNOBSERVE_ID: &str = "harness::unobserve";
 
 /// Side-effect-free "what would the gate decide" probe. Absent when the
-/// deployment runs no approval worker — see [`approval_allows_unattended`].
+/// project has no approval worker, or its worker is away — see
+/// [`approval_allows_unattended`].
 const APPROVAL_EVALUATE_ID: &str = "approval::evaluate";
 
 /// Compose reports each operation's progress as calls of this function, in
@@ -84,7 +86,7 @@ const DEFAULT_OBSERVER_EXPIRY_MS: i64 = 600_000;
 pub struct ObserveRequest {
     /// The function to observe: `state::on-changed`, `cron::on-tick`,
     /// `harness::on-timer`, `database::on-row-changed`, or any other
-    /// function. What it returns is the event.
+    /// function you may call without asking. What it returns is the event.
     pub function_id: String,
     /// Where the function is hosted; omitted: this harness's namespace, then
     /// `default`, then Compose's.
@@ -100,7 +102,8 @@ pub struct ObserveRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub args: Value,
     /// Which calls reach this observer, a JSON object of explicit operators
-    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`.
+    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`. They
+    /// compare what you may read: a private value is `[private]` to them.
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub filters: Value,
@@ -250,7 +253,7 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
         ),
     ]
     .into_iter()
-    .filter(|(function_id, _, _)| policy.allows(function_id))
+    .filter(|(function_id, _, _)| policy.offers(function_id))
     .map(|(function_id, description, parameters)| AgentFunction {
         name: function_id.to_string(),
         description: description.to_string(),
@@ -356,6 +359,7 @@ pub async fn direct_observe(
             model: "",
             provider: None,
             functions: cfg.default_functions.as_ref(),
+            function_call_id: None,
         },
     };
     let policy = CompiledPolicy::from(caller.functions);
@@ -379,6 +383,8 @@ pub struct CallerModel<'a> {
     pub model: &'a str,
     pub provider: Option<&'a str>,
     pub functions: Option<&'a crate::types::turn::FunctionPolicy>,
+    /// The call being dispatched, as the transcript has it.
+    pub function_call_id: Option<&'a str>,
 }
 
 impl<'a> CallerModel<'a> {
@@ -387,6 +393,14 @@ impl<'a> CallerModel<'a> {
             model: &options.model,
             provider: options.provider.as_deref(),
             functions: options.functions.as_ref(),
+            function_call_id: None,
+        }
+    }
+
+    pub fn calling(self, function_call_id: &'a str) -> Self {
+        Self {
+            function_call_id: Some(function_call_id),
+            ..self
         }
     }
 }
@@ -410,8 +424,48 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
+    invoke_for(
+        deps,
+        crate::private_form::Reader::agent(session_id),
+        engine,
+        policy,
+        function_id,
+        namespace,
+        arguments,
+        session_id,
+        caller_holds_session_lock,
+        caller,
+    )
+    .await
+}
+
+/// [`invoke`], for a `reader` of the conversation other than its agent: private values
+/// are cut out of what it is answered, and counted, as for that one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn invoke_for(
+    deps: &Deps,
+    reader: crate::private_form::Reader<'_>,
+    engine: &EngineClient,
+    policy: &CompiledPolicy,
+    function_id: &str,
+    namespace: Option<&str>,
+    arguments: &Value,
+    session_id: &str,
+    caller_holds_session_lock: bool,
+    caller: Option<CallerModel<'_>>,
+) -> ResultData {
+    if function_id == crate::private_form::ASK_ID {
+        return crate::private_form::not_here();
+    }
+    if agents_never_call(function_id) {
         return call::denied_result(function_id);
+    }
+    if let Some(reason) = crate::limits::persons_only(function_id, arguments) {
+        return ResultData {
+            content: vec![ContentBlock::text(reason)],
+            is_error: true,
+            details: json!({ "error": "policy_denied", "function_id": function_id }),
+        };
     }
     // Every dispatch below is made for this session and says so.
     let engine = &engine.for_session(session_id);
@@ -463,7 +517,10 @@ pub async fn invoke(
         caller_holds_session_lock,
     );
     let (mut result, outcome_unknown) = if let Some(request) = send {
-        (intercept_send(deps, request, session_id).await, false)
+        (
+            intercept_send(deps, engine, request, session_id).await,
+            false,
+        )
     } else {
         match function_id {
             OBSERVE_ID => (
@@ -477,17 +534,48 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
-            | crate::functions::link_card::ID => {
+            | crate::tell::TELL_ID
+            | crate::tell::peers::PEERS_ID
+            | crate::functions::link_card::ID
+            | crate::linked_items::LINK_ID
+            | crate::linked_items::UNLINK_ID
+            | crate::linked_items::LINKS_ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
-                let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                match with_caller_session_id(function_id, arguments, session_id) {
+                    Ok(args) => {
+                        call::invoke_target_classified(
+                            engine,
+                            policy,
+                            function_id,
+                            namespace,
+                            &args,
+                        )
+                        .await
+                    }
+                    Err(error) => (refused_arguments(function_id, &error), false),
+                }
             }
             // Tag the job with its owner so `harness::stop` can reap it
-            // (`shell::kill-session-jobs`); the stamp overwrites a forged one.
+            // (`shell::kill-session-jobs`), and with its call, so the person
+            // finds it beside that call (`crate::background`); the stamps
+            // overwrite forged ones.
             "shell::exec_bg" => {
-                let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                crate::background::watch(deps, namespace.unwrap_or(&implicit)).await;
+                let call_id = caller.and_then(|caller| caller.function_call_id);
+                match with_job_owner(arguments, session_id, call_id) {
+                    Ok(args) => {
+                        call::invoke_target_classified(
+                            engine,
+                            policy,
+                            function_id,
+                            namespace,
+                            &args,
+                        )
+                        .await
+                    }
+                    Err(error) => (refused_arguments(function_id, &error), false),
+                }
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
             _ => {
@@ -509,6 +597,8 @@ pub async fn invoke(
     if let (Some(note), false) = (start_note, result.is_error) {
         result.content.push(ContentBlock::text(note));
     }
+    // Before the cap: a value cut in half would not be recognised.
+    let result = Box::pin(crate::private_form::clean(deps, reader, result)).await;
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 
@@ -543,12 +633,13 @@ pub fn is_harness_control(function_id: &str) -> bool {
         crate::functions::SEND_ID
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
-            | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
+            | crate::tell::TELL_ID
+            | crate::tell::peers::PEERS_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
-    )
+    ) || crate::side_chat::consult::is_source(function_id)
 }
 
 /// A harness-hosted event, hook or internal trigger target (`harness::on-timer`,
@@ -565,6 +656,11 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// What no agent calls, whatever its policy says.
+pub(crate) fn agents_never_call(function_id: &str) -> bool {
+    agent_call_forbidden(function_id) || is_harness_event(function_id)
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -576,6 +672,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
     function_id.starts_with("harness::delete-session-tree")
         || function_id == crate::ask_store::ANSWER_ID
         || function_id == crate::ask_store::DISMISS_ID
+        || function_id == crate::functions::ask_settle::SETTLE_ID
         || function_id == "kanban::question::answer"
         || function_id == crate::state::CLAIM_NAMESPACE_ID
         || function_id == crate::bindings::OBSERVERS_DISPOSE_ID
@@ -587,6 +684,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
         || function_id == crate::functions::TEARDOWN_ID
+        // The person's choice on a failed turn, of any session too.
+        || function_id == crate::accounts::RETRY_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
@@ -594,6 +693,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Releases a held call: an agent would approve a call the person
         // has to (a sub-agent in another harness, H32), whatever the mode.
         || function_id == crate::functions::FUNCTION_RESOLVE_ID
+        // What a person types in a private form, and what is made of it, is
+        // theirs and the harness's. An agent only asks, in its own turn.
+        || (function_id.contains("secrets::form::")
+            && function_id != crate::private_form::ASK_ID
+            && function_id != crate::private_form::READERS_ID)
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
@@ -602,35 +706,90 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It ends the commands of the conversations it is given, in the
+        // person's name.
+        || function_id.ends_with(crate::functions::stop::KILL_SESSION_JOBS)
+        // It calls what an MCP client from outside names, with that worker's
+        // authority: no conversation is in it.
+        || crate::limits::function_of("mcp-server::", function_id) == Some("handler")
+        // The same of opengantry's governed port, for who is connected there.
+        || crate::limits::function_of("gantry::", function_id) == Some("middleware")
+        // It writes in a conversation as the person.
+        || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
+        || function_id == crate::titles::regenerate::ID
+        // The person's app draws and reports a widget with these, and asks what
+        // is on the Dashboard, by its id alone; the last two take what the engine tells their worker.
+        || matches!(
+            function_id,
+            "cockpit::widgets::open"
+                | "cockpit::widgets::kept"
+                | "cockpit::widgets::report"
+                | "cockpit::widgets::on-event"
+                | "cockpit::widgets::on-conversation-deleted"
+        )
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
         || function_id == crate::ask_store::RELAY_ID
         || function_id == crate::needs_you::LIST_ID
         || function_id == crate::needs_you::approvals::ON_APPROVAL_ID
+        // What the workers know of any conversation it is asked about, for the
+        // person's Context.
+        || function_id == crate::context_widgets::LIST_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // The key that ties another harness's agent to its chat.
+            "harness::chat-key::",
+            // What a conversation asks the person about, and what the person
+            // always allows in it.
+            "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
+            // What is called for a conversation outside its turns, and the
+            // person's yes to it.
+            "harness::outside::",
+            // What the widgets that agents write reach, by their own name.
+            "widget::",
+            // What the gate asks the person, and how. It refuses these to
+            // agents too, but a call typed in a shell doesn't pass there.
+            "approval::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
+            // The target of the shells' notices: whoever calls it, or has an
+            // observer call it, puts a command in anyone's conversation.
+            "harness::background::",
             // provider-claude-code's Chat harness: the observer that ends a
             // conversation's background session, the list of its terminals.
             "claude-code::",
+            // It runs Anthropic's installer on the person's computer.
+            "provider::claude-code::install",
             // The hand-off text is for the worker that opens an agent session.
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // A call that is charged by the minute, and the person's yes to it.
+            "voice::talk::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
+        || is_private_state(function_id)
+}
+
+/// Any worker's private state accessors, by the form of their names: one that
+/// claims its state later is not in a list. code-runner has the same.
+pub(crate) fn is_private_state(function_id: &str) -> bool {
+    ["::state::get", "::state::list", "::state::compare-and-set"]
+        .iter()
+        .any(|suffix| function_id.ends_with(suffix))
 }
 
 /// `<ns>::harness::turn|cancel|answer|steer|release|adopt|sessions`: what
@@ -706,15 +865,23 @@ async fn agent_send_refusal(deps: &Deps, arguments: &Value, caller: &str) -> Opt
     }
 }
 
-/// `workflow::start` trusts the `caller_fs_root` its pre-call hook stamps from
-/// the caller's turn, and `workflow-result::submit` the caller session it
-/// stamps. A delivered call skips that hook, so a binding's payload could pick
-/// the folder every node of a run works in, or deliver another node's result.
-pub(crate) fn unstamped_target_refusal(target: &str) -> Option<String> {
+/// Why only the agent's own turn calls `target`, whatever its policy says: not
+/// a delivery, nor a queue. The harness answers `harness::*` there itself, by
+/// the limits of the conversation that calls. `workflow::start` trusts the
+/// `caller_fs_root` its pre-call hook stamps from the caller's turn, and
+/// `workflow-result::submit` the caller session it stamps: a call that skips
+/// that hook could pick the folder every node of a run works in, or deliver
+/// another node's result.
+pub(crate) fn own_turn_only(target: &str) -> Option<String> {
+    if target.starts_with("harness::") {
+        return Some(format!(
+            "`{target}` goes by the conversation that calls it: call it from a turn"
+        ));
+    }
     matches!(target, "workflow::start" | "workflow-result::submit").then(|| {
         format!(
-            "`{target}` is not a binding target: a delivered call skips the pre-call hook \
-             that stamps the caller; call it from a turn"
+            "a `{target}` that no turn makes skips the pre-call hook that stamps the caller: call \
+             it from a turn"
         )
     })
 }
@@ -735,10 +902,17 @@ fn send_invocation_context(
 
 async fn intercept_send(
     deps: &Deps,
+    engine: &EngineClient,
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    match crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true).await {
+    let to = request.session_id.as_deref();
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id, to).await;
+    match boxed(|| {
+        crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender)
+    })
+    .await
+    {
         Ok(response) => match serde_json::to_value(response) {
             Ok(value) => call::normalized_result(value),
             Err(error) => call::invocation_error_result(
@@ -753,14 +927,45 @@ async fn intercept_send(
     }
 }
 
-/// Stamp `session_id` with the calling session. Non-object args pass through
-/// untouched — the target's own deserialization owns that rejection.
-fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
-    let mut args = arguments.clone();
+/// Stamp `session_id` with the calling session. Refuses what is no object: the
+/// target would read an array field by field, `session_id` first.
+fn with_caller_session_id(
+    function_id: &str,
+    arguments: &Value,
+    session_id: &str,
+) -> Result<Value, HarnessError> {
+    let Some(mut args) = arguments.as_object().cloned() else {
+        return Err(HarnessError::InvalidRequest(
+            "the arguments must be a JSON object".into(),
+        ));
+    };
+    args.insert("session_id".into(), json!(session_id));
+    let args = Value::Object(args);
+    Ok(if function_id == crate::linked_items::LINK_ID {
+        crate::linked_items::as_the_agents(args)
+    } else {
+        args
+    })
+}
+
+/// [`with_caller_session_id`], and the call that starts the job.
+pub(super) fn with_job_owner(
+    arguments: &Value,
+    session_id: &str,
+    call_id: Option<&str>,
+) -> Result<Value, HarnessError> {
+    let mut args = with_caller_session_id("shell::exec_bg", arguments, session_id)?;
     if let Some(map) = args.as_object_mut() {
-        map.insert("session_id".into(), Value::String(session_id.to_string()));
+        match call_id {
+            Some(id) => map.insert("function_call_id".into(), Value::String(id.to_string())),
+            None => map.remove("function_call_id"),
+        };
     }
-    args
+    Ok(args)
+}
+
+fn refused_arguments(function_id: &str, error: &HarnessError) -> ResultData {
+    call::invocation_error_result(Some(error.code().into()), format!("{function_id}: {error}"))
 }
 
 /// The `once` default, by SHAPE — the single semantic that killed three of
@@ -1105,26 +1310,10 @@ async fn handle(
     // for ITS OWN session. The session scope is force-stamped, so an agent
     // can gate its own completions but never anyone else's.
     if req.function_id == crate::hooks::ON_POST_TURN_FN {
-        return observe_post_turn(deps, req, session_id, policy).await;
+        let functions = caller.and_then(|caller| caller.functions);
+        return observe_post_turn(deps, req, session_id, policy, functions).await;
     }
-    reject_forbidden_source(&req.function_id)?;
-    // An observer reads the calls of its source that other workers make, and
-    // its own session's and descendants': what no agent may call (credential
-    // and private state accessors), no agent observes, and an agent observes
-    // only what its policy allows.
-    if agent_call_forbidden(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "`{}` is not available to agents, including as an observed function",
-            req.function_id
-        )));
-    }
-    if crate::bindings::is_unobservable_source(&req.function_id) {
-        return Err(HarnessError::InvalidRequest(format!(
-            "`{}` is not observable: the router relays every session's model call to it",
-            req.function_id
-        )));
-    }
-    authorize_source(policy, explicit_namespace(&req), &req.function_id)?;
+    may_observe(policy, explicit_namespace(&req), &req.function_id)?;
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
@@ -1168,6 +1357,20 @@ async fn handle(
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+    if subscriptions::hears_others_calls(&req.function_id) {
+        // Boxed: its future is deep, and it is polled inside a turn.
+        Box::pin(approval_allows(
+            deps,
+            &req.function_id,
+            host.namespace.as_deref(),
+            session_id,
+            &json!({}),
+            policy.asks(),
+            SOURCE_ADVICE,
+        ))
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
+    }
 
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -1185,12 +1388,7 @@ async fn handle(
     let mut binding = Binding {
         id: format!("sub_{}", uuid::Uuid::new_v4().simple()),
         observer_id: None,
-        source: Some(SourceSpec {
-            function_id: req.function_id.clone(),
-            namespace: host.namespace.clone(),
-            args: (!req.args.is_null()).then(|| req.args.clone()),
-            filters: (!req.filters.is_null()).then(|| req.filters.clone()),
-        }),
+        source: Some(source_at(&req, host.namespace.clone())),
         owner: OwnerScope {
             session_id: session_id.to_string(),
             root_session_id: None,
@@ -1285,7 +1483,7 @@ async fn handle(
         standing_binding_advisory(&req, once),
         state_catchall_advisory(&req, once),
         default_deadline.and(expires_at).map(|at| {
-            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.allows(UNOBSERVE_ID))
+            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.offers(UNOBSERVE_ID))
         }),
     ]
     .into_iter()
@@ -1295,16 +1493,18 @@ async fn handle(
     Ok(ObserveResponse {
         observer_id: binding.id,
         once,
-        note: compose_note(notes, policy.allows(UNOBSERVE_ID)),
+        note: compose_note(notes, policy.offers(UNOBSERVE_ID)),
     })
 }
 
 /// How an observer came out of the bounded wait.
 enum Readiness {
+    /// Or it was: a one-shot that fired at once is over already.
     Active,
     /// Still waiting for its function's worker (or its target).
     Pending,
-    /// Ended in `error` or `disposed`: the reason's code and message.
+    /// Ended in `error`, or `disposed` before it fired: the reason's code and
+    /// message.
     Failed(String),
 }
 
@@ -1321,6 +1521,10 @@ fn no_args_hint(reason: &str) -> &'static str {
 async fn readiness(handle: &ObserverHandle) -> Readiness {
     match tokio::time::timeout(OBSERVE_READY_WAIT, handle.ready()).await {
         Ok(Ok(())) => Readiness::Active,
+        // `ready()` also fails for one that is over because it did its work.
+        Ok(Err(_)) if handle.state() == ObserverState::Disposed && handle.fires() > 0 => {
+            Readiness::Active
+        }
         Ok(Err(error)) => Readiness::Failed(
             handle
                 .reason()
@@ -1568,13 +1772,31 @@ async fn resolve_target(
             validate_event_into(requested.event_into.as_deref())?;
             let target = requested.clone();
             let arguments = target.payload.clone().unwrap_or_else(|| json!({}));
-            approval_allows_unattended(deps, &target.function_id, session_id, &arguments)
+            if let Some(reason) = crate::limits::persons_only(&target.function_id, &arguments) {
+                return Err(HarnessError::InvalidRequest(reason));
+            }
+            crate::limits::inner_calls(
+                deps,
+                session_id,
+                Some(policy),
+                &target.function_id,
+                None,
+                &arguments,
+            )
+            .await
+            .map_err(HarnessError::InvalidRequest)?;
+            // Said now, not by an observer that is there and never calls.
+            crate::limits::runs_unattended(policy, &target.function_id, &arguments)
+                .map_err(|reason| told(&reason, OBSERVER_ADVICE))?;
+            let limited = policy.asks();
+            approval_allows_unattended(deps, &target.function_id, session_id, &arguments, limited)
                 .await
                 .map_err(HarnessError::InvalidRequest)?;
             // A delivered scaffold can start (its payload is projected only
             // then), running a compose::add no approval hook sees.
-            if target.function_id == crate::clients::engine::SCAFFOLD_WORKER {
-                approval_allows_unattended(deps, COMPOSE_ADD_ID, session_id, &json!({}))
+            let whatever = Value::Null;
+            if let Some(adds) = crate::limits::also_calls(&target.function_id, &whatever, None) {
+                approval_allows_unattended(deps, adds, session_id, &json!({}), limited)
                     .await
                     .map_err(HarnessError::InvalidRequest)?;
             }
@@ -1601,7 +1823,8 @@ async fn authorize_conditions(
             "binding": { "id": null, "fires": 0 },
             "context": { "owner_session_id": session_id },
         });
-        approval_allows_unattended(deps, &condition.function_id, session_id, &arguments)
+        let id = &condition.function_id;
+        approval_allows_unattended(deps, id, session_id, &arguments, policy.asks())
             .await
             .map_err(HarnessError::InvalidRequest)?;
     }
@@ -1765,12 +1988,14 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
 /// rule as call bindings: only functions you could call yourself), and the
 /// args' `sessions` scope is FORCE-STAMPED to the calling session —
 /// self-gating only. The harness hosts the hook function; the handle is kept
-/// for owner-checked removal.
+/// for owner-checked removal. What the harness would refuse to call at every
+/// turn's end is refused here, while the agent can still do something else.
 async fn observe_post_turn(
     deps: &Deps,
     req: ObserveRequest,
     session_id: &str,
     policy: &CompiledPolicy,
+    functions: Option<&crate::types::turn::FunctionPolicy>,
 ) -> Result<ObserveResponse, HarnessError> {
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
@@ -1791,6 +2016,27 @@ async fn observe_post_turn(
         validate_post_turn_scope(session_id, args.sessions.take())
             .map_err(HarnessError::InvalidRequest)?,
     );
+    let template = args.payload.clone().unwrap_or_else(|| json!({}));
+    if let Some(reason) = crate::limits::persons_only_without_folder(&validator, &template) {
+        return Err(HarnessError::InvalidRequest(reason));
+    }
+    crate::limits::inner_calls(deps, session_id, Some(policy), &validator, None, &template)
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
+    crate::limits::still_runs(functions, &validator, &template)
+        .map_err(|reason| told(&reason, VALIDATOR_ADVICE))?;
+    let limited = policy.asks();
+    approval_allows(
+        deps,
+        &validator,
+        None,
+        session_id,
+        &template,
+        limited,
+        VALIDATOR_ADVICE,
+    )
+    .await
+    .map_err(HarnessError::InvalidRequest)?;
     let args = serde_json::to_value(&args)
         .map_err(|e| HarnessError::InvalidRequest(format!("hook args serialize: {e}")))?;
     let topology = deps.topology.lock().await;
@@ -1799,7 +2045,8 @@ async fn observe_post_turn(
         &deps.hooks,
         Source::function(crate::hooks::ON_POST_TURN_FN).args(args),
         validator,
-        ObserverOptions::default(),
+        crate::ids::agents_validator_id(),
+        session_id.to_string(),
     );
     let observer_id = deps.hooks.record_owned(session_id, handle.clone());
     drop(topology);
@@ -1819,27 +2066,27 @@ async fn observe_post_turn(
     })
 }
 
-/// A post-turn validator's observer. When the engine disposes it while the
-/// harness is away, it is observed again under the same id, the one its agent
-/// holds, as long as the agent still owns it.
-fn observe_validator(
+/// A post-turn validator's observer. The engine puts its metadata on each call of
+/// the validator: the call says which session it is for, as every other one does.
+/// When the engine disposes it while the harness is away, it is observed again
+/// under the same id, the one its agent holds, as long as the agent still owns it.
+pub(crate) fn observe_validator(
     hooks: &crate::hooks::HookRegistry,
     source: Source,
     validator: String,
-    options: ObserverOptions,
+    id: String,
+    session_id: String,
 ) -> ObserverHandle {
+    let options = ObserverOptions::default()
+        .id(id.clone())
+        .metadata(crate::clients::engine::check_stamp(&session_id));
     let handle = hooks
         .iii
         .observe_with(source.clone(), validator.as_str(), options);
-    let (hooks, id) = (hooks.clone(), handle.id().to_string());
+    let hooks = hooks.clone();
     crate::observers::when_disposed_while_away(&handle, move || {
         hooks.replace_owned(&id, || {
-            let handle = observe_validator(
-                &hooks,
-                source,
-                validator,
-                ObserverOptions::default().id(id.clone()),
-            );
+            let handle = observe_validator(&hooks, source, validator, id.clone(), session_id);
             // No agent waits on this observe, so a refusal is only this log line.
             let replaced = handle.clone();
             tokio::spawn(async move {
@@ -1903,11 +2150,11 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     if target.is_empty() {
         return Err("`function_id` must name the function to call".into());
     }
-    if target.starts_with("harness::") {
+    if let Some(reason) = own_turn_only(target) {
         return Err(format!(
-            "`{target}` is not a binding target: a binding can notify you (omit `target`) or \
-             call a plain non-harness function — it never starts an agent. Spawn children \
-             directly from a turn and observe what they write."
+            "`{target}` is not a binding target: {reason}. A binding can notify you (omit \
+             `target`) or call a plain non-harness function; it never starts an agent. Spawn \
+             children directly from a turn and observe what they write."
         ));
     }
     if agent_call_forbidden(target) {
@@ -1915,8 +2162,8 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
             "`{target}` is not available to agents, including through bindings"
         ));
     }
-    if let Some(e) = unstamped_target_refusal(target) {
-        return Err(e);
+    if let Some(reason) = crate::limits::persons_only(target, &Value::Null) {
+        return Err(reason);
     }
     if !policy.allows(target) {
         return Err(format!(
@@ -1927,11 +2174,17 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     // A reaction's payload is fixed or projected only at delivery time, where
     // `start: true` would run compose::add with the ide's authority; so the
     // target needs compose::add whatever the payload says now.
-    if target == crate::clients::engine::SCAFFOLD_WORKER && !policy.allows("compose::add") {
+    let adds = crate::limits::also_calls(target, &Value::Null, None);
+    if let Some(adds) = adds.filter(|adds| !policy.allows(adds)) {
         return Err(format!(
-            "`{target}` as a reaction needs compose::add as well: its `start: true` runs \
-             compose::add, and a delivered payload can set it. Call it from a turn instead"
+            "`{target}` as a reaction needs {adds} as well: its `start: true` runs \
+             {adds}, and a delivered payload can set it. Call it from a turn instead"
         ));
+    }
+    let namespace = crate::clients::engine::resolve_namespace(target, None);
+    if adds.is_some() && crate::limits::in_another_stack(target, &namespace) {
+        let reason = crate::limits::starts_elsewhere(target);
+        return Err(format!("{reason}. Call it from a turn instead"));
     }
     Ok(())
 }
@@ -1947,36 +2200,112 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
 /// side-effect-free — probing must not write a pending record nobody asked
 /// for) and bind only what it allows outright.
 ///
-/// Fail-open ONLY when the gate is absent: with no approval worker registered,
-/// a direct call needs no approval either, so the reaction grants nothing the
-/// session did not already have. Any other failure fails CLOSED — an
-/// undetermined verdict must not become a standing unattended call.
+/// Fail-open ONLY when the project has no gate: a direct call needs no approval
+/// there either, so the reaction grants nothing the session did not already
+/// have. Any other failure fails CLOSED, a gate that is away
+/// ([`crate::hooks::HookRegistry::gate_settled`]) included — an undetermined
+/// verdict must not become a standing unattended call.
+///
+/// `limited`: the session has limits of its own, by which the caller judged
+/// the call. The gate then leaves the asking to them where the person said so.
 pub(crate) async fn approval_allows_unattended(
     deps: &Deps,
     target: &str,
     session_id: &str,
     arguments: &Value,
+    limited: bool,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, session_id, arguments).await {
+    approval_allows(
+        deps,
+        target,
+        None,
+        session_id,
+        arguments,
+        limited,
+        OBSERVER_ADVICE,
+    )
+    .await
+}
+
+/// Why what the agent asks for is not made, and what it can do instead.
+fn told(reason: &str, advice: &str) -> HarnessError {
+    let why = reason.trim_end_matches('.');
+    HarnessError::InvalidRequest(format!("{why}. {advice}"))
+}
+
+/// What the agent reads when the gate withholds what an observer would call.
+pub(crate) const OBSERVER_ADVICE: &str = "A call an observer delivers runs outside any turn and \
+     cannot ask for approval, so it cannot be bound. Call it yourself on a turn its notification \
+     starts, or have an operator allow it.";
+
+/// The same, of a post-turn validator.
+pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the end of each turn, \
+     where nobody can be asked, so it must be a function that is allowed without asking. Use \
+     another validator, check the result yourself before you end the turn, or have an operator \
+     allow it.";
+
+/// The same, of the function an observer listens to. When the agent observes, no call
+/// is there yet: the gate is asked with no arguments, which says whether the function
+/// runs without asking at all. Whether the agent may hear a call that comes is asked
+/// then, with that call's arguments (`may_hear` in `observer_deliver.rs`).
+pub(crate) const SOURCE_ADVICE: &str = "An observer hears the calls others make of a function, the \
+     console's for the person too, so it has to be one that runs without asking. Observe an event \
+     of its worker (`<worker>::on-<event>`), call the function yourself on a turn, or have an \
+     operator allow it.";
+
+/// [`approval_allows_unattended`] in `namespace` (the implicit one when none),
+/// telling the agent `advice` when the gate withholds the call.
+pub(crate) async fn approval_allows(
+    deps: &Deps,
+    target: &str,
+    namespace: Option<&str>,
+    session_id: &str,
+    arguments: &Value,
+    limited: bool,
+    advice: &str,
+) -> Result<(), String> {
+    let arguments = Some(arguments);
+    match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
-            "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
-             runs outside any turn and cannot ask for approval, so it cannot be bound. Call it \
-             yourself on a turn its notification starts, or have an operator allow it."
+            "`{target}` is `{verdict}` for this session: {reason}. {advice}"
         )),
         Err(problem) => {
-            tracing::warn!(target, error = %problem, "approval probe failed; refusing the binding");
+            tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
             Err(format!(
-                "could not check whether `{target}` needs approval ({problem}); refusing to \
-                 bind a reaction that would run unattended"
+                "could not check whether `{target}` needs approval ({problem}); refused while that \
+                 is not known"
+            ))
+        }
+    }
+}
+
+/// Why the approval gate refuses `target` to `session_id`'s agent, or can't say
+/// whether it does; `None` when it would let it run or ask the person.
+pub(crate) async fn approval_denies(
+    deps: &Deps,
+    target: &str,
+    namespace: &str,
+    session_id: &str,
+    arguments: &Value,
+    limited: bool,
+) -> Option<String> {
+    let (namespace, arguments) = (Some(namespace), Some(arguments));
+    match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
+        Ok(Verdict::Withheld { verdict, reason }) if verdict == "deny" => Some(reason),
+        Ok(_) => None,
+        Err(problem) => {
+            tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
+            Some(format!(
+                "could not check whether {target} is denied ({problem})"
             ))
         }
     }
 }
 
 /// What the approval gate would decide, without a pending record.
-enum Verdict {
-    /// `allow`, or no approval gate on the bus.
+pub(crate) enum Verdict {
+    /// `allow`, or the project has no approval gate.
     Allow,
     Withheld {
         verdict: String,
@@ -1984,24 +2313,36 @@ enum Verdict {
     },
 }
 
-/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the gate is
-/// absent; an undetermined verdict is an `Err`, which callers fail closed.
-async fn approval_verdict(
+/// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
+/// no gate; an undetermined verdict is an `Err`, which callers fail closed, and
+/// so is one about a call whose `arguments` are not known (`None`).
+pub(crate) async fn approval_verdict(
     deps: &Deps,
     target: &str,
+    namespace: Option<&str>,
     session_id: &str,
-    arguments: &Value,
+    arguments: Option<&Value>,
+    limited: bool,
 ) -> Result<Verdict, String> {
-    // No approval gate on this stack: the same verdict as its absence below,
+    let gated = boxed(|| deps.hooks.gate_settled(None)).await?;
+    // No approval gate in this project: the same verdict as its absence below,
     // without an engine error per observe.
-    if deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
+    if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
         return Ok(Verdict::Allow);
     }
+    const UNKNOWN: &str = "its arguments are not known by name, and a rule can turn on them";
+    if arguments.is_none() && gated {
+        return Err(UNKNOWN.into());
+    }
+    // Where the functions are not listed yet, only this call says whether a gate is
+    // there. Asked with no arguments, its verdict says nothing of a call not known.
+    let nothing = json!({});
+    let asked = arguments.unwrap_or(&nothing);
     let resp = deps
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, arguments),
+            payload: approval_probe_payload(session_id, target, namespace, asked, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2010,13 +2351,16 @@ async fn approval_verdict(
         Ok(v) => v,
         Err(e) => {
             let msg = e.to_string();
-            if is_function_absent(&msg) {
+            if !gated && is_function_absent(&msg) {
                 tracing::debug!(target, "approval-gate absent; no approval probe");
                 return Ok(Verdict::Allow);
             }
             return Err(msg);
         }
     };
+    if arguments.is_none() {
+        return Err(UNKNOWN.into());
+    }
     match resp.get("verdict").and_then(Value::as_str) {
         Some("allow") => Ok(Verdict::Allow),
         Some(other) => Ok(Verdict::Withheld {
@@ -2044,10 +2388,13 @@ pub(crate) async fn scaffold_start_approval(
     arguments: &Value,
     session_id: &str,
 ) -> call::StartGate {
-    if !call::scaffold_starts(function_id, arguments) || !policy.allows(COMPOSE_ADD_ID) {
+    let adds = crate::limits::also_calls(function_id, arguments, None);
+    let Some(adds) = adds.filter(|adds| policy.allows(adds)) else {
         return call::StartGate::Pass;
-    }
-    let verdict = approval_verdict(deps, COMPOSE_ADD_ID, session_id, &json!({})).await;
+    };
+    let limited = policy.asks();
+    let nothing = json!({});
+    let verdict = approval_verdict(deps, adds, None, session_id, Some(&nothing), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2075,15 +2422,23 @@ fn start_after_approval(arguments: &Value, verdict: Result<Verdict, String>) -> 
 pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 
 /// An observer-delivered call runs with no namespace, so both namespace fields
-/// are its implicit one: a grant stored with a namespace still matches.
-fn approval_probe_payload(session_id: &str, target: &str, arguments: &Value) -> Value {
-    let namespace = crate::clients::engine::resolve_namespace(target, None);
+/// are its implicit one: a grant stored with a namespace still matches. An
+/// observed function has the one it is observed in.
+fn approval_probe_payload(
+    session_id: &str,
+    target: &str,
+    namespace: Option<&str>,
+    arguments: &Value,
+    limited: bool,
+) -> Value {
+    let implicit = crate::clients::engine::resolve_namespace(target, None);
     json!({
         "session_id": session_id,
         "function_id": target,
         "arguments": arguments,
-        "namespace": namespace,
-        "implicit_namespace": namespace,
+        "namespace": namespace.unwrap_or(&implicit),
+        "implicit_namespace": implicit,
+        "limited": limited,
     })
 }
 
@@ -2135,9 +2490,56 @@ impl SourceHost {
     }
 }
 
+/// An observer reads the calls of its source that other workers make, and its own
+/// session's and descendants': what no agent may call (credential and private
+/// state accessors), no agent observes, and an agent observes only what its
+/// policy allows.
+fn may_observe(
+    policy: &CompiledPolicy,
+    namespace: Option<&str>,
+    function_id: &str,
+) -> Result<(), HarnessError> {
+    reject_forbidden_source(function_id)?;
+    if agent_call_forbidden(function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{function_id}` is not available to agents, including as an observed function"
+        )));
+    }
+    if crate::bindings::is_unobservable_source(function_id) {
+        return Err(HarnessError::InvalidRequest(format!(
+            "`{function_id}` is not observable: the router relays every session's model call to it"
+        )));
+    }
+    authorize_source(policy, namespace, function_id)
+}
+
+/// Where a conversation with `policy` observes the source of `req`, by the same
+/// rules, or why it doesn't.
+pub(crate) async fn source_of(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    req: &ObserveRequest,
+) -> Result<SourceSpec, HarnessError> {
+    validate_object("args", &req.args)?;
+    validate_object("filters", &req.filters)?;
+    may_observe(policy, explicit_namespace(req), &req.function_id)?;
+    let host = resolve_source_namespace(deps, req).await;
+    authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+    Ok(source_at(req, host.namespace))
+}
+
+fn source_at(req: &ObserveRequest, namespace: Option<String>) -> SourceSpec {
+    SourceSpec {
+        function_id: req.function_id.clone(),
+        namespace,
+        args: (!req.args.is_null()).then(|| req.args.clone()),
+        filters: (!req.filters.is_null()).then(|| req.filters.clone()),
+    }
+}
+
 /// Refuse observing `function_id` in `namespace` (its implicit one when none)
 /// unless the policy allows calling it there.
-fn authorize_source(
+pub(crate) fn authorize_source(
     policy: &CompiledPolicy,
     namespace: Option<&str>,
     function_id: &str,
@@ -2999,17 +3401,28 @@ pub(crate) mod tests {
     #[test]
     fn in_turn_observer_calls_are_forced_to_the_calling_session() {
         // Absent, null, and forged explicit ids all take the caller.
-        let filled = with_caller_session_id(&json!({}), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let filled = with_caller_session_id(&json!({ "session_id": null }), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let replaced = with_caller_session_id(&json!({ "session_id": "s_other" }), "s_me");
-        assert_eq!(replaced["session_id"], "s_me");
-        // Non-object args pass through for the target to reject.
-        assert_eq!(
-            with_caller_session_id(&json!("nope"), "s_me"),
-            json!("nope")
-        );
+        let filled = |id: &str, args: Value| with_caller_session_id(id, &args, "s_me");
+        let links = crate::linked_items::LINKS_ID;
+        for args in [
+            json!({}),
+            json!({ "session_id": null }),
+            json!({ "session_id": "s_other" }),
+        ] {
+            assert_eq!(
+                filled(links, args).unwrap(),
+                json!({ "session_id": "s_me" })
+            );
+        }
+        let link = json!({ "items": [], "source": "manual" });
+        let linked = filled(crate::linked_items::LINK_ID, link).unwrap();
+        assert_eq!(linked["source"], "agent");
+        // An array would be read field by field: its session must not pass.
+        for shapeless in [json!("nope"), json!(null), json!(["s_other", []])] {
+            let refused = with_job_owner(&shapeless, "s_me", None).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+            let refused = filled(links, shapeless).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+        }
     }
 
     #[test]
@@ -3075,6 +3488,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }));
         let names: Vec<String> = native_control_tools(&walled)
             .into_iter()
@@ -3091,6 +3505,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3222,18 +3637,40 @@ pub(crate) mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
     const AGENT_FORBIDDEN_CALLS: &[&str] = &[
         "harness::ask::answer",
+        "harness::ask::settle",
         "kanban::question::answer",
         "harness::state::get",
         "harness::state::list",
         "harness::state::compare-and-set",
         "state::claim-namespace",
         "engine::observers::dispose",
+        "mcp-server::handler",
+        "laptop::mcp-server::handler",
+        "gantry::middleware",
+        "laptop::gantry::middleware",
         "harness::child-report",
+        crate::chat_key::REGISTER_ID,
+        crate::chat_key::REVOKE_ID,
+        crate::chat_key::CHECK_ID,
+        crate::functions::outside::CALL_ID,
+        crate::functions::outside::JUDGE_ID,
+        crate::functions::outside::ASKED_ID,
+        crate::functions::outside::ANSWER_ID,
+        crate::functions::outside::feed::FEED_ID,
+        crate::functions::outside::feed::ON_EVENT_ID,
+        "widget::call",
+        "widget::feed",
+        "cockpit::widgets::open",
+        "cockpit::widgets::kept",
+        "cockpit::widgets::report",
+        "cockpit::widgets::on-event",
+        "cockpit::widgets::on-conversation-deleted",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3249,6 +3686,14 @@ pub(crate) mod tests {
         crate::functions::FUNCTION_CALL_ID,
         crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
+        // Any worker's private state, one that is not written yet too.
+        "cron::state::get",
+        "cron::state::list",
+        "cron::state::compare-and-set",
+        "security-scan::state::compare-and-set",
+        "cockpit::state::compare-and-set",
+        "home::state::compare-and-set",
+        "other-worker::state::get",
         // Its payload names a binding: a direct call would deliver into it.
         crate::functions::observer_deliver::DELIVER_ID,
         // Operator-only: approving an entry lets the worker run a command or
@@ -3257,7 +3702,10 @@ pub(crate) mod tests {
         "mcp-client::login::start",
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
+        crate::functions::EDIT_QUEUED_ID,
+        crate::functions::MOVE_QUEUED_ID,
         crate::functions::TEARDOWN_ID,
+        crate::accounts::RETRY_ID,
         // Another harness's turn controls, and the calls its worker makes
         // back: an agent must not drive an agent that runs with its own
         // permissions. The probe and the session preview start processes.
@@ -3268,9 +3716,21 @@ pub(crate) mod tests {
         // Another harness's background shells and monitors (H26).
         "claude-code::background::stop",
         "acp-x::background::read",
+        // And this one's own, with the shell's behind them (chat-activity D8).
+        crate::background::LIST_ID,
+        crate::background::READ_ID,
+        crate::background::STOP_ID,
+        crate::background::ON_CHANGED_ID,
+        "shell::background::list",
+        "shell::background::read",
+        "shell::background::stop",
+        "shell::background::on-changed",
+        crate::functions::stop::KILL_SESSION_JOBS,
+        "laptop::shell::kill-session-jobs",
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
+        crate::titles::regenerate::ID,
         // Only the worker an answer went to reports its relay; the Needs-you
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,
@@ -3280,6 +3740,8 @@ pub(crate) mod tests {
         "acp-client::sessions::preview",
         "claude-code::sessions::list",
         "claude-code::on-session-deleted",
+        "provider::claude-code::install",
+        "provider::claude-code::install::status",
         // A foreign harness's release, adopt and session list, moving a chat,
         // and its hand-off text (refused as a prefix) are the person's and the
         // agent worker's.
@@ -3351,6 +3813,32 @@ pub(crate) mod tests {
         assert!(!is_harness_event("shell::on-job-finished"));
         // Observing the timer stays allowed: the guard is on calls only.
         assert!(!agent_call_forbidden(crate::timer::ON_TIMER_FN));
+    }
+
+    /// code-runner has a list of its own, for scripts, and its test reads this file: a name
+    /// that is added only here turns that one red.
+    #[test]
+    fn what_agents_never_call_is_written_down() {
+        let catalog = crate::surface::catalog().into_iter();
+        let ids: std::collections::BTreeSet<&str> = catalog
+            .map(|spec| spec.function_id)
+            .filter(|id| agents_never_call(id))
+            .chain(AGENT_FORBIDDEN_CALLS.iter().copied())
+            .collect();
+        let now: String = ids.into_iter().map(|id| format!("{id}\n")).collect();
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/golden/agents-never-call.txt"
+        );
+        if std::env::var("UPDATE_GOLDENS").is_ok_and(|update| update == "1") {
+            std::fs::write(file, &now).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            now,
+            "UPDATE_GOLDENS=1 cargo test writes {file}; a new name belongs in \
+             code-runner/src/agent_dispatch.rs too"
+        );
     }
 
     #[tokio::test]
@@ -3515,9 +4003,14 @@ pub(crate) mod tests {
             "claude-code::background::on-changed",
             "acp-x::background::list",
             "acp-x::background::stop",
+            "iii::background::on-changed",
+            "shell::background::list",
+            "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::context-widgets",
             "acp-client::agents::probe",
             "acp-client::sessions::preview",
             "claude-code::sessions::list",
@@ -3526,6 +4019,14 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "voice::talk::options",
+            "voice::talk::start",
+            "voice::talk::push",
+            "approval::let-through",
+            "approval::set-mode",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
@@ -3592,6 +4093,172 @@ pub(crate) mod tests {
         assert_eq!(result.details["error"]["code"], "agent_send_unsupported");
     }
 
+    /// The last place every call of an agent goes through: also one that was
+    /// let go after a card, or changed by a hook.
+    #[tokio::test]
+    async fn invoke_refuses_what_only_a_person_changes() {
+        let deps = disconnected_deps();
+        let engine = deps.engine().await;
+        let policy = policy_allowing(&["*"]);
+        let gate = json!({ "id": "default-approval-gate", "value": {} });
+        let scope = json!({ "scope": "harness_turn", "key": "s2", "value": {} });
+        for (id, args) in [
+            ("harness::projects::create", json!({ "name": "x" })),
+            ("harness::chat-settings::set", json!({ "yolo": true })),
+            ("harness::filesystem::grant", json!({ "root": "/" })),
+            ("configuration::set", gate),
+            ("state::set", scope.clone()),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+            ("configuration::set", json!(["default-approval-gate", {}])),
+            ("session::set-meta", json!({ "session_id": "s2" })),
+            ("harness::compact", json!({ "session_id": "s2" })),
+            ("harness::side-chat::close", json!({ "session_id": "s2" })),
+            ("harness::filesystem::revoke", json!({ "root": "/" })),
+            (
+                "harness::send",
+                json!({ "session_id": "s2", "message": "/compact" }),
+            ),
+        ] {
+            for namespace in [None, Some("other")] {
+                // No engine is connected: a refusal must not wait on a dispatch.
+                let call = invoke(
+                    &deps, &engine, &policy, id, namespace, &args, "owner", false, None,
+                );
+                let result = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+                let result = result.await.unwrap_or_else(|_| panic!("{id} was called"));
+                assert!(result.is_error, "{id}");
+                assert_eq!(result.details["error"], "policy_denied", "{id}");
+                assert_eq!(result.details["function_id"], id);
+            }
+        }
+    }
+
+    #[test]
+    fn what_only_a_person_changes_is_no_binding_target() {
+        let policy = policy_allowing(&["*"]);
+        for id in ["session::append", "laptop::session::append"] {
+            let reason = validate_call_target(id, &policy).unwrap_err();
+            assert!(reason.contains("only a person"), "{id}: {reason}");
+        }
+        for id in [
+            "session::get",
+            "session::archive",
+            "state::set",
+            "configuration::set",
+            "coder::create-file",
+            "fp::pipe",
+            "devin::session::create",
+        ] {
+            assert_eq!(validate_call_target(id, &policy), Ok(()), "{id}");
+        }
+    }
+
+    /// The agent reads why at once, not from each fire that fails.
+    #[tokio::test]
+    async fn a_target_whose_payload_holds_a_persons_call_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["*"]);
+        for (id, refused) in [("session::append", true), ("session::get", false)] {
+            let calls = json!([{ "function": id, "payload": { "session_id": "s2" } }]);
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "fp::batch", "payload": { "calls": calls } }
+            }));
+            // What is not refused waits for the approval-gate's answer.
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            let reason = match result {
+                Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                _ => String::new(),
+            };
+            assert_eq!(reason.contains("only a person"), refused, "{id}: {reason}");
+        }
+    }
+
+    /// What is only asked about never runs from an observer, so the agent reads that when
+    /// it makes one, and not never.
+    #[tokio::test]
+    async fn a_target_that_would_be_asked_about_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy =
+            |lists: Value| CompiledPolicy::from(Some(&serde_json::from_value(lists).unwrap()));
+        let pipe = json!({ "through": [{ "function": "shop::refund", "payload": {} }] });
+        let shell = json!({ "command": "iii call shop::refund" });
+        for (target, payload) in [("fp::pipe", &pipe), ("shell::exec", &shell)] {
+            for (lists, refused) in [
+                (json!({ "allow": [target], "ask": ["*"] }), true),
+                (
+                    json!({ "allow": [target, "shop::refund"], "ask": ["*"] }),
+                    false,
+                ),
+                (json!({ "allow": ["*"] }), false),
+            ] {
+                let r = req(json!({
+                    "function_id": STATE_ON_CHANGED_FN,
+                    "target": { "function_id": target, "payload": payload }
+                }));
+                let policy = policy(lists.clone());
+                // What is not refused waits for the approval-gate's answer.
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_millis(100),
+                    resolve_target(&deps, &r, "owner", &policy),
+                )
+                .await;
+                let reason = match result {
+                    Ok(Err(HarnessError::InvalidRequest(reason))) => reason,
+                    _ => String::new(),
+                };
+                let said = reason.contains("`shop::refund` does not run by itself")
+                    && reason.contains("Call it yourself on a turn");
+                assert_eq!(said, refused, "{target} {lists}: {reason}");
+            }
+        }
+    }
+
+    /// What the queue would call is the conversation's to call, or it isn't queued.
+    #[tokio::test]
+    async fn a_target_that_queues_what_the_policy_refuses_is_refused_when_it_is_made() {
+        let deps = disconnected_deps();
+        let policy = policy_allowing(&["queue::enqueue", "shop::ship", "harness::*"]);
+        for (id, refused) in [
+            ("shop::refund", Some("is not allowed in")),
+            ("shop::ship", None),
+            // Its own to call, but not a queue's.
+            (
+                "harness::spawn",
+                Some("call it from a turn, not from a queue"),
+            ),
+        ] {
+            let r = req(json!({
+                "function_id": STATE_ON_CHANGED_FN,
+                "target": { "function_id": "queue::enqueue",
+                    "payload": { "queue": "later", "function_id": id, "data": {} } }
+            }));
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                resolve_target(&deps, &r, "owner", &policy),
+            )
+            .await;
+            match (refused, result) {
+                (Some(why), Ok(Err(HarnessError::InvalidRequest(reason)))) => {
+                    assert!(reason.contains(why), "{id}: {reason}")
+                }
+                // Nothing here answers for the approval-gate: only what the policy
+                // lets through is still waiting for it.
+                (None, Err(_waits)) => {}
+                (_, Ok(Ok(_))) => panic!("{id}: made without the approval-gate's answer"),
+                (_, Ok(Err(reason))) => panic!("{id}: {reason}"),
+                (Some(_), Err(_waits)) => panic!("{id}: went past the policy"),
+            }
+        }
+    }
+
     #[test]
     fn operator_only_calls_cannot_be_binding_targets_even_with_allow_all() {
         let policy = policy_allowing(&["*"]);
@@ -3601,6 +4268,21 @@ pub(crate) mod tests {
                 validate_call_target(id, &policy).is_err(),
                 "{id} must be denied"
             );
+        }
+    }
+
+    /// A person's own worker may have a name that ends like another's.
+    #[test]
+    fn a_worker_whose_name_only_ends_like_mcp_servers_is_an_ordinary_one() {
+        for id in [
+            "acme-mcp-server::handler",
+            "laptop::acme-mcp-server::handler",
+            "acme-gantry::middleware",
+            // An agent may ask for it.
+            "gantry::verify",
+        ] {
+            assert!(!agents_never_call(id), "{id}");
+            assert_eq!(validate_call_target(id, &policy_allowing(&["*"])), Ok(()));
         }
     }
 
@@ -3754,6 +4436,7 @@ pub(crate) mod tests {
                 allow: vec!["*".to_string()],
                 deny: vec![deny.to_string()],
                 expose: Default::default(),
+                ..Default::default()
             }));
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
@@ -3846,8 +4529,6 @@ pub(crate) mod tests {
             "state::list",
             "state::set",
             "state::compare-and-set",
-            "other-worker::state::get",
-            "provider-openai::state::get",
             "provider::openai-codex::login-info",
             "provider::openai-codex::authenticate",
             "provider-openai-codex::state-info",
@@ -3913,6 +4594,10 @@ pub(crate) mod tests {
         assert!(validate_call_target("coder::read-file", &coder_only).is_ok());
         let with_add = policy_allowing(&["coder::*", "compose::add"]);
         assert!(validate_call_target("coder::scaffold-worker", &with_add).is_ok());
+        // Another machine's adds to a stack of its own, whatever the policy says.
+        let laptop = "laptop::coder::scaffold-worker";
+        let err = validate_call_target(laptop, &policy_allowing(&["*"])).unwrap_err();
+        assert!(err.contains("in another namespace can't start"), "{err}");
     }
 
     /// Prevents: a starting scaffold whose compose::add the approval gate
@@ -3951,21 +4636,6 @@ pub(crate) mod tests {
             start_after_approval(&default, Err("timeout".into())),
             call::StartGate::FilesOnly(..)
         ));
-    }
-
-    #[test]
-    fn only_a_scaffold_without_start_false_starts() {
-        let id = "coder::scaffold-worker";
-        assert!(call::scaffold_starts(id, &json!({ "name": "a" })));
-        assert!(call::scaffold_starts(
-            id,
-            &json!({ "name": "a", "start": true })
-        ));
-        assert!(!call::scaffold_starts(
-            id,
-            &json!({ "name": "a", "start": false })
-        ));
-        assert!(!call::scaffold_starts("coder::create-file", &json!({})));
     }
 
     /// A call re-entering the harness's control plane is refused even when the
@@ -4173,7 +4843,8 @@ pub(crate) mod tests {
     #[test]
     fn approval_probe_carries_the_arguments_it_authorizes() {
         let arguments = json!({ "command": "rm", "path": "/tmp/x" });
-        let payload = approval_probe_payload("s_1", "shell::exec", &arguments);
+        let payload = approval_probe_payload("s_1", "shell::exec", None, &arguments, true);
+        assert_eq!(payload["limited"], true);
         assert_eq!(payload["session_id"], "s_1");
         assert_eq!(payload["function_id"], "shell::exec");
         assert_eq!(payload["arguments"], arguments);

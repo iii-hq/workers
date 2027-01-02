@@ -19,14 +19,36 @@ import {
   type TypeSpec,
   tsDefault,
   tsType,
-  WEB_CATALOG,
+  WEB_MISSING,
 } from './catalog'
-import { API_MD, EXAMPLES_MD, OVERVIEW_MD } from './content'
+import {
+  API_MD,
+  DASHBOARDS_MD,
+  dashboardMd,
+  EXAMPLES_MD,
+  HOME_MD,
+  OVERVIEW_MD,
+  PLAYGROUND_MD,
+  WORKERS_MD,
+} from './content'
+import { DASHBOARDS, dashboardOf } from './dashboards'
 import { exampleById, examplesOf } from './examples'
 import { NOTES } from './notes'
 import { SITE_URL } from './site'
 
-export type PageKind = 'overview' | 'catalog' | 'api' | 'protocol' | 'icons' | 'examples' | 'component'
+export type PageKind =
+  | 'home'
+  | 'dashboards'
+  | 'dashboard'
+  | 'workers'
+  | 'playground'
+  | 'overview'
+  | 'catalog'
+  | 'api'
+  | 'protocol'
+  | 'icons'
+  | 'examples'
+  | 'component'
 
 export interface DocPage {
   /** The page's path under the base path ('' for the overview); its Markdown is `<mdSlug>.md`. */
@@ -38,11 +60,50 @@ export interface DocPage {
   type?: TypeSpec
 }
 
-const GUIDES: DocPage[] = [
+/** The pages to look at. */
+const SHOW: DocPage[] = [
   {
     slug: '',
     mdSlug: 'index',
     title: 'native-ui',
+    description: 'Screens for iii: the components, dashboards and workers that are drawn with them, and a playground.',
+    kind: 'home',
+  },
+  {
+    slug: 'dashboards',
+    mdSlug: 'dashboards',
+    title: 'Dashboards',
+    description: `${DASHBOARDS.length} whole screens that run, each with its source: agents, a coffee shop, a match, a rocket.`,
+    kind: 'dashboards',
+  },
+  ...DASHBOARDS.map((d) => ({
+    slug: `dashboards/${d.id}`,
+    mdSlug: `dashboard-${d.id}`,
+    title: d.name,
+    description: d.line,
+    kind: 'dashboard' as const,
+  })),
+  {
+    slug: 'workers',
+    mdSlug: 'workers',
+    title: 'Workers',
+    description: 'The screens our own workers ship, running over a made-up company, with every call they make.',
+    kind: 'workers',
+  },
+  {
+    slug: 'playground',
+    mdSlug: 'playground',
+    title: 'Playground',
+    description: 'Ask for a screen: an agent builds it in your browser, on your own key.',
+    kind: 'playground',
+  },
+]
+
+const GUIDES: DocPage[] = [
+  {
+    slug: 'start',
+    mdSlug: 'start',
+    title: 'Getting started',
     description: 'What native-ui is, a quick start, defineApp and the catalogue versions.',
     kind: 'overview',
   },
@@ -93,18 +154,21 @@ export const COMPONENT_PAGES: DocPage[] = catalog.types.map((t) => ({
   type: t,
 }))
 
-export const PAGES: DocPage[] = [...GUIDES, ...COMPONENT_PAGES]
+export const PAGES: DocPage[] = [...SHOW, ...GUIDES, ...COMPONENT_PAGES]
 
-/** The pages in the navigation's order (the guides, then the components by group): prev and next follow it. */
-export const NAV_PAGES: DocPage[] = [
+/** The pages to read, in the navigation's order: the guides, then the components by group. */
+const READING: DocPage[] = [
   ...GUIDES,
   ...GROUPS.flatMap((g) => g.types.map((t) => COMPONENT_PAGES.find((p) => p.title === t) as DocPage)),
 ]
 
-/** The page before and after `page` in the navigation. */
+/** Every page in the navigation's order. */
+export const NAV_PAGES: DocPage[] = [...SHOW, ...READING]
+
+/** The page before and after `page` among those to read. */
 export function neighbours(page: DocPage): { prev?: DocPage; next?: DocPage } {
-  const i = NAV_PAGES.findIndex((p) => p.slug === page.slug)
-  return { prev: i > 0 ? NAV_PAGES[i - 1] : undefined, next: NAV_PAGES[i + 1] }
+  const i = READING.findIndex((p) => p.slug === page.slug)
+  return { prev: i > 0 ? READING[i - 1] : undefined, next: READING[i + 1] }
 }
 
 /** A page's path on the site (under the base path for links outside next/link). */
@@ -115,8 +179,8 @@ export function hrefOf(page: DocPage): string {
 export const pageBySlug = new Map(PAGES.map((p) => [p.slug, p]))
 export const pageByMdSlug = new Map(PAGES.map((p) => [p.mdSlug, p]))
 
-export function guide(kind: Exclude<PageKind, 'component'>): DocPage {
-  const p = GUIDES.find((g) => g.kind === kind)
+export function guide(kind: Exclude<PageKind, 'component' | 'dashboard'>): DocPage {
+  const p = [...SHOW, ...GUIDES].find((g) => g.kind === kind)
   if (!p) throw new Error(`no ${kind} page`)
   return p
 }
@@ -353,7 +417,7 @@ export function iconsBody(): string {
 
 /** What the catalogue page says above its cards. */
 export function catalogIntro(): string {
-  return `Every component of catalogue ${catalog.catalogVersion}. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone and iPad, GPUI on the desktop. The cards up to catalogue ${WEB_CATALOG} are drawn by the web port of the app's components; catalogue ${catalog.catalogVersion}'s pieces are drawn by the iii app, and the web preview doesn't draw them yet. Pick one for its page: every prop, event and slot, and its examples.`
+  return `Every component of catalogue ${catalog.catalogVersion}. A component is the same everywhere: Jetpack Compose on Android, SwiftUI on iPhone and iPad, GPUI on the desktop. The cards are drawn by the web port of the app's components; it doesn't draw ${WEB_MISSING.slice(0, -1).join(', ')} and ${WEB_MISSING.at(-1)} yet, and their cards say so: the iii app does. Pick one for its page: every prop, event and slot, and its examples.`
 }
 
 /** The catalogue as Markdown: by group, each component with its tag, the catalogue that added it and what it is for. */
@@ -373,6 +437,18 @@ export function catalogBody(): string {
 /** A page's body as the HTML draws it (```example blocks become previews). */
 export function pageBody(page: DocPage): string {
   switch (page.kind) {
+    case 'home':
+      return HOME_MD
+    case 'dashboards':
+      return DASHBOARDS_MD
+    case 'dashboard': {
+      const d = dashboardOf(page.slug.slice('dashboards/'.length))
+      return d ? dashboardMd(d) : ''
+    }
+    case 'workers':
+      return WORKERS_MD
+    case 'playground':
+      return PLAYGROUND_MD
     case 'overview':
       return OVERVIEW_MD
     case 'catalog':

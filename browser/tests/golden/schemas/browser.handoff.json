@@ -1,24 +1,43 @@
 {
   "function_id": "browser::handoff",
-  "description": "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page continue banner and block until the human clicks it, a browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the expected page state after it returns.",
+  "description": "Wait for a person. With `instructions`, ask them for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): they read it beside the tab's live view, with a button for when it is done. Without, wait until a page that a person uses themselves is yours again. After 25 s it returns via \"timeout\" and the request stays on their screen for 10 minutes: call again with its handoff_id to go on waiting, or say in the chat what you wait for and end your turn: your conversation gets a message once they are done, if the call or its tab names it. Until they are done nothing else that you call for is done on that page. Human acknowledgment is not proof — verify the expected page state after it returns.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "HandoffInput",
     "type": "object",
     "required": [
-      "instructions",
       "session_id"
     ],
     "properties": {
+      "confirm_label": {
+        "description": "The words on the button that confirms, e.g. `I'm signed in`. Defaults to `Continue`.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "handoff_id": {
+        "description": "Go on waiting for what an earlier call returned this for.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "instructions": {
-        "description": "What the human must do before the call continues. Shown in the in-page banner and the handoff-requested event.",
-        "type": "string"
+        "description": "What the human must do, in a few words: they read it beside the page, on a phone too. Leave it out to wait only until the page is yours again.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"
       },
       "timeout_ms": {
-        "description": "Give up after this many ms and return `via: \"timeout\"` (clamped to `max_timeout_ms`); set generously, a human is slow.",
+        "description": "Return `via: \"timeout\"` after this many ms, 25000 unless you say and 280000 at most. The request stays on their screen: call again with its `handoff_id` to go on waiting.",
         "default": null,
         "type": [
           "integer",
@@ -35,25 +54,75 @@
     "type": "object",
     "required": [
       "confirmed",
-      "handoff_id",
+      "detail",
       "url",
       "via"
     ],
     "properties": {
       "confirmed": {
-        "description": "True when a human confirmed; false when the wait timed out.",
+        "description": "True when the human said that it is done, or the page is yours again.",
         "type": "boolean"
       },
-      "handoff_id": {
+      "detail": {
+        "description": "What happened, and what to do next.",
         "type": "string"
       },
+      "handoff_id": {
+        "description": "Pass it to the next call to go on waiting for the same.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "person_acted": {
+        "description": "The person who watches used this page too since your last call: see `detail`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "url": {
-        "description": "The page URL when the wait ended, so the caller can verify the step actually landed (human acknowledgment is not proof).",
+        "description": "Where the page is now, so that you can verify the step actually landed (human acknowledgment is not proof).",
         "type": "string"
       },
       "via": {
-        "description": "How the confirmation arrived: `in_page`, `confirm_call`, or `timeout`.",
+        "description": "How it ended: `in_page` or `confirm_call` (the human said that it is done), `given_back` (the page is yours again), `timeout` (not yet), or `cancelled` (nothing is left to wait for, see `detail`).",
         "type": "string"
+      },
+      "was": {
+        "description": "Where it was when the person took it, or was asked.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Place"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "definitions": {
+      "Place": {
+        "description": "Where a page is.",
+        "type": "object",
+        "required": [
+          "title",
+          "url"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
       }
     }
   }

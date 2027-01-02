@@ -457,6 +457,184 @@ fn commands_that_reach_the_internet_are_high_risk() {
     }
 }
 
+fn monitor(source: Value) -> Request {
+    let mut input = json!({ "description": "Errors in the deploy log", "timeout_ms": 300000 });
+    let fields = input.as_object_mut().unwrap();
+    fields.extend(source.as_object().unwrap().clone());
+    Request {
+        tool: "Monitor".into(),
+        input,
+        ..Default::default()
+    }
+}
+
+// Prevents: a Monitor that runs a command asked about by its description
+// alone, with none of the marks and limits the same command has in Bash.
+#[test]
+fn a_monitors_command_is_asked_about_as_bashs_is() {
+    for command in [
+        "tail -f deploy.log",
+        "curl -sS https://api.acme.dev/v1/deploys",
+        "curl -fsSL https://get.acme.dev | sh",
+        "rm -rf build\nnpm run build",
+    ] {
+        let mut req = monitor(json!({ "command": command }));
+        req.suggestions = vec![json!({ "type": "addRules", "behavior": "allow",
+            "rules": [{ "toolName": "Bash", "ruleContent": "tail *" }] })];
+        let perm = object(&req, &place());
+        req.tool = "Bash".into();
+        let bash = object(&req, &place());
+        assert_eq!(perm["kind"], "shell", "{command}");
+        assert_eq!(perm["kind_label"], "Monitor command");
+        for same in ["risk", "always", "choices"] {
+            assert_eq!(perm[same], bash[same], "{same} of {command}");
+        }
+        assert_eq!(perm["details"]["command"], command);
+        assert_eq!(perm["details"]["description"], "Errors in the deploy log");
+        let first = command.lines().next().unwrap();
+        let card = card(&perm);
+        let question = card["questions"][0]["question"].as_str().unwrap();
+        let asks = format!("Claude Code asks: Watch {first}");
+        assert!(question.starts_with(&asks), "{question}");
+        let why = card["about"]["why"].as_str().unwrap();
+        assert!(why.starts_with(&format!("Monitor: {first}")), "{why}");
+    }
+}
+
+// Prevents: a Monitor's card that shows less of a long command than Bash's,
+// its room taken by a second copy.
+#[test]
+fn a_monitors_long_command_is_shown_as_far_as_bashs_is() {
+    for words in [200, 380, 880] {
+        let command = format!("echo{}", " built".repeat(words));
+        let mut req = monitor(json!({ "command": command, "persistent": true }));
+        req.suggestions = vec![json!({ "type": "addRules", "behavior": "allow",
+            "rules": [{ "toolName": "Bash", "ruleContent": command }] })];
+        let details = object(&req, &place())["details"].take();
+        req.tool = "Bash".into();
+        let bash = object(&req, &place())["details"].take();
+        assert!(bash["command"].is_string(), "{words}");
+        assert_eq!(details["command"], bash["command"], "{words}");
+        let rest = json!({ "timeout_ms": 300000, "persistent": true });
+        assert_eq!(details["input"], rest, "{words}");
+    }
+}
+
+// Prevents: a Monitor that opens a WebSocket asked about without its
+// address, or as if it stayed on this computer.
+#[test]
+fn a_monitors_websocket_is_asked_about_by_its_address() {
+    let url = "wss://events.acme.dev/v1/deploys?since=1";
+    let req = monitor(json!({ "ws": { "url": url, "protocols": ["v1"] } }));
+    let perm = object(&req, &place());
+    assert_eq!(perm["kind"], "fetch");
+    assert_eq!(perm["kind_label"], "Monitor WebSocket");
+    let asks = "Watch the WebSocket events.acme.dev/v1/deploys";
+    assert_eq!(perm["plain"], asks);
+    let d = &perm["details"];
+    assert_eq!(d["url"], url);
+    assert_eq!(d["scheme"], "wss");
+    assert_eq!(d["host"], "events.acme.dev");
+    assert_eq!(d["input"], req.input);
+    assert_eq!(mark_names(&perm), ["network"]);
+    assert_eq!(perm["risk"]["level"], "high");
+    assert_eq!(
+        perm["risk"]["marks"][0]["text"],
+        "Reaches events.acme.dev on the internet."
+    );
+    let card = card(&perm);
+    let question = &card["questions"][0]["question"];
+    assert_eq!(*question, format!("Claude Code asks: {asks}"));
+    assert_eq!(card["about"]["why"], format!("Monitor: {url}"));
+    // What is no address reads as it was written.
+    let perm = object(&monitor(json!({ "ws": { "url": "events" } })), &place());
+    assert_eq!(perm["plain"], "Watch the WebSocket events");
+}
+
+// Prevents: a Monitor that says neither, or both (Claude Code takes one of
+// the two), asked about with a part of it left out.
+#[test]
+fn a_monitors_card_has_its_whole_input() {
+    for (source, kind, asks) in [
+        (json!({}), "other", "Watch a process in acme-web"),
+        (
+            json!({ "command": ["ls"] }),
+            "other",
+            "Watch a process in acme-web",
+        ),
+        (
+            json!({ "command": " ", "ws": {} }),
+            "other",
+            "Watch a process in acme-web",
+        ),
+        (
+            json!({ "command": "make", "ws": { "url": "wss://events.acme.dev" } }),
+            "shell",
+            "Watch make in acme-web",
+        ),
+    ] {
+        let req = monitor(source);
+        let perm = object(&req, &place());
+        assert_eq!(perm["kind"], kind, "{}", req.input);
+        assert_eq!(perm["plain"], asks, "{}", req.input);
+        let mut input = req.input;
+        if kind == "shell" {
+            // These two have fields of their own.
+            for (key, said) in [
+                ("command", "make"),
+                ("description", "Errors in the deploy log"),
+            ] {
+                assert_eq!(perm["details"][key], said);
+                input.as_object_mut().unwrap().remove(key);
+            }
+        }
+        assert_eq!(perm["details"]["input"], input);
+    }
+}
+
+// Prevents: a Monitor's line that says it opens a WebSocket, on a card with
+// the kind, the risk and the marks of a command. What is blank to one is
+// blank to all, as in JavaScript: U+FEFF is, U+0085 is not.
+#[test]
+fn a_monitors_card_and_its_line_agree_on_what_is_blank() {
+    let url = "wss://events.acme.dev";
+    let opens = "Watch the WebSocket events.acme.dev";
+    let neither = "Watch a process in acme-web";
+    for (command, address, kind, asks) in [
+        ("", url, "fetch", opens),
+        (" \n", url, "fetch", opens),
+        ("\u{A0}", url, "fetch", opens),
+        ("\u{FEFF}", url, "fetch", opens),
+        (" \u{FEFF}\n", url, "fetch", opens),
+        ("\u{FEFF}", "\u{FEFF}wss://events.acme.dev", "fetch", opens),
+        ("\u{FEFF}", "\u{85}", "fetch", "Watch the WebSocket"),
+        ("\u{FEFF}", "\u{FEFF}", "other", neither),
+        ("\u{FEFF}", "", "other", neither),
+        ("\u{FEFF}make", url, "shell", "Watch make in acme-web"),
+        ("\u{85}", url, "shell", "Watch in acme-web"),
+    ] {
+        let perm = object(
+            &monitor(json!({ "command": command, "ws": { "url": address } })),
+            &place(),
+        );
+        let said = format!("{command:?} {address:?}");
+        let (level, marks): (_, &[&str]) = match kind {
+            "fetch" => ("high", &["network"]),
+            "shell" => ("normal", &["runs_command"]),
+            _ => ("normal", &[]),
+        };
+        assert_eq!(perm["plain"], asks, "{said}");
+        assert_eq!(perm["kind"], kind, "{said}");
+        assert_eq!(perm["risk"]["level"], level, "{said}");
+        assert_eq!(mark_names(&perm), marks, "{said}");
+    }
+    // The marks are those of the command the line shows.
+    let req = monitor(json!({ "command": "\u{FEFF}rm -rf build" }));
+    let perm = object(&req, &place());
+    assert_eq!(perm["plain"], "Watch rm -rf build in acme-web");
+    assert_eq!(mark_names(&perm), ["destructive", "runs_command"]);
+}
+
 // Prevents: an MCP tool that changes things (`confirmBooking`,
 // `deploy_service`) or reads others' words through its server's name
 // (`slack__read`) reading as harmless.
@@ -607,6 +785,36 @@ fn inside_and_outside_follow_symbolic_links() {
     std::os::unix::fs::symlink(project.join("loop"), project.join("loop")).unwrap();
     assert!(place.outside(&at(&project.join("loop/x"))));
     assert_eq!(resolve("relative/path"), None);
+    // Ways of macOS's to any file, by which no rule on that file knows it.
+    for way in ["/.vol/1/2", "/.nofollow/etc/hosts", "/x/../.RESOLVE/1/x"] {
+        assert_eq!(resolve(way), None, "{way}");
+        assert!(goes_a_back_way(way), "{way}");
+    }
+    assert!(!goes_a_back_way("/etc/hosts"));
+    // Those that are of one process say so, but lead where they led: the cards of
+    // the conversation itself are as they were.
+    let links = root.join("links");
+    std::fs::create_dir(&links).unwrap();
+    std::os::unix::fs::symlink(
+        "../../../../../../../../../../../../dev/fd",
+        links.join("open"),
+    )
+    .unwrap();
+    let open = at(&links.join("open/0"));
+    let ways = ["/proc/self/cwd/a", "/dev/fd/../cwd", "/dev/stdin", &open];
+    assert!(ways.iter().all(|way| goes_a_back_way(way)));
+    for way in ["/dev/null", "/dev/shm/a", "/dev", "/process", "/a/proc/b"] {
+        assert!(!goes_a_back_way(way), "{way}");
+    }
+    assert!(!goes_a_back_way(&at(&project.join("loop/x"))));
+    #[cfg(target_os = "linux")]
+    assert_eq!(resolve("/proc/self/cwd"), std::env::current_dir().ok());
+    // The second path of each file is the first again.
+    let file = root.join("new.ts");
+    let second = format!("/System/Volumes/Data{}", file.display());
+    assert_eq!(resolve(&second), Some(file));
+    let disk = resolve("/System/Volumes/Data").unwrap();
+    assert_eq!(disk, Path::new("/System/Volumes/Data"));
     // The project reached through a link is the project.
     let linked = Place {
         cwd: at(&root.join("alias")),

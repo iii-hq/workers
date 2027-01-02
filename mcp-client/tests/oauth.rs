@@ -850,3 +850,100 @@ async fn with_a_public_url_every_sign_in_returns_there_and_completes_from_the_ro
         token[0]
     );
 }
+
+/// `srv` with a client of its own and `extra` in its `oauth` auth, on a Google-like server.
+async fn google_like(extra: Value) -> (McpMock, AsMock, Arc<FakeHost>, Arc<Manager>) {
+    let mock = echo_mock().await;
+    let as_mock = AsMock::start(&mock).await;
+    as_mock.refresh_only_when_offline().await;
+    let host = FakeHost::new();
+    host.set_secret("secret://APP", "shh");
+    let mut auth = json!({"type": "oauth", "client_id": "pre-1", "client_secret": "secret://APP",
+        "scopes": ["read"]});
+    auth.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let m = connect(&host, oauth(&mock, auth)).await;
+    settle(&m, "srv", State::NeedsLogin).await;
+    (mock, as_mock, host, m)
+}
+
+#[tokio::test]
+async fn authorize_params_ask_for_offline_access_and_the_session_refreshes_after_expiry() {
+    let params = json!({"authorize_params": {"access_type": "offline", "prompt": "consent"}});
+    let (mock, as_mock, host, m) = google_like(params).await;
+    let start = m.login_start("srv").await.unwrap();
+    let asked = query(&start.authorize_url);
+    assert_eq!(asked["access_type"], "offline");
+    assert_eq!(asked["prompt"], "consent");
+    assert_eq!(asked["client_id"], "pre-1");
+    assert_eq!(asked["redirect_uri"], start.redirect_uri);
+    let callback = as_mock.authorize_redirect(&start.authorize_url);
+    let done = m.login_complete(&callback).await.unwrap();
+    assert_eq!(done, ("srv".to_string(), State::Ready));
+    assert!(
+        refresh_token(&host).starts_with("rt-1-"),
+        "a refresh token was issued"
+    );
+    // rmcp refreshes once per request the server refuses, so the GET stream
+    // must have gone out before the token is refused.
+    mock.wait_for_get_stream().await;
+    // The access token runs out, by the clock and at the server.
+    age_stored_token(&host);
+    as_mock.expire_access_token().await;
+    assert_eq!(host.call(ECHO, json!({})).await, Ok(hi()));
+    assert_eq!(refreshes(&as_mock.token_requests().await), 1);
+    assert_eq!(server(&m, "srv").await["state"], "ready");
+}
+
+#[tokio::test]
+async fn without_offline_access_a_google_like_session_ends_at_expiry() {
+    let (_mock, as_mock, host, m) = google_like(json!({})).await;
+    let start = m.login_start("srv").await.unwrap();
+    assert!(!query(&start.authorize_url).contains_key("access_type"));
+    let callback = as_mock.authorize_redirect(&start.authorize_url);
+    m.login_complete(&callback).await.unwrap();
+    assert_eq!(
+        refresh_token(&host),
+        "",
+        "no refresh token without access_type=offline"
+    );
+    age_stored_token(&host);
+    as_mock.expire_access_token().await;
+    assert_eq!(host.call(ECHO, json!({})).await.unwrap_err(), SIGN_IN);
+    assert_eq!(refreshes(&as_mock.token_requests().await), 0);
+}
+
+#[tokio::test]
+async fn authorize_params_outside_the_list_are_refused_before_anything_is_sent() {
+    for (params, said) in [
+        (
+            json!({"redirect_uri": "https://elsewhere.example/cb"}),
+            "`redirect_uri` is not one of",
+        ),
+        (
+            json!({"access_type": "online"}),
+            "`access_type` takes offline",
+        ),
+        (json!({"prompt": "consent consent"}), "each once"),
+        (
+            json!({"prompt": "none"}),
+            "`prompt` takes consent, select_account",
+        ),
+        (json!({"access_type": true}), "must be a string"),
+        (json!(["access_type"]), "must be an object"),
+    ] {
+        let auth = json!({"type": "oauth", "authorize_params": params});
+        let entry = json!({"type": "http", "url": "https://mcp.example/mcp", "auth": auth});
+        let checked = mcp_client::config::check_entry("srv", &entry, false);
+        assert!(
+            checked.entry.is_none(),
+            "{params}: refused entries are not loaded"
+        );
+        let text = serde_json::to_string(&checked.errors).unwrap();
+        assert!(
+            text.contains("/auth/authorize_params") && text.contains(said),
+            "{params}: {text}"
+        );
+    }
+}

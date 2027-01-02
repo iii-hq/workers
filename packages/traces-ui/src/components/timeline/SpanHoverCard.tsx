@@ -10,6 +10,7 @@
  * card and the bar under the pointer read as one thing.
  */
 
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   formatDuration,
   formatRelative,
@@ -62,6 +63,7 @@ export function SpanHoverCard({
   relativeStart,
   tracePercent,
 }: SpanHoverCardProps) {
+  useDateTimeFormat()
   const running = span.endTime == null
   const duration = effectiveEnd(span, now) - span.startTime
   const status = span.status ?? (running ? 'pending' : 'ok')

@@ -1,10 +1,8 @@
 /**
  * Provider marks travel as inline SVG in `router::provider::list`
  * (`icon_svg`, declared by each provider worker at registration). The console
- * never injects that markup into the document: it paints the SVG as a CSS
- * mask filled with `currentColor`, so a mark can carry no script or style,
- * follows the theme like a Lucide glyph, and stays monochrome the way the
- * picker's provider rail wants it.
+ * never injects that markup into the document: `BrandLogo` paints the SVG as
+ * a CSS mask in one colour, so a mark can carry no script or style.
  */
 
 /** Anything larger is not an icon; the router drops oversized declarations. */

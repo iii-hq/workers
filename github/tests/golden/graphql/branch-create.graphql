@@ -1,0 +1,3 @@
+mutation($input: CreateRefInput!) {
+  createRef(input: $input) { ref { target { oid } } }
+}

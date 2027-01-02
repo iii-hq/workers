@@ -14,6 +14,10 @@ declare global {
         payload: Record<string, unknown>
         options?: { namespace: string }
       }[]
+      reportChanged: (namespace?: string) => void
+      connection: (state: 'connected' | 'disconnected') => void
+      packageRef: string | null
+      updateReason: string | Promise<string> | null
       dirty: boolean | string
       saveMode: 'success' | 'error' | 'restart-error' | 'reload-error'
       saveDelay: number
@@ -84,9 +88,11 @@ async function selectWorker(page: Page, name = 'ade') {
       has: page.locator('span', { hasText: new RegExp(`^${name}$`) }),
     })
     .first()
-  if (!(await worker.isVisible())) {
-    await page.getByRole('button', { name: 'Workers', exact: true }).click()
-  }
+  // A narrow pane shows one worker at a time, with this button back to the
+  // list. Until the page has drawn one of the two, neither says which it is.
+  const back = page.getByRole('button', { name: 'Workers', exact: true })
+  await expect(worker.or(back).filter({ visible: true }).first()).toBeVisible()
+  if (!(await worker.isVisible())) await back.click()
   await worker.click()
 }
 
@@ -319,6 +325,124 @@ async function paintedTextLines(locator: Locator) {
     return painted
       .sort((a, b) => a.center - b.center)
       .map((line) => line.text.trim().replace(/\s+/g, ' '))
+  })
+}
+
+function reportCalls(page: Page) {
+  return page.evaluate(() =>
+    window.__WORKERS_HARNESS__.calls.filter(
+      (call) => call.functionId === 'package-updates::status',
+    ),
+  )
+}
+
+test('a compose-only update provider does not trigger a report read', async ({
+  page,
+}) => {
+  await page.goto(`${fixture}?package=ade&updateReason=Waiting&composeOnly=1`)
+  const table = page.getByRole('table')
+  await table.getByRole('button', { name: 'Update', exact: true }).click()
+  await expect(page.getByText('Update ade to 1.3.0?')).toBeVisible()
+  expect(await reportCalls(page)).toEqual([])
+})
+
+test('registry notes refresh on changes and reconnect, never on a timer', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await page.goto(`${fixture}?package=ade&updateReason=Original`)
+  const table = page.getByRole('table')
+  await expect(table).toContainText('Original')
+  await page.clock.fastForward(65_000)
+  await page.evaluate(() => window.__WORKERS_HARNESS__.reportChanged('other'))
+  expect(await reportCalls(page)).toHaveLength(1)
+
+  await page.evaluate(() => {
+    const harness = window.__WORKERS_HARNESS__
+    harness.updateReason = 'Revised'
+    harness.reportChanged()
+  })
+  await expect(table).toContainText('Revised')
+  await page.evaluate(() => {
+    const harness = window.__WORKERS_HARNESS__
+    harness.updateReason = null
+    harness.reportChanged()
+  })
+  await expect(table.locator('time')).toHaveCount(0)
+  await page.evaluate(() => {
+    const harness = window.__WORKERS_HARNESS__
+    harness.connection('disconnected')
+    harness.updateReason = 'Reconnected'
+    harness.connection('connected')
+  })
+  await expect(table).toContainText('Reconnected')
+  expect(await reportCalls(page)).toHaveLength(4)
+
+  await selectWorker(page)
+  await expect(table).toHaveCount(0)
+  await page.evaluate(() => window.__WORKERS_HARNESS__.reportChanged())
+  expect(await reportCalls(page)).toHaveLength(4)
+})
+
+test('replacing a package with the same name and versions clears its note before the new report arrives', async ({
+  page,
+}) => {
+  await page.goto(`${fixture}?package=ade&updateReason=Original&commands=1`)
+  const table = page.getByRole('table')
+  await expect(table).toContainText('Original')
+  const release = await page.evaluateHandle(() => {
+    const harness = window.__WORKERS_HARNESS__
+    harness.packageRef = 'other.example/ade'
+    let send: (reason: string) => void
+    harness.updateReason = new Promise<string>((resolve) => {
+      send = resolve
+    })
+    harness.runCommand('refresh')
+    return () => send('Replacement')
+  })
+  await expect.poll(() => reportCalls(page)).toHaveLength(2)
+  await expect(table).not.toContainText('Original')
+  await expect(
+    table.getByRole('button', { name: 'Update', exact: true }),
+  ).toBeVisible()
+  await release.evaluate((send) => send())
+  await expect(table).toContainText('Replacement')
+})
+
+for (const width of [1280, 390]) {
+  test(`registry notes keep Update inside the card at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const reason = width === 390 ? 'x'.repeat(500) : 'Waiting for review'
+    await page.goto(
+      `${fixture}?package=provider-openai&updateReason=${encodeURIComponent(reason)}`,
+    )
+    await page
+      .locator('[aria-current="page"]')
+      .filter({ hasText: 'Project' })
+      .click()
+    const table = page.getByRole('table')
+    await expect(table).toContainText(reason)
+    expect(await reportCalls(page)).toEqual([
+      {
+        functionId: 'package-updates::status',
+        payload: {},
+        options: { namespace: 'iii-local', timeoutMs: 3000 },
+      },
+    ])
+    await page.evaluate(() => document.fonts.ready)
+    await table.scrollIntoViewIfNeeded()
+    const update = table.getByRole('button', { name: 'Update', exact: true })
+    await expect(update).toBeInViewport({ ratio: 1 })
+    const scroller = page.locator('[data-slot="table-container"]')
+    expect(
+      await scroller.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0)
+    await update.click()
+    await expect(
+      page.getByText('Update provider-openai to 1.3.0?'),
+    ).toBeVisible()
   })
 }
 
@@ -1042,6 +1166,28 @@ test('undoes a discarded invalid worker draft without writing it', async ({
     secret,
   )
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
+})
+
+test('the editor gets its colours on a page that never reports an idle moment', async ({
+  page,
+}) => {
+  // As on a busy page: only a request with a limit is ever answered.
+  await page.addInitScript(() => {
+    window.requestIdleCallback = (callback, options) =>
+      options?.timeout
+        ? window.setTimeout(
+            () => callback({ didTimeout: true, timeRemaining: () => 0 }),
+            options.timeout,
+          )
+        : 0
+    window.cancelIdleCallback = (handle) => window.clearTimeout(handle)
+  })
+  await page.goto(`${fixture}?monacoCase=json`)
+  await expect(
+    page
+      .locator('.wk-code .view-line span:not(:has(span))')
+      .filter({ hasText: /^"port"$/ }),
+  ).toBeVisible()
 })
 
 test('keeps meaningful native Monaco YAML and JSON punctuation at AA contrast in both themes', async ({
@@ -3376,9 +3522,9 @@ test('reveals Settings results and review inside the worker pane without scrolli
     .last()
   await scrollRenderedLineIntoView(last)
   const clickLast = async () => {
-    const box = await last.boundingBox()
-    if (!box) throw new Error('The last rendered YAML line must be visible')
-    await page.mouse.click(box.x + 20, box.y + box.height / 2)
+    // The locator's click, not the mouse at a box read once: Monaco can be
+    // replacing the line's node right now.
+    await last.click({ position: { x: 20, y: 9 } })
     await page.keyboard.press('End')
   }
   await clickLast()

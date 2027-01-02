@@ -99,6 +99,8 @@ impl Store {
                 self.put(&scope, &key, Value::Null);
                 Ok(json!({}))
             }
+            // No private value is kept: nothing is cut, and nobody asks again.
+            "secrets::form::scrub" => Ok(json!({ "value": data["value"], "cut": 0, "any": false })),
             "state::list" | "harness::state::list" => Ok(Value::Array(
                 self.state
                     .iter()
@@ -1000,7 +1002,7 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
     // The turn before was stopped too: that is not what ends this compaction,
     // also when the clock was set back since (this turn's is far behind).
     let cancels = &stack.deps.cancels;
-    cancels.note_stop(S, cancels.tick(None));
+    cancels.note_stop(S, cancels.tick(None), None);
     let running = tokio::spawn({
         let stack = stack.clone();
         async move { stack.run(S, 3).await }
@@ -1371,6 +1373,128 @@ async fn an_inline_compaction_at_the_budget_is_recorded_and_emitted() {
         serde_json::to_value(log[0].trigger).unwrap(),
         json!("inline")
     );
+}
+
+/// The messages of the step after `compact` left its record, as they went to
+/// context-manager, and the ones of the request it compacted; then the same
+/// step over a record with no file names, as an older harness left it.
+async fn around_a_compaction(inline: bool) -> [Vec<Value>; 3] {
+    let sent = |id: &str, name: &str, text: &str| {
+        json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1, "content": [
+            { "type": "text", "text": text },
+            { "type": "file", "attachment_id": format!("a_{id}"), "name": name, "mime": "image/png", "size": 1 },
+        ] } })
+    };
+    let mut store = generate_world(compacted_assembly(Some(json!(180_000))));
+    store.assemble_reply["applied"]["tail_start_index"] = json!(2);
+    store.compact_reply = ok_compact();
+    let log = store.messages.get_mut(S).unwrap();
+    log[0] = sent("u1", "image.png", "What is this?");
+    log[2] = sent(
+        "u2",
+        "image.png",
+        r#"Fix @attachment(id="a_u2") as in @attachment(id="a_u1")"#,
+    );
+    let turn = store.get("harness_turn", S);
+    let stack = Stack::new(store, projects(), global(None)).await;
+    let request = if inline {
+        stack.run(S, 0).await;
+        stack.store().sent("context::assemble").pop()
+    } else {
+        let request = json!({ "session_id": S, "model": MODEL, "provider": "claude-code" });
+        harness::functions::compact::handle(&stack.deps, serde_json::from_value(request).unwrap())
+            .await
+            .unwrap();
+        stack.store().sent("context::compact").pop()
+    };
+    let messages =
+        |request: Option<Value>| request.unwrap()["messages"].as_array().unwrap().clone();
+    let compacted = messages(request);
+    let mut next = Vec::new();
+    for old_record in [false, true] {
+        {
+            let mut store = stack.store();
+            store.put("harness_turn", S, turn.clone());
+            store.assemble_reply["applied"] = json!({ "compacted": false });
+            if old_record {
+                let log = store.messages.get_mut(S).unwrap();
+                let record = log
+                    .iter_mut()
+                    .find(|entry| entry["custom"]["custom_type"] == "compaction")
+                    .unwrap();
+                let names = record["custom"]["data"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("file_names");
+                assert_eq!(
+                    names,
+                    Some(json!([{ "attachment_id": "a_u1", "name": "image.png" }]))
+                );
+            }
+        }
+        let steps = stack.store().sent("context::assemble").len();
+        stack.run(S, 0).await;
+        let mut assembled = stack.store().sent("context::assemble");
+        assert_eq!(assembled.len(), steps + 1);
+        next.push(messages(assembled.pop()));
+    }
+    let old = next.pop().unwrap();
+    [compacted, next.pop().unwrap(), old]
+}
+
+/// Prevents: a compaction, inside a turn or at its end, that takes what the
+/// harness told the model for the start of an exchange.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_manager_is_told_which_messages_nobody_sent() {
+    let mut store = generate_world(compacted_assembly(Some(json!(180_000))));
+    store.compact_reply = ok_compact();
+    let nudge = json!({ "entry_id": "x1", "origin": { "turn_id": "t", "validation": true },
+        "message": { "role": "user", "timestamp": 1,
+            "content": [{ "type": "text", "text": "Your previous result was not accepted." }] } });
+    let notice = json!({ "entry_id": "x2", "custom": { "custom_type": "model_notice",
+        "data": { "kind": "registry-changed", "text": "[harness] registry changed" } } });
+    let log = store.messages.get_mut(S).unwrap();
+    log.insert(1, nudge);
+    log.insert(4, notice);
+    let stack = Stack::new(store, projects(), global(None)).await;
+    let request = json!({ "session_id": S, "model": MODEL, "provider": "claude-code" });
+    harness::functions::compact::handle(&stack.deps, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    let compact = stack.store().sent("context::compact").pop().unwrap();
+    assert_eq!(compact["options"]["notice_indices"], json!([1, 4]));
+
+    // The record it left keeps the messages from the question on.
+    stack.run(S, 0).await;
+    let assemble = stack.store().sent("context::assemble").pop().unwrap();
+    let sent = assemble["messages"].as_array().unwrap();
+    let told = assemble["options"]["notice_indices"].as_array().unwrap();
+    assert!(!told.is_empty(), "{assemble}");
+    for index in told {
+        let text = &sent[index.as_u64().unwrap() as usize]["content"][0]["text"];
+        assert_eq!(text, "[harness] registry changed");
+    }
+}
+
+/// The step after a compaction sends the messages it kept as the request it
+/// compacted had them: the file named before the tail keeps its name, and the
+/// id that tells the other one apart from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_messages_a_compaction_keeps_are_sent_as_before() {
+    for inline in [true, false] {
+        let [compacted, next, old] = around_a_compaction(inline).await;
+        assert_eq!(compacted.len(), 3);
+        assert_eq!(next, compacted[2..], "inline: {inline}");
+        assert_eq!(
+            next[0]["content"][0]["text"],
+            r#"Fix image.png (a_u2) as in image.png (@attachment(id="a_u1"))"#
+        );
+        // An older harness's record: the name is lost, the id is not.
+        assert_eq!(
+            old[0]["content"][0]["text"],
+            r#"Fix image.png as in @attachment(id="a_u1")"#
+        );
+    }
 }
 
 /// A context-manager older than 1.3.0 echoes no budget: the turn runs at

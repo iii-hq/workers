@@ -113,7 +113,36 @@ export function planLine(c: Check): string {
     : "iii cloud's plan is clean"
 }
 
-export const peopleToDecide = (c: Check) => c.problems.filter((p: Problem) => p.owner === 'person').length
+/** Codes of the checks here that are about the local run only: none locks Deploy (the worker's `check::RUN_ONLY`). */
+export const RUN_ONLY = new Set(['LOCAL_ENGINE_VERSION', 'LOCAL_VARIABLE_UNSET', 'UNCOMMITTED_CHANGES'])
+/**
+ * A problem that locks Deploy, by the check alone: a warning and what only the local run lacks don't. One the person
+ * skipped does while it is still a block (a secret iii cloud needs a value for): the worker turns the others to info.
+ */
+export const locksDeploy = (p: Problem) =>
+  p.severity === 'block' && !(p.source === 'check_here' && RUN_ONLY.has(p.code))
+
+/**
+ * The names this machine has no value for, which hold the local run (the worker's own gate: the ones the page hides,
+ * such as a database's, included): the `names`, `what` it waits for, and `why` as a sentence. Null when none holds it.
+ */
+export function runWaits(c: Check): { names: string[]; what: string; why: string } | null {
+  const unset = c.problems.filter(
+    (p) => p.code === 'LOCAL_VARIABLE_UNSET' && p.owner === 'person' && p.severity === 'block' && !p.skipped,
+  )
+  if (!unset.length) return null
+  const names = unset.map((p) => p.variable ?? variableName(p)).filter((n): n is string => !!n)
+  const many = unset.length > 1
+  const what = many ? `${unset.length} values` : (names[0] ?? 'a value')
+  return {
+    names,
+    what,
+    why: `the local run waits for ${what}${many ? " this machine doesn't have" : ', which has no value on this machine'}`,
+  }
+}
+
+/** What only the person can fix or decide before a deploy. */
+export const peopleToDecide = (c: Check) => c.problems.filter((p) => p.owner === 'person' && locksDeploy(p)).length
 
 export function runLine(r: Run): string {
   if (r.status === 'failed') return `Local run failed${r.error ? ` at ${stageLabel(r.error.stage)}` : ''}`
@@ -243,7 +272,7 @@ const PLAIN: Record<string, string> = {
   NOT_CONNECTED: 'You are not signed in to iii cloud. Sign in again.',
   KEY_REJECTED: 'iii cloud rejected the API key. Check the key and try again.',
   NOT_FOUND: "iii cloud can't find that: it may have been deleted, or you can't see it.",
-  ENVIRONMENT_CHANGED: 'Another environment was selected while you chose. Nothing was saved: check the values again.',
+  ENVIRONMENT_CHANGED: 'Another environment is selected now. Nothing was changed: look at it again.',
   ROLE_REQUIRED: "Changing this environment's values takes Owner or Admin. Nothing was saved.",
   INVALID_REQUEST: "That request can't be taken.",
   NO_PROJECT: 'No project is open here yet. Open one from Home, or add one.',
@@ -260,6 +289,7 @@ const PLAIN: Record<string, string> = {
   // Written for the agent: the person reads these only when a call of theirs reaches one.
   PERSON_ONLY: 'Changes to iii cloud are made on this page, not by your agent.',
   SECRET_VIA_API: 'Secret values are typed on this page, not sent by your agent.',
+  AGENTS_NOT_ALLOWED: "Agents can't deploy here: you can let them in this environment's Settings.",
   NOT_AUTOMATIC: 'Your agent only does this when you ask it to do it all for you on this page.',
   HANDOFF_ENDED: 'That hand-off to your agent has ended. Start a new one on this page.',
   PRODUCTION_IS_THE_PERSONS: 'Production is deployed from this page, by you.',
@@ -301,6 +331,8 @@ const OWN_WORDS = new Set([
   'RUN_BUSY',
   'DOCKER_FAILED',
   'PROJECT_DELETED',
+  'CHAT_CANT_ACT',
+  'CONFIRM_AGAIN',
   'MERGE_IN_PROGRESS',
   'NO_ACCESS',
   'OWN_BRANCH_TAKEN',
@@ -309,6 +341,7 @@ const OWN_WORDS = new Set([
   'PROJECT_EXISTS',
   'NO_GITHUB_REMOTE',
   'FOLDER_MISSING',
+  'GIVEN_ELSEWHERE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
@@ -752,7 +785,7 @@ function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, member
 }
 
 export type Origin = {
-  /** Who started it, in words ("you", "bruno"); null when no one is named (a push). */
+  /** Who started it, in words ("you", "bruno", "an agent"); null when no one is named (a push). */
   by: string | null
   /** Where it came from. */
   from: 'machine' | 'push' | 'console' | 'merge'
@@ -789,9 +822,11 @@ export function deployOrigin(
   // A rollback is the person's action on this page (nowhere else offers it): theirs reads "from this page" (any other deploy of this worker, "from this machine").
   const mine = type === 'rollback' && named === 'you'
   const from: Origin['from'] = pr != null ? 'merge' : machine || mine ? 'machine' : type === 'push' ? 'push' : 'console'
-  // The worker deployed it with the person's credentials: an API key or no name from iii cloud is still "you".
-  const by =
-    from === 'machine' || (from === 'merge' && local?.approved_by_worker)
+  // The worker deployed it with the person's credentials: an API key or no name from iii cloud is still "you", and only
+  // the worker's record knows that an agent did.
+  const by = local?.by
+    ? 'an agent'
+    : from === 'machine' || (from === 'merge' && local?.approved_by_worker)
       ? named && named !== 'an API key'
         ? named
         : 'you'
@@ -1397,6 +1432,9 @@ export function importMessage(s: Status, choice?: ImportChoice): string {
   if (choice) return `Import ${name} with ${choice.path}${choice.environment ? ` as ${choice.environment}` : ''}.`
   return `Import ${name} into iii cloud${p?.team ? ` (team ${p.team.name})` : ''}.`
 }
+
+/** A branch in a GitHub URL's path: its slashes stay, what a URL reads as its own (`#`, `?`, `%`) is escaped. */
+export const refPath = (ref: string) => ref.split('/').map(encodeURIComponent).join('/')
 
 /** The compose file an environment checks and deploys: its manifest, else the root file. */
 export const composeFile = (manifest: string | null | undefined) => manifest || 'worker-compose.yaml'

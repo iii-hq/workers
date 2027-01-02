@@ -1458,7 +1458,11 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
                 own_settings: true,
+                limited: false,
+                auto_compact: None,
+                engine_url: None,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
@@ -1466,6 +1470,7 @@ mod tests {
             model: Some("claude-opus-5-5".into()),
             effort: None,
             skip_permissions: None,
+            auto_compact: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);
@@ -1662,7 +1667,7 @@ case "$1" in
 agents) cat 'ROOT/listing' ;;
 stop) echo '[]' > 'ROOT/listing' ;;
 --bg) echo '[{"id":"ef56ab78","pid":8,"kind":"background","sessionId":"u1","status":"idle"}]' > 'ROOT/listing'; echo 'backgrounded · ef56ab78' ;;
-attach) printf '\342\235\257 \n'; sleep 5 ;;
+attach) printf '\033[?2004h\342\235\257 \n'; sleep 5 ;;
 esac
 "#;
 

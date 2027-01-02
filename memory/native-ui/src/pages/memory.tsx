@@ -9,6 +9,7 @@ import {
   Button,
   Card,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Diff,
@@ -26,6 +27,7 @@ import {
   Spinner,
   Text,
   TextField,
+  untrack,
   usePage,
 } from '@iii-dev/native-ui'
 import { bringBack, forAWeek, forget, move, pin, right } from '../actions'
@@ -36,6 +38,7 @@ import { dateText } from '../model/time'
 import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
 import {
   copy,
+  elsewhere,
   keyFrom,
   mark,
   memories,
@@ -65,23 +68,27 @@ import {
   Waiting,
   written,
 } from '../ui'
+import { isAside, saysTheSame } from '../who'
+import { begin, isWriting } from '../writing'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
 const ALSO = 4
 
 export function MemoryPage(props: { params: JsonObject }) {
   const page = usePage()
-  const key = () => keyFrom(props.params)
-  const { m, none } = useOne(key)
-  const [editing, setEditing] = createSignal(props.params.edit === true)
-  const draft = useDraft(m, () => setEditing(false))
+  const { m, none } = useOne(keyFrom(props.params))
+  const editing = () => isWriting(m())
+  // It can be opened to be changed, and before it is read.
+  let edit = props.params.edit === true
+  createEffect(() => {
+    if (!edit || !m()) return
+    edit = false
+    begin(m() as Memory)
+  })
   const alive = () => m() !== null && m()?.gone === null
   const shown = useShown(() => (m() ? [m() as Memory] : []))
+  const draft = useDraft(m, shown.got)
   const about = () => (m() ? mark(m() as Memory) : '')
-  const change = () => {
-    draft.begin()
-    setEditing(true)
-  }
   return (
     <Page
       testTag="memory-page"
@@ -93,10 +100,18 @@ export function MemoryPage(props: { params: JsonObject }) {
         <Measure>
           <Row gap={8} padding={[10, 16]} visible={m() !== null}>
             <Show when={editing()}>
-              <Busy testTag="leave" kind="outline" offline large weight={1} act={() => setEditing(false)}>
+              <Busy testTag="leave" kind="outline" offline large weight={1} act={draft.leave}>
                 Leave it
               </Busy>
-              <Busy testTag="save" kind="primary" large weight={1} enabled={draft.able()} act={draft.save}>
+              <Busy
+                testTag="save"
+                kind="primary"
+                large
+                weight={1}
+                visible={alive()}
+                enabled={draft.able()}
+                act={draft.save}
+              >
                 Save
               </Busy>
             </Show>
@@ -105,7 +120,7 @@ export function MemoryPage(props: { params: JsonObject }) {
                 <Busy testTag="right" kind="primary" large weight={1} about={about()} act={() => right(m() as Memory)}>
                   That’s right
                 </Busy>
-                <Busy testTag="change" kind="outline" large weight={1} about={about()} act={change}>
+                <Busy testTag="change" kind="outline" large weight={1} about={about()} act={() => begin(m() as Memory)}>
                   Change
                 </Busy>
                 <Busy
@@ -120,8 +135,16 @@ export function MemoryPage(props: { params: JsonObject }) {
                 </Busy>
               </Answers>
             </Show>
-            <Show when={!editing() && !alive()}>
-              <Busy testTag="back-to" kind="outline" offline large weight={1} act={() => page.pop()}>
+            <Show when={!alive()}>
+              <Busy
+                testTag="back-to"
+                kind="outline"
+                offline
+                large
+                weight={1}
+                visible={!editing()}
+                act={() => page.pop()}
+              >
                 Back to Memory
               </Busy>
               <Busy
@@ -150,7 +173,7 @@ export function MemoryPage(props: { params: JsonObject }) {
                     testTag="draft"
                     role="display"
                     lines={2}
-                    autofocus
+                    autofocus={untrack(draft.asked) !== null}
                     value={draft.text()}
                     onChange={draft.setText}
                     placeholder="The new words"
@@ -160,8 +183,11 @@ export function MemoryPage(props: { params: JsonObject }) {
                   <Changes before={m().text} after={draft.text().trim()} shown={!draft.clean()} />
                 </Column>
               </Show>
+              <Show when={!alive()}>
+                <Left memory={m()} />
+              </Show>
               <Show when={!editing()}>
-                <Show when={alive()} fallback={<Left memory={m()} />}>
+                <Show when={alive()}>
                   <How memory={m()} shown={shown} />
                 </Show>
                 <CameFrom memory={m()} />
@@ -198,7 +224,8 @@ function More(props: { of: Memory | null }) {
     const i = await iii.ui.actionMenu(button ?? null, {
       actions: [
         { label: 'Copy the words', icon: 'copy' },
-        { label: 'Copy its id', icon: 'hash' },
+        // The worker has another one under that.
+        ...(isAside(m) ? [] : [{ label: 'Copy its id', icon: 'hash' }]),
       ],
     })
     if (i === 0) copy(m.text, 'Copied.')
@@ -274,15 +301,23 @@ export function Changes(props: { before: string; after: string; shown: boolean }
 
 function Left(props: { memory: Memory }) {
   const into = () => (props.memory.into ? memory(`${props.memory.bank}/${props.memory.into}`) : null)
+  const other = () => elsewhere(props.memory)
+  const says = (): [how: string, more: string] => {
+    const { memory: m } = props
+    if (saysTheSame(into(), m)) return ['Another memory says the same now', 'Chats are told that one.']
+    const when = dayTime(moment(), m.gone ?? 0)
+    if (m.into) return [`Replaced ${when}`, 'Newer words took its place. No chat is told these any more.']
+    if (other()) return [`Left here ${when}`, `The same words are told in ${other()}.`]
+    return [
+      `Forgotten ${when}`,
+      'No chat is told it any more. It stays in Find, under Forgotten, in case you want it back.',
+    ]
+  }
   return (
     <Column gap={10} padding={[24, 16, 0, 16]}>
       <Card gap={6} testTag="left">
-        <Text role="strong">{`${props.memory.into ? 'Replaced' : 'Forgotten'} ${dayTime(moment(), props.memory.gone ?? 0)}`}</Text>
-        <Text tone="secondary">
-          {props.memory.into
-            ? 'Newer words took its place. No chat is told these any more.'
-            : 'No chat is told it any more. It stays in Find, under Forgotten, in case you want it back.'}
-        </Text>
+        <Text role="strong">{says()[0]}</Text>
+        <Text tone="secondary">{says()[1]}</Text>
       </Card>
       <Show when={into()}>
         {(now) => (

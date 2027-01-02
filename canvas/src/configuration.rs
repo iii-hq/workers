@@ -1,333 +1,438 @@
-//! Integration with the `configuration` worker: register the schema, fetch the
-//! authoritative value at boot, and hot-reload it when it changes.
-//!
-//! Every field here is a per-call tuning knob read from the live snapshot, so
-//! there is nothing structural to rebuild and nothing that needs a restart.
-//!
-//! `configuration` is a REQUIRED boot dependency: a failed register or fetch
-//! aborts startup rather than running on a guessed size ceiling.
+//! The settings, as the `configuration` worker keeps them.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use iii_config_client::{EntrySpec, Reload};
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
-use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use iii_sdk::{CallRequest, IIIClient};
+use serde_json::{Map, Value, json};
 
-use crate::config::WorkerConfig;
+use crate::config::Config;
+use crate::error::{Res, codes, refuse};
+use crate::worker::{Keeper, Worker};
 
-/// Hot-swappable config snapshot shared with every handler. A handler takes a
-/// `read().await`, clones the inner `Arc` out, and drops the lock before doing
-/// any work; `apply_config` replaces the inner `Arc` under the write lock.
-pub type ConfigCell = Arc<RwLock<Arc<WorkerConfig>>>;
+const FORM_ID: &str = "canvas";
+const CONFIG_FN_ID: &str = "canvas::on-config-change";
+const TIMEOUT_MS: u64 = 10_000;
+/// The configuration worker may still be starting.
+const TRIES: u32 = 3;
+const BETWEEN: Duration = Duration::from_millis(500);
 
-pub const CONFIG_ID: &str = "canvas";
-
-/// Process-stable entry identity; the form family remains CONFIG_ID.
+/// The entry this worker owns: what a supervisor says, else its own name.
 pub fn config_id() -> &'static str {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static ID: OnceLock<String> = OnceLock::new();
     ID.get_or_init(|| {
         std::env::var("III_CONFIG_NAME")
             .ok()
-            .map(|value| value.trim().to_string())
+            .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| CONFIG_ID.to_string())
+            .unwrap_or_else(|| FORM_ID.into())
     })
-    .as_str()
-}
-const CONFIG_FN_ID: &str = "canvas::on-config-change";
-/// The engine's configuration change events, hosted in `default`.
-const CONFIG_UPDATED_FN: &str = "configuration::on-updated";
-const CONFIG_RETRIES: u32 = 3;
-/// Base backoff between configuration RPC retries, multiplied by the attempt
-/// number for a linear backoff.
-const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
-
-/// Register the schema without replacing an existing value. The optional seed
-/// or built-in default becomes `initial_value` only on the first registration.
-pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
-    let mut payload = json!({
-        "id": config_id(),
-        "name": "Canvas",
-        "description": "Canvas size limits.",
-        "schema": WorkerConfig::json_schema(),
-        "metadata": { "ui_form": CONFIG_ID },
-    });
-    // The candidate (seed, else the built-in default) is forwarded
-    // unconditionally: `configuration::ensure` installs it atomically ONLY
-    // against an absent/null entry, so a stored operator/Compose override is
-    // preserved without a client-side read-then-register race.
-    payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
-    ensure_configuration(iii, payload).await
 }
 
-/// Initialize atomically when supported, otherwise use the warned legacy path.
-async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
-    initialization::ensure_with(payload, |function, payload| {
-        call_configuration_with_retry(iii, function, payload)
-    })
-    .await
+/// To the configuration worker, which is in the engine's own namespace.
+async fn ask(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
+    let call = CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(TIMEOUT_MS),
+    };
+    iii.call(call.namespace("default")).await
 }
 
-#[path = "../../crates/config-client/src/initialization.rs"]
-mod initialization;
+/// Asks the configuration worker, or what a test has in its place.
+trait Asks: AsyncFn(&str, Value) -> Result<Value, Error> {}
+impl<T: AsyncFn(&str, Value) -> Result<Value, Error>> Asks for T {}
 
-/// Read the live configuration (env-expanded by the configuration worker;
-/// `from_json` does NOT re-expand).
-pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
-    let value = get_config_value(iii).await?;
-    if value.is_null() {
-        tracing::info!("no configuration value found; using built-in defaults");
-        return Ok(WorkerConfig::default());
-    }
-    WorkerConfig::from_json(&value)
+/// Whether nobody else can have an entry of this id: it is this worker's name,
+/// or the one compose makes of the container it starts,
+/// `<namespace>-<container>`. An earlier version wrote it, however long ago.
+fn is_own(id: &str, var: impl Fn(&str) -> Option<String>) -> bool {
+    let made = || {
+        Some(format!(
+            "{}-{}",
+            var("III_NAMESPACE")?,
+            var("III_WORKER_NAME")?
+        ))
+    };
+    id == FORM_ID || made().is_some_and(|made| made == id)
 }
 
-/// Require a value at the resolved entry ID so reload cannot silently switch to defaults.
-async fn get_config_value(iii: &IIIClient) -> Result<Value, String> {
-    try_get_config_value(iii)
-        .await?
-        .ok_or_else(|| format!("configuration `{}` not found", config_id()))
-}
-
-/// `Ok(None)` when the entry does not exist. The engine's missing-entry codes
-/// vary in case, so match case-insensitively.
-async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> {
-    match call_configuration_with_retry(iii, "configuration::get", json!({ "id": config_id() }))
-        .await
-    {
-        Ok(resp) => Ok(resp.get("value").cloned()),
-        Err(e) if is_not_found(&e) => Ok(None),
-        Err(e) => Err(e),
+/// Whether an entry somebody else could have is a canvas worker's: its form
+/// says so. One with no form says it by its name, and only one with neither by
+/// its id.
+fn is_ours(id: &str, entry: &Value) -> bool {
+    let is = |text: &Value| {
+        text.as_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case(FORM_ID))
+    };
+    match &entry["metadata"]["ui_form"] {
+        Value::Null => match entry["name"].as_str() {
+            None | Some("") => id.ends_with("-canvas"),
+            Some(_) => is(&entry["name"]),
+        },
+        form => is(form),
     }
 }
 
-/// Swap the config snapshot under the write lock.
-pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
-    *cell.write().await = Arc::new(cfg);
-}
-
-/// Payload of the internal config-change handler. The handler re-fetches the
-/// authoritative value, so this carries only the advisory id; a struct rather
-/// than a `Value` keeps the request schema concrete.
-#[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
-pub struct OnConfigChangeEvent {
-    /// Configuration id that changed (advisory; the handler re-fetches).
-    #[serde(default)]
-    pub id: Option<String>,
-}
-
-/// Ack returned by the internal config-change handler.
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
-pub struct OnConfigChangeResponse {
-    pub ok: bool,
-}
-
-/// Register the internal config-change handler and observe
-/// `configuration::on-updated` with it, filtered to the
-/// `configuration:updated` events of this worker's entry. The handler
-/// re-fetches via `configuration::get` and ignores the event, so a direct call
-/// can never inject config. The observer lives as long as the worker's
-/// connection; dropping the returned handle does not dispose it.
-pub fn register_config_observer(iii: &IIIClient, cell: ConfigCell) -> ObserverHandle {
-    let cell_for_fn = cell.clone();
-    let engine = iii.clone();
-    iii.register_function(
-        CONFIG_FN_ID,
-        RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
-            let cell = cell_for_fn.clone();
-            let engine = engine.clone();
-            async move {
-                on_config_change(&engine, &cell).await;
-                Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
+/// Declaring writes a name, a description and a form over what is there, and
+/// `III_CONFIG_NAME` can name any entry: one of another worker is left alone.
+async fn keep_off_others(id: &str, ask: &impl Asks) -> Result<(), String> {
+    let mut tries = 1;
+    let entry = loop {
+        match ask("configuration::schema", json!({ "id": id })).await {
+            Ok(entry) => break entry,
+            Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => return Ok(()),
+            Err(error) if tries == TRIES => {
+                return Err(format!(
+                    "whose the entry \"{id}\" is can't be read: {error}"
+                ));
             }
-        })
-        .description(
-            "Internal: hot-reload the canvas worker from the authoritative configuration when \
-             it changes, swapping the per-call snapshot.",
-        )
-        .metadata(json!({ "internal": true })),
-    );
+            Err(_) => tries += 1,
+        }
+        tokio::time::sleep(BETWEEN).await;
+    };
+    if is_ours(id, &entry) {
+        return Ok(());
+    }
+    let name = entry["name"].as_str().unwrap_or_default();
+    Err(format!(
+        "the entry \"{id}\" of the engine's configuration is another worker's ({name}), and nothing was written in it. \
+         Give this worker one of its own in III_CONFIG_NAME (config_name in worker-compose.yaml)"
+    ))
+}
 
-    iii.observe(
-        Source::function(CONFIG_UPDATED_FN)
-            .filters(config_updated_filters(config_id()))
-            .capture([Capture::Output]),
+/// Lets go of the values this version can't use, and says which: one of them is
+/// enough for the engine to give none of the entry, and an update would leave it
+/// without its canvas. What is no setting of this worker hinders nothing, and
+/// stays.
+async fn let_go_of_unfit(id: &str, ask: &impl Asks) -> Result<Vec<String>, String> {
+    let words = |error: Error| format!("the entry \"{id}\" can't be put right: {error}");
+    let raw = json!({ "id": id, "raw": true });
+    let entry = ask("configuration::get", raw).await.map_err(words)?;
+    let mut gone = Vec::new();
+    let mut stored = match entry["value"].clone() {
+        Value::Object(stored) => stored,
+        Value::Null => return Ok(gone),
+        other => {
+            gone.push(format!("all of it, {other}"));
+            Map::new()
+        }
+    };
+    // What a `${VAR}` stands for only the engine knows, and it says so of all
+    // of them at once: the folder of the canvases is the last one to go.
+    let has_var = |value: &Value| value.as_str().is_some_and(|text| text.contains("${"));
+    let (mut unsure, plain): (Vec<_>, Vec<_>) = Config::names()
+        .into_iter()
+        .filter(|name| stored.contains_key(name))
+        .partition(|name| has_var(&stored[name]));
+    unsure.sort_by_key(|name| name != "data_dir");
+    let mut unfit = Config::unfit(&stored);
+    unfit.retain(|name| plain.contains(name));
+    loop {
+        for name in &unfit {
+            let value = stored.remove(name).unwrap_or_default();
+            gone.push(format!("{name}, {value}"));
+        }
+        if !gone.is_empty() {
+            let new = json!({ "id": id, "value": stored });
+            ask("configuration::set", new).await.map_err(words)?;
+        }
+        unfit = match ask("configuration::get", json!({ "id": id })).await {
+            Ok(entry) => match &entry["value"] {
+                Value::Object(expanded) => Config::unfit(expanded),
+                _ => Vec::new(),
+            },
+            Err(Error::Remote { code, .. }) if code == "SCHEMA_INVALID" => {
+                unsure.pop().into_iter().collect()
+            }
+            // Whatever else it is, reading the settings says it.
+            Err(_) => Vec::new(),
+        };
+        unfit.retain(|name| stored.contains_key(name));
+        if unfit.is_empty() {
+            return Ok(gone);
+        }
+    }
+}
+
+/// Declares the settings, with the values they begin with.
+pub async fn declare(iii: &IIIClient) -> Result<(), String> {
+    let ask = async |function: &str, payload: Value| ask(iii, function, payload).await;
+    if !is_own(config_id(), |name| std::env::var(name).ok()) {
+        keep_off_others(config_id(), &ask).await?;
+    }
+    let spec = EntrySpec {
+        id: config_id(),
+        form_id: FORM_ID,
+        name: "Canvas",
+        description: "Where the canvases are kept, for how long, and what they may fetch.",
+        schema: Config::json_schema(),
+        default_value: Config::default().to_json(),
+    };
+    iii_config_client::ensure(iii, &spec, None).await?;
+    for gone in let_go_of_unfit(config_id(), &ask).await? {
+        tracing::warn!(
+            "a stored setting had a value this version can't use, and has its default now: {gone}"
+        );
+    }
+    Ok(())
+}
+
+/// What is stored that isn't a setting of this worker stays there: whose it is
+/// isn't known here.
+pub async fn fetch(iii: &IIIClient) -> Result<Config, String> {
+    let Some(stored) = iii_config_client::fetch(iii, config_id()).await? else {
+        return Ok(Config::default());
+    };
+    let strange = Config::strange(&stored).join(", ");
+    if is_news(&strange) {
+        tracing::warn!(
+            "the stored settings have what this worker doesn't know, and leaves alone: {strange}"
+        );
+    }
+    Config::from_json(&stored)
+}
+
+/// The settings are read several times as the worker starts, and again at each
+/// change: the same words are said once.
+fn is_news(strange: &str) -> bool {
+    static SAID: Mutex<String> = Mutex::new(String::new());
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    let news = *said != strange;
+    strange.clone_into(&mut said);
+    news && !strange.is_empty()
+}
+
+/// Takes the settings again whenever somebody saves them.
+pub fn follow(iii: &Arc<IIIClient>, worker: &Arc<Worker>) -> Reload {
+    let (engine, worker) = (iii.clone(), worker.clone());
+    iii_config_client::on_change(
+        iii,
+        config_id(),
         CONFIG_FN_ID,
+        "Internal: reads the canvas settings again when they change.",
+        move || {
+            let (engine, worker) = (engine.clone(), worker.clone());
+            async move {
+                match fetch(&engine).await {
+                    Ok(settings) => worker.set(settings),
+                    Err(error) => tracing::warn!("the settings stay as they were: {error}"),
+                }
+            }
+        },
     )
 }
 
-/// Selects the `configuration:updated` events of the entry `id`.
-fn config_updated_filters(id: &str) -> Value {
-    json!({
-        "input.id": { "$eq": id },
-        "input.event_type": { "$eq": "configuration:updated" },
-    })
-}
+pub struct Configuration(pub Arc<IIIClient>);
 
-/// Reload from the AUTHORITATIVE configuration.
-///
-/// The delivered event is deliberately ignored:
-/// `canvas::on-config-change` is a bus function, so trusting a `new_value` in
-/// the payload would let any caller lift the size ceiling without touching
-/// persisted state.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) {
-    let cfg = match fetch_config(iii).await {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                "config-change: failed to fetch authoritative configuration; keeping previous config"
-            );
-            return;
-        }
-    };
-    apply_config(cell, cfg).await;
-    tracing::info!("canvas configuration reloaded");
-}
-
-/// `true` for the one error that is an answer rather than a failure: the entry
-/// does not exist yet. Retrying it wastes the backoff on every first boot and
-/// logs two warnings for a completely normal state.
-fn is_not_found(error: &str) -> bool {
-    // Anchor on the SDK's own rendering instead of scanning the whole string:
-    // a remote failure prints as `remote error ({code}): {message}`, and this
-    // worker wraps a retried get as
-    // `configuration::get failed after CONFIG_RETRIES attempts: {err}`. Peel
-    // exactly that one wrapper (never a foreign one or a different attempt
-    // count) and then require the NOT_FOUND envelope at the very start, so a
-    // NOT_FOUND code buried in an unrelated message, a nested envelope, or a
-    // different wrapper stays a real failure and propagates.
-    const RETRY_WRAPPER: &str = "configuration::get failed after 3 attempts: ";
-    const _: () = assert!(CONFIG_RETRIES == 3);
-    let raw = error.trim();
-    let raw = raw.strip_prefix(RETRY_WRAPPER).unwrap_or(raw);
-    raw == "NOT_FOUND"
-        || raw == "remote error (NOT_FOUND):"
-        || raw.starts_with("remote error (NOT_FOUND): ")
-}
-
-async fn call_configuration_with_retry(
-    iii: &IIIClient,
-    function_id: &str,
-    payload: Value,
-) -> Result<Value, String> {
-    let mut last_err = String::new();
-    for attempt in 1..=CONFIG_RETRIES {
-        match iii
-            .call(
-                CallRequest {
-                    function_id: function_id.to_string(),
-                    payload: payload.clone(),
-                    action: None,
-                    timeout_ms: None,
-                }
-                .namespace("default"),
+impl Configuration {
+    async fn ask(&self, function_id: &str, payload: Value) -> Res<Value> {
+        ask(&self.0, function_id, payload).await.map_err(|error| {
+            tracing::warn!("{function_id} for the canvas settings: {error}");
+            refuse(
+                codes::OFFLINE,
+                format!("the settings can't be saved: {error}"),
             )
-            .await
-        {
-            Ok(v) => return Ok(v),
-            Err(e) => {
-                last_err = e.to_string();
-                if matches!(&e, iii_sdk::errors::Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND")
-                {
-                    return Err(last_err);
-                }
-                if is_not_found(&last_err) {
-                    return Err(last_err);
-                }
-                if attempt < CONFIG_RETRIES {
-                    tracing::warn!(
-                        function_id,
-                        attempt,
-                        error = %last_err,
-                        "configuration RPC failed; retrying"
-                    );
-                    tokio::time::sleep(Duration::from_millis(
-                        CONFIG_RETRY_BACKOFF_MS * u64::from(attempt),
-                    ))
-                    .await;
-                }
-            }
-        }
+        })
     }
-    Err(format!(
-        "{function_id} failed after {CONFIG_RETRIES} attempts: {last_err}"
-    ))
+}
+
+#[async_trait::async_trait]
+impl Keeper for Configuration {
+    async fn save(&self, changed: &Map<String, Value>) -> Res<()> {
+        // As it was written, with its `${VAR}`: only what changes is touched.
+        let raw = json!({ "id": config_id(), "raw": true });
+        let stored = self.ask("configuration::get", raw).await?;
+        let new = json!({ "id": config_id(), "value": with(&stored["value"], changed) });
+        self.ask("configuration::set", new).await.map(|_| ())
+    }
+}
+
+fn with(stored: &Value, changed: &Map<String, Value>) -> Value {
+    let mut all = stored.as_object().cloned().unwrap_or_default();
+    all.extend(changed.clone());
+    Value::Object(all)
 }
 
 #[cfg(test)]
 mod tests {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../crates/config-client/tests/support/is_not_found_cases.rs"
-    ));
-
-    /// The missing-entry classifier only seeds on the configuration worker's
-    /// standalone `NOT_FOUND` envelope; every unrelated failure or compound
-    /// code propagates instead of clobbering a stored value with a default.
-    #[test]
-    fn is_not_found_matches_only_the_envelope_code() {
-        assert_missing_entry_contract(super::is_not_found);
-    }
-
     use super::*;
 
-    /// A missing entry is the normal first-boot state, not a transient
-    /// failure. Retrying it spends the whole backoff and logs warnings on
-    /// every clean install.
     #[test]
-    fn a_missing_entry_is_not_retried() {
-        assert!(is_not_found(
-            "remote error (NOT_FOUND): configuration 'canvas' not found"
-        ));
-        assert!(!is_not_found("STATEMENT_NOT_FOUND"));
-        assert!(!is_not_found("RESOURCE_NOT_FOUND"));
-        assert!(!is_not_found("NOT_FOUND_EXTRA"));
-        assert!(!is_not_found("remote error (ADAPTER_ERROR): NOT_FOUND"));
-        assert!(!is_not_found(
-            "remote error (OTHER): remote error (NOT_FOUND): nested"
-        ));
-        assert!(!is_not_found("connection reset by peer"));
-        assert!(!is_not_found("timed out"));
+    fn what_is_strange_is_said_once() {
+        assert!(!is_news(""));
+        assert!(is_news("max_list"));
+        assert!(!is_news("max_list"));
+        assert!(is_news("max_list, other"));
+        // Gone, and back.
+        assert!(!is_news(""));
+        assert!(is_news("max_list"));
     }
 
     #[test]
-    fn config_observer_selects_this_entrys_updates() {
+    fn an_entry_of_another_worker_is_told_from_a_canvass() {
+        let entry =
+            |form: Value, name: &str| json!({ "name": name, "metadata": { "ui_form": form } });
+        // A supervisor gives it any id.
+        assert!(is_ours("canvas-team-a", &entry(json!("canvas"), "Canvas")));
+        assert!(is_ours("canvas-team-a", &json!({ "name": "Canvas" })));
+        assert!(is_ours("team-canvas", &json!({ "name": "" })));
+        // The end of an id is nobody's name.
+        for theirs in ["Other worker", "other-canvas"] {
+            let entry = json!({ "name": theirs });
+            assert!(!is_ours("other-canvas", &entry), "{theirs}");
+        }
+        assert!(!is_ours("drawings", &json!({ "name": "" })));
+        assert!(!is_ours(
+            "llm-router",
+            &entry(json!("llm-router"), "LLM Router")
+        ));
+        assert!(!is_ours("harness-chat", &json!({ "name": "Harness chat" })));
+        assert!(!is_ours(
+            "default-canvas",
+            &entry(json!("harness"), "Canvas")
+        ));
+    }
+
+    #[test]
+    fn the_entry_compose_made_for_it_is_its_own() {
+        let var = |name: &str| match name {
+            "III_NAMESPACE" => Some("shop".to_string()),
+            "III_WORKER_NAME" => Some("canvas".to_string()),
+            _ => None,
+        };
+        assert!(is_own("canvas", |_| None) && is_own("canvas", var));
+        assert!(is_own("shop-canvas", var));
+        for other in ["default-canvas", "other-canvas", "shop-harness", "shop"] {
+            assert!(!is_own(other, var) && !is_own(other, |_| None), "{other}");
+        }
+    }
+
+    /// As the engine's own does: a value the schema doesn't take makes it give
+    /// none of the entry, and a `${VAR}` is a number when it looks like one.
+    struct Stored(Mutex<Value>);
+
+    impl Stored {
+        fn value(&self) -> Value {
+            self.0.lock().unwrap()["value"].clone()
+        }
+
+        fn expanded(&self) -> Result<Value, Error> {
+            let mut value = self.value();
+            for one in value.as_object_mut().into_iter().flatten() {
+                *one.1 = match one.1.as_str() {
+                    Some("${DAYS}") => json!(12),
+                    Some("${WORD}") => json!("long"),
+                    Some("${HOME}/canvas") => json!("/home/ana/canvas"),
+                    _ => continue,
+                };
+            }
+            let schema = Config::json_schema();
+            let is = |name: &str, value: &Value| match schema["properties"][name]["type"].as_str() {
+                Some("integer") => value.is_u64(),
+                Some("boolean") => value.is_boolean(),
+                Some("string") => value.is_string(),
+                _ => true,
+            };
+            match value.as_object() {
+                Some(all) if all.iter().all(|(name, value)| is(name, value)) => Ok(value),
+                _ => Err(Error::Remote {
+                    code: "SCHEMA_INVALID".to_string(),
+                    message: "schema validation failed".to_string(),
+                    stacktrace: None,
+                }),
+            }
+        }
+
+        async fn ask(&self, function: &str, payload: Value) -> Result<Value, Error> {
+            match function {
+                "configuration::schema" => Ok(self.0.lock().unwrap().clone()),
+                "configuration::get" if payload["raw"] == true => {
+                    Ok(json!({ "value": self.value() }))
+                }
+                "configuration::get" => Ok(json!({ "value": self.expanded()? })),
+                "configuration::set" => {
+                    self.0.lock().unwrap()["value"] = payload["value"].clone();
+                    Ok(json!({}))
+                }
+                other => panic!("{other}"),
+            }
+        }
+    }
+
+    /// Starts over an entry of another form with this value. What it starts
+    /// with, what is stored then, and what it let go of.
+    async fn started_over(value: Value) -> (Config, Value, Vec<String>) {
+        let entry =
+            json!({ "name": "Diagrams", "metadata": { "ui_form": "diagrams" }, "value": value });
+        let stored = Stored(Mutex::new(entry));
+        let ask = async |function: &str, payload: Value| stored.ask(function, payload).await;
+        assert!(keep_off_others("canvas-team-a", &ask).await.is_err());
+        assert!(is_own("canvas", |_| None));
+        let gone = let_go_of_unfit("canvas", &ask).await.unwrap();
+        let settings = Config::from_json(&stored.expanded().unwrap()).unwrap();
+        (settings, stored.value(), gone)
+    }
+
+    /// An update never leaves the engine without its canvas.
+    #[tokio::test]
+    async fn an_older_entry_called_canvas_is_taken_over() {
+        let (settings, stored, gone) = started_over(json!({
+            "max_list": 5, "theme": { "ink": "red" }, "keep_days": "long", "exports_folder": "screens",
+            "fetch_google_fonts": false, "data_dir": "${HOME}/canvas",
+        }))
+        .await;
         assert_eq!(
-            config_updated_filters("canvas"),
-            json!({
-                "input.id": { "$eq": "canvas" },
-                "input.event_type": { "$eq": "configuration:updated" },
-            })
+            gone,
+            [r#"exports_folder, "screens""#, r#"keep_days, "long""#]
         );
+        assert_eq!(
+            settings,
+            Config {
+                fetch_google_fonts: false,
+                data_dir: "/home/ana/canvas".to_string(),
+                ..Config::default()
+            }
+        );
+        // What isn't this worker's hinders nothing, and stays.
+        assert_eq!(
+            stored,
+            json!({ "max_list": 5, "theme": { "ink": "red" }, "fetch_google_fonts": false, "data_dir": "${HOME}/canvas" })
+        );
+
+        for nothing in [json!("a word"), json!([1, 2])] {
+            let (settings, stored, gone) = started_over(nothing.clone()).await;
+            assert_eq!((settings, stored), (Config::default(), json!({})));
+            assert_eq!(gone, [format!("all of it, {nothing}")]);
+        }
     }
 
     #[tokio::test]
-    async fn apply_config_swaps_the_snapshot() {
-        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
-        assert_eq!(cell.read().await.max_list, WorkerConfig::default().max_list);
+    async fn a_variable_stays_unless_what_it_stands_for_is_no_use() {
+        let fine = json!({ "keep_days": "${DAYS}", "data_dir": "${HOME}/canvas" });
+        let (settings, stored, gone) = started_over(fine.clone()).await;
+        assert_eq!((settings.keep_days, stored, gone), (12, fine, Vec::new()));
 
-        apply_config(
-            &cell,
-            WorkerConfig {
-                max_list: 7,
-                ..WorkerConfig::default()
-            },
-        )
-        .await;
-        assert_eq!(cell.read().await.max_list, 7);
+        let word = json!({ "keep_days": "${WORD}", "data_dir": "${HOME}/canvas" });
+        let (settings, stored, gone) = started_over(word).await;
+        assert_eq!(
+            (settings.keep_days, gone),
+            (90, vec![r#"keep_days, "${WORD}""#.to_string()])
+        );
+        assert_eq!(stored, json!({ "data_dir": "${HOME}/canvas" }));
     }
 
-    /// The config-change handler must stay off the public catalog: it is
-    /// registered here, not in `functions::register_all`.
     #[test]
-    fn the_reload_handler_is_not_on_the_public_catalog() {
-        let ids: Vec<&str> = crate::functions::catalog()
-            .iter()
-            .map(|s| s.function_id)
-            .collect();
-        assert!(!ids.contains(&CONFIG_FN_ID));
+    fn saving_one_setting_leaves_the_rest_as_it_was_written() {
+        let stored = json!({ "theirs": "x", "keep_days": 7, "data_dir": "${HOME}/canvas" });
+        let changed = json!({ "keep_days": 30, "exports_folder": null });
+        assert_eq!(
+            with(&stored, changed.as_object().unwrap()),
+            json!({ "theirs": "x", "keep_days": 30, "data_dir": "${HOME}/canvas", "exports_folder": null })
+        );
+        assert_eq!(with(&Value::Null, changed.as_object().unwrap()), changed);
     }
 }

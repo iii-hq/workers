@@ -13,7 +13,6 @@ RELEASE_CATALOG = yaml.safe_load(
 )["workers"]
 EXPERIMENTAL_WORKERS = {
     "a2ui",
-    "canvas",
     "document",
     "eval",
     "onboarding",

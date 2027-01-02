@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Ellipsis, LogIn } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -247,6 +248,7 @@ export function AccountCard({
   onRemove,
   className,
 }: AccountCardProps) {
+  useDateTimeFormat()
   const plan = claudePlan(a.plan, a.tier)
   const missing = noReading(a)
   const reset = missing ? null : cardResetLine(a, time)

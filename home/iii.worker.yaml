@@ -1,0 +1,14 @@
+iii: v1
+name: home
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: home
+tags: [home, dashboard, widgets, views, iii-app]
+description: Brings the `cockpit` worker, which keeps the Home of the iii app. It has no function to call.
+# No interface to collect: cockpit serves `home::*`, and `home::moved` is private.
+registry_interface: false
+dependencies:
+  cockpit: "latest"

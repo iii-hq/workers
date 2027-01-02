@@ -20,6 +20,7 @@ use super::{
     strings_at,
 };
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::guard::{self, NodeAction};
 
 pub const STATUS_ID: &str = "tailscale::status";
 pub const CONFIGURATION_ID: &str = "tailscale::configuration";
@@ -46,8 +47,7 @@ const VERSION_DESC: &str =
 const IP_DESC: &str = "Get this node's Tailscale IP addresses, or a peer's by name or IP.";
 const NETCHECK_DESC: &str = "Analyse the local network for Tailscale: UDP reachability, IPv4/IPv6, NAT mapping, port-mapping protocols, the preferred DERP relay and relay latencies.";
 const PING_DESC: &str = "Ping a peer at the Tailscale layer and report whether each reply came over a DERP relay or a direct path.";
-const WHOIS_DESC: &str =
-    "Identify the machine and user behind a Tailscale IP. Keys and endpoints are omitted.";
+const WHOIS_DESC: &str = "Identify the machine and user behind a Tailscale IP. With `capability`, also return what the tailnet policy grants that machine on this node under that app capability. Keys, endpoints and every other capability are omitted.";
 const DNS_STATUS_DESC: &str =
     "Report the MagicDNS and split-DNS configuration the local Tailscale DNS forwarder is using.";
 const DNS_QUERY_DESC: &str =
@@ -171,6 +171,12 @@ pub struct ConfigurationOutput {
     pub default_https_port: u16,
     /// Whether public Funnel shares are permitted by the operator.
     pub allow_funnel: bool,
+    /// The node guard in force (the only serve ports and node-wide changes this worker may
+    /// make); `null` when nothing is guarded.
+    pub node_guard: Option<guard::NodeGuard>,
+    /// Whether the machine requires a guard (`III_TAILSCALE_NODE_GUARD`); the one above then
+    /// holds until the worker restarts.
+    pub node_guard_required: bool,
     /// Per-command timeout for the Tailscale CLI.
     pub command_timeout_ms: u64,
     /// Active Serve and Funnel routes on this node.
@@ -308,8 +314,12 @@ pub struct PingReply {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WhoisInput {
-    /// Tailscale IPv4 or IPv6 address, optionally with `:port`.
+    /// Tailscale IPv4 or IPv6 address, optionally with `:port`; or the loopback `ip:port` of an open
+    /// TCP Serve connection (Tailscale 1.106.2+).
     pub ip: String,
+    /// App capability name, such as `example.com/cap/app`: also return its grants.
+    #[serde(default)]
+    pub capability: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -328,6 +338,9 @@ pub struct WhoisOutput {
     pub user_login: Option<String>,
     /// Display name of the user who owns the node.
     pub user_display_name: Option<String>,
+    /// With `capability`: the values the tailnet policy grants that machine for it on this node.
+    /// Empty when it grants none; null when no capability was asked for.
+    pub capability_grants: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -489,6 +502,8 @@ async fn configuration(
         console_url: config.console_url.clone(),
         default_https_port: config.default_https_port,
         allow_funnel: config.allow_funnel,
+        node_guard: config.node_guard.clone(),
+        node_guard_required: guard::required(),
         command_timeout_ms: config.command_timeout_ms,
         routes: normalize_routes(&serve_config),
         serve_config,
@@ -508,6 +523,8 @@ async fn connect_output(
 }
 
 async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    // `tailscale up` signs in a node that needs it, as `login` does.
+    guard::allow(config, NodeAction::Login)?;
     let prefs = parse_prefs(&run_json(config, &["debug", "prefs"]).await?);
     let args = up_args(&prefs);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -516,6 +533,7 @@ async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, 
 }
 
 async fn disconnect(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    guard::allow(config, NodeAction::Down)?;
     run(config, &["down"]).await?;
     disconnect_output(config).await
 }
@@ -529,11 +547,13 @@ async fn disconnect_output(config: &WorkerConfig) -> Result<DisconnectOutput, St
 }
 
 async fn login(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    guard::allow(config, NodeAction::Login)?;
     let authorization_url = run_with_login_watch(config, &["login"], LOGIN_TIMEOUT_SECS).await?;
     connect_output(config, authorization_url).await
 }
 
 async fn logout(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    guard::allow(config, NodeAction::Logout)?;
     run(config, &["logout"]).await?;
     disconnect_output(config).await
 }
@@ -750,16 +770,52 @@ async fn whois(config: &WorkerConfig, input: WhoisInput) -> Result<WhoisOutput, 
     if ip.is_empty() || ip.starts_with('-') {
         return Err("ip must be a Tailscale IPv4 or IPv6 address".to_string());
     }
+    let capability = requested_capability(input.capability.as_deref())?;
     let value = run_json(config, &["whois", "--json", &ip]).await?;
-    Ok(WhoisOutput {
-        node_name: string_at(&value, "/Node/Name").map(|n| n.trim_end_matches('.').to_string()),
-        node_id: string_at(&value, "/Node/StableID"),
-        addresses: strings_at(&value, "/Node/Addresses"),
-        os: string_at(&value, "/Node/Hostinfo/OS"),
-        tags: strings_at(&value, "/Node/Tags"),
-        user_login: string_at(&value, "/UserProfile/LoginName"),
-        user_display_name: string_at(&value, "/UserProfile/DisplayName"),
-    })
+    Ok(parse_whois(&value, capability))
+}
+
+/// The caller-facing part of `tailscale whois --json`. Of the capability map, only the
+/// grants of `capability` leave the worker.
+fn parse_whois(value: &Value, capability: Option<&str>) -> WhoisOutput {
+    let capability_grants = capability.map(|name| {
+        value
+            .get("CapMap")
+            .and_then(|map| map.get(name))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    });
+    WhoisOutput {
+        node_name: string_at(value, "/Node/Name").map(|n| n.trim_end_matches('.').to_string()),
+        node_id: string_at(value, "/Node/StableID"),
+        addresses: strings_at(value, "/Node/Addresses"),
+        os: string_at(value, "/Node/Hostinfo/OS"),
+        tags: strings_at(value, "/Node/Tags"),
+        user_login: string_at(value, "/UserProfile/LoginName"),
+        user_display_name: string_at(value, "/UserProfile/DisplayName"),
+        capability_grants,
+    }
+}
+
+/// The capability name to look up. A malformed name is an error; a well-formed name the policy
+/// does not grant is an empty list.
+fn requested_capability(name: Option<&str>) -> Result<Option<&str>, String> {
+    match name.map(str::trim) {
+        Some(name) if !valid_capability(name) => {
+            Err("capability must be an app capability name such as example.com/cap/app".to_string())
+        }
+        name => Ok(name),
+    }
+}
+
+fn valid_capability(name: &str) -> bool {
+    name.len() <= 200
+        && name.contains('/')
+        && !name.starts_with('/')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | ':'))
 }
 
 async fn dns_status(config: &WorkerConfig, _: EmptyInput) -> Result<DnsStatusOutput, String> {
@@ -878,6 +934,105 @@ mod tests {
         assert!(out.global_v6.is_none());
     }
 
+    fn whois_reply() -> Value {
+        serde_json::json!({
+            "Node": {
+                "Name": "laptop.example.ts.net.", "StableID": "n1", "Key": "nodekey:withheld",
+                "Addresses": ["100.64.0.9/32"], "Hostinfo": {"OS": "macOS"}
+            },
+            "UserProfile": {"LoginName": "person@example.com", "DisplayName": "Person"},
+            "CapMap": {
+                "example.com/cap/app": [{"role": "reader"}, {"role": "writer"}],
+                "example.com/cap/other": [{"hidden": true}],
+                "example.com/cap/no-values": null,
+                "example.com/cap/not-a-list": {"role": "admin"}
+            }
+        })
+    }
+
+    #[test]
+    fn whois_returns_the_grants_of_the_capability_asked_for_and_no_other() {
+        let out = parse_whois(&whois_reply(), Some("example.com/cap/app"));
+        assert_eq!(out.node_name.as_deref(), Some("laptop.example.ts.net"));
+        assert_eq!(out.user_login.as_deref(), Some("person@example.com"));
+        assert_eq!(
+            out.capability_grants,
+            Some(vec![
+                serde_json::json!({"role": "reader"}),
+                serde_json::json!({"role": "writer"})
+            ])
+        );
+        let reply = serde_json::to_string(&out).unwrap();
+        for withheld in ["cap/", "hidden", "admin", "nodekey"] {
+            assert!(!reply.contains(withheld), "{withheld}: {reply}");
+        }
+    }
+
+    #[test]
+    fn whois_reports_no_grants_when_the_policy_has_no_list_of_them() {
+        for name in [
+            "example.com/cap/absent",
+            "example.com/cap/no-values",
+            "example.com/cap/not-a-list",
+            // Not a path into the map, nor a prefix of a name in it.
+            "example.com/cap/app/0",
+            "example.com/cap",
+        ] {
+            let out = parse_whois(&whois_reply(), Some(name));
+            assert_eq!(out.capability_grants, Some(vec![]), "{name}");
+        }
+        let without_map = parse_whois(&serde_json::json!({}), Some("example.com/cap/app"));
+        assert_eq!(without_map.capability_grants, Some(vec![]));
+    }
+
+    #[test]
+    fn whois_without_a_capability_returns_nothing_of_the_map() {
+        let out = serde_json::to_value(parse_whois(&whois_reply(), None)).unwrap();
+        assert_eq!(out["capability_grants"], Value::Null);
+        assert!(!out.to_string().contains("role"), "{out}");
+    }
+
+    #[test]
+    fn a_capability_name_is_trimmed_and_checked() {
+        assert_eq!(requested_capability(None), Ok(None));
+        for name in ["example.com/cap/app", " example.com/cap/app\n"] {
+            assert_eq!(
+                requested_capability(Some(name)),
+                Ok(Some("example.com/cap/app"))
+            );
+        }
+        // Tailscale takes letters and digits of any script.
+        let name = "bücher.example/cap/app";
+        assert_eq!(requested_capability(Some(name)), Ok(Some(name)));
+        let too_long = format!("example.com/{}", "a".repeat(200));
+        for name in ["", " ", "app", "/cap/app", "example.com/cap app", &too_long] {
+            assert!(requested_capability(Some(name)).is_err(), "{name:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn whois_never_reads_a_failure_as_no_grants() {
+        let config = |binary: &str| WorkerConfig {
+            tailscale_binary: binary.to_string(),
+            ..WorkerConfig::default()
+        };
+        let input = |capability: &str| WhoisInput {
+            ip: "100.64.0.9".to_string(),
+            capability: Some(capability.to_string()),
+        };
+        let missing = config("/nonexistent/tailscale");
+        // A malformed name is refused before the CLI runs.
+        let refused = whois(&missing, input("app")).await.unwrap_err();
+        assert!(refused.contains("app capability name"), "{refused}");
+        let unstarted = whois(&missing, input("example.com/cap/app")).await;
+        let error = unstarted.unwrap_err();
+        assert!(error.contains("could not start"), "{error}");
+        // `false` exits non-zero, as the CLI does for an address it does not know.
+        let failed = whois(&config("false"), input("example.com/cap/app")).await;
+        let error = failed.unwrap_err();
+        assert!(error.contains("exited with"), "{error}");
+    }
+
     #[test]
     fn dns_status_reads_split_routes_and_suffix() {
         let value = serde_json::json!({
@@ -902,5 +1057,24 @@ mod tests {
             Some("1.99.0")
         );
         assert!(parse_upstream("1.98.8").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_what_it_does_not_name() {
+        let config = WorkerConfig::guarded(&[], &[]);
+        let none = EmptyInput::default;
+        let error = disconnect(&config, none()).await.unwrap_err();
+        assert!(error.contains("`down`"), "{error}");
+        let error = logout(&config, none()).await.unwrap_err();
+        assert!(error.contains("`logout`"), "{error}");
+        let error = login(&config, none()).await.unwrap_err();
+        assert!(error.contains("`login`"), "{error}");
+        // `connect` signs in a node that needs it.
+        let error = connect(&config, none()).await.unwrap_err();
+        assert!(error.contains("`login`"), "{error}");
+        // What is in force can be read, whatever the CLI answers.
+        let shown = configuration(&config, none()).await.unwrap();
+        assert_eq!(shown.node_guard, config.node_guard);
+        assert_eq!(shown.node_guard_required, guard::required());
     }
 }

@@ -3,8 +3,10 @@
  * in the app's look (Content.kt and components/Basics.kt of the Android host).
  */
 
-import type { CSSProperties, ReactNode } from 'react'
+import { LINES } from '@iii-dev/native-ui/surface'
+import { type CSSProperties, type ReactNode, useEffect } from 'react'
 import { catalog } from '../host/catalog'
+import { isFile } from '../host/files'
 import {
   badgeColor,
   common,
@@ -19,7 +21,22 @@ import {
   useHost,
   usePress,
 } from './core'
+import { Failure, useImage } from './files'
 import { Children, type NodeComponent, type NodeProps } from './node'
+
+/** The size of each role's letters (tokens.css), to which Text.size keeps the line of its own. */
+const SIZES: Record<string, number> = {
+  ...{ body: 14, strong: 14, large: 16, small: 12, smallStrong: 12, micro: 11, heading: 16, title: 18, display: 28 },
+  ...{ code: 12, codeSmall: 11, id: 12, idSmall: 11 },
+}
+
+/** Text.size (catalogue 6): the role's face and weight, larger; from 32 up the lines and the letters are closer. */
+function sizeCss(size: number, role: string): CSSProperties {
+  const px = Math.min(120, Math.max(16, size))
+  if (px >= 32) return { fontSize: px, lineHeight: 1.1, letterSpacing: '-0.02em' }
+  const lines = LINES as Record<string, number>
+  return { fontSize: px, lineHeight: (lines[role] ?? lines.body) / (SIZES[role] ?? SIZES.body) }
+}
 
 /** Text roles whose class is `nui-t-<role>`. */
 const ROLES = new Set(catalog.enums.textRole)
@@ -61,6 +78,8 @@ function Text({ p, parent }: NodeProps): ReactNode {
     color: role === 'micro' && tone === 'default' ? 'var(--nui-faint)' : toneColor(tone),
     textAlign: (p.en('align') ?? 'start') as CSSProperties['textAlign'],
   }
+  const size = p.num('size')
+  if (size !== null) Object.assign(style, sizeCss(size, role))
   let cls = `nui-text ${roleClass(role)}`
   if (maxLines === 1) cls += overflow === 'clip' ? ' nui-one-line nui-clip' : ' nui-one-line'
   else if (maxLines > 1) {
@@ -214,11 +233,20 @@ const DATA_URI = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]*)$/
 
 function Image({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
+  const fire = useFire()
+  const node = p.node
   const src = p.text('src')
+  const file = p.raw('file')
+  const { value, stale, error, retry } = useImage(file)
+  useEffect(() => {
+    if (error) fire(node, 'error', [`${error.code}: ${error.message}`])
+  }, [error, fire, node])
   const radius = p.num('radius') ?? 0
+  const cover = p.en('fit') === 'cover'
   const attrs = common(p, parent, 'nui-image nui-natural', {
     borderRadius: radius || undefined,
-    objectFit: p.en('fit') === 'cover' ? 'cover' : 'contain',
+    objectFit: cover ? 'cover' : 'contain',
+    objectPosition: cover && p.en('anchor') === 'top' ? 'top' : undefined,
   })
   let ok = false
   if (src) {
@@ -228,8 +256,17 @@ function Image({ p, parent }: NodeProps): ReactNode {
       host.logOnce('image:size', `Image: more than ${catalog.limits.maxImageBytes} bytes`)
     } else ok = true
   }
-  if (!ok) return <span {...attrs} />
-  return <img {...attrs} src={src} alt={attrs['aria-label'] ?? ''} draggable={false} />
+  // The worker's file; src until it is there or when it can't be had; else the picture before, or the room it takes.
+  const shown = ok && stale ? src : (value ?? (ok ? src : null))
+  if (shown) return <img {...attrs} src={shown} alt={attrs['aria-label'] ?? ''} draggable={false} />
+  if (!isFile(file)) return <span {...attrs} />
+  const aspect = p.num('aspect')
+  if (aspect && aspect > 0) attrs.style.aspectRatio = `${aspect}`
+  return (
+    <span {...attrs} data-waits={!error || undefined}>
+      {error ? <Failure code={error.code} retry={retry} /> : null}
+    </span>
+  )
 }
 
 const STATUS: Record<string, { tint: string; text: string; icon: string }> = {

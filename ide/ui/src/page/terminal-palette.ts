@@ -56,6 +56,10 @@ const LIGHT_PALETTE: TerminalAnsiPalette = {
 }
 
 export function isLightColor(value: string): boolean {
+  // The console's own tokens and a theme's colours are written this way; its
+  // first number is the lightness.
+  const oklch = /^oklch\(\s*([\d.]+)(%?)/i.exec(value.trim())
+  if (oklch) return Number(oklch[1]) / (oklch[2] ? 100 : 1) > 0.62
   const parsed = parseColor(value)
   if (!parsed) return false
   const [r, g, b] = parsed

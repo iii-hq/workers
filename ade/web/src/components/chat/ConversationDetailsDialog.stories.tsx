@@ -4,7 +4,6 @@ import type { ChatProject } from '@/lib/backend/projects'
 import type { ConversationDetailsDialog } from './ConversationDetailsDialog'
 
 const NOW = Date.now()
-const MIN = 60_000
 
 const PROJECTS: ChatProject[] = [
   {
@@ -27,27 +26,10 @@ const meta = {
     onOpenChange: fn(),
     onSave: async () => {},
     projects: PROJECTS,
-    agentSwitch: true,
     conversation: {
       title: 'Webhook retries',
-      description: 'Backoff with jitter for failed deliveries, then a PR',
-      descriptionBy: 'agent',
-      descriptionAtMs: NOW - 2 * MIN,
       projectId: 'prj_acme_web',
-      sessionMetadata: {
-        description_history: [
-          {
-            text: 'Mapping every webhook sender',
-            by: 'agent',
-            at_ms: NOW - 9 * MIN,
-          },
-          {
-            text: 'Reading the delivery code',
-            by: 'agent',
-            at_ms: NOW - 11 * MIN,
-          },
-        ],
-      },
+      sessionMetadata: {},
     },
   },
 } satisfies Meta<typeof ConversationDetailsDialog>
@@ -55,17 +37,15 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** The agent wrote the description: the pill, the switch on, recent ones. */
-export const ByAgent: Story = {}
+/** On an engine with projects. */
+export const Default: Story = {}
 
-/** An engine without `harness::set-description` or projects: name and description only. */
+/** An engine without projects: the name only. */
 export const OlderEngine: Story = {
   args: {
-    agentSwitch: false,
     projects: undefined,
     conversation: {
       title: 'Regex for log lines',
-      description: undefined,
       sessionMetadata: {},
     },
   },

@@ -26,7 +26,7 @@ does not restate any of it.
 | Piece | Path |
 |---|---|
 | Two assets, the template to copy | `state/Cargo.toml`, `state/build.rs`, `state/src/ui.rs`, `state/src/boot.rs` |
-| Extra script assets (vendor bundles) | `canvas/src/ui.rs`, `canvas/build.rs` |
+| More than one script asset | `ade/src/ui.rs`, `ade/build.rs` |
 | A lazy `module` asset (xterm, loaded when a terminal opens) | `ide/src/ui.rs`, `ide/build.rs`, `ide/ui/build.mjs` |
 | Custom content function id | `code-runner/src/ui.rs` |
 | A worker that hosts an event source | `cron/src/ui.rs` |
@@ -86,7 +86,7 @@ fn main() {
   a build whose checks failed, as release jobs restore it; panic if an
   asset is missing) and `PNPM=<path>` when pnpm is not on `PATH`.
 
-List every embedded asset (`canvas/build.rs` lists four). A project in
+List every embedded asset (`ade/build.rs` lists four). A project in
 another directory, another bundled package or an input outside the project
 uses `ui_build::ensure_built(&Frontend { .. })` (`ade/build.rs` for `web/`,
 `browser/build.rs` for `native-ui/`).

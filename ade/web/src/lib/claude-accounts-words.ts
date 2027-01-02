@@ -9,6 +9,7 @@
  * split, the limit card, the resolution) are the spec's. Times follow the
  * browser: its zone, and 24-hour or 12-hour as its locale writes them.
  */
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import type {
   AccountSplit,
   ClaudeAccount,
@@ -98,12 +99,16 @@ function daysBetween(at: number, style: TimeStyle): number {
 /** "14:00", or "2:00 PM" where the browser writes 12-hour times. */
 export function clock(ms: number, style: TimeStyle): string {
   const hour24 = style.hour24 ?? browserHour24(style.locale)
-  return new Intl.DateTimeFormat(style.locale ?? 'en-US', {
+  return formatDateTime(ms, {
+    locale: style.locale ?? 'en-US',
     timeZone: style.timeZone,
-    hour: hour24 ? '2-digit' : 'numeric',
-    minute: '2-digit',
-    hourCycle: hour24 ? 'h23' : 'h12',
-  }).format(new Date(ms))
+    date: false,
+    time: {
+      hour: hour24 ? '2-digit' : 'numeric',
+      minute: '2-digit',
+      hourCycle: hour24 ? 'h23' : 'h12',
+    },
+  })
 }
 
 function weekday(ms: number, style: TimeStyle): string {
@@ -114,11 +119,12 @@ function weekday(ms: number, style: TimeStyle): string {
 }
 
 function monthDay(ms: number, style: TimeStyle): string {
-  return new Intl.DateTimeFormat(style.locale ?? 'en-US', {
+  return formatDateTime(ms, {
+    locale: style.locale ?? 'en-US',
     timeZone: style.timeZone,
-    month: 'short',
-    day: 'numeric',
-  }).format(new Date(ms))
+    time: false,
+    date: { month: 'short', day: 'numeric' },
+  })
 }
 
 /**

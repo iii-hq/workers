@@ -4,11 +4,13 @@ import { catalog } from './catalog'
 export const NOTES: Record<string, string> = {
   Column: `
 - A Column that stretches (\`align: 'stretch'\`, the default) fills its blocks across (text, rows, fields, lists); controls with a size of their own (a button, a pill, an icon) keep it unless they say \`alignSelf="stretch"\` or \`width={-1}\`.
+- So in a Row a Column with no \`width\` and no \`weight\` takes all the width there is on a phone, and what comes after it has none left. Give it one, or another \`align\`.
 - \`weight\` shares the height a Column has: give the scrolling part of a page \`weight={1}\`.
 `,
   Row: `
 - A child with \`weight\` takes the width the others leave; several weights share it in proportion.
 - \`wrap\` flows the children onto more lines, \`gap\` apart both ways.
+- With \`align="stretch"\` give it a height: a \`height\`, a \`weight\` in its Column. With none it takes all the height there is on a phone, and what comes after it has none left; on a desktop and in the preview here it is as tall as its tallest child. In a vertical Scroll there is no height to take, and on a phone each child keeps its own.
 `,
   Scroll: `
 - For content of a modest, known size. A long or growing collection belongs in a [List](/list), which is virtualized.
@@ -118,6 +120,8 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - **The host decides the layout.** Columns side by side when at least two of \`laneWidth\` fit its width (sharing it when all fit), else one lane per page under tabs. Don't pick it from \`iii.env.windowClass\`: a ListDetail's list column is narrower than the window.
 - In pages, \`onSelect\` says which lane the person moved to; in columns it doesn't come. Keep \`selected\` for the lane you want in view.
 - Each lane is usually a List with a \`dragGroup\`, so cards move between lanes.
+- \`folded\` (catalogue 8) makes strips of some lanes, side by side only. A tap on a strip is \`onSelect\`: set it back to false to open it. What folds a lane is yours, a button or a menu. A card dropped on a strip goes to the end of its List.
+- \`marks\` (catalogue 8) stand before the titles: an icon in a tone, or a block in a state and a hue. The title says the same.
 `,
   Chart: `
 - Pressing or dragging along the plot shows the readout (with a mouse, hovering does); letting go sends \`select [index]\`.
@@ -126,6 +130,10 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`ahead\` (catalogue 6, bars) has the points still to come, in the shape of \`series\`: hollow bars after a line at now, on the same scale. \`onSelect\` counts them after those of \`series\`. With \`live\`, a bar turns solid when its time comes, by the host's clock; move it into \`series\` when you next send them.
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
 - \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0. A bar that isn't 0 is then at least 3 dp tall, so that one error among sixty still shows. With \`live\`, the empty points that time adds have no tick until you send a 0 there.
+- **The way ahead on a line** (catalogue 8): \`ahead\` goes on from the last point, dashed, and \`cone: { series, low, high }\` says how sure it is. \`marks\` stand on a line at \`x\`, a point of \`series\` and on into \`ahead\`, or between two: \`due\` a diamond, \`lands\` a disc. An app that declares less keeps the line without it.
+- \`endLabels\` say where each line stands now, \`ticks\` name the axis (the months) while \`labels\` stay the readout's, and \`yLabels={false}\` leaves the range and its hairlines out.
+- Bars take \`highlight\`, the first point in full, with the ones before it paler, and \`values\`, each number over its bar, all or none.
+- An entry \`none\` in \`hues\` is as a missing one here. A thing with no colour takes the tone \`muted\`.
 `,
   Stat: `
 - The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
@@ -161,6 +169,87 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
   Sheet: `
 - Shown while \`open\`; the person closing it is \`onDismiss\` (set \`open\` false there). It opens again only on a later \`open\`.
 - The host brings the inset at the sides: a content with a padding of its own there sits further in than the title.
+`,
+  Message: `
+What the Chat shows where a function of the worker ran, in place of the row of the call, whichever agent ran it. Declare it with \`defineMessage\` and list it in \`defineApp({ messages })\`:
+
+\`\`\`tsx
+const report = defineMessage({
+  id: 'report',
+  of: ['reports::render'],
+  reads: ['reports::cover'],
+  params: ({ input, output }) => {
+    const made = output as { id?: string } | null
+    return made?.id ? { id: made.id, name: String(input.name) } : null
+  },
+  text: (all) => (all.length === 1 ? \`Made \${all[0].name}\` : \`Made \${all.length} reports\`),
+  view: () => {
+    const m = useMessage<typeof report>()
+    return (
+      <Band padding={16} gap={8}>
+        <Image file={{ fn: 'reports::cover', payload: { id: m.items()[0].id } }} aspect={1.6} />
+        <For each={m.items()}>{(r) => <Text role="strong">{r.name}</Text>}</For>
+      </Band>
+    )
+  },
+})
+
+defineApp({ pages: { root: Root }, messages: [report] })
+\`\`\`
+
+- **One answer, one message**, where the first of its calls was. \`params\` runs in the worker's VM on each call that is over (\`when: 'started'\`: from its first moment) and \`items()\` has what it made of them, equal ones once; null leaves a call out. That one, and a call that failed, keep their rows.
+- **\`text\`** is the message in words: found, copied, read aloud, and shown where the view can't be. With nothing of either, the rows of the calls are there as ever.
+- **The host draws the frame**: rounded corners that cut the body, 300 to 660 dp wide, as tall as its body up to ${catalog.limits.maxMessageHeight} dp, where it is cut. On Android the limit grows with the person's letters, up to twice (${2 * catalog.limits.maxMessageHeight}). The padding is the view's. Nothing scrolls, and another height comes at once with other calls, else at most once a second, never under a finger.
+- **\`useMessage()\`** gives \`items()\`, \`width()\` and \`session\`; \`useSurface()\` says where a view that a [Widget](/widget) also uses is drawn.
+- **By itself it changes nothing**: it starts because somebody reads a conversation. What it calls, and the function of an [Image](/image)'s, a [Compare](/compare)'s or a [Video](/video)'s file, is named in \`reads\`, and only reads; any other is \`forbidden\` until a touch, which counts for 5 s. So are words for the clipboard, and a file of the person's that begins to go (\`sendTo\`); one that began on a page goes on. A file is judged by the message it is in; a call can't be, since a worker has one script: it has the \`reads\` of all its messages, and waits for nothing while a page or a widget of the worker's is open. A [RemoteScreen](/remote-screen) isn't drawn in a message.
+- **It asks nothing**, as a widget, but for a link: within 5 s of a touch \`iii.openUrl\` asks and opens the web, and opens an address of the worker's own (\`iii://<ns>/…\`) where the app shows it, without a question.
+- At most four are live in a conversation, the ones on screen; the others are their last picture.
+- The build writes the declarations next to the bundle (\`native.messages.json\`) for the worker's descriptor. An app of an older catalogue shows the rows of the calls.
+`,
+  Band: `
+- The colour and the ink are the worker's tile's, in the light and in the dark theme: text, icons and buttons in it need no tone. The tones that mean something (danger, success) are the ink too, so say it in words.
+- A \`primary\` Button in it is filled with the ink, its words white on black or black on white, never the worker's colour; the others are a wash of the ink.
+- A Band in a Band is a shade deeper. One, at the foot of a [message](/message), is enough.
+- \`ground="black"\` is for words over a picture or a [FileFace](/file-face): near-black with light ink in both themes, as wide as its words with \`alignSelf="start"\`.
+`,
+  FileFace: `
+- It fills the box it is in, so give that a height: a \`Column\`, a \`Box\`, a piece of a [Mosaic](/mosaic).
+- With a \`key\` in \`file\` the app keeps what it read, and the face is there at once the next time. \`size\` saves a call for a log and a sound, and for what is too large to read at all.
+- Its colours are the kind's, the same in both themes. Words over it go on a \`Band\` with \`ground="black"\`.
+- \`pictures\` are lighter copies of a picture, or a frame of a film: without one a film shows its ending and a play sign.
+- It says nothing when it can't read: the ending and the name stand there, as they do until it has.
+- **What may hold keys is never read**: \`.env\`, \`id_rsa\`, \`server.pem\`, \`credentials.json\` and the other names of \`face.secretNames\` are their ending and their name, also when the page calls the file something else and its \`payload\` has such a \`key\`, \`path\` or \`name\`.
+`,
+  FileView: `
+- \`key\` in \`file\` says which version it is: the etag, or the size and the time it was last written, together. By a name alone the app would show yesterday's file. Give the version in \`payload\` too where the function takes one.
+- One reads on a page, the first; another one is its file's icon and name. It fills the box it is in, so give it \`weight\` or a height.
+- \`rest\` is for one beside a list: nothing is read until the arrow keys have stopped for 300 ms.
+- A PDF of up to 100 MB is copied before its first page, with how far it is and a Stop; a text has its first megabyte, and up to ten when the person asks.
+- It shows a file whose name says that it may hold keys, because the person opened it, and keeps nothing of it. A [FileFace](/file-face) never reads one.
+- Your script hears of a step (\`onStep\`) and of a failure (\`onError\`), never of what is in the file. A picture is an [Image](/image), a recording a [Video](/video), a text that you made a [CodeView](/code-view).
+`,
+  Mosaic: `
+- The rule says how large the first pieces are, one by one, and the rows after them, over and over. \`row\` is a part of the Mosaic's height on a computer, and of a column on a phone.
+- The items are a \`createList\`'s, as a [List](/list)'s: \`splice\` one in and only that one goes out.
+- A press on a piece that isn't the first is \`onSelect\`: set \`lead\` to it, and it goes to the first place. A press on the first is \`onOpen\`. Without \`onSelect\` every press opens.
+- What comes while the person is further down waits behind a small button (\`arrived\`): nothing moves away under them.
+- Few things, each in its own place, are [Tiles](/tiles); things of one size are a List.
+`,
+  Head: `
+- For a [message](/message) that is about a thing with a name. The glyph and the name are the worker's when nothing is given.
+- It brings its own height and padding: put it first in a \`Column\` with no gap, and the rest under it.
+- \`onPress\` makes a link of the code alone, the way to the thing's own page: \`iii.openUrl('iii://<ns>/…')\`.
+- One small control fits at its end: a \`small\` Button, or an IconButton.
+`,
+  Places: `
+- \`onSelect(index)\` turns each other place into a button. Ask the worker to move the thing there, and set \`at\` when it answered: the sheet goes to it by itself.
+- Name the places as people do, in the order things go through them, and only the few that say where the thing stands: before, now and after.
+- The children are its title at the top and one line at the foot, who has it or what comes next.
+`,
+  Crew: `
+- An i that is there is done, the outline of one is to come, a cross in the place of its head failed. \`active\` nods: use it for what runs now, and only that.
+- The figures don't say how many there are: say it in words beside them (4 of 5 checks passed), and in \`label\`.
+- With \`axis\` they stand on a line with its hours under it, and their own labels aren't drawn.
 `,
   Widget: `
 A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
@@ -212,6 +301,8 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - When the worker refuses a gesture, the app shows its words: the same ones at most once in 5 s, other ones at once, in the place of the last.
 - **What the person does reaches the worker in the order it was done**, from the iii app that draws catalogue 6 on, as does the next point. Keys and text wait for the answer of everything before them; a press, a long press or a scroll for that of the keys and text before it. So a function of \`input\` answers as soon as the act is done, not when its page has loaded.
 - **An \`input\` answers with an error only when the act didn't happen**: an error throws away everything that already waits behind it, or what was typed after a press on a field would land in another one. An act that never left does the same: nothing goes out more than 15 s after the person did it, and a long press so late isn't told. The app says so once, and what the person does from then on goes as ever. The error is one that the function itself answers, its own \`timeout\` too. A call that got no answer in 15 s, lost its connection once it had left or was ended by the engine may have happened: the app says that once, and it counts as answered and drops nothing.
+- \`foot\` (catalogue 9) leaves the lowest dp of the node to a bar of yours: the page is laid out that much shorter, and under it the app goes on with the colours of its lowest row. \`onDrag(way)\` says which way a finger scrolls the page, for a bar that makes room. \`mark\` outlines a part of the picture, in fractions, and dims the rest, as on an [Image](/image).
+- From the iii app that draws catalogue 9 on, one that is scrolled out of sight stops by itself and starts again as it comes near, its last picture there meanwhile.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
@@ -225,6 +316,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Sentence: `
 - A gap is \`{ id, text, label? }\`; a tap on it is \`onSelect(id)\`. Open your editor under the Sentence (chips, a TimePicker) and set \`active\` to the gap being edited.
 - Without \`onSelect\` it is text to read, with the gaps underlined.
+- \`step: true\` on a gap (catalogue 8) puts a minus and a plus around it: \`onChange(id, by)\` says which, -1 or 1, once for each tap. Nothing moves until you set the new \`text\`; \`min\` and \`max\` turn a sign off. \`{ text, tone }\` with no \`id\` is a word in a tone.
 - It wraps at spaces, inside a slot too. Write a slot that is to stay whole with no-break spaces (\`\\u00a0\`).
 `,
   DataGrid: `
@@ -246,6 +338,10 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`labelWidth\` lines the lanes up with a Chart under them.
 - \`muted: true\` on a track (catalogue 6) draws all of it in the muted ink, whatever its hue: a job that is switched off, a monitor that is silenced. Say so in its \`detail\` too: a screen reader doesn't.
 - \`nowLabel\` (catalogue 6) puts words in now's chip in place of the time, and \`detailTone\` on a track colours its detail, for the lane that asks for attention.
+- **\`spans\`** on a track (catalogue 8) are stretches of work: \`{ id, from, to, due?, lands?, parts?, label?, detail?, who? }\`, a capsule with what is done of it. \`lands\` after \`due\` is a dashed tail in the late tone. With \`items\` it is a block for each ticket instead, as in [Blocks](/blocks), and an \`id\` that asks in two lanes is joined by a line.
+- Spans that overlap go on lines of their own and the lane grows: give the Timeline no height inside a Scroll, or a \`weight\` and it scrolls under its axis.
+- In a track with spans \`onSelect\` has three arguments, \`(track, span, item)\`, each null when the tap wasn't on one.
+- \`end\`, \`parts\`, \`lead\`, \`detailIcon\`, \`asks\` and \`n\` (catalogue 8) say in the column of labels how far a track is and who waits. \`months\` names the months over the days; steps of days count from the first midnight not before \`from\`, so begin on a Monday to read Mondays.
 `,
   Dial: `
 - \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
@@ -255,6 +351,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   HeatGrid: `
 - A cell is \`{ r, c, level?, dots?, tone?, label?, dim? }\`; one not named is empty. \`label\` is what a screen reader and the readout say: write it, as a cell's colour says nothing to them.
 - \`onSelect(row, column)\` comes for any cell, an empty one too.
+- \`cell\` (catalogue 8) is the small form: squares at least that wide, with no words. When the weeks don't all fit the first ones are left out, so put the newest last. \`ink\` draws \`level\` in the ink, for a count of things that have a colour each, and \`ahead\` in a cell is a day that hasn't come.
 `,
   ValueView: `
 - **\`undefined\` is not set, \`null\` is JSON's null**: the value travels in a box of one (the \`value\` type), so the host tells them apart.
@@ -296,6 +393,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`marks\` are the moments worth going to, ticks on the bar: \`{ at, label?, tone? }\`, in seconds.
 - \`at\` goes to a moment, loading the recording if it never played. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches. For the same mark twice, listen to \`onTime\` and keep it in a \`createSignal(null, { equals: false })\`.
 - One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
+- **In a [message](/message)** it plays too, and one without a \`poster\` shows its key frame nearest to 1 s, for which the app reads the start of the file (at most ${catalog.limits.maxCoverBytes / 1024 / 1024} MiB of it) once the message has been on screen for a moment. When no frame comes there is a dark box with the file's type.
 `,
   HtmlView: `
 - **Sealed**: the page's own script and style run, and nothing else: no connection to anywhere, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
@@ -308,9 +406,71 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
 - **Don't count on typing in it**: on Android a page can still have a name looked up, which could carry a word out, so there it takes no text from the person. Buttons and filters by taps work everywhere; what the person writes goes in a [TextField](/text-field).
 - For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.
+- **\`page\`** (catalogue 7) lays it out at a size of its own, \`{ w, h?, radius? }\` in dp, whatever the box's, and draws it as large as fits, never larger than its size: \`innerWidth\` and the media queries read \`w\`. With no \`h\` it is as tall as the box lets it. A new value doesn't load the page again.
+- **\`resize\`** (catalogue 7) gives it a handle at each side, between \`min\` and \`max\`, that stops by itself near a stop's \`w\`. \`onFrame(w, h, scale)\` says the size as it is, also while a handle moves; \`onEnd(w, h)\` once, where it was let go. What the person set stays until \`page\`'s signal is set again, also to the value it had: make the object anew.
+- \`cover\` (catalogue 7) is a picture of the page, drawn until its first frame. \`fold\` draws the soft shadow of a foldable's middle.
 `,
   Meter: `
 - With \`onSelect\` (catalogue 5) a tap on a segment, or on its legend entry, sends its index, also for the one already selected: the script decides whether that takes the filter off. \`selected\` keeps its colour and dims the others.
 - \`tones\` (catalogue 6) puts a segment in a tone over its hue, its dot in the legend too.
+- \`states\` (catalogue 8) draws each segment as a part of one thing: give them all the same hue and \`max\` the total, and what they leave is to do. A thing with no colour takes \`tones\` of \`muted\`.
+`,
+  Canvas: `
+- **The app has the camera.** The script never hears of a frame: \`onRegion(x, y, w, h, zoom)\` says where the surface came to rest, whoever moved it. Places are in units, dp at zoom 1; \`x\` grows to the right in every language.
+- **A tap selects nothing by itself**: \`onPress(board, x, y)\` has the board (null for none) and where on it, in fractions; set \`selected\`. \`onSelect(id)\` is a title, an arrow key or a label; \`onOpen(pin)\` a pin, a \`done\` one smaller and as easy to tap; \`onPlay(board)\` the arrow in the title of a \`playable\` board, for you to set \`playing\` (without it the arrow is part of the title). A double tap goes to the board, or to all, and still says its first tap.
+- **\`view\`** goes to all of it, to some boards, to a part of the world, or a step larger (\`{ by: 1.35 }\`), **each time its signal is set**, to the same place too: make the object anew. One made in the JSX goes out when it changes. It holds until the person moves the surface: all stays all as boards come, and the room made for \`bar\` stays when the selection goes. A new Canvas with none shows all.
+- **\`files\`** is one picture at several widths, each with \`w\`, its own width in px: the app fetches the narrowest that is wide enough, once the surface rests. Three or four, each twice as wide as the last, with a \`key\` each.
+- Boards are told apart by \`id\`: one that is there with another place slides to it. For another drawing draw a new Canvas (\`<Show keyed>\`), with its \`view\` signal inside, or its boards walk from one to the other.
+- \`bar\` is a row of buttons the app keeps by the selected board, and out of the way while the surface moves. \`inset\` is the room taken by what you draw over the surface: what is placed goes in what is left.
+- \`playing\` puts a board's live page in its place, sealed as an [HtmlView](/html-view#notes)'s, while the surface rests. A tap beside it is \`onPress\` and Escape \`onDismiss\`; the script stops it with null, and then the page is gone. A board that starts to play out of view, or with its page under half its size, is gone to: no \`view\` is needed.
+- \`mode="point"\` while the person says where: a crosshair, and every tap at once. \`mode="still"\` for a few boards inside a page that scrolls: it takes taps and no drag.
+- Up to ${catalog.limits.maxCanvasBoards.toLocaleString('en-US')} boards, ${catalog.limits.maxCanvasLabels} labels and ${catalog.limits.maxCanvasPins} pins. It is 400 dp high with neither \`height\` nor \`weight\`. In a widget and in a List template: its label.
+`,
+  Compare: `
+- \`before\` and \`after\` are files of the worker, as [Image](/image#notes)'s \`file\`. The frame takes the after's shape; \`aspect\` is the room before it is there: without it the page jumps.
+- No event says where the line is: \`at\` puts it somewhere, and where the person left it stays until \`at\` is another value. A drag up or down belongs to what holds it.
+- \`fold\` on a foldable held as a book: the before on one page, the after on the other, whatever \`mode\` says.
+- \`region\` ([x, y, w, h] in fractions of a picture) shows a part of both, in a frame of its shape: begin at what changed, with a button that sets it to null for all of it. It moves there; the line stays where the person put it.
+- With a \`height\`, \`fit="cover"\` fills it from the picture's top: a phone's screen in a low frame. In a widget it is the after alone.
+`,
+  Blocks: `
+- \`label\` is required: a screen reader hears it and none of the blocks. Say the count in words beside it too.
+- More than fit, or than ${catalog.limits.maxBlocks}: the last ones give way to +N. It takes no touch: put it in a Card or a row.
+- It draws well in a [widget](/widget) and in a List template.
+- With a \`hue\` (catalogue 8) it is a block per ticket: \`done\` full, \`review\` lighter, \`doing\` with diagonal lines, \`todo\` the empty track. \`hue="none"\` is a hue too, the muted one; without \`hue\` it is as in catalogue 7, in the ink.
+- \`size="square"\` wraps to as many rows as it needs, each block \`side\` dp wide. One block alone is a project's colour beside its name.
+- With \`onSelect\` (catalogue 8) a tap picks the block with an \`id\` under it, or the nearest. \`ask\` draws a line around the one that waits for the person, \`live\` a dot in the one somebody is on; give both a \`label\`, which the readout and a screen reader say.
+`,
+  Pin: `
+- \`state\`: \`draft\` (a ring), \`waiting\` (dashed), \`doing\` (an arc that goes round), \`done\` (full, with a check in place of the number). \`hue\` takes the ink's place.
+- It takes no touch: the row does. On a [Canvas](/canvas) the same numbers are \`pins\`, and \`onOpen\` says which was tapped.
+- \`size\` (catalogue 8) is 16 to 40 dp: a milestone's number beside its name, the same one as on its arc of a [Ring](/ring).
+`,
+  Ring: `
+- \`label\` is required and has to say it all: in a small Ring \`detail\` goes first, then the number, and a screen reader hears no arc's length.
+- \`parts\` are \`{ state, value }\`, in any order. What they leave of \`total\` is to do, and nothing that is there is too small to be seen.
+- An arc is as long as its own \`total\`, or as \`value\` when it has one: for the steps of a plan, give each 1. \`arcs={[]}\` is a dotted circle (none yet), and no \`arcs\` no outside at all.
+- \`onSelect(id)\` is a tap on an arc and \`onSelect(null)\` one in the middle. The middle says what you write in \`text\`, \`unit\` and \`detail\`.
+- \`numbers\` puts each arc's \`n\` on it from 160 dp on, as a [Pin](/pin) does beside its name.
+- It draws well in a [widget](/widget) and in a List template, where it takes no touch.
+`,
+  Road: `
+- Dates are epoch ms, and the words are yours: write them with the worker's or the app's own formatter, and say in \`label\` that it is late.
+- Late is by days, never by hours. On the same day the diamond stands for both. With no \`due\` there is no day to be late for, and the disc is in the ink.
+- When \`due\` and \`lands\` are near each other their words move apart, and \`due\` is cut before \`lands\` is.
+- It takes no touch, and draws well in a [widget](/widget) and in a List template.
+`,
+  Tiles: `
+- **It goes by its own width**, not the window's: don't ask \`iii.env.windowClass\`. The last layout whose \`from\` fits holds, so begin with the narrowest.
+- \`ids\` are one per child, in the order of the children, so a \`For\` in the middle needs its ids in the middle. A child that a layout doesn't name isn't drawn and keeps its state.
+- Give it a \`weight\` or a \`height\` and the rows with \`grow\` share what is left; it scrolls when nothing is. In a Scroll it is as tall as its tiles.
+- The Tab key and a screen reader follow the layout, not the order of the children.
+- Not in a List template. In a [widget](/widget) it is cut, never scrolled.
+`,
+  Spine: `
+- The order is yours: the host knows no dates here. \`items\` are one per child, in the order of the children.
+- The child stays a child: a Card with buttons, a line of text, a whole [Blocks](/blocks). Put it in a Scroll, as it is as tall as its rows.
+- \`mark\` is said in words to a screen reader: due, done, waits for you, now. \`dot\` says nothing.
+- It is the [Timeline](/timeline) of a phone: show one or the other by \`iii.env.windowClass\`.
 `,
 }

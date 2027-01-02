@@ -1,3 +1,5 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { cn } from '@/lib/utils'
 
 export interface MemoryListItem {
@@ -21,6 +23,7 @@ export function MemoryList({
   items: MemoryListItem[]
   className?: string
 }) {
+  const format = useDateTimeFormat()
   // Below 24rem the date drops under its fact instead of squeezing it.
   return (
     <div className={cn('@container', className)}>
@@ -37,7 +40,17 @@ export function MemoryList({
               {item.pinned ? (
                 <span data-pinned>pinned{item.date ? ' · ' : ''}</span>
               ) : null}
-              {item.date ? <time dateTime={item.date}>{item.date}</time> : null}
+              {item.date ? (
+                <time dateTime={item.date}>
+                  {format.date === 'system'
+                    ? item.date
+                    : formatDateTime(
+                        item.date,
+                        { time: false, timeZone: 'UTC' },
+                        format,
+                      )}
+                </time>
+              ) : null}
             </span>
           </li>
         ))}

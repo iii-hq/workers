@@ -84,6 +84,12 @@ work *writes*.
 And **a call target is never `harness::*`**: an observer notifies its owner or
 calls a plain function, and never starts an agent.
 
+**A function that is not an event is asked about.** Its calls are other
+people's, with what they asked and what they got, so the approval gate must allow
+the function by itself when you observe, and each call with its own arguments
+before it is delivered. Prefer the worker's event (`<worker>::on-<event>`): the
+gate is not asked about those.
+
 ### The two shapes
 
 **Notify me** — omit `target`. Each delivered call arrives as a `[notification]`
@@ -96,6 +102,8 @@ event is injected into the template at `event_into` (default `/event`).
 Deterministic, token-free, no session — and its **result is discarded**; it
 cannot reach you. Gated twice: your dispatch policy, and the approval gate,
 because a delivered call runs outside any turn and can never prompt a human.
+The whole payload is never a list: an event that is one goes into a field, which
+`event_into` names.
 
 ### `conditions`
 
@@ -202,7 +210,9 @@ hook:
 
 `args.sessions` defaults to the calling session and may name only the session
 or children under its `<session>-` prefix. The response's `observer_id` is what
-`harness::unobserve` takes.
+`harness::unobserve` takes. The target is gated as a call observer's is, for the
+session that made the validator (the parent, when it gates a child): when it is
+made, and before each call with the payload that goes out.
 
 ## Why the call is intercepted
 

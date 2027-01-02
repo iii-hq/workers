@@ -9,11 +9,14 @@
 pub mod call;
 pub mod catalog;
 pub mod choices;
+pub mod cleanup;
 pub mod dictation;
 pub mod doctor;
 pub mod setup;
 pub mod speak;
 pub mod speech_prepare;
+pub mod speech_summarize;
+pub mod talk;
 pub mod transcribe;
 pub mod voices;
 
@@ -35,6 +38,7 @@ use crate::problem::Side;
 use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::steps::Steps;
+use crate::talk::driver::Talks;
 use crate::tts::Speaker;
 
 /// The settings for one call, once its person said yes to who gets the sound
@@ -57,6 +61,7 @@ pub struct AppState {
     pub engine: Arc<Engine>,
     pub sessions: Arc<Sessions>,
     pub calls: Arc<Calls>,
+    pub talks: Arc<Talks>,
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
     pub desk: Arc<choices::Desk>,
@@ -151,12 +156,22 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<call::PushRequest, call::PushResponse>(call::PUSH_ID, call::PUSH_DESC),
         spec::<call::CutRequest, call::CutResponse>(call::CUT_ID, call::CUT_DESC),
         spec::<call::StopRequest, call::StopResponse>(call::STOP_ID, call::STOP_DESC),
+        spec::<talk::OptionsRequest, talk::OptionsResponse>(talk::OPTIONS_ID, talk::OPTIONS_DESC),
+        spec::<talk::StartRequest, talk::StartResponse>(talk::START_ID, talk::START_DESC),
+        spec::<talk::PushRequest, talk::PushResponse>(talk::PUSH_ID, talk::PUSH_DESC),
+        spec::<talk::HushRequest, talk::HushResponse>(talk::HUSH_ID, talk::HUSH_DESC),
+        spec::<talk::StopRequest, talk::StopResponse>(talk::STOP_ID, talk::STOP_DESC),
         spec::<transcribe::Request, transcribe::Response>(transcribe::ID, transcribe::DESC),
+        spec::<cleanup::Request, cleanup::Response>(cleanup::ID, cleanup::DESC),
         spec::<setup::Request, setup::Response>(setup::ID, setup::DESC),
         spec::<speak::Request, speak::Response>(speak::ID, speak::DESC),
         spec::<speech_prepare::Request, speech_prepare::Response>(
             speech_prepare::ID,
             speech_prepare::DESC,
+        ),
+        spec::<speech_summarize::Request, speech_summarize::Response>(
+            speech_summarize::ID,
+            speech_summarize::DESC,
         ),
         spec::<speak::StopRequest, speak::StopResponse>(speak::STOP_ID, speak::STOP_DESC),
         spec::<catalog::ListRequest, catalog::ListResponse>(catalog::LIST_ID, catalog::LIST_DESC),
@@ -248,12 +263,23 @@ impl WorkerChange {
 
 /// Tells [`Steps`] who comes and who leaves. Without the first, a page that
 /// calls before it has said its name waits, and may be refused; without the
-/// second, a step whose fp came and went is taken for a call of nobody.
-pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps) {
+/// second, a step whose fp came and went is taken for a call of nobody. The
+/// list of who can listen and read changes with some of them: the router says
+/// nothing of a provider that it knew already.
+pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps, desk: Arc<choices::Desk>) {
     iii.register_function(
         WORKER_CHANGE_ID,
         RegisterFunction::new(move |change: WorkerChange| {
-            change.tell(|who| steps.came(who), |who| steps.left(who));
+            change.tell(
+                |who| {
+                    steps.came(who);
+                    desk.came();
+                },
+                |who| {
+                    steps.left(who);
+                    desk.left(who);
+                },
+            );
             Ok::<_, Error>(WorkerChangeAck { ok: true })
         })
         .description("Internal: who came to the engine and who left, to tell a step's call.")
@@ -275,7 +301,7 @@ pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps) {
 /// deletes a model, is theirs to allow one call at a time. A step of a pipe
 /// runs with the yes to the pipe. What only spends when a service listens or
 /// reads asks [`AppState::refuse_paid_step`] by itself.
-const NOT_AS_A_STEP: [&str; 7] = [
+const NOT_AS_A_STEP: [&str; 8] = [
     choices::SET_ID,
     choices::REMOVE_ID,
     choices::CHECK_ID,
@@ -284,18 +310,24 @@ const NOT_AS_A_STEP: [&str; 7] = [
     catalog::REMOVE_ID,
     // For a microphone and a speaker, which a pipe has not.
     call::START_ID,
+    talk::START_ID,
 ];
 
-/// Functions no worker may observe: they get or answer sound, or the token
-/// that lets its holder speak in a call.
-const SEALED: [&str; 9] = [
+/// Functions no worker may observe: they get or answer sound, the token that
+/// lets its holder speak in a call, or the words of a person in another app.
+const SEALED: [&str; 14] = [
     dictation::PUSH_ID,
     transcribe::ID,
+    cleanup::ID,
     speak::ID,
     call::START_ID,
     call::PUSH_ID,
     call::CUT_ID,
     call::STOP_ID,
+    talk::START_ID,
+    talk::PUSH_ID,
+    talk::HUSH_ID,
+    talk::STOP_ID,
     choices::CHECK_ID,
     voices::SAMPLE_ID,
 ];
@@ -380,10 +412,58 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
     register!(
         iii,
         state,
+        talk::OPTIONS_ID,
+        talk::OPTIONS_DESC,
+        talk::options,
+        title("See whether a real-time talk can start")
+    );
+    register!(
+        iii,
+        state,
+        talk::START_ID,
+        talk::START_DESC,
+        talk::start,
+        title("Talk in real time about a conversation")
+    );
+    register!(
+        iii,
+        state,
+        talk::PUSH_ID,
+        talk::PUSH_DESC,
+        talk::push,
+        ten_a_second("Send sound to a talk")
+    );
+    register!(
+        iii,
+        state,
+        talk::HUSH_ID,
+        talk::HUSH_DESC,
+        talk::hush,
+        title("Silence the voice in a talk")
+    );
+    register!(
+        iii,
+        state,
+        talk::STOP_ID,
+        talk::STOP_DESC,
+        talk::stop,
+        title("End a talk and see what it cost")
+    );
+    register!(
+        iii,
+        state,
         transcribe::ID,
         transcribe::DESC,
         transcribe::handle,
         title("Turn a recording into text")
+    );
+    register!(
+        iii,
+        state,
+        cleanup::ID,
+        cleanup::DESC,
+        cleanup::handle,
+        title("Clean up a dictated text")
     );
     register!(
         iii,
@@ -408,6 +488,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         speech_prepare::DESC,
         speech_prepare::handle,
         title("Get a text ready to read aloud")
+    );
+    register!(
+        iii,
+        state,
+        speech_summarize::ID,
+        speech_summarize::DESC,
+        speech_summarize::handle,
+        title("Summarize a message to read it aloud")
     );
     register!(
         iii,
@@ -549,7 +637,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 25);
+        assert_eq!(ids.len(), 32);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

@@ -105,6 +105,7 @@ pub fn title_for(code: &str) -> String {
         "BROUGHT_FILES_COMMIT" => "A commit holds files copied from your folder",
         "GH_NOT_LOGGED_IN" => "GitHub's gh is not logged in",
         "ENGINE_VERSION_NOT_COMPARED" => "The iii version here was not compared with the cloud's",
+        "COMPOSE_FILE_NOT_READ" => "The compose file was not checked here",
         "SIGN_IN_REQUIRED" => "Not signed in to iii cloud",
         _ => "",
     };

@@ -16,14 +16,22 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 /// What the engine answers, and what it was asked.
 pub struct Bus {
     pub configuration: Mutex<Value>,
+    /// The settings of other workers, by id.
+    others: Mutex<HashMap<String, Value>>,
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
+    /// See [`Self::answer_when`].
+    whens: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
+    /// How long it takes to answer one function, while it answers the others.
+    slow: Mutex<HashMap<String, Duration>>,
     /// How long it takes to answer anything.
     pub takes: Mutex<Duration>,
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
+    /// What somebody saves right after the next look at the settings.
+    pub changes_to: Mutex<Option<Value>>,
     registered: Mutex<HashSet<String>>,
     /// Who is called for what: the function observed, the target, and of which
     /// events ([`hears`]).
@@ -43,10 +51,24 @@ fn hears(events: &str, event: &Value) -> bool {
     is("$eq").unwrap_or(true) && !is("$ne").unwrap_or(false)
 }
 
+/// What `${SECRET}` stands for on this engine.
+pub const SECRET: &str = "demo-9f3c";
+
 impl Bus {
     pub fn answer(&self, function_id: &str, answer: Value) {
         let mut answers = self.answers.lock().unwrap();
         answers.insert(function_id.to_string(), answer);
+    }
+
+    /// Nobody has `function_id` any more.
+    pub fn is_gone(&self, function_id: &str) {
+        self.answers.lock().unwrap().remove(function_id);
+    }
+
+    /// From now on it takes this long to answer `function_id`.
+    pub fn slows(&self, function_id: &str, by: Duration) {
+        let mut slow = self.slow.lock().unwrap();
+        slow.insert(function_id.to_string(), by);
     }
 
     /// The functions that were given `word`, anywhere in what they were asked.
@@ -63,6 +85,13 @@ impl Bus {
     /// From now on it fails with what a handler said.
     pub fn fail(&self, function_id: &str, why: &str) {
         self.answer(function_id, json!({ "fails": why }));
+    }
+
+    /// Answers `answer` when it is asked with this field so, else as before.
+    pub fn answer_when(&self, function_id: &str, (field, value): (&str, &str), answer: Value) {
+        let when = json!({ "field": field, "value": value, "answer": answer });
+        let mut whens = self.whens.lock().unwrap();
+        whens.insert(function_id.to_string(), when);
     }
 
     pub fn asked(&self, function_id: &str) -> Vec<Value> {
@@ -145,7 +174,30 @@ impl Bus {
         asked.push((function_id.to_string(), data.clone()));
         let mut configuration = self.configuration.lock().unwrap();
         let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
+        // The entry of another worker: there once somebody set it.
+        if let Some(id) = data["id"].as_str().filter(|id| *id != "voice")
+            && let "configuration::get" | "configuration::set" = function_id
+        {
+            let mut others = self.others.lock().unwrap();
+            if function_id == "configuration::set" {
+                others.insert(id.to_string(), data["value"].clone());
+                return Ok(json!({ "ok": true }));
+            }
+            let missing = json!({ "code": "NOT_FOUND", "message": "no such entry" });
+            return others
+                .get(id)
+                .map(|it| json!({ "value": it }))
+                .ok_or(missing);
+        }
         match function_id {
+            // As the engine: with its variables in their places, unless asked raw.
+            "configuration::get" if data["raw"] != true => {
+                let read = configuration.to_string().replace("${SECRET}", SECRET);
+                if let Some(next) = self.changes_to.lock().unwrap().take() {
+                    *configuration = next;
+                }
+                Ok(json!({ "value": serde_json::from_str::<Value>(&read).unwrap() }))
+            }
             "configuration::get" => Ok(json!({ "value": *configuration })),
             "configuration::ensure" => {
                 *lost_the_schema = false;
@@ -159,6 +211,11 @@ impl Bus {
                 Ok(json!({ "ok": true }))
             }
             _ => {
+                if let Some(when) = self.whens.lock().unwrap().get(function_id)
+                    && data[when["field"].as_str().unwrap()] == when["value"]
+                {
+                    return Ok(when["answer"].clone());
+                }
                 let answers = self.answers.lock().unwrap();
                 let answer = answers.get(function_id).cloned();
                 if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
@@ -174,10 +231,14 @@ impl Bus {
     pub async fn start(configuration: Value) -> (Arc<Self>, String) {
         let bus = Arc::new(Self {
             configuration: Mutex::new(configuration),
+            others: Mutex::default(),
             answers: Mutex::default(),
+            whens: Mutex::default(),
             asked: Mutex::default(),
+            slow: Mutex::default(),
             takes: Mutex::default(),
             lost_the_schema: Mutex::default(),
+            changes_to: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
             drawn: Mutex::default(),
@@ -219,6 +280,16 @@ impl Bus {
                     };
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
                     if let Some(answer) = bus.take(&frame) {
+                        let function_id = answer["function_id"].as_str().unwrap_or_default();
+                        let slow = bus.slow.lock().unwrap().get(function_id).copied();
+                        if let Some(slow) = slow {
+                            let to_workers = bus.to_workers.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(slow).await;
+                                let _ = to_workers.send(Some(answer));
+                            });
+                            continue;
+                        }
                         let takes = *bus.takes.lock().unwrap();
                         tokio::time::sleep(takes).await;
                         let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;

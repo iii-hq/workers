@@ -105,6 +105,67 @@ async fn stub_upstream(messages_response: &'static str) -> StubUpstream {
     }
 }
 
+/// A gateway that lists ids and limits only, as several do, and keeps every
+/// Messages body it receives.
+async fn bare_gateway(
+    models: &'static [&'static str],
+) -> (StubUpstream, Arc<std::sync::Mutex<Vec<Value>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bodies.clone();
+    let handle = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 8192];
+                // The whole request: headers, then `content-length` bytes.
+                let (head, body) = loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let want = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, len)| len.trim().parse().ok())
+                        .unwrap_or(0);
+                    if body.len() >= want {
+                        break (head.to_string(), body.to_string());
+                    }
+                };
+                let response = if head.starts_with("GET /v1/models") {
+                    let rows: Vec<Value> = models
+                        .iter()
+                        .map(|id| json!({ "id": id, "max_input_tokens": 200_000, "max_tokens": 64_000 }))
+                        .collect();
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{}",
+                        json!({ "data": rows })
+                    )
+                } else {
+                    seen.lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body).expect("a JSON body"));
+                    STUB_SSE.to_string()
+                };
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    let url = format!("http://{addr}/v1/messages");
+    (StubUpstream { url, handle }, bodies)
+}
+
 // ── boot + config ───────────────────────────────────────────────────────────
 
 /// Boot router + provider on one engine; wait until the provider is listed.
@@ -269,6 +330,137 @@ async fn chat_streams_end_to_end_with_cost_fill() {
     assert_eq!(last["type"], "done");
     assert_eq!(last["message"]["content"][0]["text"], "Hello");
     assert_eq!(last["message"]["native_stop_reason"], "end_turn");
+
+    consumer.shutdown();
+    router_iii.shutdown();
+    provider_iii.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bare_gateway_row_offers_its_efforts_and_the_chosen_one_is_sent() {
+    let engine = engine_or_skip!();
+    let (stub, bodies) = bare_gateway(&[
+        "claude-opus-5-6",
+        "claude-sonnet-5-5",
+        "claude-opus-5",
+        "claude-mystery-9",
+    ])
+    .await;
+    let (router_iii, provider_iii) = boot_stack(&engine.url).await;
+    configure_stub_key(&router_iii, &stub.url).await;
+    refresh_and_wait(&router_iii, &provider_iii, "claude-opus-5-6").await;
+
+    // What the picker reads: the model's own levels, from the router's file.
+    let list = call(
+        &router_iii,
+        "router::models::list",
+        json!({ "provider": "anthropic" }),
+    )
+    .await
+    .unwrap();
+    let row = |id: &str| {
+        let rows = list["models"].as_array().unwrap();
+        rows.iter().find(|m| m["id"] == id).unwrap().clone()
+    };
+    let efforts: Vec<Value> = row("claude-opus-5-6")["reasoning_efforts"]
+        .as_array()
+        .expect("efforts listed")
+        .iter()
+        .map(|e| e["effort"].clone())
+        .collect();
+    assert_eq!(efforts, ["low", "medium", "high", "xhigh", "max"]);
+    // A model nobody knows stays unknown instead of getting invented levels.
+    assert!(row("claude-mystery-9").get("reasoning_efforts").is_none());
+
+    let consumer = register_worker(&engine.url, test_init_options());
+    let max = json!({ "reasoning_effort": "max" });
+    for (model, options, thinking_level, thinking, effort) in [
+        ("claude-opus-5-6", max, None, "adaptive", json!("max")),
+        (
+            "claude-opus-5-6",
+            json!({}),
+            Some("high"),
+            "adaptive",
+            json!("high"),
+        ),
+        // Opus 5.6 always thinks: off is its lowest effort, never `disabled`.
+        (
+            "claude-opus-5-6",
+            json!({}),
+            Some("off"),
+            "adaptive",
+            json!("low"),
+        ),
+        (
+            "claude-sonnet-5-5",
+            json!({}),
+            Some("off"),
+            "between_tools",
+            Value::Null,
+        ),
+        (
+            "claude-opus-5",
+            json!({}),
+            Some("off"),
+            "disabled",
+            Value::Null,
+        ),
+        // No level named: what this gateway was sent before it had levels.
+        ("claude-opus-5-6", json!({}), None, "", Value::Null),
+    ] {
+        let (writer_ref, _frames, pump) = consumer_channel(&consumer).await;
+        let mut payload = json!({
+            "writer_ref": writer_ref,
+            "model": model,
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+            "provider_options": { "anthropic": options },
+        });
+        if let Some(level) = thinking_level {
+            payload["thinking_level"] = json!(level);
+        }
+        let res = consumer
+            .call(CallRequest {
+                function_id: "router::chat".into(),
+                payload,
+                action: None,
+                timeout_ms: Some(30_000),
+            })
+            .await
+            .expect("chat succeeds");
+        assert_eq!(res["ok"], true, "chat response: {res}");
+        let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+        let body = bodies.lock().unwrap().pop().expect("a request upstream");
+        assert_eq!(body["output_config"]["effort"], effort, "{body}");
+        let sent = body["thinking"]["type"].as_str().unwrap_or_default();
+        assert_eq!(sent, thinking, "{body}");
+    }
+
+    // A misspelt level is refused with the ones to choose from, before the gateway.
+    let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
+    let res = consumer
+        .call(CallRequest {
+            function_id: "router::chat".into(),
+            payload: json!({
+                "writer_ref": writer_ref,
+                "model": "claude-opus-5-6",
+                "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+                "provider_options": { "anthropic": { "reasoning_effort": "hihg" } },
+            }),
+            action: None,
+            timeout_ms: Some(30_000),
+        })
+        .await
+        .expect("the chat answers");
+    assert_eq!(res["ok"], false, "chat response: {res}");
+    let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+    let last = frames
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("an error frame");
+    assert!(last.contains("low, medium, high, xhigh, max"), "{last}");
+    assert!(bodies.lock().unwrap().is_empty(), "nothing went upstream");
 
     consumer.shutdown();
     router_iii.shutdown();

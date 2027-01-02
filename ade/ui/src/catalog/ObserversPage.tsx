@@ -37,7 +37,8 @@ import {
   ShadcnTabsList,
   ShadcnTabsTrigger,
 } from '@iii-dev/console-ui'
-import { useCopyFlash } from '@iii-dev/console-ui/hooks'
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useCopyFlash, useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, Copy, CornerDownRight, Filter, Radio, RefreshCw, Trash2, Zap } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeCron, nextCronRun, untilLabel } from './cron'
@@ -70,17 +71,16 @@ import {
 import { QueuePublish } from './QueuePublish'
 import { SchemaTable } from './SchemaTable'
 import { pretty } from './schema'
-import { narrowToWorker, workerCounts } from './worker-filter'
 import {
   CatalogListSkeleton,
   CatalogRow,
   CatalogShell,
+  ChoiceFilter,
   DocHead,
   DocTile,
   EmptyDoc,
   ErrorNote,
   Facts,
-  ChoiceFilter,
   FamilyIcon,
   FoldAllButton,
   GroupHeader,
@@ -95,6 +95,7 @@ import {
   TreeRow,
   useGroupToggle,
 } from './widgets'
+import { narrowToWorker, workerCounts } from './worker-filter'
 
 type Selection =
   | { kind: 'function'; function_id: string; namespace: string }
@@ -119,6 +120,7 @@ export function ObserversPage({
   onRequestClose?: () => void
   commands?: PageCommandsApi
 }) {
+  const format = useDateTimeFormat()
   const [showInternal, setShowInternal] = useState(false)
   const [search, setSearch] = useState('')
   const [worker, setWorker] = useState<string | null>(null)
@@ -199,11 +201,13 @@ export function ObserversPage({
 
     const groups = [...sources.values()].map((source) => ({
       source,
-      observers: (bySource.get(functionKey(source)) ?? []).sort((a, b) => summarize(a).localeCompare(summarize(b))),
+      observers: (bySource.get(functionKey(source)) ?? []).sort((a, b) =>
+        summarize(a, format).localeCompare(summarize(b, format)),
+      ),
     }))
     plumbing.sort((a, b) => a.target.function_id.localeCompare(b.target.function_id))
     return { groups, plumbing }
-  }, [catalog.data, functionsById, showInternal])
+  }, [catalog.data, functionsById, showInternal, format])
   const allGroups = partitioned.groups
   // From the finished groups, so a heading synthesized for an observer in
   // another namespace is told apart from the listed copy.
@@ -230,7 +234,7 @@ export function ObserversPage({
           (o) =>
             o.target.function_id.toLowerCase().includes(needle) ||
             (o.worker.worker_name ?? '').toLowerCase().includes(needle) ||
-            summarize(o).toLowerCase().includes(needle),
+            summarize(o, format).toLowerCase().includes(needle),
         )
       })
       .sort((a, b) => {
@@ -242,7 +246,7 @@ export function ObserversPage({
         if (count !== 0) return count
         return a.source.function_id.localeCompare(b.source.function_id)
       })
-  }, [allGroups, worker, search])
+  }, [allGroups, worker, search, format])
 
   const shownObservers = groups.reduce((n, g) => n + g.observers.length, 0)
   const totalObservers = allGroups.reduce((n, g) => n + g.observers.length, 0)
@@ -920,7 +924,7 @@ function ObserverOverview({ observer, description }: { observer: ObserverInfo; d
           { label: 'Namespace', value: observer.namespace, mono: true },
           {
             label: 'Created',
-            value: observer.created_at_ms ? new Date(observer.created_at_ms).toLocaleString() : '—',
+            value: observer.created_at_ms ? formatDateTime(observer.created_at_ms) : '—',
           },
         ]}
       />
@@ -947,7 +951,7 @@ function FamilyFacts({ observer }: { observer: ObserverInfo }) {
           {
             label: 'Next run',
             value: next
-              ? `${untilLabel(next, now)} · ${next.toLocaleTimeString()}`
+              ? `${untilLabel(next, now)} · ${formatDateTime(next, { date: false })}`
               : 'Not derivable: the expression restricts dates or weekdays',
           },
         ]}

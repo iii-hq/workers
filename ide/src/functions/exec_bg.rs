@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use crate::background::{self, Background, Owner, StreamWriter};
 use crate::calls::{CallFwd, IiiCallFwd};
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
@@ -9,17 +10,16 @@ use crate::exec::host::{build_command, parse_argv};
 use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
-use crate::jobs::{self, JobHandle, JobRecord, JobStatus};
+use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
 use crate::target::Target;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
-/// Grace for joining a host job's stdout/stderr drain tasks after the child has
-/// exited. A process-group kill closes the pipes so the drains finish at once;
-/// this only bounds the pathological case where the direct child exited but a
-/// grandchild inherited and still holds the pipe — there the job finalizes
-/// (freeing its slot) instead of wedging forever.
+/// How long a host job outlives its command, and then a kill, while something
+/// still holds its output. A process-group kill closes the pipes at once; this
+/// bounds what the command left behind out of the group's reach, or of anyone's
+/// interest: the job ends (freeing its slot) instead of wedging forever.
 const DRAIN_GRACE_MS: u64 = if cfg!(test) { 2_000 } else { 10_000 };
 
 /// Slack added to a sandbox job's in-VM `timeout_ms` to form the client-side RPC
@@ -36,6 +36,15 @@ const STOP_POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1_
 /// SIGSTOP and SIGCONT.
 const STOPPED_GRACE: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 30_000 });
 
+/// How often what a job left running is looked for, once the job itself ended.
+#[cfg(unix)]
+const LEFT_POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 1_000 });
+
+/// How long a job the person stops may take to end after SIGTERM, for a server
+/// to close what it holds, before it is killed.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 3_000 });
+
 /// While a job runs, its record holds only this many of the newest bytes of each
 /// stream. `shell::status` then stays small enough to reach an agent and to poll:
 /// the harness replaces a result over 256 KiB, status included, with a marker, and
@@ -43,6 +52,23 @@ const STOPPED_GRACE: Duration = Duration::from_millis(if cfg!(test) { 1_000 } el
 /// and 6 bytes of JSON, so two streams of this size reach about 213 KB at worst. The
 /// first `max_output_bytes` replace it when the job ends.
 const LIVE_OUTPUT_BYTES: usize = 8 * 1024;
+
+/// What the person's Chat shows of a job, when a harness session owns it.
+fn background_of(
+    owner: Option<Owner>,
+    chosen: bool,
+    record: &JobRecord,
+) -> Option<Arc<Background>> {
+    owner.map(|owner| {
+        Background::new(
+            owner,
+            &record.id,
+            chosen,
+            record.started_at_ms,
+            &record.argv,
+        )
+    })
+}
 
 fn resolve_job_id(job_id: Option<String>) -> Result<String, String> {
     match job_id {
@@ -55,7 +81,7 @@ fn resolve_job_id(job_id: Option<String>) -> Result<String, String> {
 pub async fn handle(
     cfg: Arc<ShellConfig>,
     iii: iii_sdk::IIIClient,
-    req: ExecBgRequest,
+    mut req: ExecBgRequest,
 ) -> Result<ExecBgResponse, String> {
     // Field-level type errors (wrong-type `command`, non-string `args[i]`,
     // bad `target.kind`) come from the per-field deserializers in
@@ -86,11 +112,12 @@ pub async fn handle(
         &cfg,
     )
     .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    let owner = owner_of(&mut req);
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
 
     match req.target {
-        Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,
+        Target::Host => spawn_host_job(owner, req.job_id, cfg, argv, overrides).await,
         Target::Sandbox { sandbox_id } => {
             // cwd/env/stdin are host-only — the sandbox::exec payload does not
             // forward them. Reject loudly (S210 in the message) rather than
@@ -110,29 +137,53 @@ pub async fn handle(
             // (zero leaves background host jobs unbounded).
             let resolved = cfg.resolve_timeout(req.timeout_ms);
             let fwd: Arc<dyn CallFwd> = Arc::new(IiiCallFwd::new(iii));
-            spawn_sandbox_job(
-                req.session_id,
-                req.job_id,
-                cfg,
-                fwd,
-                sandbox_id,
-                argv,
-                resolved,
-            )
-            .await
+            spawn_sandbox_job(owner, req.job_id, cfg, fwd, sandbox_id, argv, resolved).await
         }
     }
 }
 
+/// The session the call names, and what the person's Chat may show of the job.
+pub(crate) fn owner_of(req: &mut ExecBgRequest) -> Option<Owner> {
+    Some(Owner {
+        session_id: req.session_id.take()?,
+        function_call_id: req.function_call_id.take(),
+        description: req.description.take(),
+        vouched: req.vouched,
+    })
+}
+
+/// Where a call the harness makes for a session names it
+/// (`harness/src/clients/engine.rs`).
+const SESSION_STAMP: &str = "__harness_session";
+
+/// `req`, saying whether the harness vouches for its session: only then does the
+/// job show in that session's Chat. The payload alone may be an agent's, through
+/// a script or a schedule, or an older harness's, which has no stamp: it still
+/// ends the job with that session, and nothing else. The call's `metadata` is a
+/// worker's to write: this stops an agent's tools, not a connection of its own.
+pub fn vouched(mut req: ExecBgRequest, metadata: Option<&serde_json::Value>) -> ExecBgRequest {
+    let said = metadata.and_then(|metadata| metadata.get(SESSION_STAMP)?.as_str());
+    req.vouched = said.is_some() && said == req.session_id.as_deref();
+    req
+}
+
 pub(crate) async fn spawn_host_job(
-    owner_session_id: Option<String>,
+    owner: Option<Owner>,
     job_id: Option<String>,
     cfg: Arc<ShellConfig>,
     argv: Vec<String>,
     overrides: ExecOverrides,
 ) -> Result<ExecBgResponse, String> {
+    let chosen = job_id.is_some();
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
+    // Without one of its own it starts in the worker's.
+    let cwd = match cmd.as_std().get_current_dir() {
+        Some(dir) => Some(dir.to_path_buf()),
+        None => std::env::current_dir().ok(),
+    };
+    // Where a link leads now, not later.
+    let cwd = cwd.map(|dir| dir.canonicalize().unwrap_or(dir));
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -144,7 +195,9 @@ pub(crate) async fn spawn_host_job(
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stopped_by: None,
     };
+    let background = background_of(owner, chosen, &record);
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
     let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
@@ -156,7 +209,8 @@ pub(crate) async fn spawn_host_job(
             finalized: false,
             child: Some(child),
             host_pid,
-            owner_session_id,
+            background: background.clone(),
+            cwd,
         })
     })
     .await?;
@@ -179,9 +233,9 @@ pub(crate) async fn spawn_host_job(
     let kill_notify = jobs::register_kill_signal(&id);
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
-        // when this task ends (any path — completion, early return, or panic),
-        // which is exactly when the job leaves the Running state.
-        let _running_guard = running_guard;
+        // when the job leaves the Running state, or with this task (an early
+        // return, a panic).
+        let running_guard = running_guard;
         let handle = match jobs::get(&id_clone).await {
             Some(h) => h,
             None => {
@@ -189,6 +243,10 @@ pub(crate) async fn spawn_host_job(
                 return;
             }
         };
+
+        if let Some(background) = &background {
+            background::follow(handle.clone(), background.clone());
+        }
 
         // Take the child and pipes together before starting the drains. The
         // finalize task owns the process without holding its handle lock.
@@ -200,34 +258,43 @@ pub(crate) async fn spawn_host_job(
         // once the child fills one pipe's ~64 KiB buffer before closing
         // the other. Each drain publishes into the record as output arrives, so
         // shell::status shows a running job's output so far.
-        let stdout_task = stdout_pipe.map(|mut out| {
+        let mut stdout_task = stdout_pipe.map(|mut out| {
             let job = handle.clone();
+            let writer = StreamWriter::new(background.clone());
             tokio::spawn(async move {
-                drain_to_record(&mut out, limit, &job, |r| {
+                drain_to_record(&mut out, limit, &job, writer, |r| {
                     (&mut r.stdout, &mut r.stdout_truncated)
                 })
                 .await
             })
         });
-        let stderr_task = stderr_pipe.map(|mut err| {
+        let mut stderr_task = stderr_pipe.map(|mut err| {
             let job = handle.clone();
+            let writer = StreamWriter::new(background.clone());
             tokio::spawn(async move {
-                drain_to_record(&mut err, limit, &job, |r| {
+                drain_to_record(&mut err, limit, &job, writer, |r| {
                     (&mut r.stderr, &mut r.stderr_truncated)
                 })
                 .await
             })
         });
 
-        // Race the child's exit against (a) the hard cap, (b) an external kill
-        // request (shell::kill / shutdown sweep, delivered via `kill_notify`) and
-        // (c) the job staying stopped. On any trigger we kill the child's WHOLE
-        // process group while we still own the un-reaped Child — so the pid/pgid
-        // cannot have been reused and grandchildren die too — then loop back to
-        // reap via wait(). The `if` guards make these arms fire at most once.
+        // Race the job's end against (a) the hard cap, (b) an external kill
+        // request (shell::kill / shutdown sweep, delivered via `kill_notify`),
+        // (c) the person's stop, which leaves the job a moment to end by itself,
+        // and (d) the job staying stopped. On any of them we signal the child's WHOLE
+        // process group, so what it started goes too, and wait on for the end.
+        //
+        // The command ends before its job does when something it started holds
+        // the output (`npm run dev &`), at most by a grace: an agent waits for the
+        // command, and the job ends for it. While anything of the group runs, the
+        // job goes on for the person, who sees it and can stop it. Until then the
+        // command stays un-reaped: its number is still the group's, which can be
+        // signalled.
         let mut kill_reason: Option<String> = None;
         let mut killed_by_request = false;
-        let exit_status = if let Some(mut ch) = child {
+        let mut stopped_by: Option<StoppedBy> = None;
+        let (exit_status, left) = if let Some(mut ch) = child {
             let pid = ch.id();
             // cap_ms == 0 → unbounded: a future that never resolves, so the cap
             // arm never fires and only natural exit / shell::kill ends the job.
@@ -241,46 +308,64 @@ pub(crate) async fn spawn_host_job(
             tokio::pin!(cap);
             let stopped = stayed_stopped(pid);
             tokio::pin!(stopped);
+            let mut exited_at: Option<Instant> = None;
             loop {
-                tokio::select! {
-                    r = ch.wait() => break r.ok(),
-                    _ = &mut cap, if kill_reason.is_none() && !killed_by_request => {
+                let asked = kill_reason.is_some() || killed_by_request;
+                let cue = tokio::select! {
+                    _ = has_ended(&mut ch), if exited_at.is_none() => {
+                        exited_at = Some(Instant::now());
+                        continue;
+                    }
+                    _ = closed([&stdout_task, &stderr_task], exited_at), if exited_at.is_some() => {
+                        break;
+                    }
+                    _ = &mut cap, if !asked => Cue::Cap,
+                    _ = kill_notify.notified(), if !asked => Cue::Kill,
+                    _ = stop_asked(background.as_deref()), if !asked => Cue::Stop,
+                    signal = &mut stopped, if !asked => Cue::StayedStopped(signal),
+                };
+                // It had ended. What still holds its output left the group, out
+                // of reach, and nobody is to wait for that any more.
+                if exited_at.is_some() && !group_runs(pid).await {
+                    break;
+                }
+                match cue {
+                    Cue::Cap => {
                         kill_reason = Some(format!(
                             "background job exceeded the host hard cap of {cap_ms}ms and was killed"
                         ));
-                        #[cfg(unix)]
-                        crate::exec::host::kill_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                        stopped_by = Some(StoppedBy::Timeout);
                     }
-                    _ = kill_notify.notified(), if kill_reason.is_none() && !killed_by_request => {
+                    Cue::StayedStopped(signal) => kill_reason = Some(stopped_note(signal)),
+                    Cue::Kill => killed_by_request = true,
+                    Cue::Stop => {
                         killed_by_request = true;
                         #[cfg(unix)]
-                        crate::exec::host::kill_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
-                    }
-                    signal = &mut stopped, if kill_reason.is_none() && !killed_by_request => {
-                        kill_reason = Some(stopped_note(signal));
-                        #[cfg(unix)]
-                        crate::exec::host::kill_process_group(pid);
-                        #[cfg(not(unix))]
-                        ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                        ask_group_to_end(pid, &kill_notify).await;
                     }
                 }
+                #[cfg(unix)]
+                crate::exec::host::kill_process_group(pid);
+                #[cfg(not(unix))]
+                ch.start_kill()
+                    .unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                // What was held open closes now, and has its moment to.
+                exited_at = exited_at.map(|_| Instant::now());
+            }
+            let killed = kill_reason.is_some() || killed_by_request;
+            if cfg!(unix) && !killed && background.is_some() && group_runs(pid).await {
+                (pid.and_then(crate::exec::host::exit_status), Some(ch))
+            } else {
+                (ch.wait().await.ok(), None)
             }
         } else {
-            None
+            (None, None)
         };
 
-        // Join the drains under a bounded grace. After a group-kill the pipes
-        // close so these complete at once; the grace only bites the pathological
-        // case where the direct child exited naturally but a grandchild still
-        // holds the pipe open — there we abort the reader (freeing the fd) and
-        // report what we have as truncated, so the job finalizes and frees its
-        // concurrency slot instead of wedging forever.
-        let (stdout_kept, stderr_kept) =
-            tokio::join!(join_drain(stdout_task), join_drain(stderr_task));
+        let (stdout_kept, stderr_kept) = tokio::join!(
+            take_drained(&mut stdout_task, left.is_some()),
+            take_drained(&mut stderr_task, left.is_some())
+        );
 
         // Single finalize critical section: status, exit_code, output and
         // finished_at_ms are published together, after the drains' last write. Only
@@ -300,6 +385,12 @@ pub(crate) async fn spawn_host_job(
                 }
             };
         }
+        // A job that ended before the stop reached it was not stopped; what it
+        // left running still is.
+        h.record.stopped_by = match h.record.status {
+            JobStatus::Killed => h.record.stopped_by.or(stopped_by),
+            _ => h.record.stopped_by.filter(|_| left.is_some()),
+        };
         h.record.exit_code = exit_status.and_then(|s| s.code());
         let record = &mut h.record;
         publish_kept(
@@ -310,31 +401,97 @@ pub(crate) async fn spawn_host_job(
             (&mut record.stderr, &mut record.stderr_truncated),
             stderr_kept,
         );
+        if let Some(background) = &h.background {
+            if left.is_some() {
+                background.leaves_running();
+            } else {
+                background.ended(exit_status.and_then(exit_signal), kill_reason.as_deref());
+            }
+        }
+        let record = &mut h.record;
         if let Some(note) = kill_reason {
             // Append the cause without discarding any stderr the child emitted
             // before it was killed.
-            if !h.record.stderr.is_empty() {
-                h.record.stderr.push('\n');
+            if !record.stderr.is_empty() {
+                record.stderr.push('\n');
             }
-            h.record.stderr.push_str(&note);
+            record.stderr.push_str(&note);
         }
-        if h.record.finished_at_ms.is_none() {
-            h.record.finished_at_ms = Some(jobs::now_ms());
+        if record.finished_at_ms.is_none() {
+            record.finished_at_ms = Some(jobs::now_ms());
         }
         h.finalized = true;
         let finished = h.record.clone();
         drop(h);
-        jobs::unregister_kill_signal(&id_clone);
+        if left.is_none() {
+            jobs::unregister_kill_signal(&id_clone);
+        }
+        // The agent's job is over, and its slot free, whatever it left running.
+        drop(running_guard);
         // Announce AFTER the lock is released: a slow subscriber must never
         // hold up the job that woke it, or the next job's finalize.
+        #[cfg(unix)]
+        if let (Some(child), Some(background)) = (left, &background) {
+            tokio::join!(
+                crate::job_events::fire(&finished),
+                watch_left(
+                    child,
+                    &handle,
+                    background,
+                    &kill_notify,
+                    [stdout_task, stderr_task]
+                )
+            );
+            jobs::unregister_kill_signal(&id_clone);
+            return;
+        }
         crate::job_events::fire(&finished).await;
     });
 
     Ok(ExecBgResponse { job_id: id, argv })
 }
 
+/// Stays with what a job left running in its process group, for the person: its
+/// output goes on, and it ends by itself, by their stop or by a kill.
+#[cfg(unix)]
+async fn watch_left(
+    mut child: tokio::process::Child,
+    handle: &Mutex<JobHandle>,
+    background: &Background,
+    kill_notify: &tokio::sync::Notify,
+    drains: [Option<tokio::task::JoinHandle<KeptOutput>>; 2],
+) {
+    let pid = child.id();
+    let asked = tokio::select! {
+        _ = crate::exec::host::group_ended(pid, LEFT_POLL) => false,
+        _ = stop_asked(Some(background)) => {
+            ask_group_to_end(pid, kill_notify).await;
+            true
+        }
+        _ = kill_notify.notified() => true,
+    };
+    if asked {
+        crate::exec::host::kill_process_group(pid);
+    }
+    // What the group wrote last is on its way; a daemon outside it may hold the
+    // output for ever.
+    let [stdout_task, stderr_task] = &drains;
+    closed([stdout_task, stderr_task], Some(Instant::now())).await;
+    for mut drain in drains {
+        take_drained(&mut drain, false).await;
+    }
+    let mut h = handle.lock().await;
+    if !asked {
+        h.record.stopped_by = None;
+    }
+    let status = pid.and_then(crate::exec::host::exit_status);
+    background.ended(status.and_then(exit_signal), None);
+    drop(h);
+    let _ = child.wait().await;
+}
+
 pub(crate) async fn spawn_sandbox_job(
-    owner_session_id: Option<String>,
+    owner: Option<Owner>,
     job_id: Option<String>,
     cfg: Arc<ShellConfig>,
     fwd: Arc<dyn CallFwd>,
@@ -342,6 +499,7 @@ pub(crate) async fn spawn_sandbox_job(
     argv: Vec<String>,
     timeout_ms: u64,
 ) -> Result<ExecBgResponse, String> {
+    let chosen = job_id.is_some();
     let id = resolve_job_id(job_id)?;
     let record = JobRecord {
         id: id.clone(),
@@ -354,7 +512,9 @@ pub(crate) async fn spawn_sandbox_job(
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stopped_by: None,
     };
+    let background = background_of(owner, chosen, &record);
     // For sandbox jobs, child is None — there is no local OS process.
     // The concurrency cap (max_concurrent_jobs) covers both backends
     // uniformly via the running-status count in try_reserve_and_insert.
@@ -365,7 +525,8 @@ pub(crate) async fn spawn_sandbox_job(
             finalized: false,
             child: None,
             host_pid: None,
-            owner_session_id,
+            background: background.clone(),
+            cwd: None,
         },
         cfg.max_concurrent_jobs,
     )
@@ -374,6 +535,11 @@ pub(crate) async fn spawn_sandbox_job(
 
     let id_clone = id.clone();
     let argv_for_payload = argv.clone();
+    if let Some(background) = &background
+        && let Some(handle) = jobs::get(&id).await
+    {
+        background::follow(handle, background.clone());
+    }
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge (see the
         // host path); dropped when this task ends, i.e. when the job finalizes.
@@ -412,7 +578,7 @@ pub(crate) async fn spawn_sandbox_job(
                             h.record.finished_at_ms = Some(jobs::now_ms());
                         }
                     }
-                    h.finalized = true;
+                    finish_sandbox(&mut h);
                     let finished = h.record.clone();
                     drop(h);
                     crate::job_events::fire(&finished).await;
@@ -442,6 +608,7 @@ pub(crate) async fn spawn_sandbox_job(
                         h.record.stderr_truncated = p.stderr_truncated;
                         h.record.exit_code = p.exit_code;
                         if !already_killed {
+                            h.record.stopped_by = p.timed_out.then_some(StoppedBy::Timeout);
                             h.record.status = if p.timed_out {
                                 JobStatus::Killed
                             } else if p.exit_code == Some(0) {
@@ -464,7 +631,9 @@ pub(crate) async fn spawn_sandbox_job(
                     // The adapter reports an in-VM timeout as an S200 error,
                     // not `timed_out: true`; it is the same kill.
                     let mapped = crate::scode::map_iii_err(&err, ExecError::new);
-                    h.record.status = if is_engine_timeout(&mapped) {
+                    let timed_out = is_engine_timeout(&mapped);
+                    h.record.stopped_by = timed_out.then_some(StoppedBy::Timeout);
+                    h.record.status = if timed_out {
                         JobStatus::Killed
                     } else {
                         JobStatus::Failed
@@ -481,13 +650,114 @@ pub(crate) async fn spawn_sandbox_job(
         if !already_killed {
             h.record.finished_at_ms = Some(jobs::now_ms());
         }
-        h.finalized = true;
+        finish_sandbox(&mut h);
         let finished = h.record.clone();
         drop(h);
         crate::job_events::fire(&finished).await;
     });
 
     Ok(ExecBgResponse { job_id: id, argv })
+}
+
+/// The record of a sandbox job is final. Its output comes at once, with the
+/// answer, so the person's Chat gets it here: stdout, then stderr.
+fn finish_sandbox(h: &mut JobHandle) {
+    if let Some(background) = &h.background {
+        for text in [&h.record.stdout, &h.record.stderr] {
+            StreamWriter::new(Some(background.clone())).write(text.as_bytes());
+        }
+        background.ended(None, None);
+    }
+    h.finalized = true;
+}
+
+/// Resolves when the person asks for the stop of a job they can see; never for
+/// any other.
+async fn stop_asked(background: Option<&Background>) {
+    match background {
+        Some(background) => background.stop_asked().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Why a job is ended before its time.
+enum Cue {
+    Cap,
+    Kill,
+    Stop,
+    StayedStopped(i32),
+}
+
+/// Resolves when the command has ended. On unix it is left un-reaped.
+async fn has_ended(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Some(pid) = child.id() else { return };
+        // Before the first look, so an end in between is heard.
+        let mut ended = signal(SignalKind::child()).ok();
+        while !crate::exec::host::has_exited(pid) {
+            let heard = async {
+                match &mut ended {
+                    Some(ended) => ended.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(1), heard).await;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child.wait().await;
+}
+
+/// Resolves when nothing holds the output open any more, or [`DRAIN_GRACE_MS`]
+/// after the command ended: a job whose command left a daemon behind must end,
+/// and free its concurrency slot, instead of wedging forever.
+async fn closed(
+    drains: [&Option<tokio::task::JoinHandle<KeptOutput>>; 2],
+    exited_at: Option<Instant>,
+) {
+    let grace = Duration::from_millis(DRAIN_GRACE_MS);
+    while drains
+        .iter()
+        .any(|drain| drain.as_ref().is_some_and(|drain| !drain.is_finished()))
+        && exited_at.is_none_or(|at| at.elapsed() < grace)
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether anything runs in the job's process group. Neither the command nor
+/// its output says so: in `cd app && server > server.log` the shell dies of the
+/// signal at once, with the pipes, while the server is still closing.
+async fn group_runs(pid: Option<u32>) -> bool {
+    match pid {
+        Some(pid) => crate::exec::host::group_runs(pid).await,
+        None => false,
+    }
+}
+
+/// The person's stop: SIGTERM to the job's process group, and [`STOP_GRACE`] for
+/// it to end, unless a kill comes first.
+#[cfg(unix)]
+async fn ask_group_to_end(pid: Option<u32>, kill_notify: &tokio::sync::Notify) {
+    crate::exec::host::terminate_process_group(pid);
+    tokio::select! {
+        _ = crate::exec::host::group_ended(pid, Duration::from_millis(50)) => {}
+        _ = tokio::time::sleep(STOP_GRACE) => {}
+        _ = kill_notify.notified() => {}
+    }
+}
+
+/// The signal that ended a process, if one did.
+fn exit_signal(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
 }
 
 /// Resolves with the stop signal once `pid` has stayed stopped for
@@ -522,25 +792,25 @@ fn stopped_note(signal: i32) -> String {
 /// What a stream leaves for its job's end: the kept text, and whether it was cut.
 type KeptOutput = (String, bool);
 
-/// Join one drain task under [`DRAIN_GRACE_MS`]; `None` when it had to be
-/// aborted. On grace expiry (a grandchild is holding the pipe open after the
-/// child exited) the reader task is aborted to release its file descriptor, so
-/// the owning job can still finalize with the output published so far.
-async fn join_drain(task: Option<tokio::task::JoinHandle<KeptOutput>>) -> Option<KeptOutput> {
-    let Some(mut task) = task else {
+/// What a drain task kept; `None` when something still holds the pipe open
+/// ([`closed`]) and the output published so far stands. The reader task goes then,
+/// to release its file descriptor, unless it is to `read_on`: what the job left
+/// running would fail at its next write to a pipe nobody reads.
+async fn take_drained(
+    task: &mut Option<tokio::task::JoinHandle<KeptOutput>>,
+    read_on: bool,
+) -> Option<KeptOutput> {
+    if read_on && task.as_ref().is_some_and(|task| !task.is_finished()) {
+        return None;
+    }
+    let Some(task) = task.take() else {
         return Some(KeptOutput::default());
     };
-    let grace = Duration::from_millis(DRAIN_GRACE_MS);
-    match tokio::time::timeout(grace, &mut task).await {
-        Ok(joined) => joined.ok(),
-        Err(_) => {
-            task.abort();
-            // Wait it out: an abort lands at the next await, and a write after this
-            // point would overwrite what finalize adds to the record.
-            let _ = task.await;
-            None
-        }
-    }
+    // One that finished keeps what it returned. Waited out: an abort lands at
+    // the next await, and a write after this point would overwrite what finalize
+    // adds to the record.
+    task.abort();
+    task.await.ok()
 }
 
 /// A stream's final text. Without kept output, what the record shows so far stands,
@@ -573,6 +843,7 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
     reader: &mut R,
     limit: usize,
     job: &Mutex<JobHandle>,
+    mut writer: StreamWriter,
     field: fn(&mut JobRecord) -> (&mut String, &mut bool),
 ) -> KeptOutput {
     let mut buf = Vec::new();
@@ -583,6 +854,8 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                // Before the wait below, where an abort may land.
+                writer.write(&chunk[..n]);
                 let take = n.min(limit.saturating_sub(buf.len()));
                 buf.extend_from_slice(&chunk[..take]);
                 truncated |= take < n;
@@ -592,6 +865,10 @@ async fn drain_to_record<R: AsyncReadExt + Unpin>(
                 }
                 let live = live_tail(&newest);
                 let mut h = job.lock().await;
+                // Final: what comes now is of what the job left running.
+                if h.finalized {
+                    continue;
+                }
                 let (text, flag) = field(&mut h.record);
                 *text = String::from_utf8_lossy(live).into_owned();
                 *flag = truncated || live.len() < buf.len();

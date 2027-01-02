@@ -1,13 +1,15 @@
+import { ALL_COMPONENTS } from '@iii-dev/native-ui-web'
 import { HOST_CATALOG, HostTree, type NodeView } from '@iii-dev/native-ui-web/host'
 import { parseMarkdown } from '@iii-dev/native-ui-web/markdown'
 import { describe, expect, it } from 'vitest'
 import { llmsFullTxt, llmsTxt } from '@/lib/agents'
 import { anchorOf } from '@/lib/anchor'
-import { catalog, GROUPS, SUMMARY, slugOf, WEB_CATALOG, webDraws } from '@/lib/catalog'
+import { catalog, GROUPS, SINCE, SUMMARY, slugOf, WEB_CATALOG, WEB_MISSING, webDraws } from '@/lib/catalog'
 import { COMPONENT_PAGES, NAV_PAGES, PAGES, pageBody, pageByMdSlug, pageBySlug, pageMarkdown } from '@/lib/docs'
 import { examples, examplesOf } from '@/lib/examples'
 import { SITE_URL } from '@/lib/site'
 import { THUMB_CLOCK, thumbOf, thumbTypes } from '@/lib/thumbs'
+import { SINCE as SDK_SINCE } from '../../native-ui/src/generated/catalog'
 
 /** Every heading's anchor in a page's Markdown. */
 function anchors(md: string): Set<string> {
@@ -49,6 +51,12 @@ describe('pages', () => {
 })
 
 describe('catalogue', () => {
+  it('says of each piece the version that the SDK says', () => {
+    const sdk: Readonly<Record<string, number>> = SDK_SINCE
+    const other = Object.entries(SINCE).filter(([key, since]) => sdk[key] !== undefined && sdk[key] !== since)
+    expect(other).toEqual([])
+  })
+
   const types = (n: NodeView): string[] => [n.type, ...Object.values(n.slots ?? {}).flatMap((l) => l.flatMap(types))]
 
   it('has a thumbnail for every catalogue type, and nothing else', () => {
@@ -61,7 +69,7 @@ describe('catalogue', () => {
       const thumb = thumbOf(t.name)
       expect(thumb, t.name).toBeDefined()
       if (!thumb) continue
-      // A piece the web port doesn't draw yet (catalogue 5 on) has a static card made of pieces it does draw.
+      // A piece the web port doesn't draw yet (WEB_MISSING) has a static card made of pieces it does draw.
       if (webDraws(t.name)) expect(types(thumb.tree), t.name).toContain(t.name)
       else expect(types(thumb.tree).every(webDraws), t.name).toBe(true)
       expect(thumb.place, t.name).toBe(thumb.tree.type === 'Page' ? 'page' : 'inline')
@@ -71,12 +79,27 @@ describe('catalogue', () => {
     }
   })
 
-  it("stops the live previews where the web host's catalogue stops", () => {
+  it('knows what the web host draws, and previews nothing else', () => {
     expect(WEB_CATALOG).toBe(HOST_CATALOG)
-    // A piece the web host doesn't draw is shown by examples that declare its catalogue (source, no preview).
-    for (const t of catalog.types.filter((x) => !webDraws(x.name))) {
-      for (const e of examplesOf(t.name)) expect(e.catalog, e.id).toBeGreaterThan(WEB_CATALOG)
+    expect(WEB_MISSING).toEqual(
+      catalog.types
+        .map((t) => t.name)
+        .filter((name) => !ALL_COMPONENTS[name])
+        .sort(),
+    )
+    for (const e of examples) {
+      // What it imports: chat.tsx has a Message of its own.
+      const imports = e.source.match(/import \{([^}]*)\} from '@iii-dev\/native-ui'/)?.[1].split(/[\s,]+/) ?? []
+      const undrawn = WEB_MISSING.filter((name) => imports.includes(name))
+      if (e.live) expect(undrawn, e.id).toEqual([])
+      if (e.component && !webDraws(e.component)) expect(e.live, e.id).toBe(false)
     }
+    expect(examples.filter((e) => e.live && e.catalog > 4).map((e) => e.component ?? e.id)).toEqual(
+      expect.arrayContaining([
+        ...['HtmlView', 'Button', 'Scroll', 'Canvas', 'Compare', 'Blocks', 'Pin', 'api-files'],
+        ...['Ring', 'Road', 'Tiles', 'Spine', 'Timeline', 'HeatGrid', 'Chart', 'Meter', 'Lanes'],
+      ]),
+    )
   })
 
   it('links every component from the catalogue page', () => {

@@ -45,10 +45,11 @@ pub fn pricing_for(model_id: &str) -> Option<Pricing> {
 /// capability gating.
 fn base_card(model_id: &str) -> Option<Pricing> {
     match base_id(model_id) {
-        "claude-opus-5-5" => Some(price(4.0, 20.0, 0.20)),
+        "claude-opus-5-6" | "claude-opus-5-5" => Some(price(4.0, 20.0, 0.20)),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
         | "claude-opus-4-5" => Some(price(5.0, 25.0, 0.50)),
-        "claude-sonnet-5" | "claude-sonnet-5-5" => Some(price(2.0, 10.0, 0.20)),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => Some(price(2.0, 10.0, 0.10)),
+        "claude-sonnet-5" => Some(price(2.0, 10.0, 0.20)),
         "claude-sonnet-4-6" | "claude-sonnet-4-5" => Some(price(3.0, 15.0, 0.30)),
         "claude-haiku-4-5" => Some(price(1.0, 5.0, 0.10)),
         // The short-prompt card; a longer prompt bills on long_prompt_card.
@@ -277,13 +278,15 @@ mod tests {
             tiers: None,
         };
         for (id, pricing) in [
+            ("claude-opus-5-6", expect(4.0, 20.0, 0.20, 5.0)),
             ("claude-opus-5-5", expect(4.0, 20.0, 0.20, 5.0)),
             ("claude-opus-5-5-20260901", expect(4.0, 20.0, 0.20, 5.0)),
             ("claude-opus-5", expect(5.0, 25.0, 0.50, 6.25)),
             ("claude-opus-4-5", expect(5.0, 25.0, 0.50, 6.25)),
             ("claude-sonnet-4-6", expect(3.0, 15.0, 0.30, 3.75)),
             ("claude-sonnet-5", expect(2.0, 10.0, 0.20, 2.5)),
-            ("claude-sonnet-5-5", expect(2.0, 10.0, 0.20, 2.5)),
+            ("claude-sonnet-5-6", expect(2.0, 10.0, 0.10, 2.5)),
+            ("claude-sonnet-5-5", expect(2.0, 10.0, 0.10, 2.5)),
             // the catalog carries the short-prompt card (prompt <= 100K)
             ("claude-haiku-5-5", expect(0.10, 0.50, 0.01, 0.125)),
             ("claude-fable-5-2", expect(8.0, 40.0, 0.20, 10.0)),

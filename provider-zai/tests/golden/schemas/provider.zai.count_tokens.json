@@ -228,6 +228,81 @@
             "type": "object"
           },
           {
+            "description": "Audio as base64 bytes. The router refuses a request holding one at ingress, and a provider build that does not declare `audio` refuses it on a direct call (`provider_scaffold::inputs::undeclared_media`); no build maps it yet.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "audio"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Video as base64 bytes, refused like [`ContentBlock::Audio`]: by the router, and by a build that does not declare `video`.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "video"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A document's bytes (a PDF, say) as base64: the `file` input kind. Unlike [`ContentBlock::File`], which only names an upload and is dropped by every mapping, this carries the bytes. Refused like [`ContentBlock::Audio`]: by the router, and by a build that does not declare `file`.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "enum": [
+                  "document"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "signature": {
                 "type": [

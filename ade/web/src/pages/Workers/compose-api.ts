@@ -2,6 +2,11 @@ import type { ExtensionIii } from '@/types/injectable-ui'
 import { fetchRawWorkersSnapshot } from './api/workers'
 import { mergeWorkers } from './lib/merge-workers'
 import type { WorkerRow } from './types'
+import {
+  type UpdateReasons,
+  updateProvider,
+  watchUpdateReport,
+} from './update-reasons'
 
 export type ContainerState =
   | 'starting'
@@ -59,6 +64,7 @@ export type Snapshot = {
   list: ProjectList | null
   project: Project | null
   workers: WorkerRow[]
+  updateProvider: ReturnType<typeof updateProvider>
   /** False when no compose daemon answered: only engine workers are listed. */
   composed: boolean
 }
@@ -198,8 +204,18 @@ export function composeApi(iii: ExtensionIii, file: () => string | undefined) {
         list,
         project,
         workers: engine ? mergeWorkers(engine) : [],
+        updateProvider: updateProvider(
+          engine?.engineWorkers ?? [],
+          status,
+          list,
+          project?.file,
+        ),
       }
     },
+    watchUpdateReport: (
+      namespace: string,
+      publish: (lookup: UpdateReasons) => void,
+    ) => watchUpdateReport(iii, namespace, publish),
     lifecycle: (verb: 'up' | 'down' | 'restart', container?: string) =>
       call<MutationOutcome>(
         `compose::${verb}`,

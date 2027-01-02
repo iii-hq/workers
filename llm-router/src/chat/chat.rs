@@ -586,6 +586,18 @@ impl ChatPipeline {
                 format!("The chat history is invalid: {problem}."),
             ));
         }
+        // No serving mapping for audio, video or document blocks is agreed
+        // yet, so none is sent to any provider: refused here, before routing,
+        // dispatch, retries or fallback can reach one.
+        if let Some(refusal) =
+            crate::provider_scaffold::inputs::undeclared_media(&call.messages, &[])
+        {
+            return Err(fail_pre_stream(
+                "",
+                RouterCode::InvalidRequest,
+                format!("The chat history is invalid: {refusal}."),
+            ));
+        }
 
         let config = snapshot(&self.config);
         let settings = config.settings().clone();

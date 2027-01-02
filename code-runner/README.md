@@ -115,7 +115,9 @@ Code you run gets a global `iii`:
   `deliver` was removed: an observe that sets it is refused with
   `INVALID_ARGS`, naming `capture`, as the 0.26 SDKs refuse it. `opts` takes
   `id` (inside this runtime's namespace), `metadata`, `max_fires`,
-  `expires_in_ms` and `max_in_flight`. Resolves to `{ id, dispose() }`; the
+  `expires_in_ms` and `max_in_flight`. `target` gets `metadata` as its call's,
+  so an observe whose `metadata` holds a key the harness marks its own calls
+  with (`__harness…`, `__binding`), at any depth, is refused. Resolves to `{ id, dispose() }`; the
   observer stays pending until `source` is registered and accepts it.
 - `iii.onObserverAdded(id, hook)` / `iii.onObserverRemoved(id, hook)` — run
   `hook(observer)` when an observer of your function `id` arrives or leaves.
@@ -209,24 +211,133 @@ result = answer["value"]
 ## What this cannot do
 
 The in-process Node and Python bus bridges refuse `state::claim-namespace`,
-`harness::state::*`, `provider-openai-codex::state::*`,
-`provider::openai-codex::{login,auth}::*`, `mcp-client::*`,
-`engine::observers::dispose` and `secrets::*`, except the metadata reads
-`secrets::{list,get,status,detect}`. They also refuse what drives an agent
-that runs in another harness with its own permissions:
+other workers' private state (`<worker>::state::{get,list,compare-and-set}`, and
+all of `harness::state::*` and `provider-openai-codex::state::*`),
+`mcp-client::*`, `engine::observers::dispose` and `secrets::*`, except the
+metadata reads `secrets::{list,get,status,detect}`. They refuse
+`engine::workers::register` too: it would give this worker's connection, which
+every guest shares, another name. A script's own function
+whose name ends in `::state::get`, `::state::list`, `::state::compare-and-set`
+or `::accounts::credential` can't be called or observed from a script either:
+give it another name. They also refuse what drives an agent that runs in
+another harness with its own permissions:
 `<namespace>::harness::{turn,cancel,answer,release,adopt,sessions}`,
-`harness::turn::report`, `harness::ask::{open,answer}`, `harness::switch`,
-`session::set-harness`, `harness::handoff::*`, `kanban::question::answer`,
-`acp-client::*` and `ade::conversations::*` (an import that continues a
-session, and an attach, call the agent's `adopt`); and a `harness::send` to a
+`harness::turn::report`, `harness::switch`,
+`harness::handoff::*`, `kanban::question::answer`, `acp-client::*` and
+`ade::conversations::*` (an import that continues a session, and an attach,
+call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
-stored one). A write to the `acp-client` configuration entry
-(`configuration::set`, `::register` or `::ensure` with `id` `acp-client` or
-`<namespace>-acp-client`, or `configuration::migrate` with that entry as
-`from_id` or `to_id`) is refused, because that entry chooses the commands
-acp-client starts on the host; other entries, and every read, are not. As an
-observer target, `harness::send` and the four configuration writes are refused
-whatever the payload, which this worker never sees.
+stored one), or one whose payload is no object. A guest gives no yes in the
+person's place either: refused are `approval::*`, its reads and events included,
+`harness::function::*` (a call that waits), `harness::ask::*`, `harness::on-ask*`, `harness::needs-you::*` and
+`harness::on-needs-you` (question cards), `control-plane::*` (the same cards, of every
+conversation), `kanban::question::{on-ask,on-ask-settled}`, `harness::hook::*`,
+`harness::limits::*` (what a conversation asks them about, and what they always
+allow in it), `harness::usage-limits::*` (what a chat does at its usage limit),
+`harness::projects::*`, `harness::chat-settings::set`,
+`harness::filesystem::{grant,revoke}`, `harness::budget::*`, `harness::retry`,
+`provider::claude-code::install*` (it runs Anthropic's installer on their
+computer) and `voice::talk::*` (a call that is charged by the minute). Of `cockpit`, which
+shows and arranges the iii app, a guest has the Dashboard
+(`cockpit::dashboard::{get,look,widgets,apply,undo,show}`), what shows beside a
+conversation (`cockpit::context::get`) and their events, and nothing else: who
+runs the Dashboard's chat and what it may do is the person's, and of the widgets
+that agents write (`cockpit::widgets::*`, `widget::*`) a guest's call doesn't say
+whose conversation it is. The same holds for the Dashboard's names of before: refused
+are `home::chat::*`, `home::state::*` and
+`home::{import,here,on-engine-change,on-session-deleted}`. Nor does it make, change, run or read their schedules:
+`cron::schedules::*` and `cron::runs::*` are refused, and a function of its own
+can still observe `cron::on-tick`. Nor does it end a
+milestone or say how many agents of a project work at once:
+`kanban::milestone::{complete,reopen,delete}` and `kanban::project::agents` are
+refused, as is `kanban::working::*`, by which kanban hears who works. Nor does it
+say who shares a board or what goes there: `kanban::team::*`,
+`kanban::member::{invite,remove}`, `kanban::board::rekey`,
+`kanban::backup::{create,restore}`, `kanban::inbox::read` and
+`kanban::on-team-change`. What only the person
+does in iii cloud is refused too:
+`iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
+`iii-cloud::api::write`, `iii-cloud::handoff` and
+`iii-cloud::handoff::{reach,bind,stop}`,
+`iii-cloud::agent::{feed,send,answer}`, `iii-cloud::agents::allow`,
+`iii-cloud::secret::{provide,generate}`, `iii-cloud::values::{save,skip}`,
+`iii-cloud::project::{create,create_environment,forget}`,
+`iii-cloud::{problem::skip,config::import,override::choose,check::cancel}`,
+`iii-cloud::{logs,stream}::{follow,unfollow}` and
+`iii-cloud::{alerts::dismiss,state::reset::dismiss}`. And
+`storage::readForMessage`, by which the iii app draws a file in the Chat, is the
+app's alone: a guest has `storage::getObject`.
+
+Nor does a guest reach into other conversations by their id:
+`harness::{observe,unobserve}` and `harness::observers::*` (a guest has
+`iii.observe`), `harness::side-chat::*`, `harness::spawn`,
+`harness::{unqueue,edit_queued,move_queued,teardown,agent-named,child-report,link,link-card,unlink}`,
+`harness::observer::deliver` and `harness::delete-session-tree*` are refused. So
+is every `session::*` function but the reads
+`session::{get,list,messages,messages-range,messages-tail,get-message,search,sizes}`,
+`session::{get-attachment,list-attachments,read-attachment}` and
+`session::mention::{search,get}`: a script writes no message, metadata, status or
+attachment of a session, its own conversation's included. It
+can still send a message (`harness::send`), stop a conversation
+(`harness::stop`), read `harness::status`, and observe
+`harness::on-turn-completed`, `harness::on-timer` and the events of sessions
+(`session::on-*`). It compacts none: `harness::compact` is refused here, and the
+harness refuses `/compact` sent as a message. It calls none of the
+harness's events (`harness::on-*`): who observes one believes what it carries.
+
+Credentials stay with the workers that hold them. Refused are
+`router::provider::{resolve,register,update_credential,check}`,
+`provider::<name>::{login,auth,accounts}::*` and `provider::<name>::check`,
+`{claude,pi}::auth::status`,
+`harness::accounts::*`, `tmux::accounts::*`, `<worker>::accounts::credential`,
+`auth::{get_token,set_token}`, `oauth::*`,
+`database::{test,save,delete,get}Connection`,
+`storage::{test,save,delete,get}Bucket`, `voice::choices::{check,set,remove}`,
+`identity::*` but `identity::team::get` and `identity::servers::list`, `identity-*`,
+`mesh::join::*`, and the value of a worker's settings, which may hold a key as it is
+(`configuration::{get,set,register,ensure,migrate}`). Queries, objects, models and
+the settings' names and schemas (`configuration::{list,schema}`) are not.
+
+What calls a function it is given with its own worker's authority is refused
+whatever it is given: `fp::pipe`, `fp::batch`, `engine::queue::enqueue`,
+`queue::replace`,
+`bridge.{invoke,invoke_async}`, `mcp-server::handler`, `gantry::middleware` and
+`sandbox-code-runner::{run,register_function}`, whose code has an engine
+connection of its own. Make the calls one by one, and queue one with
+`action: { type: 'enqueue', queue }` of `iii.call`, which is checked by the
+function it names.
+
+What passes a call on to one of these with its own worker's authority is refused
+too: `telegram-bot::webhook`, `slack::interactions` and both bots'
+`on-pending-{created,resolved}` (approvals), `workflow::objective::raise` (a spending
+limit), `canvas::settings`, `computer::journal::keep`,
+`github::setup::{enable-http-listener,enable-webhooks}` and `memory::local-only` (a
+worker's settings), `tailscale::keys::create` and `voice::voices::sample` (a stored
+secret).
+
+**A script writes state in one scope, `code-runner`**, which is reserved for scripts:
+`state::{set,update,delete,compare-and-set}` need `scope: 'code-runner'` in their
+payload, and are refused for every other scope. All scripts share it, so start your
+keys with a name of your own. A read is not checked by its scope. To write another
+worker's data, call that worker's function. As an
+observer target, those four and `harness::send` are refused, because this worker
+never sees what they would get: target a function of your own that writes the
+value.
+
+**A script registers functions under a name of its own**, never a worker's.
+`code-runner::register_function` refuses, in both languages, a `function_id`
+whose namespace is one that iii's engine, workers or apps answer under
+(`approval::`, `shell::`, `code-runner::` itself), or the name of a worker in the
+project's compose file: its container, or the package or folder it runs. It does
+so whether that worker is running or not, and for free names in the namespace
+too. A worker of the compose file is known by those names only, not by another
+prefix it answers under, nor by a package or folder name that the file writes
+with a variable (`path://${DIR}`) or that stands above one (`path://${DIR}/..`). A worker that is neither iii's nor in the
+compose file is not known at all. In both cases a name is refused only while its
+worker is connected and holds it. While the project's compose file can't be
+read, or is not YAML, nothing is registered and the answer names the file
+(`code-runner::engine`).
+
 The checks apply before dispatch, including queued and fire-and-forget calls,
 calls through an observer to its target, and observers: an observer can
 neither observe nor target one of them. Guests share this worker's one engine
@@ -426,7 +537,8 @@ Four things worth knowing:
   only way to remove one.
 - **The namespace is shared with node.** Function ids are claimed in one
   registry, so `my-app::greet` cannot exist in both languages, and the same
-  charset rule applies to the namespace in both.
+  rules apply to the namespace in both: its charset, and that it is no
+  worker's.
 - **Schemas are optional but shown.** `request_format` / `response_format`
   (JSON Schema objects, max 16 KiB, must actually constrain something) ride
   the registration in either language, and `engine::functions::info` shows

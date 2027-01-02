@@ -1,5 +1,5 @@
 {
-  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the selected environment: whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder.",
+  "description": "The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the environment in use, or the one `environment_id` names (what is in use stays): whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back (with [redacted] where it has a secret in it; `hidden` counts those) and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`).",
   "function_id": "iii-cloud::values",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -27,6 +27,14 @@
     },
     "description": "`iii-cloud::values` input.",
     "properties": {
+      "environment_id": {
+        "default": null,
+        "description": "The environment to read, whichever is in use; what is in use stays. Default: the one in use.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "from": {
         "anyOf": [
           {
@@ -52,6 +60,14 @@
         "description": "A `worker-compose*.yaml` from the repository root. Default: the newest check's file when it is of this environment, else the environment's.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "unasked": {
+        "default": null,
+        "description": "Nobody asked for this, a page reads it as it opens: an env file that is a pipe (1Password's, which may ask the person first) is not opened for it, and `unopened` names it.",
+        "type": [
+          "boolean",
           "null"
         ]
       }
@@ -460,6 +476,15 @@
       "environment_id": {
         "type": "string"
       },
+      "hidden": {
+        "description": "Read by an agent: how many of the values are hidden, whole or in part, each with `[redacted]` in it.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "items": {
         "items": {
           "$ref": "#/definitions/ValueItem"
@@ -469,11 +494,22 @@
       "manifest": {
         "type": "string"
       },
+      "names_from_cloud": {
+        "description": "The compose file isn't on this machine (the project has no folder here, or the folder hasn't got the file): the names are the ones iii cloud says the environment reads.",
+        "type": "boolean"
+      },
       "read_from": {
         "$ref": "#/definitions/ValuesFrom"
       },
       "save": {
         "$ref": "#/definitions/SaveAllowed"
+      },
+      "unopened": {
+        "description": "The env files that are a pipe and were not opened (`unasked`): no name is said to be missing here meanwhile, for it may be in one of them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [

@@ -1,3 +1,4 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import { turnStartedAt } from '@/lib/turn-starts'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 
@@ -217,15 +218,19 @@ export function formatTurnDuration(ms: number): string {
 
 /**
  * `6:45 PM` today; `Oct 27, 6:45 PM` on another day. In the machine's own
- * time zone, and always 12-hour with AM/PM: a browser whose language writes
+ * time zone. System keeps 12-hour with AM/PM: a browser whose language writes
  * 24-hour times (en-GB) showed 5 AM as a bare `5:00`.
  */
 export function formatReplyClock(ts: number, now = Date.now()): string {
   const date = new Date(ts)
-  const time = date.toLocaleTimeString('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
+  const time = formatDateTime(date, {
+    locale: 'en-US',
+    date: false,
+    time: {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    },
   })
   const today = new Date(now)
   const sameDay =
@@ -233,9 +238,13 @@ export function formatReplyClock(ts: number, now = Date.now()): string {
     date.getMonth() === today.getMonth() &&
     date.getDate() === today.getDate()
   if (sameDay) return time
-  const day = date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
+  const day = formatDateTime(date, {
+    locale: 'en-US',
+    time: false,
+    date: {
+      month: 'short',
+      day: 'numeric',
+    },
   })
   return `${day}, ${time}`
 }

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{SUMMARIES_KEPT, SUMMARY_PROMPT};
 use crate::clients::session::LoadedEntry;
+use crate::types::attachment_names::words;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnRecord;
@@ -44,21 +45,23 @@ pub struct Outcome {
     pub items: Vec<SideChatSummaryItem>,
 }
 
-/// What a person or the agent wrote, without its other blocks.
+/// What the person, another chat, iii's notification or the agent said, without its
+/// other blocks.
 fn text_of(entry: &LoadedEntry) -> Option<(&'static str, String)> {
-    let (who, content) = match entry.message.as_ref()? {
-        AgentMessage::User(message) => ("person", &message.content),
-        AgentMessage::Assistant(message) => ("you", &message.content),
+    let (who, text) = match entry.message.as_ref()? {
+        AgentMessage::User(message) => (
+            if entry.is_notification() {
+                "notification"
+            } else if entry.is_from_a_chat() {
+                "another chat"
+            } else {
+                "person"
+            },
+            words(&message.content),
+        ),
+        AgentMessage::Assistant(message) => ("you", ContentBlock::join_text(&message.content)),
         _ => return None,
     };
-    let text = content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     (!text.trim().is_empty()).then_some((who, text))
 }
 
@@ -71,11 +74,12 @@ pub fn own<'a>(entries: &'a [LoadedEntry], fork: Option<&str>) -> &'a [LoadedEnt
     &entries[from..]
 }
 
-/// Something the person sent, a picture alone included: no notification, and
-/// no summary they asked for.
+/// Something the person sent, a picture alone included: no notification, nothing
+/// of another chat's, and no summary they asked for.
 pub fn is_from_the_person(entry: &LoadedEntry) -> bool {
     matches!(entry.message, Some(AgentMessage::User(_)))
         && entry.origin.is_none()
+        && !entry.is_from_a_chat()
         && text_of(entry).is_none_or(|(_, text)| text != SUMMARY_PROMPT)
 }
 
@@ -226,6 +230,46 @@ mod tests {
             text: text.into(),
             entry_id: entry_id.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn the_messages_to_sum_up_name_their_files() {
+        let entry: LoadedEntry = serde_json::from_value(json!({ "entry_id": "e_1", "message": { "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] } }))
+        .unwrap();
+        assert_eq!(
+            text_of(&entry),
+            Some(("person", "read plan.md first".to_string()))
+        );
+    }
+
+    #[test]
+    fn what_another_chat_sent_is_not_what_the_person_said() {
+        let entry: LoadedEntry = serde_json::from_value(json!({ "entry_id": "e_1",
+            "sender": { "kind": "session", "session_id": "s_2", "title": "Release" },
+            "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "It is out" }] } }))
+        .unwrap();
+        assert_eq!(
+            text_of(&entry),
+            Some(("another chat", "It is out".to_string()))
+        );
+        assert!(!is_from_the_person(&entry));
+    }
+
+    #[test]
+    fn a_notification_is_not_what_the_person_said() {
+        let entry: LoadedEntry = serde_json::from_value(json!({ "entry_id": "e_1",
+            "origin": { "notification": true, "binding": "sub_1" },
+            "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "The build failed" }] } }))
+        .unwrap();
+        assert_eq!(
+            text_of(&entry),
+            Some(("notification", "The build failed".to_string()))
+        );
     }
 
     #[test]

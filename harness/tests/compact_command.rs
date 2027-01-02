@@ -1071,3 +1071,35 @@ async fn force_on_a_single_turn_is_empty() {
     assert_eq!(serde_json::to_value(outcome.status).unwrap(), "empty");
     assert!(stack.world().compact_requests.is_empty());
 }
+
+/// Prevents: a notice after the only question taken for an exchange of its
+/// own, so that a forced compaction summarises the question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forced_compaction_says_which_messages_are_notices() {
+    let notice = json!({ "entry_id": "told", "custom": { "custom_type": "model_notice",
+        "data": { "kind": "registry-changed", "text": "[harness] registry changed" } } });
+    let mut one = idle_world(ok_reply(Some(1)));
+    one.transcript.truncate(2);
+    one.transcript.insert(1, notice.clone());
+    let Some(stack) = Stack::new(one).await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    stack.send_with("/compact", "msg-one", forced()).await;
+    assert_eq!(stack.completions(1).await[0]["status"], "empty");
+    assert!(stack.world().compact_requests.is_empty());
+
+    let mut two = idle_world(ok_reply(Some(2)));
+    two.transcript.insert(3, notice);
+    let Some(stack) = Stack::new(two).await else {
+        return;
+    };
+    stack.send_with("/compact", "msg-two", forced()).await;
+    assert_eq!(stack.completions(1).await[0]["status"], "ok");
+    let request = stack.world().compact_requests[0].clone();
+    assert_eq!(request["options"]["notice_indices"], json!([3]));
+    assert_eq!(
+        request["messages"][3]["content"][0]["text"],
+        "[harness] registry changed"
+    );
+}

@@ -20,7 +20,21 @@ import {
   usablePr,
   workerError,
 } from './model'
-import type { AutoMode, ChatContext, Deploy, HandoffKind, HandoffResult, Status } from './types'
+import type { AutoMode, ChatContext, Deploy, HandoffKind, HandoffResult, Reach, ReachResult, Status } from './types'
+
+/**
+ * How far the hand-off's agent may go. `production` takes two calls: the worker changes nothing in the first and answers
+ * `confirm`, and it wants that back from this same connection, within a minute and once. What only calls (a queue, a
+ * schedule) never has the answer.
+ */
+export async function setReach(host: Host, handoffId: string, reach: Reach): Promise<ReachResult> {
+  const first = await host.iii.call<ReachResult>('iii-cloud::handoff::reach', { handoff_id: handoffId, reach })
+  return first.confirm ? sendBack(host, handoffId, first.confirm) : first
+}
+
+/** The second call: any answer that has `confirm` (`handoff`, `handoff::reach`, `handoff::bind`) is answered with it. */
+const sendBack = (host: Host, handoffId: string, confirm: string) =>
+  host.iii.call<ReachResult>('iii-cloud::handoff::reach', { handoff_id: handoffId, reach: 'production', confirm })
 
 /**
  * Hands the work to the agent. The message is one plain sentence the person might have typed:
@@ -47,6 +61,8 @@ export async function handOff(
     mode?: AutoMode
     /** Where the person is (the item they pressed it on): the worker says it to the agent. */
     context?: ChatContext
+    /** How far the person lets it go. */
+    reach?: Reach
   } = {},
 ): Promise<boolean> {
   if (!hasAgentContext(status)) return false
@@ -95,9 +111,11 @@ export async function handOff(
       ...(more.problems?.length ? { problem_ids: more.problems } : {}),
       ...(kind === 'auto' && more.mode ? { mode: more.mode } : {}),
       ...(more.context ? { context: more.context } : {}),
+      ...(more.reach ? { reach: more.reach } : {}),
       // A click leaves the message in the chat for the person to send (they may change the model first). A fix of the
       // items they pressed it on is sent at once: the worker starts its chat on their model, under the fix's policy.
-      ...(more.auto || more.problems?.length ? {} : { draft: true }),
+      // The automatic one sends only in a chat of its own: elsewhere its message waits for the person too.
+      ...((more.auto && ownFolder(host, status)) || more.problems?.length ? {} : { draft: true }),
     })
   } catch (e) {
     // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
@@ -111,6 +129,20 @@ export async function handOff(
   if (status.check) {
     markAsked(status.check.id)
   }
+  // The person's yes to production, sent back once the hand-off's chat is known. Refused, the agent still prepares.
+  const id = made?.id
+  const confirm = made?.confirm
+  const answerBack = async (word = confirm) => {
+    if (!id || !word) return true
+    try {
+      await sendBack(host, id, word)
+      return true
+    } catch (e) {
+      setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+      return false
+    }
+  }
+  if (made?.session_id && !(await answerBack())) return true
   // "Fix with your agent" is the person asking again.
   hubOf(host).markStopped(status.project?.environment?.id ?? '', false)
   // The agent has a real question open (also for a new hand-off, when the previous chat has one): nothing was
@@ -158,7 +190,7 @@ export async function handOff(
   // A retry is the person's click: never the automatic one.
   const retry = () => void handOff(host, status, kind, deploy, choice, text, { ...more, auto: false })
   try {
-    const ok = await launchChat(host, status, marked, sentence, !!more.auto, made?.id)
+    const ok = await launchChat(host, status, marked, sentence, !!more.auto, id, answerBack)
     setLaunch(ok ? { kind: 'started' } : { kind: 'error', retry })
   } catch {
     setLaunch({ kind: 'error', retry })
@@ -228,9 +260,14 @@ const isMissingFunction = (e: unknown) => {
 /** The chat each hand-off's message waits in, unsent (this tab's memory): "Open chat" brings it back. */
 const drafts = new Map<string, string>()
 
+/** The folder a chat of the hand-off's own goes to; null where the console can't open one and move it. */
+const ownFolder = (host: Host, status: Status) =>
+  host.chat?.openDraft && host.chat.requestWorkingDirectoryChange ? workFolder(status) : null
+
 /**
  * Starts the chat; false when the console could not take it (never silent). A click only puts the message in the
- * chat, for the person to send once they have chosen the model; the automatic hand-off sends it.
+ * chat, for the person to send once they have chosen the model; the automatic hand-off sends it where the chat is its
+ * own and in the project.
  */
 async function launchChat(
   host: Host,
@@ -239,10 +276,12 @@ async function launchChat(
   title: string,
   auto = false,
   handoffId?: string,
+  /** Told once the chat has its name, with what `bind` answered. */
+  named: (confirm?: string) => Promise<unknown> = async () => undefined,
 ): Promise<boolean> {
   const compose = host.chat?.compose
   if (!compose) return false
-  const folder = workFolder(status)
+  const folder = ownFolder(host, status)
   const chat = host.chat as NonNullable<Host['chat']>
   const refused = (r: unknown) => r === 'ambiguous' || r === 'unavailable'
   // An automatic hand-off never takes the person's place: the console focuses the composer on every compose,
@@ -251,14 +290,17 @@ async function launchChat(
   const restore = () => {
     if (held instanceof HTMLElement && document.activeElement !== held) held.focus()
   }
-  if (chat.openDraft && chat.requestWorkingDirectoryChange && folder) {
+  if (chat.openDraft && folder) {
     // (a) a draft chat, moved into the worktree: a click's holds the message, the automatic one's is sent
     const id = chat.openDraft({ text: auto ? '' : text, title }, { show: !auto })
     if (typeof id === 'string' && id) {
       if (!auto && handoffId) drafts.set(handoffId, id)
       // The worker follows this chat by its id from its first send, and looks for no marker (an older worker has no bind).
       if (handoffId)
-        void host.iii.call('iii-cloud::handoff::bind', { handoff_id: handoffId, session_id: id }).catch(() => undefined)
+        void host.iii
+          .call<{ confirm?: string }>('iii-cloud::handoff::bind', { handoff_id: handoffId, session_id: id })
+          .catch(() => undefined)
+          .then((bound) => named(bound?.confirm))
       // Automatic: the chat goes beside this page, which keeps the person's place.
       if (auto) {
         host.panels?.openScreen?.({ screen: `chat:${id}`, relativeTo: 'ext:iii-cloud' })
@@ -292,11 +334,13 @@ async function launchChat(
       return !refused(sent)
     }
   }
-  // (b) the chat in front of the person, wherever it is
-  const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
+  // (b) the chat in front of the person, wherever it is: about anything, so it is never sent there by itself. Whether
+  // the console would is its own matter (an older one does), and the page couldn't tell.
+  void named()
+  const left = await compose({ text, beside: 'ext:iii-cloud' })
   restore()
-  if (auto && !refused(sent)) markChatBeside()
-  return !refused(sent)
+  if (auto && !refused(left)) markChatBeside()
+  return !refused(left)
 }
 
 /** Where the agent works: the worktree, or the checkout when there is none. */

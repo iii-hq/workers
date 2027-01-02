@@ -27,6 +27,7 @@ async fn every_public_function_has_a_title() {
                 cfg.clone(),
             )),
             calls: Arc::new(Calls::default()),
+            talks: Arc::default(),
             speaker: Arc::new(Speaker::new(emitter.clone())),
             iii: iii.clone(),
             cfg: cfg.clone(),
@@ -37,6 +38,7 @@ async fn every_public_function_has_a_title() {
         });
         events::register(&iii);
         driver::register(&iii, state.calls.clone());
+        voice::talk::driver::register(&iii, state.talks.clone());
         functions::register_all(&iii, &state);
         voice::ui::register(&iii);
         functions::choices::watch(&iii, &state);

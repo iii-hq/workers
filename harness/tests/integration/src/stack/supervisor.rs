@@ -10,6 +10,8 @@ use super::{EarlyExit, RunLayout, StackBins};
 const ENGINE_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const ENGINE_CONNECT_INTERVAL: Duration = Duration::from_millis(25);
 const INTEGRATION_TELEMETRY_ENV: (&str, &str) = ("III_TELEMETRY_ENABLED", "false");
+/// Not in `WORKER_START_ORDER`: a scenario asks for it with its rules.
+const APPROVAL_GATE: &str = "approval-gate";
 
 pub struct Stack {
     pub ws_url: String,
@@ -122,11 +124,7 @@ impl Stack {
         }
 
         for worker in WORKER_START_ORDER {
-            let bin = bins
-                .resolve(worker)
-                .expect("presence checked above")
-                .to_path_buf();
-            if let Err(error) = stack.spawn_worker(worker, &bin) {
+            if let Err(error) = stack.spawn_worker(bins, worker) {
                 let teardown = stack.teardown().await;
                 return Err(BootError::Other { error, teardown });
             }
@@ -144,6 +142,31 @@ impl Stack {
         extra_env: &[(String, String)],
     ) -> anyhow::Result<()> {
         self.spawn_worker_with_env("harness", &bins.harness, extra_env)
+    }
+
+    /// Spawn the approval gate with `rules` in its `--config` seed, the way
+    /// the stack configures its other workers.
+    pub fn spawn_approval_gate(
+        &mut self,
+        bins: &StackBins,
+        rules: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let seed = self.paths.seed_path(APPROVAL_GATE)?;
+        std::fs::write(
+            &seed,
+            serde_yaml_ng::to_string(&serde_json::json!({ "rules": rules }))?,
+        )?;
+        let bin = bins
+            .resolve(APPROVAL_GATE)
+            .ok_or_else(|| anyhow::anyhow!("missing --worker-bin for: {APPROVAL_GATE}"))?;
+        let args = [
+            "--url".to_string(),
+            self.ws_url.clone(),
+            "--config".to_string(),
+            seed.to_string_lossy().into_owned(),
+        ];
+        let root = self.paths.root.clone();
+        self.spawn_child(APPROVAL_GATE, bin, &args, &root)
     }
 
     /// Spawn the production ADE worker on a run-scoped loopback port.
@@ -198,13 +221,22 @@ impl Stack {
     }
 
     pub fn respawn_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
+        self.spawn_worker(bins, worker)
+    }
+
+    fn spawn_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
         let bin = bins
             .resolve(worker)
             .ok_or_else(|| anyhow::anyhow!("no binary configured for {worker}"))?;
-        self.spawn_worker(worker, bin)
-    }
-
-    fn spawn_worker(&mut self, worker: &str, bin: &Path) -> anyhow::Result<()> {
+        // Exercise the Console's identity lookup even when the worker's
+        // configuration name differs from its form name, as it can in Compose.
+        if bins.console.is_some() && worker == "iii-directory" {
+            return self.spawn_worker_with_env(
+                worker,
+                bin,
+                &[("III_CONFIG_NAME".into(), "playground-directory".into())],
+            );
+        }
         self.spawn_worker_with_env(worker, bin, &[])
     }
 

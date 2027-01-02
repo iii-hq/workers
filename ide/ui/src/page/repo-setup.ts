@@ -293,12 +293,11 @@ export async function ghCreateRepository(host: Host, root: string, request: Crea
   throw new Error(detail || `gh repo create exited ${out.exit_code}`)
 }
 
-/** `origin`'s web address, without the `.git`. */
+/** The web address of `origin` on GitHub. The worker says which repository it
+    is, so the page never has the remote's own address. */
 async function originUrl(host: Host, root: string): Promise<string | null> {
-  const out = await git(host, root, ['remote', 'get-url', 'origin'])
-  if (out.exit_code !== 0) return null
-  const url = out.stdout.trim()
-  const ssh = /^git@github\.com:(.+?)(?:\.git)?$/.exec(url)
-  if (ssh) return `https://github.com/${ssh[1]}`
-  return url.replace(/\.git$/, '') || null
+  const origin = await host.iii
+    .call<{ repository: string | null; host?: string | null }>('shell::scm::repository', { path: root }, { timeoutMs: 5_000 })
+    .catch(() => null)
+  return origin?.repository && origin.host === 'github.com' ? `https://github.com/${origin.repository}` : null
 }

@@ -1,3 +1,5 @@
+import { formatDateTime, getDateTimeFormat } from '@iii-dev/console-ui/format'
+import { withoutSecrets } from '@/lib/without-secrets'
 /**
  * The background shells and monitors of a conversation (chat harnesses H26):
  * Claude Code's `run_in_background` Bash calls and its Monitor tool, as the
@@ -418,12 +420,12 @@ export function itemName(item: Pick<BackgroundItem, 'kind' | 'n'>): string {
   return item.n > 0 ? `${item.kind} ${item.n}` : item.kind
 }
 
-/** The row's title: the description, else the command (§3.2). */
+/** The row's title: the description, else the command (§3.2), without its credentials. */
 export function itemTitle(item: BackgroundItem): string {
-  return item.description ?? item.command ?? item.wsUrl ?? itemName(item)
+  return withoutSecrets(item.description ?? itemSource(item) ?? itemName(item))
 }
 
-/** What it runs: the command, or a WebSocket monitor's address. */
+/** What it runs, whole: the command, or a WebSocket monitor's address. */
 export function itemSource(item: BackgroundItem): string | undefined {
   return item.command ?? item.wsUrl
 }
@@ -532,7 +534,7 @@ export function chipLabel(item: BackgroundItem): string {
     : (itemOutcome(item) ?? '')
 }
 
-/** A row's second line: the command (or how many events) and the clock or outcome. */
+/** A row's second line: the command without its credentials (or how many events) and the clock or outcome. */
 export function itemMeta(item: BackgroundItem, now: number): string {
   const { head, tail } = itemMetaParts(item, now)
   return tail ? `${head} · ${tail}` : head
@@ -549,7 +551,7 @@ export function itemMetaParts(
   const head =
     item.kind === 'monitor'
       ? plural(item.eventCount ?? 0, 'event')
-      : (itemSource(item) ?? itemName(item))
+      : withoutSecrets(itemSource(item) ?? itemName(item))
   // A stopping item keeps its clock after the words.
   const tail =
     item.state === 'stopping'
@@ -734,6 +736,8 @@ export function appendEvents(
 
 /** An event's time of day, in the reader's clock: `21:04:12`. */
 export function formatEventTime(atMs: number): string {
+  if (getDateTimeFormat().clock !== 'system')
+    return formatDateTime(atMs, { date: false })
   const d = new Date(atMs)
   const two = (n: number) => String(n).padStart(2, '0')
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`

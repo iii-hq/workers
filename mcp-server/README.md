@@ -206,9 +206,10 @@ middleware_function_ids: [app::mcp-auth]
 
 `app::mcp-auth` is a function of your app. It gets the request's
 `request.headers` and answers `{"action": "continue"}` for a key it issued,
-or `{"action": "respond", "response": {"status_code": 401}}`. Any other
-answer lets the request in, so return one of the two. A call that fails or
-times out is refused (500, 504). Your app issues and revokes those keys;
+or `{"action": "respond", "response": {"status_code": 401}}`. Return
+one of the two: `http` refuses the request on any other answer (500), and
+older versions let it in. A call that fails or times out is refused
+(500, 504). Your app issues and revokes those keys;
 rbac-proxy still decides what every client let in may call. A revoked key
 does not close a session stream (`GET`) that is already open.
 
@@ -291,7 +292,7 @@ first that reads the bind; after that, the next reload checks again.
 | Tool | What it does |
 |---|---|
 | `iii_call` | Call a function by id with a JSON `payload` (default `{}`). `timeout_ms`; `void: true` to fire and forget; the reply is compact JSON of at most `max_chars` (default 100000, at least 80): over it, the result's JSON text is cut so the whole reply fits, with `truncated` and `total_chars`. `mcp-server::` functions (this worker's internals) are refused, as observe sources and targets too; everything else is RBAC's decision. |
-| `iii_secret_store` | Store a credential: `name` (`secret://<name>`), `value`, `consumers` (worker names allowed to resolve it, at least one), `description`. Calls `secrets::set` and returns only `{ ref, hint, fingerprint, consumers }`. Storing an existing name rotates it. rbac-proxy must expose `secrets::set`. |
+| `iii_secret_store` | Store a credential: `name` (`secret://<name>`), `value`, `consumers` (worker names allowed to resolve it, at least one), `description`. Calls `secrets::set` and returns only `{ ref, hint, consumers }`. Storing an existing name rotates it. rbac-proxy must expose `secrets::set`. |
 | `iii_observe` | Observe a function: `function_id`, `filters`, `args`, `capture`, `namespace`, `max_observations`, `expires_in_ms`, and optionally `target_function_id`. Without a target, observations are buffered for `iii_observations_poll`. With one, the engine runs that function with each observation and nothing comes back to the session. Returns `{ observer_id, function_id, state, delivery, target_function_id? }`. Needs a session. |
 | `iii_observations_sse` | Same arguments without `target_function_id`: each observation is sent on the session's `GET` stream as a `notifications/iii/observation` message, and waits in the session while no stream is open. Needs a session. |
 | `iii_observations_poll` | Read and remove buffered observations of poll observers, oldest first, for one `observer_id` or all of them; `max` (default 50). Returns `{ observations, remaining, dropped }`. Needs a session. |
@@ -586,6 +587,16 @@ and the authenticated JSON-RPC method `mcp::status` report whether the
 expected hooks are active. This checks registrations only. The method
 requires a session and registers no engine function.
 
+A client is told why the guard refused when it answers `{decision: "deny",
+reason}`, for example which limit was reached and when it resets. Keep
+private details out of the reason. It becomes one line without control
+characters, and the whole refusal has at most 500 characters. A reason that
+contains `Bearer ` in any letter case, `secret://`, the header of a PEM,
+OpenPGP, SSH2 or PuTTY private key or the client's own bearer is replaced by
+the general refusal. This is only a backstop. The guard is also asked about
+the directory and schema lookups behind a read, so the reason can name one
+of those functions.
+
 Supply the expected lowercase SHA-256 from a trusted launch configuration
 outside the bundle. Add `--check-bundle` to verify offline. The worker hashes
 the files it opens before connecting, then serves the same bytes from memory.
@@ -624,7 +635,14 @@ The worker never queries the directory for skill content.
 The four tools for legacy clients are `search` (query, optional worker namespace and offset),
 `describe` (function_id), `skills` (list, or read a listed id) and `call`
 (function_id and input). Search combines the directory's installed results
-with optional phrase hints and a worker fallback. Directory settings govern
+with optional phrase hints and a worker fallback. When the directory finds nothing
+the client may read or cannot be asked, or when a match has no description now,
+the answer has a `note` that says so, since a short list alone reads as "no such
+function". It never says whether a function outside the grant was found. A failed
+search in which no name matched is an error. With a namespace every function the
+client may read of that worker is matched, whatever the directory answers, so only
+a match without a description is noted, and a failed search is no error.
+Directory settings govern
 whether search queries also reach a registry or a judge. Results larger
 than 100,000 bytes are refused. Disabled operations cannot be invoked
 through the ordinary gateway tool names.

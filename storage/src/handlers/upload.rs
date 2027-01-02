@@ -184,22 +184,6 @@ pub struct Watch {
     ended: OnceLock<EndReason>,
 }
 
-/// A fingerprint of `bucket`'s configuration (and, for a local bucket, of the
-/// local provider's): it changes when the bucket is reconfigured. `None` when
-/// the bucket is not configured.
-fn generation(config: &WorkerConfig, bucket: &str) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    let entry = config.buckets.get(bucket)?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(entry).ok()?.hash(&mut hasher);
-    if let crate::config::BucketConfig::Local(_) = entry {
-        serde_json::to_string(&config.providers.local)
-            .ok()?
-            .hash(&mut hasher);
-    }
-    Some(hasher.finish())
-}
-
 struct Entry {
     watch: Arc<Watch>,
     key: String,
@@ -326,7 +310,7 @@ impl Sessions {
     pub(super) fn watch(&self, bucket: &str, config: &WorkerConfig) -> Arc<Watch> {
         let watch = Arc::new(Watch {
             bucket: bucket.to_string(),
-            generation: generation(config, bucket),
+            generation: config.generation(bucket),
             ended: OnceLock::new(),
         });
         let mut table = self.table();
@@ -347,7 +331,7 @@ impl Sessions {
         };
         let mut any = false;
         for watch in watches {
-            let now = generation(config, &watch.bucket);
+            let now = config.generation(&watch.bucket);
             if now == watch.generation {
                 continue;
             }
@@ -1273,6 +1257,7 @@ mod tests {
             etag: "\"x\"".into(),
             last_modified: Utc::now(),
             size: 1,
+            may_need_key: false,
         }));
         let error = start(
             &state,

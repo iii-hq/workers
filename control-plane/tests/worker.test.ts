@@ -202,6 +202,13 @@ describe('worker functions without an engine', () => {
         'kanban::on-change',
       ]),
     )
+    // A plan is written as often as once a minute, and is not in the read model.
+    const board = f.observers.find(({ source }) => source.function_id === 'kanban::on-change')
+    const { events } = (board?.source as unknown as { args: { events: string[] } }).args
+    expect(events).toEqual(
+      expect.arrayContaining(['ticket.moved', 'comment.created', 'config.updated', 'plan.updated']),
+    )
+    expect(events.filter((name) => /progress|working/.test(name))).toEqual([])
     expect(f.call).toHaveBeenCalledWith(
       expect.objectContaining({
         function_id: 'configuration::ensure',

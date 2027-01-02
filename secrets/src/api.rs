@@ -28,9 +28,10 @@ pub mod ids {
     pub const DETECT: &str = "secrets::detect";
     pub const IMPORT: &str = "secrets::import";
     pub const STATUS: &str = "secrets::status";
+    pub const BACKEND_REFERENCES: &str = "secrets::backend-references";
     /// Private and observable: called with every change event.
     pub const ON_CHANGED: &str = "secrets::on-changed";
-    pub const ALL_FUNCTIONS: [&str; 10] = [
+    pub const ALL_FUNCTIONS: [&str; 11] = [
         SET,
         COMPARE_AND_SET,
         ACCESS,
@@ -41,6 +42,7 @@ pub mod ids {
         DETECT,
         IMPORT,
         STATUS,
+        BACKEND_REFERENCES,
     ];
 }
 
@@ -73,11 +75,6 @@ pub struct SecretMeta {
     /// Masked value, e.g. `sk-ant…9f2c`; `••••` under 12 characters. Empty
     /// for an environment variable that is not set.
     pub hint: String,
-    /// First 16 hex characters of HMAC-SHA256(master key, value). Changes on
-    /// rotation. Vault only: an environment value can change outside this
-    /// worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fingerprint: Option<String>,
     /// Env store: where the variable's value is read from now (the `.env`
     /// path, or this worker's environment); absent when it is not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +190,18 @@ pub struct NameRequest {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EmptyRequest {}
 
+#[derive(Deserialize, JsonSchema)]
+pub struct BackendReferencesRequest {
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    pub caller_worker_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BackendReferencesResponse {
+    pub references: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ResolveRequest {
     /// `secret://NAME`, `env://NAME`, or a bare `NAME` (the vault).
@@ -248,7 +257,12 @@ pub struct ListResponse {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ResolveResponse {
     pub name: String,
+    /// For what a person typed in a private form with several fields: the
+    /// only `secret` one, else all of them as JSON text.
     pub value: SecretString,
+    /// What a person typed in a private form, by field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<std::collections::BTreeMap<String, SecretString>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -272,7 +286,7 @@ pub struct DetectedSource {
     pub location: String,
     /// Masked value found there.
     pub hint: String,
-    /// The value equals the stored one (same fingerprint).
+    /// The value equals the stored one.
     pub matches_stored: bool,
 }
 
@@ -477,6 +491,7 @@ mod tests {
         let resolved = ResolveResponse {
             name: "A".into(),
             value: "sk-very-secret-value-1234".into(),
+            fields: None,
         };
         for printed in [format!("{set:?}"), format!("{resolved:#?}")] {
             assert!(!printed.contains("very-secret"), "{printed}");

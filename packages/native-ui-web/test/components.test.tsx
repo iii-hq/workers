@@ -59,6 +59,57 @@ describe('layout and content', () => {
     expect(r.container.querySelector('.nui-status-panel')?.textContent).toContain('It broke')
     expect(r.container.querySelector('.nui-empty-title')?.textContent).toBe('Nothing here')
   })
+
+  /** The Rows the preview says a phone would give all the height, in these children of a Page. */
+  const taken = async (body: string, page = `<Page>${body}</Page>`) => {
+    r = await renderApp(`
+      import { Badge, Button, Card, Column, createList, defineApp, defineWidget, List, Page, Row, Scroll, Text, Widget } from '@iii-dev/native-ui'
+      const rows = createList({ key: 'id', items: [{ id: 1 }] })
+      defineApp({ pages: { root: () => ${page} } })
+    `)
+    const said = r.host.logs.map((l) => l.text).filter((text) => text.includes('on a phone it takes'))
+    r.unmount()
+    r = null
+    return said.map((text) => text.split(' stretches')[0])
+  }
+
+  it('says which Row a phone would give all the height there is', async () => {
+    const row = (tag: string, more = '', inside = '<Text>Now</Text>') =>
+      `<Row testTag="${tag}" align="stretch" ${more}>${inside}</Row>`
+    expect(await taken(row('news'))).toEqual(['Row "news"'])
+    expect(await taken('<Row align="stretch"><Text>Now</Text></Row>')).toEqual([
+      expect.stringMatching(/^Row \(node \d+\)$/),
+    ])
+    // Whatever holds it, as long as there is an end; the inner of two only when the outer doesn't stretch.
+    expect(await taken(`<Column><Card>${row('deep')}</Card></Column>`)).toEqual(['Row "deep"'])
+    expect(await taken(`<Scroll><Column height={300}>${row('sized')}</Column></Scroll>`)).toEqual(['Row "sized"'])
+    expect(await taken(`<Scroll axis="horizontal">${row('sideways')}</Scroll>`)).toEqual(['Row "sideways"'])
+    expect(await taken(`<Row>${row('inner', 'weight={1}')}</Row>`)).toEqual(['Row "inner"'])
+    expect(await taken(row('outer', '', row('inner')))).toEqual(['Row "outer"'])
+    // One child that fills it is enough: a block, or what asks for it.
+    expect(await taken(row('mixed', '', '<Badge>1</Badge><Text>Now</Text>'))).toEqual(['Row "mixed"'])
+    expect(await taken(row('asks', '', '<Button text="Go" alignSelf="stretch" />'))).toEqual(['Row "asks"'])
+  })
+
+  it('says nothing of a Row that has a height, that nothing fills, or that has no end to fill up to', async () => {
+    const row = (more = '', inside = '<Text>Now</Text>') => `<Row align="stretch" ${more}>${inside}</Row>`
+    for (const body of [
+      row('height={80}'),
+      row('height={-1}'),
+      row('weight={1}'),
+      row('wrap'),
+      '<Row><Text>Now</Text></Row>',
+      row('', '<Badge>1</Badge><Button text="Go" />'),
+      row('', '<Text height={20}>Now</Text><Text alignSelf="start">Now</Text><Text visible={false}>Now</Text>'),
+      `<Scroll>${row()}</Scroll>`,
+      `<Scroll><Column><Card>${row()}</Card></Column></Scroll>`,
+      `<List source={rows} header={${row()}} templates={[() => ${row()}]} />`,
+    ]) {
+      expect(await taken(body), body).toEqual([])
+    }
+    // The root of a page has all of it, and is asked for nothing.
+    expect(await taken('', row())).toEqual([])
+  })
 })
 
 describe('inputs', () => {
@@ -238,6 +289,24 @@ describe('requests and chrome', () => {
     expect(r.byTag('got').textContent).toBe('null')
   })
 
+  it('answers a toast with no button at once, and goes on', async () => {
+    r = await renderApp(
+      `import { Column, Button, Text, createSignal, defineApp, iii } from '@iii-dev/native-ui'
+      defineApp({ pages: { root: () => {
+        const [state, setState] = createSignal('before')
+        return (
+          <Column>
+            <Button testTag="save" onPress={async () => { await iii.ui.toast('Saved'); setState('after') }}>Save</Button>
+            <Text testTag="state">{state()}</Text>
+          </Column>
+        )
+      } } })`,
+    )
+    await click(r.byTag('save'))
+    expect(r.container.querySelector('.nui-toast')?.textContent).toContain('Saved')
+    expect(r.byTag('state').textContent).toBe('after')
+  })
+
   it('shows a toast with an action and a confirm, and answers the script', async () => {
     r = await renderApp(`
       import { Button, Column, Text, createSignal, defineApp, iii } from '@iii-dev/native-ui'
@@ -320,5 +389,78 @@ describe('requests and chrome', () => {
     `)
     expect(r.byTag('remote').textContent).toContain('Remote screen')
     act(() => {})
+  })
+})
+
+describe('a ListRow and an Icon, as they are given', () => {
+  it('draws an icon in its tone or its hue, the glyphs that fill themselves too', async () => {
+    r = await renderApp(`
+      import { Column, Icon, defineApp } from '@iii-dev/native-ui'
+      defineApp({ pages: { root: () => (
+        <Column>
+          <Icon testTag="hand" name="hand" tone="attention" />
+          <Icon testTag="alert" name="triangle-alert" tone="danger" />
+          <Icon testTag="hue" name="hand" tone="danger" hue="teal" />
+        </Column>
+      ) } })
+    `)
+    const glyph = (tag: string) => r?.byTag(tag).querySelector('svg') as SVGElement
+    expect(glyph('hand').style.color).toBe('var(--nui-attention)')
+    expect(glyph('alert').style.color).toBe('var(--nui-destructive-text)')
+    expect(glyph('hue').style.color).toBe('var(--nui-hue-teal)')
+  })
+
+  it('wraps a title to its lines and colours the reason under it', async () => {
+    r = await renderApp(`
+      import { Column, ListRow, defineApp } from '@iii-dev/native-ui'
+      defineApp({ catalog: 6, pages: { root: () => (
+        <Column>
+          <ListRow testTag="two" title="A long one" titleLines={2} subtitle="1 check failed" subtitleTone="danger" />
+          <ListRow testTag="nine" title="A long one" titleLines={9} />
+          <ListRow testTag="plain" title="A long one" subtitle="a sentence that is cut at its end" />
+          <ListRow testTag="mono" title="A long one" subtitle="src/render/collections.tsx" subtitleMono />
+        </Column>
+      ) } })
+    `)
+    const title = (tag: string) => r?.byTag(tag).querySelector<HTMLElement>('.nui-t-strong') as HTMLElement
+    expect(title('two').style.webkitLineClamp).toBe('2')
+    expect(r.byTag('two').querySelector<HTMLElement>('.nui-t-small')?.style.color).toBe('var(--nui-destructive-text)')
+    expect(title('nine').style.webkitLineClamp).toBe('3')
+    expect(title('plain').className).toContain('nui-one-line')
+    expect(r.byTag('plain').querySelector('.nui-middle')).toBeNull()
+    expect(r.byTag('plain').querySelector<HTMLElement>('.nui-t-small')?.style.color).toBe('')
+    expect(r.byTag('mono').querySelector('.nui-middle-end')?.textContent).toBe('llections.tsx'.slice(-12))
+    expect(r.host.logs.filter((l) => l.text.includes('is not drawn'))).toEqual([])
+  })
+
+  it('has a column for the time, a stroke in its hue, a level and a chevron that turns', async () => {
+    r = await renderApp(
+      `
+      import { Column, ListRow, defineApp } from '@iii-dev/native-ui'
+      const at = Date.UTC(2026, 11, 15, 9, 5)
+      defineApp({ catalog: 5, pages: { root: () => (
+        <Column>
+          <ListRow testTag="nine" title="Nine" time={at} zone="Etc/UTC" timeTone="warning" hue="rose" expandable />
+          <ListRow testTag="none" title="No colour" time={at} zone="America/Sao_Paulo" />
+          <ListRow testTag="open" title="Open" depth={2} expandable expanded onPress={() => {}} />
+          <ListRow testTag="shut" title="Shut" depth={20} expandable />
+        </Column>
+      ) } })
+    `,
+      { env: { locale: 'en-US' } },
+    )
+    const part = (tag: string, name: string) => r?.byTag(tag).querySelector<HTMLElement>(`.nui-list-row-${name}`)
+    expect(part('nine', 'time')?.querySelector('time')?.textContent).toMatch(/^9:05\sAM$/)
+    expect(part('nine', 'time')?.style.color).toBe('var(--nui-warning)')
+    expect(part('nine', 'stroke')?.style.background).toBe('var(--nui-hue-rose)')
+    // A schedule is no tree.
+    expect(part('nine', 'opens')).toBeNull()
+    expect(part('none', 'time')?.querySelector('time')?.textContent).toMatch(/^6:05\sAM$/)
+    expect(part('none', 'stroke')?.style.background).toBe('')
+    expect(part('open', 'opens')?.dataset.open).toBe('true')
+    expect(r.byTag('open').getAttribute('aria-expanded')).toBe('true')
+    expect(r.byTag('open').textContent).toContain('level 3')
+    expect(part('shut', 'opens')?.dataset.open).toBeUndefined()
+    expect(r.byTag('shut').textContent).toContain('level 9')
   })
 })

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { publishDateTimeFormat } from '@iii-dev/console-ui/format'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -28,6 +29,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  publishDateTimeFormat(null)
   container.remove()
   getMemory.mockReset()
   vi.unstubAllGlobals()
@@ -74,6 +76,10 @@ describe('memory chip', () => {
       'b from sharedpinned · 2026-11-20',
     ])
     expect(items[1].querySelector('[data-pinned]')).not.toBeNull()
+    act(() => publishDateTimeFormat({ date: 'dmy-dot' }))
+    const date = items[0].querySelector('time')
+    expect(date?.textContent).toBe('20.11.2026')
+    expect(date?.dateTime).toBe('2026-11-20')
     // The popover renders outside the header: the chip's row holds the chip.
     expect(container.querySelector('[data-memory-list]')).toBeNull()
   })

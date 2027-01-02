@@ -4,6 +4,8 @@
 
 pub mod actions;
 pub mod attention;
+pub mod commits;
+pub mod gist;
 pub mod info;
 pub mod issue;
 pub mod passthrough;
@@ -13,12 +15,16 @@ pub mod repo;
 pub mod search;
 pub mod writes;
 
+use std::future::Future;
+use std::sync::Arc;
+
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
@@ -56,7 +62,7 @@ pub struct TextResponse {
 impl TextResponse {
     /// The answer of a command that ended well. gh also does when there was
     /// nothing left for it to do, and says so with a warning alone.
-    fn of(out: &GhOutcome) -> Self {
+    pub(crate) fn of(out: &GhOutcome) -> Self {
         let output = out.stdout.trim().to_string();
         let warned: Vec<&str> = out
             .stderr
@@ -423,6 +429,45 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
     );
 }
 
+/// A write that is more than one gh run: its answer has a shape of its own.
+/// `about` is what `github::on-called` hears of the call, with the repository.
+fn register_write<Req, Resp, F, Fut>(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    emitter: &CalledEmitter,
+    (id, desc): (&'static str, &'static str),
+    about: fn(&Req) -> (String, String),
+    write: F,
+) where
+    Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Config>, Req) -> Fut + Copy + Send + Sync + 'static,
+    Fut: Future<Output = Result<Resp, Error>> + Send,
+{
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: Req| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let (args_summary, repo) = about(&req);
+                events::run_and_emit(&emitter, id, args_summary, Some(repo), true, async move {
+                    let cfg = cell.read().await.clone();
+                    let done = write(cfg, req).await;
+                    // Even a failed one may have written something.
+                    crate::reads::forget();
+                    done
+                })
+                .await
+            }
+        })
+        .description(desc)
+        .metadata(titles::metadata(id)),
+    );
+}
+
 /// Register every `github::*` function. Keep in lockstep with [`catalog`].
 /// `emitter` is threaded into each register helper so every call is followed
 /// by a `github::on-called` call without hand-editing the individual handlers.
@@ -677,6 +722,8 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         search::code_args,
     );
 
+    gist::register(iii, cell, emitter);
+
     passthrough::register(iii, cell, emitter);
     info::register(iii);
 
@@ -713,6 +760,30 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         writes::revert_args,
     );
     register_viewed(iii, cell, emitter);
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::BRANCH_ID, commits::BRANCH_DESC),
+        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::branch(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::COMMIT_ID, commits::COMMIT_DESC),
+        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::commit(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (writes::READY_ID, writes::READY_DESC),
+        |r: &writes::ReadyRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { writes::ready(&cfg, &r).await },
+    );
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -843,6 +914,28 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<search::IssuesRequest, ValueResponse>(search::ISSUES_ID, search::ISSUES_DESC),
         spec::<search::PrsRequest, ValueResponse>(search::PRS_ID, search::PRS_DESC),
         spec::<search::CodeRequest, ValueResponse>(search::CODE_ID, search::CODE_DESC),
+        spec::<gist::ListRequest, gist::ListResponse>(gist::LIST_ID, gist::LIST_DESC),
+        spec::<gist::ViewRequest, gist::ViewResponse>(gist::VIEW_ID, gist::VIEW_DESC),
+        spec::<gist::CreateRequest, gist::CreateResponse>(gist::CREATE_ID, gist::CREATE_DESC),
+        spec::<gist::EditRequest, gist::EditResponse>(gist::EDIT_ID, gist::EDIT_DESC),
+        spec::<gist::DeleteRequest, TextResponse>(gist::DELETE_ID, gist::DELETE_DESC),
+        spec::<gist::RevisionsRequest, gist::RevisionsResponse>(
+            gist::REVISIONS_ID,
+            gist::REVISIONS_DESC,
+        ),
+        spec::<gist::CommentsRequest, gist::CommentsResponse>(
+            gist::COMMENTS_ID,
+            gist::COMMENTS_DESC,
+        ),
+        spec::<gist::CommentRequest, gist::CommentResponse>(gist::COMMENT_ID, gist::COMMENT_DESC),
+        spec::<gist::CommentEditRequest, gist::CommentResponse>(
+            gist::COMMENT_EDIT_ID,
+            gist::COMMENT_EDIT_DESC,
+        ),
+        spec::<gist::CommentDeleteRequest, TextResponse>(
+            gist::COMMENT_DELETE_ID,
+            gist::COMMENT_DELETE_DESC,
+        ),
         spec::<passthrough::ExecRequest, GhOutcome>(passthrough::EXEC_ID, passthrough::EXEC_DESC),
         spec::<passthrough::ApiRequest, ValueResponse>(passthrough::API_ID, passthrough::API_DESC),
         spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
@@ -874,6 +967,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<writes::RevertRequest, TextResponse>(writes::REVERT_ID, writes::REVERT_DESC),
         spec::<writes::ViewedRequest, TextResponse>(writes::VIEWED_ID, writes::VIEWED_DESC),
+        spec::<commits::BranchRequest, commits::BranchResponse>(
+            commits::BRANCH_ID,
+            commits::BRANCH_DESC,
+        ),
+        spec::<commits::CommitRequest, commits::CommitResponse>(
+            commits::COMMIT_ID,
+            commits::COMMIT_DESC,
+        ),
+        spec::<writes::ReadyRequest, writes::ReadyResponse>(writes::READY_ID, writes::READY_DESC),
     ];
     all.extend(crate::reads::catalog());
     all

@@ -17,11 +17,16 @@ use tokio::net::TcpListener;
 use tokio::sync::{RwLock, mpsc, oneshot};
 use voice::agreed::Agreed;
 use voice::call::driver::Calls;
+use voice::cleanup::{Leave, polish};
+use voice::compose::{Daemon, Project};
 use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
-use voice::functions::{AppState, catalog, choices, dictation, setup, speak, transcribe, voices};
-use voice::problem::Problem;
+use voice::functions::{
+    self, AppState, catalog, choices, cleanup, dictation, setup, speak, speech_summarize,
+    transcribe, voices,
+};
+use voice::problem::{Problem, Service, Side, WayOut};
 use voice::session::{Output, Sessions};
 use voice::steps::Steps;
 use voice::store::Store;
@@ -179,6 +184,7 @@ impl World {
             sessions: Arc::new(sessions),
             steps: Steps::new(iii.clone()),
             calls: Arc::new(Calls::default()),
+            talks: Arc::default(),
             speaker: Arc::new(Speaker::new(emitter.clone())),
             iii,
             cfg,
@@ -193,6 +199,42 @@ impl World {
             heard,
             _models: models,
         }
+    }
+
+    /// On an engine that Compose started, with these workers in its project and
+    /// their states.
+    async fn composed(settings: Value, project: &[(&str, &str)]) -> Self {
+        let world = Self::on(Project::of(Some(stack_daemon())), settings).await;
+        world.project(project);
+        world
+    }
+
+    async fn on(project: Project, settings: Value) -> Self {
+        let mut world = Self::new(settings).await;
+        let desk = choices::Desk::with_store(Store::at("http://127.0.0.1:9"));
+        world.state.desk = Arc::new(desk.with_project(project));
+        world
+    }
+
+    fn project(&self, workers: &[(&str, &str)]) {
+        let row = |(name, state): &(&str, &str)| json!({ "container": name, "state": state });
+        let rows: Vec<Value> = workers.iter().map(row).collect();
+        let status = json!({ "containers": rows });
+        self.bus.answer("compose::status", status);
+    }
+
+    /// Its worker stops. The router remembers it, and its key.
+    fn eleven_stops(&self) {
+        let bus = &self.bus;
+        bus.answer("engine::functions::list", json!({ "functions": [] }));
+        bus.answer("router::models::list", json!({ "models": [] }));
+        let left = json!({ "workers": [{ "name": "llm-router" }] });
+        bus.answer("engine::workers::list", left);
+    }
+
+    /// What `id` needs to read aloud.
+    async fn needs(&self, id: &str) -> Value {
+        option(&self.list().await["reading"], id)["needs"].clone()
     }
 
     fn eleven_key(&self, configured: bool) {
@@ -345,7 +387,8 @@ async fn a_service_goes_from_a_missing_key_to_a_voice_that_reads() {
     let refused = world
         .set(json!({ "for": "reading", "option": "service:elevenlabs" }))
         .await;
-    assert_eq!(refused.unwrap_err().code, "worker_missing");
+    // No Compose says whether it was ever added.
+    assert_eq!(refused.unwrap_err().code, "worker_away");
 
     // The worker came, and says what it needs by itself.
     world.eleven(false);
@@ -1834,6 +1877,662 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     }
 }
 
+const SARVAM: &str = "service:sarvam";
+/// The project of a Compose that says this of the worker of ElevenLabs.
+fn stack(state: &str) -> [(&str, &str); 3] {
+    [
+        ("state", "ready"),
+        ("llm-router", "ready"),
+        ("provider-elevenlabs", state),
+    ]
+}
+
+fn reads_with_eleven() -> Value {
+    json!({ "tts": { "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } } })
+}
+
+/// What ElevenLabs needs while its worker is not there and comes by itself, or
+/// after it stopped.
+fn eleven_waits(comes: bool) -> Value {
+    let mut need = json!({ "kind": "worker", "worker": "provider-elevenlabs",
+        "name": "ElevenLabs", "brings": [] });
+    need[if comes { "installed" } else { "stopped" }] = json!(true);
+    need["says"] = json!(match comes {
+        true => "ElevenLabs is starting on the engine.",
+        false => "ElevenLabs stopped on the engine. Adding it again starts it.",
+    });
+    json!([need])
+}
+
+fn stack_daemon() -> Daemon {
+    Daemon {
+        namespace: "stack".into(),
+        file: None,
+    }
+}
+
+const COMES: [WayOut; 2] = [WayOut::Again, WayOut::Choose];
+const ADDS: [WayOut; 2] = [WayOut::Install, WayOut::Choose];
+const EITHER: [WayOut; 3] = [WayOut::Again, WayOut::Install, WayOut::Choose];
+
+impl World {
+    /// The code and the ways out, when `id` is chosen and cannot be.
+    async fn refused(&self, id: &str) -> (String, Vec<WayOut>) {
+        let refused = self.set(json!({ "for": "reading", "option": id })).await;
+        let refused = refused.unwrap_err();
+        (refused.code.to_string(), refused.ways_out)
+    }
+}
+
+/// Its worker goes and comes, and every screen reads the list each time. One
+/// that Compose leaves where it is would never come back by waiting.
+#[tokio::test]
+async fn a_worker_that_is_not_there_is_as_compose_says() {
+    let away = |ways_out: &[WayOut]| ("worker_away".to_string(), ways_out.to_vec());
+    for (state, comes) in [
+        ("ready", true),
+        ("starting", true),
+        ("restarting", true),
+        ("failed", false),
+        ("stopped", false),
+        ("of a later Compose", false),
+    ] {
+        let world = World::composed(reads_with_eleven(), &stack(state)).await;
+        world.eleven(true);
+        assert_eq!(world.needs(ELEVEN).await, json!([]), "{state}");
+        world.eleven_stops();
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(comes), "{state}");
+        let ways_out: &[WayOut] = if comes { &COMES } else { &ADDS };
+        assert_eq!(world.refused(ELEVEN).await, away(ways_out), "{state}");
+        // One that was never added.
+        let sarvam = world.needs(SARVAM).await;
+        assert_eq!(sarvam[0]["installed"], Value::Null, "{sarvam}");
+        assert!(sarvam[0]["says"].as_str().unwrap().starts_with("Adds "));
+        let missing = ("worker_missing".to_string(), ADDS.to_vec());
+        assert_eq!(world.refused(SARVAM).await, missing);
+
+        // Compose answers nothing any more: what it said last.
+        world.bus.fail("compose::status", "stopping");
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(comes), "{state}");
+        assert_eq!(world.refused(SARVAM).await, away(&EITHER));
+        // It was back since: the whole engine starts again.
+        world.eleven(true);
+        assert_eq!(world.needs(ELEVEN).await, json!([]));
+        world.eleven_stops();
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{state}");
+
+        // It was taken out.
+        world.project(&stack(state)[..2]);
+        let gone = world.needs(ELEVEN).await;
+        assert_eq!(gone[0]["installed"], Value::Null, "{gone}");
+        assert!(gone[0]["says"].as_str().unwrap().starts_with("Adds "));
+        assert_eq!(world.refused(ELEVEN).await, away(&EITHER));
+    }
+
+    // Seen on the engine, before Compose ever answered.
+    let world = World::composed(reads_with_eleven(), &stack("ready")).await;
+    world.bus.fail("compose::status", "starting");
+    world.eleven(true);
+    world.list().await;
+    world.eleven_stops();
+    let needs = world.needs(ELEVEN).await;
+    assert_eq!(needs[0]["installed"], true, "{needs}");
+
+    // Compose did not start this one: nobody can tell.
+    let world = World::new(reads_with_eleven()).await;
+    world.eleven(true);
+    world.list().await;
+    world.eleven_stops();
+    let unknown = world.needs(ELEVEN).await;
+    assert_eq!(unknown[0]["installed"], Value::Null, "{unknown}");
+    assert_eq!(world.refused(ELEVEN).await, away(&EITHER));
+    assert!(world.bus.asked("compose::status").is_empty());
+}
+
+/// The second one is told how it is now, and the first still says "starting".
+#[tokio::test]
+async fn a_screen_hears_of_what_another_one_was_told() {
+    let world = World::composed(reads_with_eleven(), &stack("starting")).await;
+    world.eleven_key(true);
+    world.eleven_stops();
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+    assert_eq!(world.events(), []);
+    world.project(&stack("failed"));
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(false));
+    soon("the word to the first", || !world.events().is_empty()).await;
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(false));
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(world.events().len(), 1, "once");
+}
+
+/// Nothing else says that a worker gave up starting: nobody left.
+#[tokio::test]
+async fn a_worker_on_its_way_is_looked_at_until_it_stands() {
+    let world = World::composed(reads_with_eleven(), &stack("restarting")).await;
+    world.eleven_key(true);
+    world.eleven_stops();
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+    // Two lists, and a look between two of them at least.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let asked = world.bus.asked("compose::status").len();
+    assert!(asked >= 3, "{asked}");
+    assert_eq!(world.events(), [], "it is as it was drawn");
+
+    world.project(&stack("failed"));
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let options = [("options".to_string(), String::new())];
+    assert_eq!(world.events(), options);
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(false));
+    // There is nothing to wait for any more.
+    let asked = world.bus.asked("compose::status").len();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(world.bus.asked("compose::status").len(), asked);
+    assert_eq!(world.events(), options);
+}
+
+/// One that Compose still says is coming may never come: the screens that say
+/// "starting" are told, and it can be added again.
+#[tokio::test]
+async fn a_worker_is_not_waited_for_for_ever() {
+    let options = |times| vec![("options".to_string(), String::new()); times];
+    let look = || tokio::time::sleep(Duration::from_millis(2_500));
+    let file = json!({ "start_order": ["state", "llm-router", "provider-elevenlabs"] });
+    // Whether Compose says how it is, or only the file of its project is read.
+    for says in [true, false] {
+        let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(1));
+        let world = World::on(project, reads_with_eleven()).await;
+        world.bus.answer("compose::validate", file.clone());
+        match says {
+            true => world.project(&stack("starting")),
+            false => world.bus.fail("compose::status", "in a change"),
+        }
+        world.eleven_key(true);
+        world.eleven_stops();
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{says}");
+        assert_eq!(world.events(), []);
+        look().await;
+        assert_eq!(world.events(), options(1), "{says}");
+        let needs = world.needs(ELEVEN).await;
+        let need = &needs[0];
+        assert_eq!(need["installed"], Value::Null, "{needs}");
+        assert_eq!(need["stopped"], Value::Null, "{needs}");
+        let words = "ElevenLabs does not answer on the engine. Adding it again may start it.";
+        assert_eq!(need["says"], words);
+        let away = ("worker_away".to_string(), EITHER.to_vec());
+        assert_eq!(world.refused(ELEVEN).await, away, "{says}");
+        // It stays said, and Compose is left alone, also one that is silent.
+        look().await;
+        let asked = world.bus.asked("compose::status").len();
+        look().await;
+        assert_eq!(world.events(), options(1), "{says}");
+        assert_eq!(world.bus.asked("compose::status").len(), asked, "{says}");
+
+        // What Compose says of it since counts, and so does its return.
+        world.project(&stack("failed"));
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(false), "{says}");
+        world.project(&stack("starting"));
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{says}");
+        look().await;
+        assert_eq!(world.needs(ELEVEN).await, needs, "{says}");
+        world.eleven(true);
+        assert_eq!(world.needs(ELEVEN).await, json!([]), "{says}");
+        world.eleven_stops();
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true), "{says}");
+    }
+}
+
+/// Neither a look nor another screen begins the wait again.
+#[tokio::test]
+async fn a_worker_is_waited_for_once_however_often_it_is_drawn() {
+    let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(3));
+    let world = World::on(project, reads_with_eleven()).await;
+    world.project(&stack("starting"));
+    world.eleven_key(true);
+    world.eleven_stops();
+    for _ in 0..2 {
+        assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+        assert_eq!(world.events(), []);
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+    }
+    assert_eq!(world.events().len(), 1);
+}
+
+/// The screen is told and does not read the list again: closed, or on a phone
+/// that sleeps.
+#[tokio::test]
+async fn compose_is_not_asked_for_ever_when_nobody_draws_the_list() {
+    let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(1));
+    let world = World::on(project, reads_with_eleven()).await;
+    world.bus.fail("compose::status", "in a change");
+    world.eleven_key(true);
+    world.eleven_stops();
+    let needs = world.needs(ELEVEN).await;
+    assert_eq!(needs[0]["installed"], Value::Null, "{needs}");
+    world.project(&stack("starting"));
+    tokio::time::sleep(Duration::from_millis(5_000)).await;
+    assert_eq!(world.events().len(), 2, "it comes, and it did not");
+    let asked = world.bus.asked("compose::status").len();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(world.bus.asked("compose::status").len(), asked);
+
+    // One that came is not late.
+    let project = Project::with_patience(Some(stack_daemon()), Duration::from_secs(1));
+    let world = World::on(project, reads_with_eleven()).await;
+    world.project(&stack("starting"));
+    world.eleven_key(true);
+    world.eleven_stops();
+    assert_eq!(world.needs(ELEVEN).await, eleven_waits(true));
+    world.eleven(true);
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    assert_eq!(world.events(), []);
+}
+
+#[tokio::test]
+async fn compose_is_asked_once_and_only_when_a_worker_is_not_there() {
+    let world = World::composed(json!({}), &[]).await;
+    let list = world.list().await;
+    assert_eq!(world.bus.asked("compose::status").len(), 1);
+    let sides = [&list["listening"], &list["reading"]];
+    let options = sides.map(|side| side["options"].as_array().unwrap());
+    let needs = options.into_iter().flatten().map(|it| &it["needs"][0]);
+    let mut names = vec!["llm-router".to_string()];
+    for need in needs.filter(|need| need["kind"] == "worker") {
+        names.push(need["worker"].as_str().unwrap().into());
+        let brings = need["brings"].as_array().unwrap().iter();
+        names.extend(brings.map(|name| name.as_str().unwrap().to_string()));
+    }
+    // All of them run.
+    world.eleven_key(true);
+    let rows: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
+    world
+        .bus
+        .answer("engine::workers::list", json!({ "workers": rows }));
+    world.list().await;
+    assert_eq!(world.bus.asked("compose::status").len(), 1);
+}
+
+/// It answers what it knows. When Compose then says something else, whoever
+/// draws the list hears of it once.
+#[tokio::test]
+async fn the_list_does_not_wait_for_a_compose_that_takes_long() {
+    let slow = Duration::from_millis(1_500);
+    let options = [("options".to_string(), String::new())];
+    // How its worker is, and whether the file of the project could be read.
+    for (state, file, first, then) in [
+        ("ready", true, eleven_waits(true), 0),
+        ("ready", false, Value::Null, 1),
+        ("failed", true, eleven_waits(true), 1),
+    ] {
+        let world = World::composed(json!({}), &stack(state)).await;
+        world.eleven_key(true);
+        world.eleven_stops();
+        world.bus.slows("compose::status", slow);
+        if file {
+            let file = json!({ "start_order": ["state", "llm-router", "provider-elevenlabs"] });
+            world.bus.answer("compose::validate", file);
+        }
+        let asked = std::time::Instant::now();
+        let needs = world.needs(ELEVEN).await;
+        assert!(asked.elapsed() < Duration::from_millis(1_200));
+        match first {
+            Value::Null => assert_eq!(needs[0]["installed"], Value::Null, "{needs}"),
+            first => assert_eq!(needs, first),
+        }
+        assert_eq!(world.events(), []);
+        tokio::time::sleep(slow).await;
+        assert_eq!(world.events(), options[..then], "{state}, {file}");
+        world.bus.slows("compose::status", Duration::ZERO);
+        let needs = world.needs(ELEVEN).await;
+        assert_eq!(needs, eleven_waits(state == "ready"));
+        tokio::time::sleep(slow + Duration::from_millis(300)).await;
+        assert_eq!(world.events(), options[..then], "it said nothing new");
+    }
+}
+
+/// How its workers are and what the file of its project says are one wait.
+#[tokio::test]
+async fn the_list_waits_once_for_a_compose_that_says_nothing() {
+    let world = World::composed(json!({}), &stack("ready")).await;
+    for asked in ["compose::status", "compose::validate"] {
+        world.bus.slows(asked, Duration::from_secs(20));
+    }
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        let asked = std::time::Instant::now();
+        world.list().await;
+        waits.push(asked.elapsed());
+    }
+    // The shortest: this machine may be busy.
+    let shortest = waits.iter().min().unwrap();
+    assert!(*shortest < Duration::from_millis(700), "{waits:?}");
+    assert_eq!(world.bus.asked("compose::validate").len(), 3);
+}
+
+/// With nothing named, llm-router picks one itself. Whoever has a key to add is
+/// not the one that failed.
+#[tokio::test]
+async fn the_service_that_failed_is_the_one_that_is_named() {
+    let world = World::new(json!({
+        "stt": { "backend": "router" }, "tts": { "backend": "router" },
+    }))
+    .await;
+    world.eleven(false);
+    let sides = [Side::Reading, Side::Listening];
+    let fails = async |why: &str| {
+        world.bus.fail("router::speak", why);
+        world.bus.fail("router::transcribe", why);
+        let [speak, transcribe, _] = with_yes(&world, None).await;
+        let problems = [speak.unwrap(), transcribe.unwrap()];
+        assert_eq!(problems.clone().map(|it| it.side), sides.map(Some));
+        problems
+    };
+    for problem in fails("router/no_speech_provider: provider \"sarvam\" has no such surface").await
+    {
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.service, Some(Service::of("sarvam")));
+        assert_eq!(problem.ways_out, EITHER);
+    }
+    for problem in fails("router/no_speech_provider: nobody has such a surface").await {
+        assert_eq!(problem.service, None, "{problem}");
+        assert_eq!(problem.ways_out, [WayOut::Choose]);
+    }
+    // Nobody was picked: the only one there is waits for its key.
+    for problem in fails("router/no_provider_for_model: nobody has declared a model").await {
+        assert_eq!(problem.code, "key_missing", "{problem}");
+        assert_eq!(problem.service, Some(Service::of("elevenlabs")));
+    }
+}
+
+/// llm-router hands on what a provider says as it is, and a provider may write
+/// the router's own sentence around what the person said.
+#[tokio::test]
+async fn a_name_that_no_provider_has_is_not_repeated() {
+    let said = "router/no_speech_provider: provider \"what I said\" has no such surface";
+    let another = "router/no_speech_provider: provider \"acme\" has no such surface";
+    let acme = json!({ "providers": [{ "id": "acme", "display_name": "Acme" }] });
+    let named = json!({ "model": "elevenlabs::one" });
+    for (router, service) in [
+        (json!({}), None),
+        // Who was asked is in the settings.
+        (named, Some(Service::of("elevenlabs"))),
+    ] {
+        let world = World::new(json!({
+            "stt": { "backend": "router", "router": router },
+            "tts": { "backend": "router", "router": router },
+        }))
+        .await;
+        world.bus.answer("router::provider::list", acme.clone());
+        world
+            .bus
+            .answer("engine::functions::list", json!({ "functions": [] }));
+        let fails = async |why: &str| {
+            world.bus.fail("router::speak", why);
+            world.bus.fail("router::transcribe", why);
+            let [speak, transcribe, _] = with_yes(&world, None).await;
+            [speak.unwrap(), transcribe.unwrap()]
+        };
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+            assert_eq!(problem.service, service);
+        }
+        // One that only the router knows is named as before.
+        for problem in fails(another).await {
+            assert_eq!(problem.service.unwrap().name, "Acme");
+        }
+        // Nor when the list of the providers cannot be read.
+        world.bus.fail("router::provider::list", "router/busy: no");
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+        }
+        // Then the engine knows it too.
+        let functions = json!({ "functions": [{ "function_id": "provider::acme::voices" },
+            { "function_id": "provider::acme::speak" }] });
+        world.bus.answer("engine::functions::list", functions);
+        for problem in fails(another).await {
+            assert_eq!(problem.service, Some(Service::of("acme")));
+        }
+    }
+}
+
+/// A sentence that is tidied has a limit, and the end of its dictation waits
+/// for it.
+#[tokio::test]
+async fn why_nobody_listens_is_found_out_within_the_limit_of_the_call() {
+    let gone = "router/no_speech_provider: provider \"elevenlabs\" has no such surface";
+    for (fails, service) in [(true, Some(Service::of("elevenlabs"))), (false, None)] {
+        let router = json!({ "model": "elevenlabs::scribe_v2" });
+        let world = World::new(json!({ "stt": { "backend": "router", "router": router } })).await;
+        // Without an answer there is no llm-router.
+        if fails {
+            world.bus.fail("router::transcribe", gone);
+        }
+        world
+            .bus
+            .slows("router::provider::list", Duration::from_secs(20));
+        world
+            .bus
+            .slows("engine::functions::list", Duration::from_secs(20));
+        let cfg = world.state.cfg.read().await.clone();
+        let asked = std::time::Instant::now();
+        let refused =
+            voice::router::transcribe_within(&world.state.iii, &cfg, &[0.1; 16_000], None, 700);
+        let refused = refused.await.unwrap_err();
+        assert!(asked.elapsed() < Duration::from_millis(2_500), "{refused}");
+        let problem = Problem::of(&refused).unwrap();
+        // Nobody can tell what became of it.
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.service, service);
+        assert_eq!(problem.ways_out, EITHER);
+    }
+}
+
+/// The worker of who listens or reads was here and does not answer. No Compose
+/// can tell here whether it was taken out, so to try again comes first.
+#[tokio::test]
+async fn a_worker_that_does_not_answer_is_first_one_to_wait_for() {
+    let world = World::new(json!({
+        "stt": { "backend": "router", "router": { "model": "elevenlabs::scribe_v2" } },
+        "tts": { "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } },
+    }))
+    .await;
+    world.eleven(true);
+    let nobody = json!({ "functions": [] });
+    world.bus.answer("engine::functions::list", nobody);
+    let gone = "router/no_speech_provider: provider \"elevenlabs\" has no such surface";
+    world.bus.fail("router::speak", gone);
+    world.bus.fail("router::transcribe", gone);
+    let [speak, transcribe, _] = with_yes(&world, None).await;
+    for (problem, side) in [(speak, Side::Reading), (transcribe, Side::Listening)] {
+        let problem = problem.unwrap();
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.side, Some(side));
+        assert_eq!(problem.service, Some(Service::of("elevenlabs")));
+        let ways_out = [WayOut::Again, WayOut::Install, WayOut::Choose];
+        assert_eq!(problem.ways_out, ways_out);
+    }
+}
+
+/// A text an app brings, and one that a careful editor makes of it.
+const BROUGHT: &str = "um the order goes out today at nine";
+const TIDIED: &str = "The order goes out today at nine.";
+
+/// What `who` gets for a text of its own.
+async fn cleans(world: &World, who: Option<&str>, request: Value) -> Value {
+    let request = serde_json::from_value(request).unwrap();
+    let answer = called_by(who, cleanup::handle(&world.state, request)).await;
+    serde_json::to_value(answer.unwrap()).unwrap()
+}
+
+/// A chat provider on the router, on this machine or not.
+fn chat_provider(world: &World, locality: &str) {
+    world.bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
+            "available": true, "default_model": "small-1", "locality": locality }] }),
+    );
+}
+
+/// Its model answers `text`, whatever it is asked.
+fn chat_model_says(world: &World, text: &str) {
+    world.bus.answer(
+        "router::complete",
+        json!({ "message": { "stop_reason": "end", "provider": "demoai", "model": "small-1",
+                             "content": [{ "type": "text", "text": text }] } }),
+    );
+}
+
+#[tokio::test]
+async fn a_text_an_app_brings_is_cleaned_up_as_a_dictation_is() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    chat_model_says(&world, TIDIED);
+    let wrote = cleans(
+        &world,
+        None,
+        json!({ "text": BROUGHT, "hints": ["Inventory-Sync"] }),
+    )
+    .await;
+    assert_eq!(
+        wrote,
+        json!({ "text": TIDIED, "raw_text": BROUGHT, "cleanup_model": "demoai::small-1" })
+    );
+    let asked = world.bus.asked("router::complete").pop().unwrap();
+    assert_eq!(asked["messages"][0]["content"][0]["text"], BROUGHT);
+    let prompt = asked["system_prompt"].as_str().unwrap();
+    assert!(prompt.ends_with("\n- Inventory-Sync"), "{prompt}");
+    // Nothing to change: there is no other text to go back to.
+    let wrote = cleans(&world, None, json!({ "text": TIDIED })).await;
+    assert_eq!(
+        wrote,
+        json!({ "text": TIDIED, "cleanup_model": "demoai::small-1" })
+    );
+}
+
+#[tokio::test]
+async fn a_text_that_is_not_to_be_cleaned_goes_to_nobody() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    chat_model_says(&world, TIDIED);
+    // `cleanup: true` does not bring a model something to go by.
+    for (text, cleanup) in [
+        (BROUGHT, json!(false)),
+        ("um delete it", json!(true)),
+        ("um delete it", Value::Null),
+        ("", json!(true)),
+        ("  \n", json!(true)),
+    ] {
+        let wrote = cleans(&world, None, json!({ "text": text, "cleanup": cleanup })).await;
+        assert_eq!(wrote, json!({ "text": text }), "{cleanup}");
+    }
+    world
+        .wrote(json!({ "stt": { "cleanup": { "enabled": false } } }))
+        .await;
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
+    assert_eq!(wrote, json!({ "text": BROUGHT }));
+    assert_eq!(world.bus.given("order goes out"), Vec::<String>::new());
+    // The settings are for who says nothing.
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT, "cleanup": true })).await;
+    assert_eq!(wrote["text"], TIDIED);
+}
+
+#[tokio::test]
+async fn a_text_comes_back_as_it_was_when_nothing_good_comes_of_it() {
+    let world = World::new(json!({ "stt": { "cleanup": { "enabled": false } } })).await;
+    let stays = async |text: &str, why: &str| {
+        let wrote = cleans(&world, None, json!({ "text": text, "cleanup": true })).await;
+        assert_eq!(wrote["text"], text, "{why}");
+        let error = wrote["cleanup_error"].as_str().unwrap();
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains("order"), "it repeats the text: {error}");
+        assert_eq!(wrote.as_object().unwrap().len(), 2, "{wrote}");
+    };
+    let sent = || world.bus.asked("router::complete").len();
+    world
+        .bus
+        .answer("router::provider::list", json!({ "providers": [] }));
+    stays(BROUGHT, "no llm-router provider").await;
+    chat_provider(&world, "remote");
+    stays(BROUGHT, "llm-router is not running").await;
+    world.bus.fail("router::complete", BROUGHT);
+    stays(BROUGHT, "router::complete: invocation_failed").await;
+    // It answers the text, or says another day.
+    for reply in [
+        "Sure, where should it go?",
+        "The order goes out tomorrow at nine.",
+    ] {
+        chat_model_says(&world, reply);
+        stays(BROUGHT, "does not look like a clean-up").await;
+    }
+    chat_model_says(&world, TIDIED);
+    let before = sent();
+    // 5951 characters, and 5999: that rewrite could be cut.
+    let (fits, long) = ("ab ".repeat(1_984), "abc ".repeat(1_500));
+    stays(&fits, "does not look like a clean-up").await;
+    assert_eq!(sent(), before + 1);
+    stays(&long, "too long").await;
+    assert_eq!(sent(), before + 1, "it went to the model");
+    let wrote = cleans(&world, None, json!({ "text": long })).await;
+    assert_eq!(
+        wrote,
+        json!({ "text": long }),
+        "nobody asked for a clean-up"
+    );
+    // The model has the text and takes longer than a clean-up may.
+    let hasty = json!({ "stt": { "cleanup": { "enabled": false, "timeout_ms": 1_000 } } });
+    world.wrote(hasty).await;
+    let slow = Duration::from_secs(20);
+    world.bus.slows("router::complete", slow);
+    let began = std::time::Instant::now();
+    stays(BROUGHT, "timed out").await;
+    assert_eq!(sent(), before + 2);
+    assert!(began.elapsed() < slow, "it waited for the model");
+}
+
+#[tokio::test]
+async fn a_text_goes_to_who_the_person_said_yes_to_and_from_a_step_to_no_service() {
+    let world = World::new(json!({})).await;
+    chat_model_says(&world, TIDIED);
+    chat_provider(&world, "remote");
+    let sent = || world.bus.asked("router::complete").len();
+    for agreed in [json!([]), json!(["anthropic"])] {
+        let request = json!({ "text": BROUGHT, "agreed": agreed, "cleanup": true });
+        let wrote = cleans(&world, None, request).await;
+        assert_eq!(wrote["text"], BROUGHT);
+        let problem = &wrote["cleanup_problem"];
+        assert_eq!(problem["code"], "not_agreed");
+        assert_eq!(
+            problem["service"],
+            json!({ "id": "demoai", "name": "Demo AI" })
+        );
+        assert_eq!(problem["ways_out"], json!(["agree"]));
+        assert_eq!(wrote["cleanup_error"], problem["message"]);
+    }
+    // The yes to a pipe is none to a service, whatever the step says.
+    let yes = json!({ "text": BROUGHT, "agreed": ["demoai"], "cleanup": true });
+    for request in [yes.clone(), json!({ "text": BROUGHT })] {
+        let wrote = cleans(&world, Some("fp"), request).await;
+        assert_eq!(wrote["text"], BROUGHT);
+        assert_eq!(wrote["cleanup_problem"]["code"], "stays_on_engine");
+        assert_eq!(wrote["cleanup_problem"]["ways_out"], Value::Null);
+    }
+    assert_eq!(world.bus.given("order goes out"), Vec::<String>::new());
+    assert_eq!(cleans(&world, None, yes).await["text"], TIDIED);
+    assert_eq!(sent(), 1);
+    // Nothing leaves the engine: no yes to ask for, and a step may.
+    chat_provider(&world, "local");
+    for (who, request) in [
+        (None, json!({ "text": BROUGHT, "agreed": [] })),
+        (Some("fp"), json!({ "text": BROUGHT })),
+    ] {
+        assert_eq!(cleans(&world, who, request).await["text"], TIDIED);
+        let asked = world.bus.asked("router::complete").pop().unwrap();
+        assert_eq!(asked["local_only"], true);
+    }
+    assert_eq!(sent(), 3);
+}
+
 #[tokio::test]
 async fn a_key_that_may_not_list_says_so_and_not_that_it_may_not_read() {
     let world = World::new(json!({})).await;
@@ -1883,4 +2582,822 @@ async fn a_model_that_is_removed_is_told_to_every_screen() {
     }
     assert!(remove("whisper-tiny").await);
     assert_eq!(world.events(), [("options".to_string(), String::new())]);
+}
+
+const MIRA: &str = "Demo0Voice0Id0000001";
+
+/// Reads with ElevenLabs, whose worker knows two countries.
+async fn reads_with_accents() -> World {
+    let world = World::new(
+        json!({ "max_sessions": 3, "tts": { "backend": "router", "chosen": true,
+        "router": { "model": "elevenlabs::eleven_v3", "voice": MIRA } } }),
+    )
+    .await;
+    world.eleven(true);
+    let functions = ["speak", "voices", "accents"]
+        .map(|name| json!({ "function_id": format!("provider::elevenlabs::{name}") }));
+    let models = ["eleven_multilingual_v2", "eleven_v3"]
+        .map(|id| json!({ "id": id, "provider": "elevenlabs", "speech": { "modality": "tts" } }));
+    let bus = &world.bus;
+    bus.answer("engine::functions::list", json!({ "functions": functions }));
+    bus.answer("router::models::list", json!({ "models": models }));
+    bus.answer(ACCENTS, accents());
+    let sound = base64::engine::general_purpose::STANDARD.encode(SOUND);
+    bus.answer(
+        "router::speak",
+        json!({ "audio_base64": sound, "mime": "audio/mpeg", "model": "eleven_v3",
+                "provider": "elevenlabs" }),
+    );
+    world
+}
+
+const ACCENTS: &str = "provider::elevenlabs::accents";
+const WORKERS: &str = "engine::on-workers-changed";
+
+fn accents() -> Value {
+    json!({ "told": ["eleven_v3"], "accents": [
+        { "tag": "pt-BR", "words": "Brazilian Portuguese" },
+        { "tag": "pt-PT", "words": "European Portuguese" } ] })
+}
+
+impl World {
+    /// The settings are what this worker goes by, as when the engine tells it.
+    async fn takes_them_up(&self) {
+        *self.state.cfg.write().await = Arc::new(WorkerConfig::from_json(&self.kept()).unwrap());
+    }
+
+    /// Reads, and answers which language and which country the router got.
+    async fn reads(&self, language: Option<&str>) -> (Value, Value) {
+        let text = json!({ "text": "O pedido saiu.", "language": language });
+        let text = serde_json::from_value(text).unwrap();
+        speak::handle(&self.state, text).await.expect("read");
+        let asked = self.bus.asked("router::speak").pop().unwrap();
+        (asked["language"].clone(), asked["settings"].clone())
+    }
+}
+
+#[tokio::test]
+async fn a_country_is_chosen_alone_or_with_who_reads() {
+    let world = reads_with_accents().await;
+    let reading = world.list().await["reading"].clone();
+    assert_eq!(reading["accents"], json!([]));
+    let service = option(&reading, ELEVEN);
+    assert_eq!(service["accents"], true);
+    assert_eq!(service["countries"], json!(["pt-BR", "pt-PT"]));
+    let models = service["models"].as_array().unwrap();
+    let who: Vec<_> = models.iter().map(|m| (&m["id"], &m["accent"])).collect();
+    assert_eq!(
+        json!(who),
+        json!([["eleven_multilingual_v2", "voice"], ["eleven_v3", "asked"]])
+    );
+    // Nothing is read there, so a country would do nothing.
+    assert_eq!(option(&reading, "off").get("accents"), None);
+
+    let before = world.kept();
+    let set = world.set(json!({ "for": "reading", "accents": ["pt_br"] }));
+    let set = set.await.unwrap();
+    assert_eq!(set["applied"], true);
+    assert_eq!(set["reading"]["accents"], json!(["pt-BR"]));
+    assert_eq!(set["reading"]["chosen"], ELEVEN);
+    let mut wanted = before.clone();
+    wanted["tts"]["accents"] = json!(["pt-BR"]);
+    assert_eq!(world.kept(), wanted, "nothing else was written");
+    assert_eq!(world.events().len(), 1, "another screen hears of it");
+    assert_eq!(world.events()[0].0, "options");
+
+    // Refused, and nothing is written.
+    for request in [
+        json!({ "for": "reading", "accents": ["pt"] }),
+        json!({ "for": "reading", "accents": ["pt-BR", "pt-PT"] }),
+        json!({ "for": "listening", "accents": ["pt-PT"] }),
+        json!({ "for": "reading", "accents": ["pt-PT"], "model": "eleven_v3" }),
+        json!({ "for": "reading", "summary": { "model": "small-1" } }),
+        json!({ "for": "reading", "summary": { "model": "demoai::${SECRET}" } }),
+        json!({ "for": "reading", "option": ELEVEN, "voice": "${SECRET}" }),
+        json!({ "for": "reading", "option": ELEVEN, "model": "${SECRET}" }),
+        json!({ "for": "reading", "summary": { "instructions": "Say ${SECRET}" } }),
+    ] {
+        let read = serde_json::from_value(request.clone()).unwrap();
+        let refused = choices::set(&world.state, read).await;
+        assert!(refused.is_err(), "{request}");
+        assert_eq!(world.kept(), wanted, "{request}");
+    }
+
+    // With a choice, both or none.
+    let both = json!({ "for": "reading", "option": ELEVEN, "model": "eleven_multilingual_v2",
+                       "voice": MIRA, "accents": ["pt-PT"], "summary": { "on": true } });
+    world.set(both).await.unwrap();
+    let kept = world.kept();
+    assert_eq!(kept["tts"]["accents"], json!(["pt-PT"]));
+    assert_eq!(kept["tts"]["summary"]["enabled"], true);
+    assert_eq!(
+        kept["tts"]["router"]["model"],
+        "elevenlabs::eleven_multilingual_v2"
+    );
+    let gone = json!({ "for": "reading", "option": "service:nobody", "accents": ["pt-BR"] });
+    let gone = serde_json::from_value(gone).unwrap();
+    assert!(choices::set(&world.state, gone).await.is_err());
+    assert_eq!(world.kept(), kept);
+
+    // Emptied, no trace of it stays: an older worker refuses the names.
+    let none = json!({ "for": "reading", "accents": [], "summary": { "on": false } });
+    world.set(none).await.unwrap();
+    let tts = world.kept()["tts"].clone();
+    assert_eq!((tts.get("accents"), tts.get("summary")), (None, None));
+}
+
+#[tokio::test]
+async fn only_a_country_that_was_chosen_is_asked_for() {
+    let world = reads_with_accents().await;
+    let brazil = json!({ "accent": "pt-BR" });
+    let bus = &world.bus;
+    // The older apps always say `pt-BR`, and nobody chose it.
+    assert_eq!(
+        world.reads(Some("pt-BR")).await,
+        (json!("pt-BR"), Value::Null)
+    );
+    assert_eq!(bus.asked(ACCENTS).len(), 0);
+
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let drawn = bus.asked(ACCENTS).len();
+    for language in ["pt", "pt-PT", "pt-BR", "PT_pt"] {
+        let read = world.reads(Some(language)).await;
+        assert_eq!(read, (json!("pt-BR"), brazil.clone()), "{language}");
+    }
+    assert_eq!(bus.asked(ACCENTS).len(), drawn + 1, "asked once for all");
+    for language in [Some("en"), Some("en-GB"), Some("ptx"), None] {
+        let (said, settings) = world.reads(language).await;
+        assert_eq!((said, settings), (json!(language), Value::Null));
+    }
+
+    // An older provider takes its place. It refuses a setting it doesn't know.
+    let (steps, desk) = (world.state.steps.clone(), world.state.desk.clone());
+    functions::follow_who_comes_and_leaves(&world.state.iii, steps, desk);
+    soon("the watch", || bus.observers_of(WORKERS) == 2).await;
+    let changes = |event: &str| json!({ "event": event, "worker_id": "c-elevenlabs" });
+    bus.is_gone(ACCENTS);
+    bus.happened(WORKERS, changes("worker_disconnected")).await;
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+    // And the new one comes back.
+    bus.answer(ACCENTS, accents());
+    bus.happened(WORKERS, changes("worker_metadata_updated"))
+        .await;
+    assert_eq!(world.reads(Some("pt")).await, (json!("pt-BR"), brazil));
+    // A model that would read the tag aloud.
+    let mut settings = world.kept();
+    settings["tts"]["router"]["model"] = json!("elevenlabs::eleven_multilingual_v2");
+    world.wrote(settings).await;
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+}
+
+#[tokio::test]
+async fn a_sample_is_of_the_country_it_was_asked_for() {
+    let world = reads_with_accents().await;
+    let heard = async |language: Option<&str>| {
+        let request = json!({ "option": ELEVEN, "voice": MIRA, "model": "eleven_v3",
+                              "language": language });
+        let request = serde_json::from_value(request).unwrap();
+        voices::sample(&world.state, request).await.unwrap();
+        world.bus.asked("router::speak").pop().unwrap()["settings"]["accent"].clone()
+    };
+    assert_eq!(heard(Some("pt")).await, Value::Null);
+    assert_eq!(heard(Some("pt-PT")).await, "pt-PT");
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    assert_eq!(heard(Some("pt")).await, "pt-BR");
+    assert_eq!(
+        heard(Some("pt-PT")).await,
+        "pt-PT",
+        "the word is the caller's"
+    );
+}
+
+#[tokio::test]
+async fn the_voices_from_the_country_come_first_and_say_so() {
+    let world = reads_with_accents().await;
+    let voice = |name: &str, own: bool, languages: Value| {
+        json!({ "provider": "elevenlabs", "id": format!("Demo0Voice0Id{name}"), "name": name,
+                "languages": languages, "own": own })
+    };
+    // As the provider sends them, where a voice is from first.
+    let voices = json!({ "voices": [
+        voice("Milo", false, json!(["en-US", "pt-BR"])),
+        voice("Lia", false, json!(["pt-PT"])),
+        voice("Bento", false, json!(["pt-BR", "en-US"])),
+        voice("Mira", true, json!(["pt"])),
+    ] });
+    world.bus.answer("router::voices::list", voices);
+    let listed = async |language: &str| {
+        let request = json!({ "option": ELEVEN, "language": language });
+        let request = serde_json::from_value(request).unwrap();
+        let listed = voices::list(&world.state, request).await.unwrap().voices;
+        json!(
+            listed
+                .iter()
+                .map(|it| (&it.name, &it.from))
+                .collect::<Vec<_>>()
+        )
+    };
+    let (bento, mira) = (json!(["Bento", "pt-BR"]), json!(["Mira", null]));
+    let (milo, lia) = (json!(["Milo", "en-US"]), json!(["Lia", "pt-PT"]));
+    assert_eq!(listed("pt-BR").await, json!([bento, mira, milo, lia]));
+    assert_eq!(listed("pt-PT").await, json!([lia, mira, milo, bento]));
+    assert_eq!(listed("pt").await, json!([mira, milo, lia, bento]));
+
+    // An older provider lists the languages in no order: two countries say
+    // nothing of where the voice is from.
+    world.bus.fail(ACCENTS, "nobody");
+    let (bento, milo) = (json!(["Bento", null]), json!(["Milo", null]));
+    assert_eq!(listed("pt-PT").await, json!([lia, mira, milo, bento]));
+}
+
+/// The country that was chosen doesn't go for ten minutes because a provider was
+/// slow once.
+#[tokio::test]
+async fn a_provider_that_did_not_answer_is_asked_again() {
+    let world = reads_with_accents().await;
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let bus = &world.bus;
+
+    bus.slows(ACCENTS, Duration::from_secs(3));
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null), "nobody knows yet");
+    bus.slows(ACCENTS, Duration::ZERO);
+    bus.fail(ACCENTS, "busy");
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+    bus.answer(ACCENTS, accents());
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), json!({ "accent": "pt-BR" })));
+}
+
+/// It was on its way when the provider gave its place to an older one.
+#[tokio::test]
+async fn what_a_provider_said_before_it_left_is_not_kept() {
+    let world = reads_with_accents().await;
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let (steps, desk) = (world.state.steps.clone(), world.state.desk.clone());
+    functions::follow_who_comes_and_leaves(&world.state.iii, steps, desk);
+    let bus = &world.bus;
+    soon("the watch", || bus.observers_of(WORKERS) == 2).await;
+
+    let before = bus.asked(ACCENTS).len();
+    bus.slows(ACCENTS, Duration::from_millis(800));
+    let replaced = async {
+        soon("the question", || bus.asked(ACCENTS).len() > before).await;
+        bus.is_gone(ACCENTS);
+        let left = json!({ "event": "worker_disconnected", "worker_id": "c-elevenlabs" });
+        bus.happened(WORKERS, left).await;
+    };
+    // Neither that sentence nor the next one goes by it.
+    let (read, ()) = tokio::join!(world.reads(Some("pt")), replaced);
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+    bus.slows(ACCENTS, Duration::ZERO);
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+}
+
+const REPORT: &str = "I changed `src/sync/retry.ts`: six tries became **five**, and the order waits \
+    for a person after that. All the tests of the shop passed, in https://ci.example.com/runs/998877. \
+    The notes are in ~/notes/retry.md, with the numbers of both weeks beside each other. Shall I \
+    publish it now, or wait until Mira has read it?";
+
+async fn summarizes(settings: Value) -> World {
+    let world = World::new(json!({ "tts": { "summary": settings } })).await;
+    world.bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
+            "available": true, "default_model": "small-1", "locality": "remote" }] }),
+    );
+    world.says("demoai", "Six tries became five. Shall I publish it now?");
+    world
+}
+
+impl World {
+    fn says(&self, provider: &str, text: &str) {
+        self.bus.answer(
+            "router::complete",
+            json!({ "message": { "stop_reason": "end", "provider": provider, "model": "small-1",
+                                 "content": [{ "type": "text", "text": text }] } }),
+        );
+    }
+
+    async fn summary(&self, who: Option<&str>, text: &str, agreed: Value) -> Value {
+        let mut request = json!({ "text": text, "language": "en", "agreed": agreed });
+        if agreed.is_null() {
+            request.as_object_mut().unwrap().remove("agreed");
+        }
+        let request = serde_json::from_value(request).unwrap();
+        let answer = called_by(who, speech_summarize::handle(&self.state, request)).await;
+        serde_json::to_value(answer.expect("never an error")).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_one_who_was_chosen_summarizes_and_nobody_in_its_place() {
+    let on =
+        json!({ "enabled": true, "model": "demoai::small-1", "instructions": "One sentence." });
+    let world = summarizes(on).await;
+    let phone = Some("ide-1");
+    world.bus.answer(
+        "engine::workers::info",
+        json!({ "worker": { "id": "c-ide-1", "function_count": 0 }, "functions": [] }),
+    );
+    let sent = || world.bus.asked("router::complete");
+    // Not without a yes, and the message is there to be read.
+    let no_yes = [Value::Null, json!([]), json!(["elevenlabs"])];
+    for agreed in no_yes.clone() {
+        let answer = world.summary(phone, REPORT, agreed).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("not_agreed"))
+        );
+        assert_eq!(answer["problem"]["code"], "not_agreed");
+        assert_eq!(answer["problem"]["service"]["id"], "demoai");
+        assert_eq!(answer["problem"]["ways_out"], json!(["agree"]));
+    }
+    assert_eq!(sent().len(), 0);
+
+    let answer = world.summary(phone, REPORT, json!(["demoai"])).await;
+    assert_eq!(
+        answer,
+        json!({ "text": "Six tries became five. Shall I publish it now?",
+        "summarized": true, "model": "demoai::small-1",
+        "provider": { "id": "demoai", "name": "Demo AI" } })
+    );
+    let asked = sent().pop().unwrap();
+    assert_eq!(
+        (&asked["provider"], &asked["model"]),
+        (&json!("demoai"), &json!("demoai::small-1"))
+    );
+    assert_eq!(asked["system_prompt"], "One sentence.", "theirs, whole");
+    assert!(
+        asked["messages"].to_string().contains("998877"),
+        "the whole message"
+    );
+    assert_eq!(
+        asked.get("tools").filter(|tools| **tools != json!([])),
+        None
+    );
+    // Asked again, it costs nothing.
+    assert_eq!(
+        world.summary(phone, REPORT, json!(["demoai"])).await,
+        answer
+    );
+    // And it goes to nobody who could not have asked for it.
+    for agreed in no_yes {
+        let answer = world.summary(phone, REPORT, agreed).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("not_agreed"))
+        );
+    }
+    world.state.steps.left("c-fp");
+    let answer = world.summary(Some("fp"), REPORT, json!(["demoai"])).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("stays_on_engine"))
+    );
+    assert_eq!(sent().len(), 1);
+
+    // What fails leaves the message as it came. Each is another message, as the
+    // summary of the first is kept.
+    let bus = &world.bus;
+    let mut tried = 0;
+    for (why, answers) in [
+        ("failed", ("someone-else", "Shorter.")),
+        ("empty", ("demoai", " \n")),
+        ("longer", ("demoai", &*REPORT.repeat(2))),
+    ] {
+        tried += 1;
+        world.says(answers.0, answers.1);
+        let text = format!("{REPORT} {tried}");
+        let answer = world.summary(phone, &text, json!(["demoai"])).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(text), &json!(why))
+        );
+        assert_eq!(answer["summarized"], false);
+        assert_eq!(sent().len(), 1 + tried, "tried once");
+    }
+    bus.fail("router::complete", "provider error: six tries became five");
+    let text = format!("{REPORT} again");
+    let answer = world.summary(phone, &text, json!(["demoai"])).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(text), &json!("failed"))
+    );
+    // Another one is there with the same name of a model, and gets nothing.
+    let gone = json!({ "tts": { "summary": { "enabled": true, "model": "gone::small-1" } } });
+    world.wrote(gone).await;
+    let answer = world
+        .summary(phone, REPORT, json!(["demoai", "gone"]))
+        .await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("failed"))
+    );
+    for asked in sent().iter().skip(5) {
+        assert_eq!(asked["provider"], "gone");
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_takes_long_does_not_hold_the_message() {
+    let settings = json!({ "enabled": true, "model": "demoai::small-1", "timeout_ms": 1_000 });
+    // The model itself, and a router that does not even say who there is.
+    for slow in ["router::complete", "router::provider::list"] {
+        let world = summarizes(settings.clone()).await;
+        world.bus.slows(slow, Duration::from_secs(20));
+        let began = std::time::Instant::now();
+        let answer = world.summary(None, REPORT, json!(["demoai"])).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("timed_out"))
+        );
+        let took = began.elapsed();
+        // A second, and a timer may be a hair early.
+        assert!(
+            took >= Duration::from_millis(950) && took < Duration::from_secs(4),
+            "{slow}: {took:?}"
+        );
+        // The question that nobody waits for is taken back, and no other.
+        let bus = &world.bus;
+        let asked = bus.asked("router::complete");
+        soon("the end of it", || {
+            bus.asked("router::abort").len() == asked.len()
+        })
+        .await;
+        for (asked, stopped) in asked.iter().zip(bus.asked("router::abort")) {
+            assert_eq!(stopped, json!({ "request_id": asked["request_id"] }));
+        }
+    }
+}
+
+/// Told late, it is still a question for the person.
+#[tokio::test]
+async fn a_yes_that_is_missing_is_no_time_that_ran_out() {
+    let settings = json!({ "enabled": true, "model": "demoai::small-1", "timeout_ms": 1_000 });
+    let world = summarizes(settings).await;
+    // Within the last moment; a busy machine may be over it, and tries again.
+    world
+        .bus
+        .slows("router::provider::list", Duration::from_millis(960));
+    for _ in 0..10 {
+        let answer = world.summary(None, REPORT, json!([])).await;
+        if answer["why"] == "not_agreed" {
+            assert_eq!(answer["problem"]["service"]["id"], "demoai");
+            return;
+        }
+        assert_eq!(answer["why"], "timed_out");
+    }
+    panic!("it never said who needs the yes");
+}
+
+/// The router calls it an end like any other.
+#[tokio::test]
+async fn a_model_that_will_not_answer_costs_nobody_their_words() {
+    let world = summarizes(json!({ "enabled": true, "model": "demoai::small-1" })).await;
+    let refuses = json!({ "stop_reason": "end", "native_stop_reason": "refusal",
+                          "provider": "demoai", "model": "small-1",
+                          "content": [{ "type": "text", "text": "I can't help with that." }] });
+    world
+        .bus
+        .answer("router::complete", json!({ "message": refuses }));
+    // Asked again, it is not kept either.
+    for asked in 1..3 {
+        let answer = world.summary(None, REPORT, json!(["demoai"])).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("failed"))
+        );
+        assert_eq!(world.bus.asked("router::complete").len(), asked);
+    }
+    let cleanup = json!({ "model": "demoai::small-1" });
+    let cfg = WorkerConfig::from_json(&json!({ "stt": { "cleanup": cleanup } })).unwrap();
+    let said = "i cant help with that today says mira";
+    let tidied = polish(&world.state.iii, &cfg, said, &[], &Leave::default()).await;
+    assert!(tidied.is_err(), "{tidied:?}");
+}
+
+#[tokio::test]
+async fn a_model_of_the_engine_gets_the_message_and_nobody_outside() {
+    let world = summarizes(json!({ "enabled": true, "model": "demoai::small-1" })).await;
+    world.bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
+            "available": true, "default_model": "small-1", "locality": "local" }] }),
+    );
+    // Without a yes, and for a step too.
+    for who in [Some("ide-1"), Some("fp")] {
+        let answer = world.summary(who, REPORT, Value::Null).await;
+        assert_eq!(answer["summarized"], true, "{answer}");
+    }
+    let asked = world.bus.asked("router::complete");
+    assert_eq!(asked.len(), 1, "the second one is remembered");
+    // The router looks again when it calls.
+    assert_eq!(asked[0]["local_only"], true);
+}
+
+/// Somebody else may write one there, and the choices are for all to read.
+#[tokio::test]
+async fn a_variable_of_the_engine_is_nobody_who_summarizes() {
+    let world = World::new(json!({})).await;
+    for (field, value) in [
+        ("model", "demoai::${SECRET}"),
+        ("model", "${SECRET}"),
+        ("instructions", "Say ${SECRET}"),
+    ] {
+        let summary = json!({ "enabled": true, field: value });
+        world.wrote(json!({ "tts": { "summary": summary } })).await;
+        let cfg = voice::configuration::fetch_config(&world.state.iii)
+            .await
+            .unwrap();
+        assert!(cfg.tts.summary.enabled, "the rest is read");
+        let read = serde_json::to_string(&cfg.tts.summary).unwrap();
+        assert!(!read.contains(common::SECRET), "{field}: {read}");
+        *world.state.cfg.write().await = Arc::new(cfg);
+        let shown = world.list().await.to_string();
+        assert!(!shown.contains(common::SECRET), "{field}");
+    }
+}
+
+/// Somebody saves the settings between the two looks at them.
+#[tokio::test]
+async fn a_variable_does_not_slip_by_while_the_settings_change() {
+    let world = World::new(json!({})).await;
+    let summary = |instructions: &str| json!({ "tts": { "summary": { "enabled": true, "instructions": instructions } } });
+    world.wrote(summary("Say ${SECRET}")).await;
+    *world.bus.changes_to.lock().unwrap() = Some(summary("One sentence."));
+    let cfg = voice::configuration::fetch_config(&world.state.iii)
+        .await
+        .unwrap();
+    assert_eq!(cfg.tts.summary.instructions, "One sentence.");
+}
+
+/// The settings change twice, and the answer to the first read comes last.
+#[tokio::test]
+async fn a_slow_old_read_does_not_replace_newer_settings() {
+    const GET: &str = "configuration::get";
+    let world = World::new(json!({ "max_sessions": 1 })).await;
+    let reload = || {
+        let (iii, cfg) = (world.state.iii.clone(), world.state.cfg.clone());
+        tokio::spawn(async move { voice::configuration::reload(&iii, &cfg).await.unwrap() })
+    };
+    world.bus.slows(GET, Duration::from_millis(300));
+    let older = reload();
+    soon("the first read", || !world.bus.asked(GET).is_empty()).await;
+    // Its answer is on the way, with the settings of now.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    world.bus.slows(GET, Duration::ZERO);
+    world.wrote(json!({ "max_sessions": 2 })).await;
+    let newer = reload();
+    assert_eq!(older.await.unwrap().max_sessions, 1);
+    assert_eq!(newer.await.unwrap().max_sessions, 2);
+    assert_eq!(world.state.cfg.read().await.max_sessions, 2);
+}
+
+#[tokio::test]
+async fn a_save_that_takes_longer_than_a_read_may_is_not_sent_again() {
+    const SET: &str = "configuration::set";
+    let world = World::new(json!({})).await;
+    world.bus.slows(SET, Duration::from_secs(6));
+    let settings = json!({ "max_sessions": 2 });
+    voice::configuration::store(&world.state.iii, settings)
+        .await
+        .unwrap();
+    assert_eq!(world.bus.asked(SET).len(), 1);
+}
+
+/// A thread of the engine's calls has 2 MiB, and a debug build carries a future
+/// on the stack at each step to where it is awaited.
+#[tokio::test]
+async fn what_is_awaited_is_small() {
+    let world = World::new(json!({})).await;
+    let state = &world.state;
+    fn small<T>(name: &str, future: T) {
+        let size = std::mem::size_of_val(&future);
+        assert!(size < 16_384, "{name}: {size} bytes");
+    }
+    let set = json!({ "for": "reading", "accents": ["pt-BR"] });
+    let remove = json!({ "option": ELEVEN });
+    small("list", choices::list(state, Default::default()));
+    small(
+        "set",
+        choices::set(state, serde_json::from_value(set).unwrap()),
+    );
+    small(
+        "remove",
+        choices::remove(state, serde_json::from_value(remove).unwrap()),
+    );
+    small("voices", voices::list(state, Default::default()));
+    let text = || json!({ "text": "Done." });
+    let speak = serde_json::from_value(text()).unwrap();
+    small("speak", speak::handle(state, speak));
+    let summarize = serde_json::from_value(text()).unwrap();
+    small("summarize", speech_summarize::handle(state, summarize));
+}
+
+/// Turned off while a voice comes, it doesn't come back on with it.
+#[tokio::test]
+async fn what_was_said_last_of_how_messages_are_read_holds() {
+    let settings = json!({ "tts": { "piper": { "command": "sh" } } });
+    let (world, downloads) = World::downloading(settings).await;
+    let option = json!({ "for": "reading", "option": "engine:piper", "download": true,
+                         "voice": "piper-en-us-amy-medium", "accents": ["en-US"],
+                         "summary": { "on": true, "model": "demoai::small-1",
+                                      "instructions": "One sentence." } });
+    let set = world.set(option).await.unwrap();
+    assert_eq!(set["applied"], false);
+    soon("the download", || !downloads.begun().is_empty()).await;
+    // On and off again: nothing in the settings tells it from before.
+    for on in [true, false] {
+        let set = json!({ "for": "reading", "summary": { "on": on } });
+        world.set(set).await.unwrap();
+    }
+    world
+        .set(json!({ "for": "reading", "accents": ["en-GB"] }))
+        .await
+        .unwrap();
+    // The settings page is another way to say it.
+    let mut settings = world.kept();
+    settings["tts"]["summary"]["instructions"] = json!("Two sentences.");
+    world.wrote(settings).await;
+    downloads.end(Ok(()));
+    soon("the choice", || {
+        let events = world.events();
+        events.iter().any(|(state, _)| state == "chosen")
+    })
+    .await;
+    let tts = &world.kept()["tts"];
+    assert_eq!(tts["backend"], "piper");
+    assert_eq!(tts["accents"], json!(["en-GB"]));
+    let summary = &tts["summary"];
+    assert_ne!(summary["enabled"], true);
+    assert_eq!(summary["instructions"], "Two sentences.");
+    assert_eq!(summary["model"], "demoai::small-1", "nobody changed it");
+}
+
+/// By when they came, whichever of them takes longer.
+#[tokio::test]
+async fn of_two_calls_at_once_the_later_one_holds() {
+    let world = reads_with_accents().await;
+    let look = Duration::from_millis(200);
+    world.bus.slows("router::provider::list", look);
+    let said = |country: &str, on: bool, model: &str| json!({ "for": "reading", "accents": [country], "summary": { "on": on, "model": model } });
+    let with_who_reads = |mut set: Value| {
+        set["option"] = json!(ELEVEN);
+        set
+    };
+    let (first, last) = (
+        said("pt-PT", true, "demoai::small-1"),
+        said("pt-BR", false, "demoai::small-2"),
+    );
+    for (first, last) in [
+        (with_who_reads(first.clone()), with_who_reads(last.clone())),
+        (first.clone(), with_who_reads(last.clone())),
+        (with_who_reads(first), last),
+    ] {
+        world.wrote(world.kept()).await;
+        let (one, two) = tokio::join!(world.set(first.clone()), world.set(last.clone()));
+        one.unwrap();
+        let tts = world.kept()["tts"].clone();
+        assert_eq!(tts["accents"], json!(["pt-BR"]), "{first} {last}");
+        assert_ne!(tts["summary"]["enabled"], true, "{first} {last}");
+        assert_eq!(tts["summary"]["model"], "demoai::small-2");
+        let told = &two.unwrap()["reading"];
+        assert_eq!(told["summary"]["model"], "demoai::small-2");
+    }
+}
+
+#[tokio::test]
+async fn a_choice_says_who_summarizes_from_now_on() {
+    let world = reads_with_accents().await;
+    let summary = json!({ "on": true, "model": "elevenlabs::small-1" });
+    let set = json!({ "for": "reading", "option": ELEVEN, "summary": summary });
+    let set = world.set(set).await.unwrap();
+    let summary = &set["reading"]["summary"];
+    assert_eq!(summary["model"], "elevenlabs::small-1");
+    assert_eq!(summary["provider"]["id"], "elevenlabs");
+    assert_eq!(&world.list().await["reading"]["summary"], summary);
+}
+
+#[tokio::test]
+async fn nobody_is_asked_when_the_message_is_read_as_it_is() {
+    let on = json!({ "enabled": true, "model": "demoai::small-1" });
+    for (settings, text, why) in [
+        (json!({ "model": "demoai::small-1" }), REPORT, "off"),
+        (json!({ "enabled": true }), REPORT, "nobody"),
+        (on.clone(), "All the tests passed.", "short"),
+        // Long to write and short to say.
+        (on, &*format!("Done.\n```\n{REPORT}\n```"), "short"),
+    ] {
+        let world = summarizes(settings).await;
+        let answer = world.summary(None, text, Value::Null).await;
+        assert_eq!(
+            answer,
+            json!({ "text": text, "summarized": false, "why": why })
+        );
+        assert_eq!(world.bus.asked("router::complete").len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_step_sends_no_message_to_a_service() {
+    let world = summarizes(json!({ "enabled": true, "model": "demoai::small-1" })).await;
+    let answer = world.summary(Some("fp"), REPORT, Value::Null).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("stays_on_engine"))
+    );
+    let mut asked = world.bus.asked("router::complete").into_iter();
+    assert!(asked.all(|asked| asked["local_only"] == true));
+}
+
+/// As Sonnet 5.6 answers, whose catalogue says that it can do without.
+#[tokio::test]
+async fn a_model_that_must_think_is_asked_again_and_then_at_once() {
+    const NO: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"\"thinking.type.disabled\" is not supported for this model."}}"#;
+    let on = json!({ "enabled": true, "model": "demoai::thinker-1" });
+    let world = summarizes(on).await;
+    let refuses = |error: &str| {
+        let message = json!({ "stop_reason": "error", "error_kind": "permanent", "content": [],
+                              "error_message": error, "provider": "demoai", "model": "thinker-1" });
+        world
+            .bus
+            .answer("router::complete", json!({ "message": message }));
+    };
+    let levels = || -> Vec<Value> {
+        let asked = world.bus.asked("router::complete");
+        asked
+            .iter()
+            .map(|asked| asked["thinking_level"].clone())
+            .collect()
+    };
+    let yes = || json!(["demoai"]);
+    // Another error is not asked again.
+    refuses("Overloaded");
+    let answer = world.summary(None, REPORT, yes()).await;
+    assert_eq!(
+        (&answer["why"], levels()),
+        (&json!("failed"), vec![json!("off")])
+    );
+    // Refused both times: twice, and no more.
+    refuses(NO);
+    let answer = world.summary(None, REPORT, yes()).await;
+    assert_eq!(
+        (&answer["text"], &answer["why"]),
+        (&json!(REPORT), &json!("failed"))
+    );
+    assert_eq!(levels()[1..], ["off", "low"]);
+
+    let text = "Six tries became five.";
+    let done = json!({ "stop_reason": "end", "provider": "demoai", "model": "thinker-1",
+                       "content": [{ "type": "text", "text": text }] });
+    world.bus.answer_when(
+        "router::complete",
+        ("thinking_level", "low"),
+        json!({ "message": done }),
+    );
+    for (message, wanted) in [("one", vec!["off", "low"]), ("two", vec!["low"])] {
+        let before = levels().len();
+        let answer = world
+            .summary(None, &format!("{REPORT} {message}"), yes())
+            .await;
+        assert_eq!(
+            (&answer["text"], &answer["summarized"]),
+            (&json!(text), &json!(true))
+        );
+        assert_eq!(levels()[before..], wanted, "{message}");
+    }
+    let asked = world.bus.asked("router::complete");
+    let room = |at: usize| asked[at]["max_output_tokens"].as_u64().unwrap();
+    assert!(room(asked.len() - 1) > room(0), "thinking counts in it");
+
+    // The tidying of a dictation knows it too.
+    let tidies = async |model: &str| {
+        let cleanup = json!({ "model": model, "timeout_ms": 1_000 });
+        let cfg = WorkerConfig::from_json(&json!({ "stt": { "cleanup": cleanup } })).unwrap();
+        let (said, leave) = ("six tries became five", Leave::default());
+        polish(&world.state.iii, &cfg, said, &[], &leave).await
+    };
+    let before = levels().len();
+    assert_eq!(tidies("demoai::thinker-1").await.unwrap().text, text);
+    assert_eq!(levels()[before..], ["low"]);
+    // Both questions have the time of one.
+    world
+        .bus
+        .slows("router::complete", Duration::from_millis(700));
+    let late = tidies("demoai::thinker-2").await;
+    assert!(late.is_err(), "{:?}", late.map(|it| it.text));
+    assert_eq!(levels()[before + 1..], ["off", "low"]);
 }

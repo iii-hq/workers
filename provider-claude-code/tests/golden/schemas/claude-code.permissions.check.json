@@ -1,0 +1,92 @@
+{
+  "description": "Internal, read-only: whether a claude-code conversation could make a call now without asking (chat-harnesses H38), for the iii side chat that consults it. { session_id, tool: Bash | Read | Grep | Glob | Edit | WebFetch, input: Bash { argv: the words the program gets, cwd? }, Read, Grep, Glob and Edit { file_path }, WebFetch { url }, allow?: rules the person gave that side chat } answers { decision: allow | deny | ask, reads: it changes nothing, reason?, card?: the permission object of a card (ask), rule?: the rule that would allow this call alone from now on (ask), leaves_out?: files and folders (`…/`) a Grep must leave out, runs?: the words a Bash must run in place of its own }. In Claude Code's order (deny, ask, allow, mode); what it cannot tell, a hook's answer or the auto mode's classifier, is ask.",
+  "function_id": "claude-code::permissions::check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::permissions::check`'s request.",
+    "properties": {
+      "allow": {
+        "default": [],
+        "description": "Rules the person gave the asker, beside the conversation's (`Bash(npm test)`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "input": {
+        "description": "The tool's input: `{ argv, cwd? }` (the words the program gets, with no shell between), `{ file_path }` or `{ url }` (a plain GET that follows no redirect)."
+      },
+      "session_id": {
+        "description": "The conversation's iii session.",
+        "type": "string"
+      },
+      "tool": {
+        "description": "Bash | Read | Grep | Glob | Edit | WebFetch",
+        "type": "string"
+      }
+    },
+    "required": [
+      "input",
+      "session_id",
+      "tool"
+    ],
+    "title": "PermissionsCheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "card": {
+        "description": "ask: the permission object of a card."
+      },
+      "decision": {
+        "description": "allow | deny | ask",
+        "type": "string"
+      },
+      "leaves_out": {
+        "description": "Grep: files and folders (`…/`) under the folder that the conversation may not read. The search runs only without them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "reads": {
+        "description": "It changes nothing.",
+        "type": "boolean"
+      },
+      "reason": {
+        "description": "Why not allow.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "rule": {
+        "description": "ask: the rule that would allow this call alone from now on.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "runs": {
+        "description": "Bash: the words that must run in place of its own: the same command, with what it would read or run besides turned off.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "decision",
+      "reads"
+    ],
+    "title": "CheckAnswer",
+    "type": "object"
+  }
+}

@@ -46,8 +46,9 @@ the live list.
 |---|---|---|
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
 | `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?}` | the same, without segments |
-| `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
+| `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice, duration_secs?, words?[{text, start, end}], characters_billed?}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
+| `provider::elevenlabs::accents` | `{models?}` | `{accents[{tag, words}], told[]}` |
 | `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url, sample?{audio_base64, mime}}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
 
@@ -62,13 +63,36 @@ the live list.
   they do not begin in 10 seconds, stop taking the sound for 10, do not write
   the last text in 15, or write more than anybody says (256 KiB); and after 30
   minutes, whatever still comes.
+- Sound that its caller gives up is not sent any more, and no text is asked
+  for, also while the connection still opens: the call ends with
+  `provider/cancelled`. While the sound comes, that is an abort of `audio`. Up to
+  20 seconds are kept until they begin; with that much waiting, some goes before
+  the abort is heard.
+- **Keep `partials` open until the reply**: once `audio` ended, a reader that
+  closes it in the first minute of the call, with sound still to go, gives the
+  rest up, and the call ends with `provider/cancelled`. A reader that is slow, or
+  that never opened it, gives nothing up. It is looked at before each piece, so a
+  close at the end of that minute, while a piece still leaves, may go unheard. The
+  bus has no other way to take back a sentence that has ended.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
+- `voice_settings` is ElevenLabs' own (`stability`, `similarity_boost`, `style`,
+  `speed`, `use_speaker_boost`) and one of this worker: `accent`, a country to
+  read with, such as `pt-BR`. On a model that reads audio tags (v3 and later) the
+  text goes out with `[Brazilian Portuguese accent]` before it, which nobody
+  hears, which is not among the `words`, and which **ElevenLabs charges for**. It
+  is left out when `language` is another one, on the other models, which would
+  read it aloud, and when the voice is itself from there: that is asked once,
+  `GET /v1/voices/{id}`, and kept for ten minutes. A region in `language` asks for
+  no accent.
+- `accents` says which countries there are, and which of `models` are told. It
+  calls nobody.
 - `voices` lists the account's voices, the person's own and cloned ones
   (`own`, `category`) among them, from `GET /v2/voices`: up to 1,000, then
   `more: true`, and `search` looks through all of them. `preview_url` is a
   recorded sample and spends no credits. Names and descriptions come as one
-  line, 80 and 300 characters at most. A gateway without the `v2` list
+  line, 80 and 300 characters at most. The first of `languages` is where the
+  voice is from (`pt-BR`), when ElevenLabs says it. A gateway without the `v2` list
   answers through `GET /v1/voices`. The key needs ElevenLabs' permission to
   read voices.
 - `check` asks ElevenLabs what the key may do, one line each: `signs_in`,
@@ -83,14 +107,45 @@ the live list.
   An answer that is not one of ElevenLabs' (a web page at a mistyped address)
   is `unknown`, never a `yes`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
-  WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
+  WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`, also `ogg`).
   MP3 comes at 128 kbps, or at 64 when the text may be read for longer than
   about 50 minutes. The engine carries 64 MiB a message, so a text that a slow
   voice would read for longer than about 25 minutes as WAV or PCM, or 100 as
   MP3 or Opus, is refused before it is paid for (`provider/invalid_input`),
   with the characters that fit.
+- `words: true` selects the with-timestamps endpoint. Each whitespace-separated
+  word of the input gets a start and end in seconds when alignment is available.
+  The word list excludes audio tags such as `[whispers]` on Eleven v3 and
+  later, and SSML pauses like `<break time="1.5s" />` on earlier models.
+  On `eleven_flash_v2` and `eleven_turbo_v2`, it keeps the word inside
+  `<phoneme>` without the tags. Timings are proportional estimates if
+  normalization changes the character count.
+- For a compatible server that only supports ordinary speech, omit `words`.
+  If the timestamped endpoint refuses the request, the provider returns
+  the error without trying the ordinary endpoint. A second request can
+  incur another charge, even if the first response contained no audio or
+  billing information.
+- Both endpoints allow 47 MiB of audio before WAV wrapping. The timestamped
+  JSON reply can be up to 72 MiB including base64 audio and both alignments.
+  If the encoded audio and word list together exceed 63 MiB, the provider
+  omits the words to leave room for the rest of the engine message.
+  Each alignment has separate limits based on
+  input length, up to 4 MiB of JSON and 200,000 aligned characters.
+  Invalid or oversized alignments are skipped without retrying synthesis.
+  Input over 100,000 characters skips timing extraction entirely.
+- `duration_secs` comes from the audio. If measurement fails, only requests
+  with `words: true` can fall back to an alignment end. The field is
+  omitted when neither is available.
+  `characters_billed` reports a whole-number charge from the `character-cost` header.
+- Send `settings` to `router::speak` or `voice_settings` directly to the provider.
+  It accepts `stability`, `similarity_boost`, `style`, `use_speaker_boost` and
+  `speed`. A nested speed takes precedence over the top-level speed.
+  The chosen speed must be between 0.7 and 1.2 inclusive. The provider
+  refuses unknown settings or an out-of-range speed with `provider/invalid_input`
+  before estimating the audio size or contacting ElevenLabs.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
-  only sent to models that accept one.
+  only sent to models that accept one. A tag with a region is taken too, and
+  goes out without it (`pt-BR` as `pt`), as ElevenLabs refuses the region.
 - Errors carry stable prefixes: `provider/not_configured`,
   `provider/auth_expired`, `provider/permission_denied` (the key lacks the
   permission for this), `provider/plan_denied` (the key is fine; the account's

@@ -3,7 +3,31 @@
   "function_id": "slack::on-pending-created",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccessRequest": {
+        "properties": {
+          "requested_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requested_root"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
+      "access_request": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AccessRequest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Set when the call waits for access to a folder."
+      },
       "arguments_excerpt": {
         "default": null
       },
@@ -13,9 +37,24 @@
       "function_id": {
         "type": "string"
       },
+      "implicit_namespace": {
+        "description": "Where a call that names no namespace runs.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "namespace": {
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "pending_at": {
+        "description": "When the call was held: what tells one hold of a call from another.",
+        "format": "int64",
+        "type": [
+          "integer",
           "null"
         ]
       },

@@ -22,6 +22,12 @@
   background: var(--color-panel-raised);
   box-shadow: var(--shadow-floating);
 }
+/* Every agent that may act on production has its Stop within reach, however many there are. */
+[data-iii-ui='iii-cloud'] .iii-cloud-alertcard.iii-cloud-production {
+  flex-shrink: 0;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-alertcard .iii-cloud-alert {
   border: 0;
   border-radius: 0;

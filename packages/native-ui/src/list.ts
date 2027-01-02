@@ -11,7 +11,7 @@ import { applyProps, applySlots } from './components'
 import { ENUMS, type EnumName, OP, type Tone, type ValueKind } from './generated/catalog'
 import { EVENTS } from './generated/events'
 import * as LIMITS from './generated/limits'
-import type { DataGridBaseProps, ListBaseProps } from './generated/props'
+import type { DataGridBaseProps, ListBaseProps, MosaicBaseProps } from './generated/props'
 import { insert } from './renderer'
 import { diffItems, sameJson } from './runtime/diff'
 import {
@@ -26,6 +26,7 @@ import {
   resendProp,
   setNamedProp,
   slotContainer,
+  slotsOf,
   warnOnce,
 } from './runtime/tree'
 import { isVmStop, push, reportError } from './runtime/wire'
@@ -209,7 +210,7 @@ function wireFields(node: ElementNode): Map<string, EnumName | typeof BOXED> {
       }
       plain.add(value.$item)
       if (spec?.[1] !== 'enum') continue
-      const enumName = spec[2] as EnumName
+      const enumName = spec[3] as EnumName
       const had = fields.get(value.$item)
       if (had === BOXED) continue
       if (had && had !== enumName) {
@@ -219,7 +220,7 @@ function wireFields(node: ElementNode): Map<string, EnumName | typeof BOXED> {
     for (const c of n.children) if (c.kind === ELEMENT) visit(c)
     for (const slot of n.slots) if (slot) for (const c of slot.children) if (c.kind === ELEMENT) visit(c)
   }
-  for (const [, [slot, , template]] of Object.entries(node.spec.slots)) {
+  for (const [, [slot, , template]] of Object.entries(slotsOf(node))) {
     if (!template) continue
     for (const c of node.slots[slot]?.children ?? []) if (c.kind === ELEMENT) visit(c)
   }
@@ -271,15 +272,8 @@ function withWireForm(value: unknown, keys: string[], form: EnumName | typeof BO
   return next === current ? value : { ...(value as object), [key]: next }
 }
 
-const LIST_OWN = new Set(['source', 'templates', 'onDrop'])
-
-export function List<T extends object>(props: ListProps<T>): JSX.Element {
-  const node = createNode('List')
-  const source = untrack(() => props.source) as Internal<T>
-  if (!source?.[VIEWS]) throw new Error('List needs a source made by createList')
-  setNamedProp(node, 'keyField', source.keyField)
-  if (source.kindField) setNamedProp(node, 'kindField', source.kindField)
-  applyProps(node, props as unknown as Record<string, unknown>, LIST_OWN)
+/** A node whose items are `source`'s: they go out once it is live, then what changes of them. */
+function follow<T extends object>(node: ElementNode, source: Internal<T>): void {
   node.list = { snapshot: source[RAW], get: (key) => source.get(key), detach: () => source[VIEWS].delete(node) }
   node.onLive = () => {
     const items = source[RAW]()
@@ -287,6 +281,29 @@ export function List<T extends object>(props: ListProps<T>): JSX.Element {
   }
   source[VIEWS].add(node)
   onCleanup(() => source[VIEWS].delete(node))
+}
+
+const sourceOf = <T extends object>(what: string, props: { source: ListSource<T> }): Internal<T> => {
+  const source = untrack(() => props.source) as Internal<T>
+  if (!source?.[VIEWS]) throw new Error(`${what} needs a source made by createList`)
+  return source
+}
+
+const template = <T extends object>(node: ElementNode, slot: number, of: (row: Bound<T>) => JSX.Element) =>
+  insert(
+    slotContainer(node, slot),
+    untrack(() => of(rowProxy<T>())),
+  )
+
+const LIST_OWN = new Set(['source', 'templates', 'onDrop'])
+
+export function List<T extends object>(props: ListProps<T>): JSX.Element {
+  const node = createNode('List')
+  const source = sourceOf('List', props)
+  setNamedProp(node, 'keyField', source.keyField)
+  if (source.kindField) setNamedProp(node, 'kindField', source.kindField)
+  applyProps(node, props as unknown as Record<string, unknown>, LIST_OWN)
+  follow(node, source)
   const p = props as unknown as Record<string, unknown>
   if ('onDrop' in p) {
     // The wire's source is a node id; the handler gets that List's node, the
@@ -305,12 +322,42 @@ export function List<T extends object>(props: ListProps<T>): JSX.Element {
 
   const templates = untrack(() => props.templates) ?? []
   if (templates.length > 4) throw new Error('a List has at most 4 templates')
-  templates.forEach((template, i) => {
-    insert(
-      slotContainer(node, 1 + i),
-      untrack(() => template(rowProxy<T>())),
-    )
+  templates.forEach((of, i) => {
+    template(node, 1 + i, of)
   })
+  applySlots(node, props as unknown as Record<string, unknown>)
+  return node as unknown as JSX.Element
+}
+
+// ── Mosaic ──────────────────────────────────────────────────────────────────
+
+export interface MosaicProps<T extends object> extends Omit<MosaicBaseProps, 'children'> {
+  /** The items, as a List's: one more is one sent, whatever its place. */
+  source: ListSource<T>
+  /** What fills a piece, once for all of them, as a List's template (a FileFace, an Image). It has the piece's size. */
+  piece: (row: Bound<T>) => JSX.Element
+  /** What stands on a piece at its bottom start corner: always on the first, on another under the pointer or the focus. */
+  label?: (row: Bound<T>) => JSX.Element
+  /** The first piece's buttons, at its bottom end corner, on a wide Mosaic. */
+  actions?: (row: Bound<T>) => JSX.Element
+}
+
+const MOSAIC_OWN = new Set(['source', 'piece', 'label', 'actions'])
+
+/**
+ * Pieces of different sizes that touch (catalogue 12), placed by the app from a rule: the script sends the items and
+ * says what a piece looks like, and works out no place. `onSelect(key)` asks for another first piece (`lead`).
+ */
+export function Mosaic<T extends object>(props: MosaicProps<T>): JSX.Element {
+  const node = createNode('Mosaic')
+  const source = sourceOf('Mosaic', props)
+  setNamedProp(node, 'keyField', source.keyField)
+  applyProps(node, props as unknown as Record<string, unknown>, MOSAIC_OWN)
+  follow(node, source)
+  const { piece, label, actions } = untrack(() => ({ piece: props.piece, label: props.label, actions: props.actions }))
+  template(node, 1, piece)
+  if (label) template(node, 2, label)
+  if (actions) template(node, 3, actions)
   applySlots(node, props as unknown as Record<string, unknown>)
   return node as unknown as JSX.Element
 }

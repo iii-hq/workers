@@ -167,6 +167,12 @@ if (result === 'ambiguous') await copyText(reference) // let the operator paste 
 
 Older consoles return nothing; treat that as composed.
 
+`submit: true` sends the text as well, but only together with `sessionId`: the
+page says which chat it means (a card answering for its own chat). Without one
+the console picks the chat, and the text waits there for the operator to send.
+`sendInChat(host.chat, { sessionId, text })` from `@iii-dev/console-ui/chat`
+opens that chat first, waits for it, and answers whether it was handed over.
+
 The host reuses an existing page or places it beside chat, and delivers a
 `panelContext` event to the page's `PageRenderProps`. Use the event `id` to
 react to repeated clicks. Context is ephemeral; fetch large bodies from the
@@ -215,6 +221,39 @@ the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory.
+
+For absolute timestamps, subscribe once in the component that renders them.
+The snapshot changes when someone edits General → Appearance on this engine.
+Include it in the dependencies of any memoized labels.
+
+```tsx
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
+
+function Updated({ ms }: { ms: number }) {
+  const preferences = useDateTimeFormat()
+  return <time>{formatDateTime(ms, {
+    date: { dateStyle: 'short' },
+    time: { timeStyle: 'short' },
+  }, preferences)}</time>
+}
+```
+
+`formatDateTime` takes a Date, epoch milliseconds or a date string. Omit
+the preferences argument to read the current snapshot outside React. Pass
+`date: false` for a clock or `time: false` for a date. System uses the
+supplied Intl options, defaulting to the browser's `toLocaleString()`.
+Both imports bundle with the page, so older consoles without this setting
+keep the same System behavior. Keep wire timestamps and exports unchanged.
+
+With a date preference, an empty date option or `dateStyle` gives a full
+numeric date. Explicit fields keep short labels short. For example,
+`{ date: { day: 'numeric', month: 'short' }, time: false }` gives `23 Dec`
+in either day-first format. Month-first and year-first give `Dec 23`
+because the month comes before the day in both. A weekday or a month
+alone stays a name, and `{ date: { weekday: 'short' }, time: { timeStyle: 'short' } }`
+can show `Mon 09:00`. The selected order uses English names.
+
 Newer shared components: `Eyebrow` (the mono caps label; `uiClasses.eyebrow`
 is the class form), `SearchField`, `Toolbar`/`StatusBar` (36 px raised and
 28 px quiet strips with an `end` slot), `MetaRow`/`ActionLine` (a card's

@@ -14,11 +14,17 @@ A ticket is reviewable when it sits in `in_review` and the last mover was not yo
 
 ```json
 kanban::ticket::list { "status": "in_review" }
-kanban::ticket::get { "id": "KAN-7" }        // description, comments, activity inline
-kanban::activity::list { "ticket_id": "KAN-7", "types": ["ticket.moved", "comment.created"] }
+kanban::ticket::get { "id": "KAN-7" }        // description, criteria, comments, activity inline
+kanban::activity::list { "ticket_id": "KAN-7", "types": ["ticket.updated", "ticket.moved", "comment.created"] }
 ```
 
-Copy the acceptance criteria out of the description **before** reading the comments, so the engineer's summary cannot reframe what you are checking. Then read the comments.
+Read the ticket's `criteria` **before** the comments, so the engineer's summary cannot reframe what you are checking. An older ticket has none there and lists them in its description: put them in `criteria` first, word for word, so that your verdict has where to go. One that is longer than 500 characters is refused: split it into shorter ones that together say the same. If the description lists none either, ask the person what done means instead of making it up.
+
+```json
+kanban::ticket::update { "id": "KAN-7", "criteria": ["<each one, as the description has it>"], "actor": "product-manager" }
+```
+
+Then read the comments. A criterion that is already `met` carries the engineer's `proof`: that says where to look, and it is still a claim until you see it. Look too for lines in the activity that say a criterion was dropped or taken back.
 
 ## Three verdicts per criterion
 
@@ -53,7 +59,10 @@ kanban::comment::create {
 }
 ```
 
+Then take back each criterion that did not hold, so the ticket says what is missing, and move it:
+
 ```json
+kanban::ticket::criterion { "id": "KAN-7", "criterion": "<its id or its words>", "met": false, "actor": "product-manager" }
 kanban::ticket::move { "id": "KAN-7", "status": "in_progress", "actor": "product-manager" }
 ```
 
@@ -72,6 +81,10 @@ kanban::comment::create {
 ```json
 kanban::ticket::move { "id": "KAN-7", "status": "done", "actor": "product-manager" }
 ```
+
+Every criterion is `met` on the ticket when you accept it: mark the ones you verified and the engineer had left, with your own proof.
+
+When the ticket was the last open one of a milestone, `kanban::milestone::get` says `ready`. Tell the user it waits for them; only a person completes it.
 
 A criterion that passed with a caveat is not passed — a caveat is a not-met. That is the whole point of the gate.
 
@@ -94,7 +107,7 @@ Never delete a ticket, and never move a ticket you did not review.
 
 ## Changing the criteria is a planning act, not a review act
 
-If the criteria were ambiguous, wrong, or the work legitimately revealed new scope, **do not silently rewrite them to match what was built, and do not fail the engineer for building to a moving target.** Comment that the criteria changed, and take it back to the user as a planning decision — then edit the description with `kanban::ticket::update` and re-review. A criterion rewritten after the fact makes every future acceptance claim worthless.
+If the criteria were ambiguous, wrong, or the work legitimately revealed new scope, **do not silently rewrite them to match what was built, and do not fail the engineer for building to a moving target.** Comment that the criteria changed, and take it back to the user as a planning decision — then edit `criteria` with `kanban::ticket::update` (the whole list, the untouched ones word for word) and re-review. The activity keeps what was dropped and whether it was met. A criterion rewritten after the fact makes every future acceptance claim worthless.
 
 ## Keeping the loop open
 
@@ -152,7 +165,7 @@ Teardown when the ticket lands: `harness::observers::list {}` to find the `obser
 - [ ] Activity timeline read — you are reviewing the newest state.
 - [ ] Every criterion has an explicit verdict: met / not met / cannot verify.
 - [ ] Every "met" has an observation you can point at — a URL, a command, a quoted file line.
-- [ ] Any not-met or cannot-verify → comment naming the criterion, expected vs observed, then move to `in_progress`.
+- [ ] Any not-met or cannot-verify → comment naming the criterion, expected vs observed, the criterion taken back (`met: false`), then move to `in_progress`.
 - [ ] Any accept → comment, then move to `done`.
 - [ ] A parent is accepted only when `progress.done == progress.total`, or every open child is explicitly cut with a comment and detached.
 - [ ] `author` and `actor` are `product-manager` on every write.

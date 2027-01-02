@@ -1,143 +1,108 @@
-//! Operator-facing runtime configuration.
-//!
-//! The authoritative value comes from the `configuration` worker at boot
-//! (see [`crate::configuration`]); a `--config` YAML file, when passed, only
-//! SEEDS the initial registration. Every field has a serde default so an empty
-//! object yields a fully-populated config, and every field is a per-call
-//! tuning knob read from the live snapshot — nothing here requires a restart.
+//! The engine's settings for this worker, kept by `configuration`.
+
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-/// Root config shape. Unknown keys are rejected so a typo'd field fails loudly
-/// instead of silently running the default.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WorkerConfig {
-    /// Largest canvas source accepted, in bytes. Guards against an excalidraw
-    /// scene or generated mermaid text large enough to bloat the state bus.
-    #[serde(default = "default_max_source_bytes")]
-    pub max_source_bytes: usize,
+use crate::error::{Res, bad};
 
-    /// Most records `canvas::list` returns in one response.
-    #[serde(default = "default_max_list")]
-    pub max_list: usize,
+/// What isn't here is left alone, and told: another version of this worker may
+/// have written it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Config {
+    /// How many days the screens of old rounds can be seen and brought back. The last 20 rounds always can.
+    #[schemars(title = "Keep old rounds for (days)", range(min = 1, max = 3650))]
+    pub keep_days: u32,
+    /// Fetch the Google fonts a screen asks for, once, and keep them with the canvas.
+    #[schemars(title = "Fetch Google Fonts")]
+    pub fetch_google_fonts: bool,
+    /// Where canvas::export writes when it isn't told where. A full path on the engine's machine.
+    #[schemars(title = "Folder for exports")]
+    pub exports_folder: Option<String>,
+    /// Where the canvases are kept. Read when the worker starts.
+    #[schemars(title = "Folder of the canvases")]
+    pub data_dir: String,
 }
 
-fn default_max_source_bytes() -> usize {
-    2 * 1024 * 1024
-}
-
-fn default_max_list() -> usize {
-    200
-}
-
-impl Default for WorkerConfig {
+impl Default for Config {
     fn default() -> Self {
         Self {
-            max_source_bytes: default_max_source_bytes(),
-            max_list: default_max_list(),
+            keep_days: 90,
+            fetch_google_fonts: true,
+            exports_folder: None,
+            data_dir: iii_worker_paths::default_path("data/canvas"),
         }
     }
 }
 
-impl WorkerConfig {
-    /// Parse a seed config from YAML, expanding `${NAME}` against the process
-    /// env FIRST (the seed file is the only path that needs expansion — values
-    /// fetched from `configuration::get` are already env-expanded by the
-    /// configuration worker), then deserializing.
-    pub fn from_yaml(yaml: &str) -> Result<Self, String> {
-        let expanded = expand_env(yaml);
-        let parsed: Self =
-            serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
-        parsed.validate()
-    }
-
-    /// Reject values that parse but cannot mean anything.
-    fn validate(self) -> Result<Self, String> {
-        if self.max_source_bytes == 0 {
-            return Err("max_source_bytes must be at least 1".to_string());
-        }
-        if self.max_list == 0 {
-            return Err("max_list must be at least 1".to_string());
-        }
-        Ok(self)
-    }
-
-    /// Read and parse a YAML seed file (env-expanded — see [`Self::from_yaml`]).
-    pub fn from_file(path: &str) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
-        Self::from_yaml(&raw)
-    }
-
-    /// Parse a config from a JSON value already env-expanded by the
-    /// configuration worker. Does NOT run [`expand_env`] (double expansion
-    /// would be a bug) and tolerates a zero-field object (serde defaults fill
-    /// in).
+impl Config {
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        let parsed: Self =
-            serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))?;
-        parsed.validate()
+        let config: Self = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        config.checked().map_err(|refusal| refusal.message)
     }
 
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).expect("WorkerConfig serializes")
+        serde_json::to_value(self).expect("settings are plain JSON")
     }
 
-    /// The JSON Schema registered with the `configuration` worker. Field
-    /// doc-comments become property descriptions; the shipped defaults are
-    /// attached as a top-level `example`.
+    /// The names in what is stored that are no setting of this worker.
+    pub fn strange(stored: &Value) -> Vec<&str> {
+        let known = Self::default().to_json();
+        let names = stored.as_object().into_iter().flatten();
+        names
+            .map(|(name, _)| name.as_str())
+            .filter(|name| known.get(name).is_none())
+            .collect()
+    }
+
+    pub fn names() -> Vec<String> {
+        let known = Self::default().to_json();
+        let names = known.as_object().into_iter().flatten();
+        names.map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The settings of this worker that have a value it can't use.
+    pub fn unfit(stored: &Map<String, Value>) -> Vec<String> {
+        let fits = |name: &String| {
+            let alone = stored.get(name).map(|value| json!({ name: value }));
+            alone.is_none_or(|alone| Self::from_json(&alone).is_ok())
+        };
+        let mut names = Self::names();
+        names.retain(|name| !fits(name));
+        names
+    }
+
     pub fn json_schema() -> Value {
-        let root = schemars::schema_for!(WorkerConfig);
-        let mut schema =
-            serde_json::to_value(&root.schema).expect("WorkerConfig JSON Schema serializes");
-        if let Some(obj) = schema.as_object_mut() {
-            if !root.definitions.is_empty() {
-                obj.insert(
-                    "definitions".into(),
-                    serde_json::to_value(&root.definitions).expect("definitions serialize"),
-                );
-            }
-            obj.insert("example".into(), WorkerConfig::default().to_json());
-        }
-        schema
+        serde_json::to_value(schemars::schema_for!(Self)).expect("a schema is plain JSON")
     }
-}
 
-/// Expand `${NAME}` and `${NAME:default}` against the process env. An unset
-/// variable with no default expands to the empty string, matching the
-/// configuration worker's own expansion.
-fn expand_env(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("${") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        match after.find('}') {
-            Some(end) => {
-                let spec = &after[..end];
-                let (name, fallback) = match spec.split_once(':') {
-                    Some((n, d)) => (n, Some(d)),
-                    None => (spec, None),
-                };
-                match (std::env::var(name), fallback) {
-                    (Ok(v), _) => out.push_str(&v),
-                    (Err(_), Some(d)) => out.push_str(d),
-                    (Err(_), None) => {
-                        tracing::warn!(var = %name, "config references undefined env var")
-                    }
-                }
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push_str("${");
-                rest = after;
-            }
-        }
+    pub fn folder(&self) -> PathBuf {
+        iii_worker_paths::resolve_path(&self.data_dir)
     }
-    out.push_str(rest);
-    out
+
+    pub fn checked(mut self) -> Res<Self> {
+        if !(1..=3_650).contains(&self.keep_days) {
+            return Err(bad("old rounds are kept from 1 to 3650 days"));
+        }
+        if self.data_dir.trim().is_empty() {
+            return Err(bad("the canvases need a folder"));
+        }
+        self.exports_folder = self
+            .exports_folder
+            .filter(|folder| !folder.trim().is_empty());
+        if let Some(folder) = &self.exports_folder
+            && !folder.starts_with("~/")
+            && !std::path::Path::new(folder).is_absolute()
+        {
+            return Err(bad(
+                "the folder for exports is a full path, such as /home/ana/screens",
+            ));
+        }
+        Ok(self)
+    }
 }
 
 #[cfg(test)]
@@ -145,85 +110,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_yaml_yields_defaults() {
-        let cfg = WorkerConfig::from_yaml("{}").expect("empty object parses");
-        assert_eq!(cfg, WorkerConfig::default());
-    }
-
-    #[test]
-    fn yaml_overrides_each_field() {
-        let cfg = WorkerConfig::from_yaml("max_source_bytes: 1024\nmax_list: 7\n")
-            .expect("full object parses");
-        assert_eq!(cfg.max_source_bytes, 1024);
-        assert_eq!(cfg.max_list, 7);
-    }
-
-    #[test]
-    fn unknown_field_is_rejected() {
-        let err = WorkerConfig::from_yaml("max_lizt: 10\n").expect_err("typo must fail loudly");
-        assert!(
-            err.contains("max_lizt"),
-            "error should name the field: {err}"
-        );
-    }
-
-    #[test]
-    fn zero_limits_are_rejected() {
-        for bad in ["max_source_bytes: 0\n", "max_list: 0\n"] {
-            let err = WorkerConfig::from_yaml(bad).expect_err("zero limit");
-            assert!(err.contains("at least 1"), "{err}");
+    fn a_setting_that_makes_no_sense_is_refused() {
+        assert_eq!(Config::from_json(&json!({})).unwrap(), Config::default());
+        let same = Config::from_json(&Config::default().to_json());
+        assert_eq!(same.unwrap(), Config::default());
+        for no in [
+            json!({ "keep_days": 0 }),
+            json!({ "keep_days": -1 }),
+            json!({ "exports_folder": "screens" }),
+            json!({ "data_dir": " " }),
+            json!({ "fetch_google_fonts": "maybe" }),
+        ] {
+            assert!(Config::from_json(&no).is_err(), "{no}");
         }
-        let err = WorkerConfig::from_json(&serde_json::json!({ "max_list": 0 }))
-            .expect_err("both parse paths validate");
-        assert!(err.contains("at least 1"), "{err}");
     }
 
     #[test]
-    fn json_round_trips() {
-        let cfg = WorkerConfig {
-            max_list: 123,
-            ..WorkerConfig::default()
-        };
-        let back = WorkerConfig::from_json(&cfg.to_json()).expect("round trip");
-        assert_eq!(cfg, back);
+    fn what_isnt_a_setting_is_told_and_hinders_nothing() {
+        let stored = json!({ "color": "red", "keep_days": 7, "max": 5 });
+        assert_eq!(Config::from_json(&stored).unwrap().keep_days, 7);
+        assert_eq!(Config::strange(&stored), ["color", "max"]);
+        assert_eq!(Config::strange(&Config::default().to_json()), [""; 0]);
+        assert_eq!(Config::strange(&Value::Null), [""; 0]);
+        // `configuration` refuses what the schema closes the door to.
+        assert_eq!(Config::json_schema()["additionalProperties"], Value::Null);
     }
 
     #[test]
-    fn schema_carries_defaults_as_example() {
-        let schema = WorkerConfig::json_schema();
-        assert_eq!(schema["example"], WorkerConfig::default().to_json());
-        assert!(schema["properties"]["max_list"]["description"].is_string());
+    fn one_that_makes_no_sense_is_told_from_the_rest() {
+        let unfit = |stored: Value| Config::unfit(stored.as_object().unwrap());
+        let stored = json!({ "keep_days": "long", "exports_folder": "screens", "data_dir": "a", "max": "x" });
+        assert_eq!(unfit(stored), ["exports_folder", "keep_days"]);
+        assert_eq!(unfit(Config::default().to_json()), [""; 0]);
+        assert_eq!(unfit(json!({})), [""; 0]);
     }
 
     #[test]
-    fn env_expansion_applies_to_the_seed_only() {
-        const CHILD: &str = "III_EDITION_2024_ENV_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let module = module_path!().split_once("::").unwrap().1;
-            let test_name = format!("{module}::env_expansion_applies_to_the_seed_only");
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &test_name, "--nocapture"])
-                .env(CHILD, "1")
-                .env("CANVAS_TEST_LIST", "99")
-                .output()
-                .expect("start isolated test process");
-            assert!(
-                output.status.success(),
-                "isolated environment test failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "isolated test was not executed: {}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-            return;
+    fn the_form_has_a_name_for_each_setting() {
+        let schema = Config::json_schema();
+        for (name, setting) in schema["properties"].as_object().unwrap() {
+            assert!(setting["title"].is_string(), "{name}");
+            assert!(setting["description"].is_string(), "{name}");
         }
-        let cfg = WorkerConfig::from_yaml("max_list: ${CANVAS_TEST_LIST}\n").expect("expands");
-        assert_eq!(cfg.max_list, 99);
-
-        let cfg =
-            WorkerConfig::from_yaml("max_list: ${CANVAS_UNSET_VAR:42}\n").expect("falls back");
-        assert_eq!(cfg.max_list, 42);
     }
 }

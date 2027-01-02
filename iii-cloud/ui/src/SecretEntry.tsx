@@ -187,7 +187,7 @@ export function SecretEntry({
             name,
             description: why,
             value,
-            // The environment the person sees: the worker refuses it if another one is selected by now.
+            // The environment the person sees: the value goes there, whichever is selected by now.
             ...(status.project?.environment?.id ? { environment_id: status.project.environment.id } : {}),
             ...(external === undefined ? {} : { external }),
           },

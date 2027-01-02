@@ -24,7 +24,7 @@ use crate::functions::send;
 use crate::functions::spawn::SpawnRequest;
 use crate::prompt::SystemPromptStrategy;
 use crate::subagent::{self, ChildIds};
-use crate::types::content::ContentBlock;
+use crate::types::attachment_names::words;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{ParentLink, TurnRecord, fs_scope_metadata};
 
@@ -78,8 +78,10 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
 ///   with the person's own permissions there, so the gate asks the person
 ///   for each one, whatever the caller's policy allows. A spawn the gate
 ///   did not hold and release is refused, so a gate that fails to hold it
-///   (one older than this harness) starts nothing. Where no approval gate
-///   runs, it goes by the engine's trust, as every other agent call does;
+///   (one older than this harness) starts nothing. In a project without an
+///   approval gate, it goes by the engine's trust, as every other agent
+///   call does. While the project's gate is away, both paths refuse the
+///   spawn before this ([`crate::hooks::HookRegistry::run_pre_call`]);
 /// - the parent session is not held to its folder: neither that nor its
 ///   functions would hold a sub-agent there;
 /// - the parent turn is not stopping, so no child starts after the stop
@@ -272,9 +274,7 @@ pub(crate) async fn spawn(
     let task = send::normalize_message(req.task.clone())?;
     let display = subagent::normalize_display(req.display.as_ref())?;
     let display = display.or_else(|| match &task {
-        AgentMessage::User(user) => {
-            subagent::named_by_task(&ContentBlock::join_text(&user.content))
-        }
+        AgentMessage::User(user) => subagent::named_by_task(&words(&user.content)),
         _ => None,
     });
     let options = req.options.clone().unwrap_or_default();
@@ -310,6 +310,23 @@ pub(crate) async fn spawn(
                 target.name
             ),
             json!({ "harness": target.harness, "what": "thinking_level" }),
+        ));
+    }
+    // The parent's limits are its sub-agent's, and only a harness that holds
+    // a conversation to them runs one.
+    let functions = parent.options.functions.as_ref();
+    let limits = functions
+        .filter(|policy| policy.asks())
+        .and_then(|policy| crate::policy::subset_policy(Some(policy), None));
+    if limits.is_some() && !target.limits {
+        return Err(HarnessError::rejected(
+            "limits_not_held",
+            format!(
+                "This conversation asks the person before some calls, and {} would not hold a \
+                 sub-agent to that. Drop `harness` to start an iii sub-agent.",
+                target.name
+            ),
+            json!({ "harness": target.harness }),
         ));
     }
     let (model, provider) = child_model(deps, &target, req).await?;
@@ -416,6 +433,14 @@ pub(crate) async fn spawn(
         thinking_level: options.thinking_level,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
+        instructions: None,
+        limits,
+        person: false,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
+        already_runs: false,
+        asked_now: false,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

@@ -19,14 +19,20 @@ import {
 } from './AttachmentNode'
 import {
   $exportComposerMarkdownWithChips,
+  $fillComposerMarkdown,
   COMPOSER_MARKDOWN_NODES,
 } from './composer-markdown'
-import { $attachmentIdsInDraft, $insertPromptWithChips } from './paste-prompt'
+import {
+  $attachmentIdsInDraft,
+  $fillPromptWithChips,
+  $insertPromptWithChips,
+} from './paste-prompt'
+import { SlashCommandNode } from './SlashCommandNode'
 
 function headless(): LexicalEditor {
   return createEditor({
     namespace: 'test',
-    nodes: [...COMPOSER_MARKDOWN_NODES, AttachmentNode],
+    nodes: [...COMPOSER_MARKDOWN_NODES, AttachmentNode, SlashCommandNode],
     onError(error) {
       throw error
     },
@@ -194,5 +200,70 @@ describe('chip places in the composer', () => {
     editor.getEditorState().read(() => {
       expect($isRangeSelection($getSelection())).toBe(true)
     })
+  })
+})
+
+describe('$fillPromptWithChips', () => {
+  const file = (offset: number) => ({
+    id: 'a',
+    name: 'a.png',
+    type: 'image/png',
+    size: 1,
+    offset,
+  })
+  const fill = (text: string, offset: number) => {
+    const editor = headless()
+    editor.update(() => $fillPromptWithChips(text, [file(offset)]), {
+      discrete: true,
+    })
+    return {
+      ...measure(editor),
+      blocks: editor.getEditorState().read(() =>
+        $getRoot()
+          .getChildren()
+          .map((block) => block.getType()),
+      ),
+    }
+  }
+
+  it('puts a chip back inside the words', () => {
+    expect(fill('compare with that', 8)).toMatchObject({
+      text: 'compare with that',
+      chips: [{ id: 'a', offset: 8 }],
+    })
+  })
+
+  it('a skill at the end of one line is one again', () => {
+    const editor = headless()
+    const text = 'compare  with /skill:tidy'
+    editor.update(() => $fillPromptWithChips(text, [file(8)]), {
+      discrete: true,
+    })
+    expect(measure(editor)).toMatchObject({
+      text,
+      chips: [{ id: 'a', offset: 8 }],
+    })
+    const last = editor
+      .getEditorState()
+      .read(() => $getRoot().getLastDescendant()?.getType())
+    const filled = headless()
+    filled.update(() => $fillComposerMarkdown(text), { discrete: true })
+    expect(last).not.toBe('text')
+    expect(last).toBe(
+      filled
+        .getEditorState()
+        .read(() => $getRoot().getLastDescendant()?.getType()),
+    )
+  })
+
+  it.each([
+    ['in front of', 0],
+    ['behind', '```js\nlet a\n```'.length],
+  ])('a chip %s a code block leaves the block whole', (_where, offset) => {
+    const text = '```js\nlet a\n```\nplease fix'
+    const filled = fill(text, offset)
+    expect(filled.text.trim()).toBe(text)
+    expect(filled.blocks).toContain('code')
+    expect(filled.chips.map((c) => c.id)).toEqual(['a'])
   })
 })

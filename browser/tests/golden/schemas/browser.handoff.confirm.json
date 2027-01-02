@@ -1,13 +1,13 @@
 {
   "function_id": "browser::handoff::confirm",
-  "description": "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a session_id. The console calls this when the human confirms outside the page.",
+  "description": "Say that what browser::handoff asked a person for is done, by its handoff_id, or the oldest request of a session_id. The person's button calls this. Call it yourself only when they told you so in the chat.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "HandoffConfirmInput",
     "type": "object",
     "properties": {
       "handoff_id": {
-        "description": "Confirm a specific handoff by id. Omit to confirm the one pending handoff for `session_id`.",
+        "description": "Confirm a specific request by id. Omit to confirm the oldest one of `session_id`.",
         "default": null,
         "type": [
           "string",
@@ -38,7 +38,7 @@
         ]
       },
       "ok": {
-        "description": "True when a pending handoff matched and was resolved.",
+        "description": "True when a request matched and is resolved.",
         "type": "boolean"
       }
     }

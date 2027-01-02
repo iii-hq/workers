@@ -12,7 +12,12 @@
 //!   the same id; with flags (another model, say) it starts a copy, with the
 //!   conversation, under a new id, and says so.
 //! - In a folder the person has not trusted yet, `--bg` refuses to start
-//!   ("Workspace not trusted").
+//!   ("Workspace not trusted", and what to do about it). The person's home
+//!   folder is never trusted for longer than one session, so it always does.
+//! - Checked on Claude Code 2.1.358: where nobody has opened Claude Code yet
+//!   (a new computer, a sign-in made with `claude auth login`), `--bg` starts
+//!   all the same in a trusted folder, and only `claude` in a terminal shows
+//!   its first screens (a theme, its security notes) before anything else.
 //! - The session's environment is the daemon's (the one of whoever started
 //!   the daemon), so what the worker needs in it comes through `--settings`.
 //! - A session resumed in a folder signed in as another account than the one
@@ -133,8 +138,8 @@ pub enum Started {
         id: String,
         session_id: String,
     },
-    /// The folder is not trusted yet.
-    NotTrusted,
+    /// The folder is not trusted yet: what Claude Code said of it.
+    NotTrusted(String),
 }
 
 async fn claude(
@@ -621,7 +626,7 @@ pub async fn start(
     args.extend(flags.iter().cloned());
     let (ok, out) = claude(config, Some(cwd), &args, Duration::from_secs(90)).await?;
     if out.contains("Workspace not trusted") {
-        return Ok(Started::NotTrusted);
+        return Ok(Started::NotTrusted(out.trim().to_string()));
     }
     let id = backgrounded_id(&out).ok_or_else(|| {
         anyhow!(
@@ -646,11 +651,16 @@ const LISTED_BUDGET: Duration = Duration::from_secs(60);
 
 /// The session UUID of the background session `id`, which the daemon lists
 /// right away, else a moment later. A listing that fails (a timeout, say) is
-/// asked again, as one that does not show it yet. Within `budget` in all:
-/// the Chat turn already runs, and no dispatch timeout ends this wait.
+/// asked again, as one that does not show it yet. So is one that names a UUID
+/// `id` is not the start of while the session has no status: Claude Code
+/// 2.1.357 lists a session it is just starting under an id that no transcript
+/// ever gets, for a second or so. (One copied to another account keeps such
+/// an id, `owner.rs`; it has a status.) Within `budget` in all: the Chat turn
+/// already runs, and no dispatch timeout ends this wait.
 async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> Result<String> {
     let started = std::time::Instant::now();
     let mut failed = None;
+    let mut other = None;
     for delay in delays {
         let Some(left) = budget
             .checked_sub(started.elapsed())
@@ -660,12 +670,13 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
         };
         match tokio::time::timeout(left, agents(config, false)).await {
             Ok(Ok(rows)) => {
-                if let Some(session_id) = rows
-                    .into_iter()
-                    .find(|r| r.id == id)
-                    .and_then(|r| r.session_id)
+                if let Some(row) = rows.into_iter().find(|r| r.id == id)
+                    && let Some(session_id) = row.session_id
                 {
-                    return Ok(session_id);
+                    if session_id.starts_with(id) || row.status.is_some() {
+                        return Ok(session_id);
+                    }
+                    other = Some(session_id);
                 }
             }
             Ok(Err(error)) => failed = Some(error),
@@ -675,6 +686,10 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
             break;
         }
         tokio::time::sleep(Duration::from_millis(*delay)).await;
+    }
+    if let Some(session_id) = other {
+        tracing::info!(bg = id, claude = %session_id, "the background session is listed under a session id its short id is not the start of");
+        return Ok(session_id);
     }
     Err(match failed {
         Some(error) => {
@@ -815,10 +830,30 @@ pub async fn check(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// What came of [`trust_folder`].
+#[derive(Debug, PartialEq)]
+pub enum Trusting {
+    /// "Yes, I trust this folder" was chosen, and Claude Code went on.
+    Answered,
+    /// Claude Code opened at its prompt: it asks nothing about the folder.
+    NotAsked,
+    /// The question never came, or did not take the answer: the words the
+    /// terminal showed last.
+    Unanswered(String),
+}
+
 /// Trusts `cwd` the way the person would: runs `claude` there in a terminal,
 /// picks "Yes, I trust this folder" in its safety check, and leaves. Claude
-/// Code records the answer itself. Answers whether the dialog was answered.
-pub async fn trust_folder(config: &Config, cwd: &Path) -> Result<bool> {
+/// Code records the answer itself.
+///
+/// Where nobody has opened Claude Code yet, its first screens (a theme, its
+/// security notes) would come before that question. They are the person's to
+/// see and to answer, in a terminal of theirs: this run passes them over with
+/// `IS_DEMO`, which Claude Code documents as skipping them (its environment
+/// variables page), and they still come the first time the person opens it.
+/// Only this process has the variable: it starts no background service, so no
+/// session inherits it.
+pub async fn trust_folder(config: &Config, cwd: &Path) -> Result<Trusting> {
     let config = config.clone();
     let cwd = cwd.to_path_buf();
     tokio::task::spawn_blocking(move || trust_blocking(&config, &cwd))
@@ -826,9 +861,24 @@ pub async fn trust_folder(config: &Config, cwd: &Path) -> Result<bool> {
         .map_err(|e| anyhow!("trust task: {e}"))?
 }
 
-fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
+/// How long Claude Code may take to ask about the folder.
+const TRUST_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 40 });
+
+/// The lines of a terminal's screen that say something, on one line: no
+/// drawings, no blanks.
+fn screen_words(screen: &str) -> String {
+    screen
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn trust_blocking(config: &Config, cwd: &Path) -> Result<Trusting> {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -843,14 +893,17 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
     for (k, v) in clean_env(config) {
         command.env(k, v);
     }
+    command.env("IS_DEMO", "1");
     command.cwd(cwd);
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
     let parser = Arc::new(Mutex::new(vt100::Parser::new(40, 160, 0)));
+    // Claude Code left: nothing more comes to its terminal.
+    let left = Arc::new(AtomicBool::new(false));
     {
-        let parser = parser.clone();
+        let (parser, left) = (parser.clone(), left.clone());
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = reader.read(&mut buf) {
@@ -861,6 +914,7 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
                     p.process(&buf[..n]);
                 }
             }
+            left.store(true, Ordering::SeqCst);
         });
     }
     let screen = || -> String {
@@ -872,24 +926,27 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
     let wait_for = |pred: &dyn Fn(&str) -> bool, within: Duration| -> Option<String> {
         let until = Instant::now() + within;
         while Instant::now() < until {
+            let over = left.load(Ordering::SeqCst);
             let s = screen();
             if pred(&s) {
                 return Some(s);
+            }
+            if over {
+                break;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
         None
     };
-    let mut answered = false;
     let asked = wait_for(
         &|s| {
             s.contains("trust this folder")
                 || s.contains("for shortcuts")
                 || s.contains("for agents")
         },
-        Duration::from_secs(40),
+        TRUST_WAIT,
     );
-    if asked
+    let trusting = if asked
         .as_deref()
         .is_some_and(|s| s.contains("trust this folder"))
     {
@@ -916,21 +973,28 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
             writer.flush()?;
             wait_for(&on_yes, Duration::from_millis(700));
         }
-        if chosen {
+        // Answered: the dialog went away and Claude Code still runs
+        // (Enter on "No, exit" would have closed it).
+        let answered = chosen && {
             writer.write_all(b"\r")?;
             writer.flush()?;
-            // Answered: the dialog went away and Claude Code still runs
-            // (Enter on "No, exit" would have closed it).
-            answered = wait_for(
+            wait_for(
                 &|s| !s.contains("trust this folder"),
                 Duration::from_secs(20),
             )
             .is_some()
-                && child.try_wait().ok().flatten().is_none();
+                && child.try_wait().ok().flatten().is_none()
+        };
+        if answered {
+            Trusting::Answered
         } else {
-            tracing::warn!("the folder-trust dialog did not take the choice");
+            Trusting::Unanswered(screen_words(&screen()))
         }
-    }
+    } else if asked.is_some() {
+        Trusting::NotAsked
+    } else {
+        Trusting::Unanswered(screen_words(&screen()))
+    };
     // Leave Claude Code (twice ctrl+c), then make sure it is gone.
     for _ in 0..2 {
         let _ = writer.write_all(b"\x03");
@@ -940,13 +1004,13 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
     let until = Instant::now() + Duration::from_secs(3);
     while Instant::now() < until {
         if child.try_wait().ok().flatten().is_some() {
-            return Ok(answered);
+            return Ok(trusting);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();
     let _ = child.wait();
-    Ok(answered)
+    Ok(trusting)
 }
 
 #[cfg(test)]
@@ -1163,6 +1227,23 @@ mod tests {
     /// The table of what makes a session at work, the same file as tmux's
     /// (harness-hub D392, D397).
     const AT_WORK: &str = include_str!("../../tests/fixtures/at-work.json");
+
+    // Prevents: 40 s of waiting for the question about the folder of a
+    // Claude Code that already left, and its words lost.
+    #[tokio::test]
+    async fn a_claude_code_that_leaves_before_it_asks_is_not_waited_for() {
+        let (dir, config) = fake_claude(
+            r"printf '  \342\226\221\342\226\221\r\n Unable to connect to Anthropic services\r\n\r\n Check your network settings.\r\n'",
+        );
+        let began = std::time::Instant::now();
+        assert_eq!(
+            trust_folder(&config, dir.path()).await.unwrap(),
+            Trusting::Unanswered(
+                "Unable to connect to Anthropic services · Check your network settings.".into()
+            )
+        );
+        assert!(began.elapsed() < TRUST_WAIT, "{:?}", began.elapsed());
+    }
 
     // Prevents: a restart (an account the person picked) held for hours by a
     // command left in the background, which `claude agents` lists as `busy`;
@@ -1438,6 +1519,41 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             engine_url: None,
         };
         (dir, config)
+    }
+
+    // Prevents: an answer never shown and a turn that ran until the person
+    // stopped it: the worker followed the transcript of the id the daemon
+    // listed first, which Claude Code never wrote.
+    #[tokio::test]
+    async fn a_session_listed_under_another_id_as_it_starts_is_asked_again() {
+        let (dir, config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+if [ "$(grep -c agents "$OUT/calls")" -le "$(cat "$OUT/starting")" ]
+then echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"9f8e7d6c-0000","state":"working"}]'
+else cat "$OUT/started"; fi"#,
+        );
+        let started = |session: &str| {
+            format!(
+                r#"[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"{session}","status":"idle"}}]"#
+            )
+        };
+        for (starting, session, asked) in [
+            (2, "ab12cd34-0000", 3),
+            // A copy for another account: its own id, at once.
+            (0, "5a4b3c2d-0000", 1),
+            // Never anything else: better than no session.
+            (9, "9f8e7d6c-0000", 4),
+        ] {
+            std::fs::write(dir.path().join("starting"), starting.to_string()).unwrap();
+            std::fs::write(dir.path().join("started"), started(session)).unwrap();
+            std::fs::write(dir.path().join("calls"), "").unwrap();
+            let named = listed(&config, "ab12cd34", &[10; 4], LISTED_BUDGET)
+                .await
+                .unwrap();
+            assert_eq!(named, session);
+            let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            assert_eq!(calls.lines().count(), asked, "{calls}");
+        }
     }
 
     #[tokio::test]

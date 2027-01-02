@@ -367,7 +367,7 @@ pub(crate) fn effective_view(
     policy: &CompiledPolicy,
     functions: &[FunctionDescriptor],
 ) -> EffectiveView {
-    if !policy.allows(SKILLS_GET_ID)
+    if !policy.offers(SKILLS_GET_ID)
         || !functions
             .iter()
             .any(|function| function.function_id == SKILLS_GET_ID)
@@ -527,6 +527,7 @@ mod tests {
             allow: allow.iter().map(|value| (*value).to_string()).collect(),
             deny: Vec::new(),
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 

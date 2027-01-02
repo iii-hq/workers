@@ -45,6 +45,31 @@ fn mesh_reads_are_allowed_in_root_and_worker_permissions() {
 }
 
 #[test]
+fn a_tailscale_whois_that_names_a_capability_waits_for_a_person() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../tailscale/iii-permissions.yaml")),
+    ] {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let check = |args: Value| permissions.check("tailscale::whois", &args, mode);
+            for args in [
+                json!({ "ip": "100.64.0.9" }),
+                json!({ "ip": "100.64.0.9", "capability": null }),
+            ] {
+                assert!(
+                    matches!(check(args.clone()), Decision::Allow { .. }),
+                    "{args}"
+                );
+            }
+            for capability in ["example.com/cap/app", ""] {
+                let args = json!({ "ip": "100.64.0.9", "capability": capability });
+                assert_eq!(check(args.clone()), Decision::NeedsApproval, "{args}");
+            }
+        }
+    }
+}
+
+#[test]
 fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     for permissions in [
         repository_permissions(),
@@ -52,6 +77,7 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     ] {
         for id in [
             "secrets::resolve",
+            "secrets::backend-references",
             "secrets::set",
             "secrets::compare-and-set",
             "secrets::delete",
@@ -162,8 +188,20 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
     ] {
         for id in [
             "iii-cloud::deploy",
+            "iii-cloud::promote",
             "iii-cloud::api::write",
             "iii-cloud::secret::provide",
+            "iii-cloud::secret::generate",
+            "iii-cloud::clone",
+            "iii-cloud::folders",
+            // How far an agent goes in an environment, and the words it takes for the person's.
+            "iii-cloud::handoff",
+            "iii-cloud::handoff::reach",
+            "iii-cloud::handoff::bind",
+            "iii-cloud::handoff::stop",
+            "iii-cloud::agent::send",
+            "iii-cloud::agent::answer",
+            "iii-cloud::agents::allow",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",
@@ -186,9 +224,15 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::values",
             "iii-cloud::watch",
             "iii-cloud::status",
-            // The agent's two powers check the hand-off themselves; `deploy` and `values::save` stay denied.
+            "iii-cloud::handoffs",
+            // What an agent does in an environment checks the hand-off itself; `deploy` and `values::save` stay denied.
             "iii-cloud::auto::deploy",
             "iii-cloud::auto::fill",
+            "iii-cloud::auto::rollback",
+            "iii-cloud::auto::retry",
+            "iii-cloud::auto::cancel",
+            "iii-cloud::auto::restart",
+            "iii-cloud::auto::set",
         ] {
             assert!(
                 matches!(
@@ -197,6 +241,31 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
                 ),
                 "{id} should be allowed"
             );
+        }
+    }
+}
+
+/// The queue calls any function in its own name, for every worker: the person is asked before an agent's call goes in
+/// it. What is only the person's in iii cloud is denied to the agent here, and the worker refuses it from the queue.
+#[test]
+fn what_an_agent_has_called_later_asks_and_what_is_the_persons_is_denied() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../iii-cloud/iii-permissions.yaml")),
+    ] {
+        for id in ["iii-cloud::secret::generate", "iii-cloud::clone"] {
+            for mode in [PermissionMode::Manual, PermissionMode::Full] {
+                let told = permissions.check(id, &json!({}), mode);
+                assert!(matches!(told, Decision::Deny { .. }), "{id}: {told:?}");
+            }
+        }
+        for id in [
+            "engine::queue::enqueue",
+            "iii::queue::redrive",
+            "iii::queue::redrive_message",
+        ] {
+            let told = permissions.check(id, &json!({}), PermissionMode::Manual);
+            assert!(matches!(told, Decision::NeedsApproval), "{id}: {told:?}");
         }
     }
 }
@@ -266,6 +335,7 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
+        "laptop::shell::background::list",
         "laptop::shell::on-config-change",
     ] {
         assert!(
@@ -290,6 +360,11 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
+            "shell::background::list",
+            "shell::background::read",
+            "shell::background::stop",
+            "shell::background::on-changed",
+            "harness::background::on-job-changed",
             "shell::on-config-change",
         ] {
             // The rules as written: they must hold without the old spelling.
@@ -300,6 +375,30 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
                 );
             }
         }
+    }
+}
+
+/// The person's background commands: a command line can hold a secret, and a
+/// stop reaches any session's process (chat-harnesses H26).
+#[test]
+fn background_commands_are_denied_to_agents() {
+    let permissions = repository_permissions();
+    for id in [
+        "iii::background::list",
+        "iii::background::read",
+        "iii::background::stop",
+        "iii::background::on-changed",
+        "harness::background::on-job-changed",
+        "shell::background::list",
+        "claude-code::background::list",
+    ] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
     }
 }
 
@@ -512,6 +611,19 @@ fn coder_scaffold_worker_needs_approval() {
     ));
 }
 
+#[test]
+fn worktree_reads_ask_first() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    for id in ["worktree::list", "worktree::get", "worktree::status"] {
+        assert_eq!(check(id), Decision::NeedsApproval, "{id}");
+    }
+    assert!(matches!(
+        check("worktree::validate"),
+        Decision::Allow { .. }
+    ));
+}
+
 /// Read-only cross-references (kanban #1384): allowed like kanban::ticket::get.
 #[test]
 fn kanban_ticket_links_is_allowed() {
@@ -526,25 +638,36 @@ fn kanban_ticket_links_is_allowed() {
 }
 
 /// The kanban reads and the ticket working loop are allowed, including the
-/// project and release lists agents use to file a ticket.
+/// project, milestone and release lists agents use to file a ticket, and the
+/// plan, the proofs and the milestones they write.
 #[test]
 fn kanban_reads_and_the_ticket_loop_are_allowed() {
     let permissions = repository_permissions();
     for id in [
         "kanban::config::info",
         "kanban::board::get",
+        "kanban::overview::get",
         "kanban::ticket::list",
         "kanban::ticket::get",
         "kanban::ticket::links",
         "kanban::ticket::create",
         "kanban::ticket::update",
+        "kanban::ticket::claim",
         "kanban::ticket::move",
+        "kanban::ticket::criterion",
+        "kanban::ticket::plan",
         "kanban::project::list",
+        "kanban::milestone::list",
+        "kanban::milestone::get",
+        "kanban::milestone::create",
+        "kanban::milestone::update",
         "kanban::release::list",
         "kanban::comment::create",
         "kanban::comment::list",
         "kanban::activity::list",
         "kanban::agent::list",
+        "kanban::member::list",
+        "kanban::inbox::list",
     ] {
         assert!(
             matches!(
@@ -586,9 +709,11 @@ fn only_a_kit_run_project_create_is_allowed() {
     }
 }
 
-/// Planning (projects, releases, label conversion) and ticket deletion are the
-/// human's call from the console; agents are denied, as in kanban's own policy.
-/// Project creation is the one scoped exception (above).
+/// Planning (projects and how many agents one has, releases, the end of a
+/// milestone, label conversion) and ticket deletion are the human's call from
+/// the console; agents are denied, as in kanban's own policy. Project creation
+/// is the one scoped exception (above). Nor do they call what only the console,
+/// the app or the engine does.
 #[test]
 fn kanban_planning_and_ticket_deletion_are_denied() {
     let permissions = repository_permissions();
@@ -598,12 +723,24 @@ fn kanban_planning_and_ticket_deletion_are_denied() {
         "kanban::project::update",
         "kanban::project::archive",
         "kanban::project::restore",
+        "kanban::project::agents",
+        "kanban::milestone::complete",
+        "kanban::milestone::reopen",
+        "kanban::milestone::delete",
         "kanban::release::create",
         "kanban::release::update",
         "kanban::release::ship",
         "kanban::release::reopen",
         "kanban::release::delete",
         "kanban::label::convert",
+        "kanban::mention::search",
+        "kanban::mention::get",
+        "kanban::mention::project::search",
+        "kanban::mention::project::get",
+        "kanban::mention::milestone::search",
+        "kanban::mention::milestone::get",
+        "kanban::working::on-status-changed",
+        "kanban::working::on-turn-completed",
     ] {
         assert!(
             matches!(
@@ -615,14 +752,50 @@ fn kanban_planning_and_ticket_deletion_are_denied() {
     }
 }
 
+/// Who sees a board, what goes to the team's and what is restored is the
+/// person's to say, in the repository's policy and in kanban's own.
+#[test]
+fn sharing_a_kanban_board_is_denied_to_agents() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../kanban/iii-permissions.yaml")),
+    ] {
+        for id in [
+            "kanban::team::setup",
+            "kanban::team::join",
+            "kanban::team::leave",
+            "kanban::team::share",
+            "kanban::team::hello",
+            "kanban::team::call",
+            "kanban::team::import",
+            "kanban::member::invite",
+            "kanban::member::remove",
+            "kanban::board::rekey",
+            "kanban::backup::create",
+            "kanban::backup::restore",
+            "kanban::inbox::read",
+        ] {
+            assert!(
+                matches!(
+                    permissions.check(id, &json!({}), PermissionMode::Auto),
+                    Decision::Deny { .. }
+                ),
+                "{id} should be denied"
+            );
+        }
+    }
+}
+
 /// opengantry's registration hooks are bus-internal: the engine calls them when
 /// a worker on the governed listener registers a function or creates an
-/// observer, and agents are denied both. gantry::verify and gantry::middleware
-/// match no rule and wait for a person.
+/// observer, and agents are denied both. The listener calls gantry::middleware
+/// too, so that one is denied as well. gantry::verify matches no rule and waits
+/// for a person.
 #[test]
 fn gantry_registration_hooks_are_denied() {
     let permissions = repository_permissions();
     for id in [
+        "gantry::middleware",
         "gantry::on-function-registration",
         "gantry::on-observer-registration",
     ] {
@@ -634,15 +807,13 @@ fn gantry_registration_hooks_are_denied() {
             "{id} should be denied"
         );
     }
-    for id in ["gantry::verify", "gantry::middleware"] {
-        assert!(
-            matches!(
-                permissions.check(id, &json!({}), PermissionMode::Manual),
-                Decision::NeedsApproval
-            ),
-            "{id} should wait for a person"
-        );
-    }
+    assert!(
+        matches!(
+            permissions.check("gantry::verify", &json!({}), PermissionMode::Manual),
+            Decision::NeedsApproval
+        ),
+        "gantry::verify should wait for a person"
+    );
 }
 
 /// The MCP client page writes one allow rule per read function: the exact
@@ -769,6 +940,24 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
             check(id),
             Decision::NeedsApproval,
             "{id} should wait for a person"
+        );
+    }
+}
+
+#[test]
+fn a_paid_text_of_the_router_is_denied_to_agents() {
+    for id in [
+        "router::complete",
+        "router::draft",
+        "router::goal-check",
+        "router::title",
+    ] {
+        assert!(
+            matches!(
+                repository_permissions().check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
         );
     }
 }

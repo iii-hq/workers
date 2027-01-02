@@ -1,4 +1,5 @@
-import { formatRelative } from '@iii-dev/console-ui/format'
+import { formatDateTime, formatRelative } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronRight, Copy } from '@iii-workers/icons'
 import { type CSSProperties, type ReactNode, useState } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
@@ -75,7 +76,7 @@ export function lifecycleNote(observer: SessionObserverInfo): string | null {
     parts.push(`${observer.fires} fire${observer.fires === 1 ? '' : 's'}`)
   if (observer.maxFires !== undefined) parts.push(`max ${observer.maxFires}`)
   if (observer.expiresAt !== undefined)
-    parts.push(`until ${new Date(observer.expiresAt).toLocaleString()}`)
+    parts.push(`until ${formatDateTime(observer.expiresAt)}`)
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
@@ -128,9 +129,9 @@ function durationInWords(ms: number): string {
 /** `Today at 18:43`, `Tomorrow at 09:30`, or a short date and time. */
 export function whenInWords(at: number, now = Date.now()): string {
   const date = new Date(at)
-  const time = date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
+  const time = formatDateTime(at, {
+    date: false,
+    time: { hour: '2-digit', minute: '2-digit' },
   })
   const day = (offset: number) => {
     const d = new Date(now)
@@ -140,7 +141,10 @@ export function whenInWords(at: number, now = Date.now()): string {
   if (date.toDateString() === day(0)) return `today at ${time}`
   if (date.toDateString() === day(1)) return `tomorrow at ${time}`
   if (date.toDateString() === day(-1)) return `yesterday at ${time}`
-  return date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  return formatDateTime(at, {
+    date: { dateStyle: 'medium' },
+    time: { timeStyle: 'short' },
+  })
 }
 
 /** The `$eq` a filter pins a field to, when it pins one. */
@@ -377,6 +381,7 @@ export function ObserverDetailDialog({
   onOpenChange: (open: boolean) => void
   onDispose: (id: string) => void
 }) {
+  useDateTimeFormat()
   const [details, setDetails] = useState(false)
   const name = observer ? observerDisplayName(observer) : ''
   const conditions = observer ? conditionNames(observer) : []
@@ -523,7 +528,7 @@ export function ObserverDetailDialog({
                         Created
                       </div>
                       <span className="text-ink">
-                        {new Date(observer.createdAt).toLocaleString()}
+                        {formatDateTime(observer.createdAt)}
                       </span>
                     </div>
                   ) : null}

@@ -14,6 +14,7 @@ use llm_router::types::router::{
 
 use llm_router::check::{CheckReply, CheckRequest};
 
+use crate::accents::{AccentsRequest, AccentsResponse};
 use crate::live::TranscribeLiveRequest;
 use crate::speech::{SpeakRequest, SpeakResponse, TranscribeRequest, TranscribeResponse};
 use crate::voices::{VoicesRequest, VoicesResponse};
@@ -29,11 +30,16 @@ pub const TRANSCRIBE_LIVE_DESC: &str = "Speech to text while it is said, on Elev
 
 pub const SPEAK_ID: &str = "provider::elevenlabs::speak";
 pub const SPEAK_DESC: &str = "Text to speech on the ElevenLabs voices behind router::speak: text and a voice id or name \
-     in, base64 audio out (mp3, wav, pcm16, opus).";
+     in, base64 audio out (mp3, wav, pcm16, opus). Optional voice_settings tune the voice. Ask for words to get \
+     word timings. Includes duration and billed characters when available.";
 
 pub const VOICES_ID: &str = "provider::elevenlabs::voices";
 pub const VOICES_DESC: &str = "The voices of the ElevenLabs account behind router::voices::list, its own and cloned ones \
      among them, each with a sample that spends no credits when it has one.";
+
+pub const ACCENTS_ID: &str = "provider::elevenlabs::accents";
+pub const ACCENTS_DESC: &str = "The countries whose accent speak can ask for with voice_settings.accent, and which of the \
+     named models are told it. Calls nobody and spends nothing.";
 
 pub const CHECK_ID: &str = "provider::elevenlabs::check";
 pub const CHECK_DESC: &str = "What the ElevenLabs key may do behind router::provider::check: signs in, reads aloud, \
@@ -83,6 +89,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<TranscribeLiveRequest, TranscribeResponse>(TRANSCRIBE_LIVE_ID, TRANSCRIBE_LIVE_DESC),
         spec::<SpeakRequest, SpeakResponse>(SPEAK_ID, SPEAK_DESC),
         spec::<VoicesRequest, VoicesResponse>(VOICES_ID, VOICES_DESC),
+        spec::<AccentsRequest, AccentsResponse>(ACCENTS_ID, ACCENTS_DESC),
         spec::<CheckRequest, CheckReply>(CHECK_ID, CHECK_DESC),
         spec::<RefreshModelsRequest, RefreshModelsResponse>(REFRESH_MODELS_ID, REFRESH_MODELS_DESC),
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),

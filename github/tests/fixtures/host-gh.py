@@ -40,4 +40,5 @@ for host in filter(None, hosts):
     name, _, port = host.partition(':')
     with socket.create_connection((name, int(port or 443)), timeout=5) as out:
         out.sendall(json.dumps(args).encode())
-print('{}')
+# As the real one with a GH_TOKEN, which the worker then runs it with.
+print(os.environ['GH_TOKEN'] if args[:2] == ['auth', 'token'] else '{}')

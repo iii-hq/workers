@@ -77,6 +77,8 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The ones another took the place of, newest first (`history`).
+    pub past_handoffs: Vec<crate::history::HandoffRow>,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
     /// requests created before are an earlier try's, not this one's.
     pub worktree_started: std::collections::BTreeMap<String, String>,
@@ -112,6 +114,9 @@ pub struct State {
     /// `auto::fill`), per environment id. iii cloud's plan says which names are set, so a check
     /// made before it is not the plan a deploy would get (`values_changed_since`).
     pub values_saved_at: std::collections::BTreeMap<String, String>,
+    /// The compose file of each environment, as iii cloud said it last (empty: none), by environment id. The `.env`
+    /// of what runs here is next to it, so two projects of one repository may each have their own.
+    pub compose_files: std::collections::BTreeMap<String, String>,
     /// The warning codes the person skipped for now (`problem::skip`), per
     /// environment id.
     pub skipped_problems: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -120,6 +125,10 @@ pub struct State {
     /// made for: a changed pair no longer counts.
     pub override_choices:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, StoredChoice>>,
+    /// The environments the person lets any agent deploy to (`agents::allow`), by id, each with its project's in iii
+    /// cloud: it goes with the project, also when iii cloud can't say which environments that has. What is production
+    /// when it is asked for never counts.
+    pub agents_deploy: std::collections::BTreeMap<String, String>,
     /// `Workspace.source_sha` per worktree path, kept with `worktree_from_head`.
     pub worktree_source_sha: std::collections::BTreeMap<String, String>,
     pub connection: Option<Connection>,
@@ -236,6 +245,11 @@ impl State {
                 .get(&c.environment_id)
                 .is_some_and(|at| at.as_str() >= c.checked_at.as_str())
         })
+    }
+
+    /// The person lets any agent deploy to it, and it is known not to be production.
+    pub fn agents_may_deploy(&self, env: &EnvironmentInfo) -> bool {
+        !env.production && self.agents_deploy.contains_key(&env.id)
     }
 
     pub fn find_check(&self, id: &str) -> Option<&Check> {
@@ -369,6 +383,30 @@ impl State {
         self.recent_projects.truncate(MAX_RECENT_PROJECTS);
     }
 
+    /// Every folder the records name.
+    pub fn folders(&self) -> std::collections::HashSet<String> {
+        let started = self.worktree_started.keys();
+        let started = started.map(|k| k.split('\n').next().unwrap_or_default());
+        let own = self.project.iter().map(|p| p.path.as_str());
+        own.chain(self.recent_projects.iter().map(|r| r.path.as_str()))
+            .chain(self.handoffs.iter().map(|h| h.workspace_path.as_str()))
+            .chain(self.deploy_origins.values().map(|o| o.path.as_str()))
+            .chain(started)
+            .chain(self.worktree_base.keys().map(String::as_str))
+            .chain(self.worktree_from_head.keys().map(String::as_str))
+            .chain(self.worktree_source.keys().map(String::as_str))
+            .chain(self.worktree_source_sha.keys().map(String::as_str))
+            .chain(self.run_wrote.keys().map(String::as_str))
+            .chain(self.run_unrecorded.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn note_compose_file(&mut self, environment: &str, manifest: Option<&str>) {
+        let manifest = manifest.unwrap_or_default().to_string();
+        self.compose_files.insert(environment.to_string(), manifest);
+    }
+
     /// A deployment made in the console: a manual one this worker did not make
     /// or adopt (a teammate's push deployment is not).
     pub fn from_console(&self, deploy: &Deploy) -> bool {
@@ -486,6 +524,21 @@ impl Store {
             tracing::warn!(error = %e, "could not write state.json");
         }
         out
+    }
+
+    /// Change the state only when that reaches the disk: `Err` leaves it as it was, in memory too.
+    pub fn save<T, E>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, E>,
+    ) -> std::io::Result<Result<T, E>> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let out = f(&mut next);
+        if out.is_ok() {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(out)
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {

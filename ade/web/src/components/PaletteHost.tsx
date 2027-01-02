@@ -26,13 +26,18 @@ import {
   Sun,
   X,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
+import {
+  RegistrySearch,
+  useRegistryProviders,
+} from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
+import { requestChatShown } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -53,14 +58,12 @@ import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
-import { bundledProviderMark } from '@/lib/provider-marks'
+import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
 import { formatRelative } from '@/lib/relative-age'
-import { searchSessions } from '@/lib/sessions/api'
+import { getSession, searchSessions } from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
 import {
-  fetchRegistryProviders,
   providerIdForRegistryWorker,
-  type RegistryWorker,
   registryWorkerMatchesProvider,
 } from '@/lib/workers-registry'
 import {
@@ -70,6 +73,7 @@ import {
   type WorkspaceTab,
 } from '@/lib/workspace-tabs'
 import { setPendingWorkerSearch } from '@/pages/Workers/pending-selection'
+import type { Conversation } from '@/types/chat'
 
 /** The workspace actions the palette duplicates from the shortcut registry,
  *  in the order they read. Titles and keywords come from the registry so the
@@ -134,6 +138,21 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
   traces: 'page.traces',
 }
 
+/** As many as `session::search` gives: side chats are taken out afterwards, and
+ *  each repeats what its conversation says. */
+const CHAT_HITS = 100
+
+/** The chats this client holds, and which of them search may show. */
+function heldChats(conversations: readonly Conversation[]): HeldChats {
+  const shown = hideSideChats(conversations).filter((c) => !c.draft)
+  return {
+    shown: new Map(
+      shown.map(({ id, title, updatedAt }) => [id, { id, title, updatedAt }]),
+    ),
+    ids: new Set(conversations.map((conversation) => conversation.id)),
+  }
+}
+
 function capitalised(text: string): string {
   return text.length === 0 ? text : text[0].toUpperCase() + text.slice(1)
 }
@@ -196,15 +215,8 @@ export function PaletteHost({
   useEffect(() => {
     if (open && live) void checkChromiumMissing()
   }, [open, live])
-  // The registry's providers, read once the palette first opens, so a
-  // provider not yet installed can be found by name and added.
-  const [registryProviders, setRegistryProviders] = useState<RegistryWorker[]>(
-    [],
-  )
-  useEffect(() => {
-    if (open && live) void loadRegistryProviders().then(setRegistryProviders)
-  }, [open, live])
-
+  const registry = useRegistryProviders({ active: open && live, cache: true })
+  const registryProviders = registry.workers
   // Both land on the workers page, filtered to what was picked: a worker by
   // its name, a function by the worker that registers it, falling back to the
   // function id when the engine reported no owner.
@@ -228,33 +240,33 @@ export function PaletteHost({
   const openChat = useCallback(
     (id: string) => {
       select(id)
+      // The chat screen may mount for this, in another workspace: its pane
+      // then opens on this chat, not on the one it showed last.
+      requestChatShown(id)
       openScreen('chat')
     },
     [select, openScreen],
   )
-  const searchableChats = useMemo(
-    () =>
-      new Map(
-        hideSideChats(conversations)
-          .filter((conversation) => !conversation.draft)
-          .map((conversation) => [
-            conversation.id,
-            {
-              id: conversation.id,
-              title: conversation.title,
-              updatedAt: conversation.updatedAt,
-            },
-          ]),
-      ),
-    [conversations],
-  )
+  // Read when an answer lands, never a dependency of the search: the list
+  // changes with every token a chat streams, and a search that started over
+  // each time would not answer until the chat was done.
+  const conversationsRef = useRef(conversations)
+  conversationsRef.current = conversations
   const liveSearch = useCallback<PaletteLiveSearch>(
-    async ({ text }) => {
-      if (!live) return []
-      const hits = await searchSessions(text, { limit: 30 })
-      return chatSearchEntries(hits, searchableChats, openChat)
+    async ({ text, signal }) => {
+      if (!live) return { entries: [], unread: 0 }
+      const hits = await searchSessions(text, { limit: CHAT_HITS })
+      if (signal.aborted) return { entries: [], unread: 0 }
+      const held = heldChats(conversationsRef.current)
+      const { chats, unread } = await withUnlistedChats(
+        hits,
+        held,
+        getSession,
+        signal,
+      )
+      return { entries: chatSearchEntries(hits, chats, openChat), unread }
     },
-    [live, searchableChats, openChat],
+    [live, openChat],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
@@ -292,11 +304,6 @@ export function PaletteHost({
         id: `chat:${conversation.id}`,
         kind: 'chat',
         title: conversation.title || 'untitled chat',
-        // Search matches the name and the description (chat-projects §1.3.1).
-        detail: conversation.description ?? undefined,
-        ...(conversation.description
-          ? { keywords: [conversation.description] }
-          : {}),
         // The sidebar's own tag: two chats can share a title, not an age.
         meta: formatRelative(conversation.updatedAt),
         run: () => openChat(conversation.id),
@@ -385,11 +392,7 @@ export function PaletteHost({
     // offers that is not installed opens the Models dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
-      <ProviderIcon
-        iconSvg={iconSvg ?? bundledProviderMark(id)}
-        label={label}
-        providerId={id}
-      />
+      <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
     )
     const installedProviderRows: PaletteEntry[] = presentProviders.map(
       (provider) => {
@@ -410,7 +413,7 @@ export function PaletteHost({
         }
       },
     )
-    const addProviderRows: PaletteEntry[] = registryProviders
+    const addProviderRows: PaletteEntry[] = (registryProviders ?? [])
       .filter(
         (worker) =>
           !presentProviders.some((provider) =>
@@ -428,7 +431,12 @@ export function PaletteHost({
           meta: 'Provider',
           keywords: [worker.name, id, label, 'provider', 'install'],
           media: providerMedia(id, label),
-          run: () => requestModelLibrary({ view: 'library', query: label }),
+          run: () =>
+            requestModelLibrary({
+              view: 'library',
+              query: label,
+              registryWorkers: registryProviders ?? undefined,
+            }),
         }
       })
 
@@ -442,7 +450,7 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
-          createNew()
+          requestChatShown(createNew())
           openScreen('chat')
         },
       },
@@ -564,6 +572,18 @@ export function PaletteHost({
       <CommandPalette
         open={open}
         onClose={() => onOpenChange(false)}
+        registryNotice={
+          live &&
+          (registry.manualReason || registry.error || registry.searching) ? (
+            <RegistrySearch
+              reason={registry.manualReason}
+              searchOnce={registry.searchOnce}
+              failed={registry.error}
+              searching={registry.searching}
+              disabled={registry.searching}
+            />
+          ) : null
+        }
         localEntries={localEntries}
         onOpenWorker={openWorker}
         onOpenFunction={openFunction}
@@ -575,15 +595,4 @@ export function PaletteHost({
       />
     </>
   )
-}
-
-let registryRequest: Promise<RegistryWorker[]> | null = null
-
-/** The registry's provider workers, fetched once per session; a failed read is retried next time. */
-function loadRegistryProviders(): Promise<RegistryWorker[]> {
-  registryRequest ??= fetchRegistryProviders().catch(() => {
-    registryRequest = null
-    return []
-  })
-  return registryRequest
 }

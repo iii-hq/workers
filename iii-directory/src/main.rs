@@ -200,22 +200,15 @@ async fn main() -> Result<()> {
     );
     functions::log_fs_health(&cfg_handle.load_full());
 
-    // Function search: seed the engine-catalog snapshot (best effort — the
-    // engine::on-functions-changed observer refreshes it), register
-    // directory::search_functions + its internal hook/preview/listener, and
-    // reconcile the pre-generate hint observer with the inject_hint knob.
-    let search_catalog: functions::search::CatalogCell =
-        Arc::new(tokio::sync::RwLock::new(Arc::new(Vec::new())));
+    // Function search: register directory::search_functions + its internal
+    // hook/preview/listener, load the engine-catalog snapshot in the background
+    // (best effort — the engine::on-functions-changed observer refreshes it),
+    // and reconcile the pre-generate hint observer with the inject_hint knob.
+    let search_catalog = functions::search::CatalogCell::default();
     let semantic =
         functions::search_semantic::SemanticSearch::new(function_search_model_path.clone());
     // Keep an installed model ready for the judge's Hybrid fallback as well.
     semantic.set_enabled(cfg_handle.load().function_search_mode != FunctionSearchMode::Lexical);
-    if functions::search::refresh_catalog(&iii, &search_catalog, &semantic)
-        .await
-        .is_err()
-    {
-        tracing::warn!("search catalog refresh failed; starting with an empty catalog");
-    }
     let search_deps = functions::search::Deps {
         config: cfg_handle.clone(),
         catalog: search_catalog.clone(),
@@ -226,10 +219,9 @@ async fn main() -> Result<()> {
         registered_workers: Some(registered_cache.clone()),
         iii: Some(iii.clone()),
     };
-    functions::search::register(&iii, &search_deps);
+    functions::search::start(&iii, &search_deps);
     // The same model, as router::embed's local embedder.
     functions::embed_provider::register(&iii, &semantic);
-    functions::search::observe_catalog_changes(&iii);
     // The judge's context window (compact options, tournament) follows the
     // hub's default provider: re-read it as soon as the hub's configuration
     // changes instead of when the cache expires. The judge worker is
@@ -539,7 +531,7 @@ async fn worker_pass(
 /// Download skills for each of `workers` (container, version) whose
 /// namespace is missing, incomplete, or from another version than the one
 /// Compose runs, not overridden locally, and not tried at that version yet.
-/// Returns how many it downloaded.
+/// A path:// worker is skipped. Returns how many it downloaded.
 async fn reconcile_workers(
     cfg: &SkillsConfig,
     in_flight: &Arc<InFlightGuard>,
@@ -550,16 +542,14 @@ async fn reconcile_workers(
     let local_root = cfg.local_skills_folder();
     let mut reconciled = 0;
     for (name, version) in workers {
+        // Compose's version for a path:// worker, which is not from the registry.
+        if version == "local" {
+            continue;
+        }
         // The version keys the attempt and picks the skills: those of the
         // version Compose runs, or the latest tag when it reports none.
-        // `local` (a path:// worker) is no registry version.
-        let installed = if version == "local" {
-            ""
-        } else {
-            version.as_str()
-        };
-        let Some(spec) = reconcile_decision(name, Some(installed), &local_root, &global_root)
-            .or_else(|| refresh_decision(name, installed, &local_root, &global_root))
+        let Some(spec) = reconcile_decision(name, Some(version), &local_root, &global_root)
+            .or_else(|| refresh_decision(name, version, &local_root, &global_root))
         else {
             continue;
         };
@@ -863,6 +853,68 @@ mod tests {
         // A path:// worker reports `local`, which is no registry version.
         worker_pass(&cfg, &in_flight, &status("local", "2.1.0"), None).await;
         assert_eq!(asked().await, 4);
+    }
+
+    /// The registry is asked for a worker that comes from it, and not for one
+    /// that runs from a folder (path://) under the same name.
+    #[tokio::test]
+    async fn a_worker_run_from_a_folder_takes_nothing_from_the_registry() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let bundle = json!({
+            "name": "alpha",
+            "version": "1.0.0",
+            "skills": [
+                {"path": "index.md", "content": "# alpha\n"},
+                {"path": "agents/helper.md", "content": "---\nname: Helper\n---\nHelp.\n"},
+                {
+                    "path": "system-prompts/default.md",
+                    "content": "---\ndescription: The default identity.\n---\nYou help.\n"
+                }
+            ],
+        });
+        // Whatever version is asked for.
+        Mock::given(method("GET"))
+            .and(path("/w/alpha/skills"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&bundle))
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| tmp.path().join(name).to_string_lossy().into_owned();
+        let cfg = SkillsConfig {
+            skills_folder: dir("global"),
+            local_skills_folder: dir("local"),
+            agents_folder: dir("agents"),
+            registry_url: server.uri(),
+            ..SkillsConfig::default()
+        };
+        let in_flight = Arc::new(InFlightGuard::new());
+        let status =
+            |version: &str| json!({ "containers": [{ "container": "alpha", "version": version }] });
+        let skills = cfg.resolved_skills_folder().join("alpha");
+        let files = [
+            skills.join("index.md"),
+            skills.join("system-prompts").join("default.md"),
+            cfg.resolved_agents_folder().join("helper.md"),
+        ];
+
+        let reconciled = worker_pass(&cfg, &in_flight, &status("local"), None).await;
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(reconciled, 0);
+        for file in &files {
+            assert!(!file.exists(), "{} was written", file.display());
+        }
+
+        // The same name, installed from the registry, gets all three.
+        assert_eq!(
+            worker_pass(&cfg, &in_flight, &status("1.0.0"), None).await,
+            1
+        );
+        for file in &files {
+            assert!(file.exists(), "{} is missing", file.display());
+        }
     }
 
     /// MOT-5893: the engine's skill was downloaded once and never again, so

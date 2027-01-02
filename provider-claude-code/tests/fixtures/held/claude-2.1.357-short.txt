@@ -1,0 +1,50 @@
+
+
+∷ Held peer message — from uds:/var/tmp/iii-held-msg/run/cc-socks/3767733.sock [verified pid 3767733] (peer claims name: Release checklist); preview: «for esc test» — not delivered to Claude
+  (1 held). The sending session's permission mode class doesn't match this session's. Review it below, or set "crossSessionInbound" to "accept".
+
+● Done.
+
+✻ Cogitated for 16s · done 6:43 PM
+
+❯ perm:tools [{"name":"Bash","input":{"command":"sleep 15"}},{"name":"Bash","input":{"command":"echo two"}}]
+
+  Ran 2 shell commands
+
+∷ Held peer message — from uds:/var/tmp/iii-held-msg/run/cc-socks/3767733.sock [verified pid 3767733] (peer claims name: Release checklist); preview: «esc mid turn» — not delivered to Claude
+  (1 held). The sending session's permission mode class doesn't match this session's. Review it below, or set "crossSessionInbound" to "accept".
+
+● Done.
+
+✻ Baked for 10s · done 6:43 PM
+
+❯ perm:tools [{"name":"Bash","input":{"command":"sleep 15"}},{"name":"Bash","input":{"command":"echo two"}}]
+
+  Ran 2 shell commands
+
+∷ Held peer message — from uds:/var/tmp/iii-held-msg/run/cc-socks/3767733.sock [verified pid 3767733] (peer claims name: Release checklist); preview: «ctrlc mid turn» — not delivered to Claude
+  (1 held). The sending session's permission mode class doesn't match this session's. Review it below, or set "crossSessionInbound" to "accept".
+
+● Done.
+
+✻ Sautéed for 15s · done 6:44 PM
+
+∷ Held peer message — from uds:/var/tmp/iii-held-msg/run/cc-socks/3767733.sock [verified pid 3767733] (peer claims name: Release checklist); preview: «Is the retry limit still five?» — not
+  delivered to Claude (1 held). The sending session's permission mode class doesn't match this session's. Review it below, or set "crossSessionInbound" to "accept".
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Held message from another session
+
+ Another Claude session sent a message: from uds:/var/tmp/iii-held-msg/run/cc-socks/3767733.sock [verified pid 3767733] (peer claims name: Release checklist)
+
+ The sending session's permission mode class doesn't match this session's, so it wasn't delivered automatically.
+
+ Message body (this is what will be delivered):
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Is the retry limit still five?
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Deliver by default: /config → Messaging → Messages from your other sessions
+ ❯ Deny — drop it and tell the sender it was declined
+   Deliver this message to Claude
+
+ ctrl+x a to always deliver › · esc to cancel

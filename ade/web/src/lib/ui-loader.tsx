@@ -50,6 +50,8 @@ import {
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
+  setWorkerPagesOff,
+  WORKER_PAGES_OFF,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
 import { CHAT_SCREEN, isValidScreen } from '@/lib/workspace-tabs'
@@ -77,6 +79,27 @@ export const UI_ASSETS_FN = 'iii::console::ui-assets'
 /** The console worker's feed of asset changes this tab observes. */
 export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
+/**
+ * Worker scripts downloaded side by side at startup. A browser opens six
+ * connections to a host over HTTP/1.1: hinting every script would keep the
+ * `/vendor/*` files all of them import, and whatever the person opens
+ * meanwhile, waiting behind the last one.
+ */
+const SCRIPTS_AT_ONCE = 4
+
+/**
+ * What a tab still loads on an engine the person has not marked as trusted,
+ * always from this ADE's own `/ui`: the harness's question and permission
+ * cards, folder proposals and the settings forms the ADE ships.
+ */
+const OWN_ASSETS: ReadonlySet<string> = new Set([
+  'harness/page.js',
+  'harness/styles.css',
+  'console/config-form.js',
+  'console/styles.css',
+  'console/workspace-proposal.js',
+])
+
 interface LoadedScript {
   kind: 'script'
   path: string
@@ -101,7 +124,23 @@ interface UiLoaderOptions {
   baseUrl?: URL
   /** Test seam; production uses a cache-busted dynamic import. */
   importModule?: (url: string) => Promise<{ default?: SetupFn }>
+  /**
+   * Read each asset over the engine (`ade::ui::serve`) into a blob URL
+   * instead of from this origin's `/ui`. Defaults to on for a trusted saved
+   * engine (the engine switcher): this origin's ADE worker serves its own
+   * engine's assets, not the ones this tab's engine announces. Never on for
+   * an engine that is not trusted.
+   */
+  assetsViaEngine?: boolean
 }
+
+/** What `ade::ui::serve` answers. */
+interface ServedAsset {
+  content: string
+  content_type?: string
+}
+
+const SERVE_ASSET_FN = 'ade::ui::serve'
 
 export interface ConversationAdapter {
   selectConversation(sessionId: string): void
@@ -158,6 +197,7 @@ export function ScopedExtension({
 export function ExtErrorChip({ path, error }: { path: string; error: Error }) {
   return (
     <span
+      data-ext-error=""
       className="inline-flex items-center gap-1 rounded-sm bg-alert-muted px-2 py-0.5 font-mono text-meta text-alert"
       title={error.message}
     >
@@ -528,6 +568,8 @@ function makeHost(
           requestComposerFocus(target)
           return 'composed'
         }
+        // The console picks the chat here, so nothing is sent (`submit`): the
+        // text waits in the composer for the person, who sees which chat it is.
         const open = mountedComposerCount()
         // Several chats and a caller that must not guess: nothing lands.
         if (draft.ifUnambiguous === true && open > 1) return 'ambiguous'
@@ -549,10 +591,7 @@ function makeHost(
         }
         if (draft.files && draft.files.length > 0) attachToComposer(draft.files)
         if (draft.text) {
-          insertIntoComposer(draft.text, {
-            inline: draft.inline === true,
-            submit: draft.submit === true,
-          })
+          insertIntoComposer(draft.text, { inline: draft.inline === true })
         }
         requestComposerFocus()
         return 'composed'
@@ -593,16 +632,33 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /**
+   * Imports that failed, by path. A module that threw stays failed at its
+   * address, and before Chrome 156 and Firefox 155 so does one that could not
+   * be fetched, so the next try needs an address of its own. Kept when the
+   * asset goes away: a restarted worker comes back with the same bytes.
+   */
+  const failures = new Map<string, number>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
   // Keep the synchronous injected-UI compatibility view backed by the same
   // durable harness catalog as the first-party project picker.
   void listSavedFolders(client).catch(() => undefined)
+  // A worker page runs with the console's own rights, so another engine's
+  // pages load only once the person marked that engine as trusted.
+  // shortcut: a trusted engine's pages still share the console's page, until they get a frame of their own.
+  const saved = client.connection?.saved
+  const pagesOff = saved !== undefined && !saved.trusted
+  const mayLoad = (path: string) => !pagesOff || OWN_ASSETS.has(path)
+  setWorkerPagesOff(pagesOff)
   // Asset URLs resolve against the DOCUMENT base (the console supports
   // arbitrary subpath mounting); the loader itself lives in a Vite chunk
   // under assets/, so module-relative resolution would be wrong.
-  const base = options.baseUrl ?? new URL('.', document.baseURI)
+  const assetBase = pagesOff ? undefined : client.connection?.assetBase
+  const base =
+    options.baseUrl ??
+    (assetBase ? new URL(assetBase) : new URL('.', document.baseURI))
   const importModule =
     options.importModule ??
     ((url: string) =>
@@ -630,7 +686,52 @@ export function startUiLoader(
     }
   }
 
+  // A saved engine's assets come over the engine, unless they have a base of
+  // their own (an iii Cloud computer's console, read through this worker).
+  const viaEngine =
+    !pagesOff &&
+    (options.assetsViaEngine ??
+      (saved !== undefined && assetBase === undefined))
+  /** Blob URLs of assets read over the engine, by path. */
+  const blobs = new Map<string, string>()
+
+  function releaseBlob(path: string) {
+    const url = blobs.get(path)
+    if (url === undefined) return
+    blobs.delete(path)
+    URL.revokeObjectURL(url)
+  }
+
+  /**
+   * Where to load `path` from: this origin's `/ui`, or a blob of what the
+   * engine serves. Everything the loader imports or links asks here, so this
+   * is where an engine that is not trusted is refused.
+   */
+  async function assetHref(
+    path: string,
+    hash?: string,
+    retries?: number,
+  ): Promise<string> {
+    if (!mayLoad(path)) throw new Error(`${WORKER_PAGES_OFF.title}: ${path}`)
+    if (!viaEngine) return assetUrl(path, hash, retries)
+    const served = await client.call<ServedAsset>(
+      SERVE_ASSET_FN,
+      { path },
+      { timeoutMs: 15_000 },
+    )
+    const type =
+      served.content_type ??
+      (path.endsWith('.css') ? 'text/css' : 'text/javascript')
+    // Stopped while the engine answered: nothing to allocate, nothing left.
+    if (!active) throw new Error('ui loader stopped')
+    const url = URL.createObjectURL(new Blob([served.content], { type }))
+    releaseBlob(path)
+    blobs.set(path, url)
+    return url
+  }
+
   function dispose(path: string) {
+    releaseBlob(path)
     modules.delete(path)
     const entry = loaded.get(path)
     if (!entry) return
@@ -638,19 +739,25 @@ export function startUiLoader(
     disposeEntry(entry)
   }
 
-  function assetUrl(path: string, hash: string): string {
-    return new URL(`ui/${path}?v=${hash}`, base).href
+  /** `retries` gives each try after a failed one an address of its own. */
+  function assetUrl(path: string, hash?: string, retries = 0): string {
+    const url = new URL(`ui/${path}`, base)
+    if (hash !== undefined) url.searchParams.set('v', hash)
+    if (retries > 0) url.searchParams.set('retry', String(retries))
+    return url.href
   }
 
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
-  function importAsset(path: string): Promise<unknown> {
-    const hash = modules.get(path)
-    return importModule(
-      hash === undefined
-        ? new URL(`ui/${path}`, base).href
-        : assetUrl(path, hash),
-    )
+  async function importAsset(path: string): Promise<unknown> {
+    try {
+      return await importModule(
+        await assetHref(path, modules.get(path), failures.get(path)),
+      )
+    } catch (err) {
+      failures.set(path, (failures.get(path) ?? 0) + 1)
+      throw err
+    }
   }
 
   async function applyScript(path: string, hash: string) {
@@ -664,7 +771,7 @@ export function startUiLoader(
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(assetUrl(path, hash))
+      const mod = await importModule(await assetHref(path, hash))
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
@@ -681,12 +788,26 @@ export function startUiLoader(
     }
   }
 
-  function applyStyle(path: string, hash: string) {
+  async function applyStyle(path: string, hash: string) {
+    let href: string
+    try {
+      href = await assetHref(path, hash)
+    } catch (err) {
+      if (active) {
+        console.error(`[iii-ui] failed to read stylesheet ${path}@${hash}`, err)
+      }
+      return
+    }
+    // The loader stopped while this was read: no link outlives its cleanup.
+    if (!active) {
+      if (href.startsWith('blob:')) URL.revokeObjectURL(href)
+      return
+    }
     const previous = loaded.get(path)
     const link = document.createElement('link')
     link.rel = 'stylesheet'
     link.dataset.iiiUiAsset = path
-    link.href = assetUrl(path, hash)
+    link.href = href
     if (previous?.kind === 'style') {
       // Vite's link-swap: remove the old sheet only once the new one is in,
       // so there is no flash of unstyled extension.
@@ -715,9 +836,38 @@ export function startUiLoader(
     const current = loaded.get(path)
     if (current?.hash === hash) return // dedupe (replay, reconnect sync)
     if (kind === 'style') {
-      applyStyle(path, hash)
+      await applyStyle(path, hash)
     } else {
       await applyScript(path, hash)
+    }
+  }
+
+  /**
+   * Download the scripts a sync is about to import, several at once. A hint
+   * only fetches: `applySync` still imports and sets up one script after
+   * another, since the last registration of an id wins and two workers may
+   * share one. A browser that ignores the hint loads them in turn, as before.
+   */
+  function hintScripts(scripts: UiAssetRef[]): () => void {
+    const waiting = scripts.filter(
+      ({ path, hash }) => loaded.get(path)?.hash !== hash,
+    )
+    const links: HTMLLinkElement[] = []
+    const next = () => {
+      const script = waiting.shift()
+      if (!script) return
+      const link = document.createElement('link')
+      link.rel = 'modulepreload'
+      link.href = assetUrl(script.path, script.hash)
+      link.onload = next
+      link.onerror = next
+      links.push(link)
+      document.head.append(link)
+    }
+    for (let i = 0; i < SCRIPTS_AT_ONCE; i++) next()
+    return () => {
+      waiting.length = 0
+      for (const link of links) link.remove()
     }
   }
 
@@ -734,9 +884,13 @@ export function startUiLoader(
       script: 2,
     }
     const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
-    for (const asset of ordered) {
+    const firstScript = ordered.findIndex((asset) => asset.kind === 'script')
+    let dropHints: (() => void) | undefined
+    for (const [i, asset] of ordered.entries()) {
+      if (i === firstScript) dropHints = hintScripts(ordered.slice(i))
       await applySet(asset.path, asset.kind, asset.hash)
     }
+    dropHints?.()
   }
 
   // Pushes can arrive while a previous import is still in flight; a simple
@@ -752,15 +906,19 @@ export function startUiLoader(
     enqueue(() => {
       if (!payload || typeof payload !== 'object') return
       switch (payload.op) {
+        // What may not load is dropped here too: a sync's download hints
+        // don't ask `assetHref`, and each refusal would log an error.
         case 'sync':
           return applySync(
-            Array.isArray(payload.assets) ? payload.assets : [],
+            (Array.isArray(payload.assets) ? payload.assets : []).filter(
+              (asset) => mayLoad(asset.path),
+            ),
           ).then(() => {
             receivedInitialSync = true
             if (active) setUiAssetsStatus('ready')
           })
         case 'set':
-          if (!payload.asset) return
+          if (!payload.asset || !mayLoad(payload.asset.path)) return
           return applySet(
             payload.asset.path,
             payload.asset.kind,
@@ -788,7 +946,13 @@ export function startUiLoader(
   // to expose that kill switch and lets built-in forms fall back instead of
   // waiting forever.
   void client
-    .call<{ disabled?: boolean }>('ade::ui-manifest', {}, { timeoutMs: 5_000 })
+    .call<{ disabled?: boolean }>(
+      'ade::ui-manifest',
+      {},
+      // An engine elsewhere (an iii Cloud computer is ~250ms a call away)
+      // answers late while the page boots; don't call it unavailable early.
+      { timeoutMs: client.connection?.saved ? 15_000 : 5_000 },
+    )
     .then((manifest) => {
       if (active && !receivedInitialSync && manifest.disabled) {
         setUiAssetsStatus('unavailable')
@@ -805,6 +969,8 @@ export function startUiLoader(
     offObserver()
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)
+    for (const path of [...blobs.keys()]) releaseBlob(path)
+    setWorkerPagesOff(false)
     setUiAssetsStatus('unavailable')
   }
 }

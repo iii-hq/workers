@@ -41,7 +41,7 @@ import {
   ShadcnTabsTrigger,
   StatusDot,
 } from '@iii-dev/console-ui'
-import { useCopyFlash } from '@iii-dev/console-ui/hooks'
+import { useCopyFlash, useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Braces,
   Check,
@@ -1031,6 +1031,7 @@ function ObserverCards({
   /** Which end of each observer the card names beside its summary. */
   side: 'source' | 'target'
 }) {
+  const format = useDateTimeFormat()
   const now = new Date()
   return (
     <ul className="console-catalog-obscards">
@@ -1045,7 +1046,7 @@ function ObserverCards({
             <FamilyIcon family={spec.family} tone={spec.tone} />
             <div className="copy">
               <div className="line1">
-                <span className="name">{summarize(observer)}</span>
+                <span className="name">{summarize(observer, format)}</span>
                 <span className="tag">{familyName(spec)}</span>
               </div>
               <span className="type">

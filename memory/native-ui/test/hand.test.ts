@@ -225,7 +225,10 @@ describe('what changes by itself stays out from under the finger', () => {
     await host.type('draft', 'Releases leave on Thursdays.')
     await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
     expect(host.prop('draft', 'value')).toBe('Releases leave on Thursdays.')
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual([
+      'IT WAS FORGOTTEN WHILE YOU WROTE',
+      'Your words stay here, to read and copy.',
+    ])
   })
 
   it('the table: the one picked is gone, and the pane says it', async () => {

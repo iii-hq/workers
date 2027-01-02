@@ -6,7 +6,7 @@ import {
   ShieldCheck,
   Square,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -37,6 +37,7 @@ import {
   waveLabel,
   withAlsoStarts,
 } from './model'
+import type { UpdateReasons } from './update-reasons'
 
 type Validation =
   | { ok: true; order: string[]; deferred: string[] }
@@ -138,6 +139,32 @@ export function ProjectView({
   const known = packages.filter((c) => latest.of(c.name)).length
   const current = packages.filter((c) => latest.current(c.name)).length
   const { busy, confirm } = actions
+  const provider = snapshot.updateProvider
+  const namespace = provider?.namespace
+  // A replacement can keep both the container name and its versions.
+  const source =
+    provider && outdated.length
+      ? JSON.stringify([
+          provider.id,
+          namespace,
+          project?.file,
+          outdated.map(({ name, ref }) => [name, ref]),
+        ])
+      : null
+  const [report, setReport] = useState<{
+    source: string
+    value: UpdateReasons
+  } | null>(null)
+  useEffect(() => {
+    if (!source || !namespace) {
+      setReport(null)
+      return
+    }
+    return api.watchUpdateReport(namespace, (value) => {
+      setReport({ source, value })
+    })
+  }, [api, namespace, source])
+  const reasonFor = report?.source === source ? report.value : null
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
     if (verb !== 'up') {
@@ -373,7 +400,7 @@ export function ProjectView({
             ) : null}
           </CardHeader>
           {packages.length === 0 ? null : (
-            <CardContent className="px-0!">
+            <CardContent className="@container px-0!">
               <Table className="wk-table">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
@@ -388,6 +415,7 @@ export function ProjectView({
                 <TableBody>
                   {packages.map((c) => {
                     const newer = latest.outdated(c.name)
+                    const note = reasonFor?.(c, newer)
                     return (
                       <TableRow
                         key={c.name}
@@ -434,17 +462,31 @@ export function ProjectView({
                         </TableCell>
                         <TableCell className="pr-3 text-right">
                           {newer ? (
-                            <Button
-                              variant="ghost"
-                              className="wk-press"
-                              disabled={busy}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                void update([c.name])
-                              }}
-                            >
-                              Update
-                            </Button>
+                            <div className="flex items-center justify-end gap-2 py-1">
+                              {note ? (
+                                <span className="wk-update-note min-w-0 max-w-64 whitespace-normal wrap-anywhere text-left font-inter text-xs text-muted-foreground">
+                                  {note.reason}{' '}
+                                  <time
+                                    dateTime={note.checkedAt}
+                                    title={note.checkedAt}
+                                  >
+                                    ({new Date(note.checkedAt).toLocaleString()}
+                                    )
+                                  </time>
+                                </span>
+                              ) : null}
+                              <Button
+                                variant="ghost"
+                                className="wk-press"
+                                disabled={busy}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  void update([c.name])
+                                }}
+                              >
+                                Update
+                              </Button>
+                            </div>
                           ) : null}
                         </TableCell>
                       </TableRow>

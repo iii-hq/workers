@@ -34,9 +34,13 @@ import {
   stopBrowserSession,
 } from '../lib/browser'
 import { cn } from '../lib/cn'
+import { useWaitingHandoffs } from '../lib/handoffs'
+import { useOnScreen } from '../lib/on-screen'
+import { browserPageShows } from '../overlay/overlay-store'
+import { OtherTabBar } from './HandoffBar'
 import { SavedSetsDialog } from './SavedSetsDialog'
 import { type SessionActions, SessionView } from './SessionView'
-import { TabStrip } from './TabStrip'
+import { TabStrip, tabLabel } from './TabStrip'
 import { useBrowserSessionsLive } from './useBrowserSessionsLive'
 
 /** Container width (px) below which controls grow to touch size. */
@@ -48,6 +52,7 @@ export function BrowserPage({
   onRequestClose,
   panelContext,
   commands,
+  visible,
 }: { host: Host } & Partial<PageRenderProps>) {
   const {
     sessions: tabs,
@@ -55,7 +60,16 @@ export function BrowserPage({
     error,
     refresh,
   } = useBrowserSessionsLive(host)
-  const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
+  const { ref: narrowRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
+  const [root, setRoot] = useState<HTMLElement | null>(null)
+  const rootRef = useCallback(
+    (el: HTMLElement | null) => {
+      narrowRef(el)
+      setRoot(el)
+    },
+    [narrowRef],
+  )
+  const onScreen = useOnScreen(root, visible)
 
   // The selected tab survives a reload of the console.
   const [selectedId, setSelectedId] = usePaneState<string | null>(
@@ -68,7 +82,11 @@ export function BrowserPage({
   // then back again.
   const pendingIdRef = useRef<string | null>(null)
 
-  // Fall back to the first tab when nothing (or a closed tab) is selected.
+  const waiting = useWaitingHandoffs(host)
+  const waitingIds = useMemo(() => new Set(waiting.map((h) => h.session_id)), [waiting])
+
+  // Fall back to the first tab when nothing (or a closed tab) is selected. A
+  // tab that waits for a person may be selected before the list has it.
   useEffect(() => {
     if (loading) return
     setSelectedId((current) => {
@@ -76,16 +94,26 @@ export function BrowserPage({
         pendingIdRef.current = null
         return current
       }
-      if (current && current === pendingIdRef.current) return current
+      if (current && (current === pendingIdRef.current || waitingIds.has(current))) return current
       pendingIdRef.current = null
       return tabs[0]?.session_id ?? null
     })
-  }, [loading, tabs, setSelectedId])
+  }, [loading, tabs, waitingIds, setSelectedId])
 
   const selected = useMemo(
     () => tabs.find((t) => t.session_id === selectedId) ?? null,
     [tabs, selectedId],
   )
+
+  // One live view at a time: no preview floats while this page is on screen.
+  const shownId = selected?.session_id ?? null
+  useEffect(
+    () => (onScreen ? browserPageShows(shownId) : undefined),
+    [onScreen, shownId],
+  )
+
+  const elsewhere = waiting.find((h) => h.session_id !== selectedId)
+  const elsewhereTab = tabs.find((t) => t.session_id === elsewhere?.session_id)
 
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
@@ -446,10 +474,21 @@ export function BrowserPage({
           selectedId={selectedId}
           starting={starting}
           loadingIds={loadingIds}
+          waitingIds={waitingIds}
           onSelect={setSelectedId}
           onClose={closeTab}
           onNew={() => void handleNewTab(false)}
         />
+
+        {elsewhere ? (
+          <OtherTabBar
+            label={elsewhereTab ? tabLabel(elsewhereTab) : elsewhere.instructions}
+            onShow={() => {
+              setSelectedId(elsewhere.session_id)
+              refresh()
+            }}
+          />
+        ) : null}
 
         {selected ? (
           <SessionView
@@ -459,6 +498,7 @@ export function BrowserPage({
             host={host}
             onOpenSavedSets={openSavedSets}
             session={selected}
+            waiting={waiting}
             enabled
             tabId={tabId}
             actionsRef={sessionActionsRef}

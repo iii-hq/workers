@@ -53,9 +53,15 @@ static ALONE: Mutex<()> = Mutex::const_new(());
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const CLOSED: u64 = 2;
 const MERGED: u64 = 3;
+/// A gist that the fake server answers for, as `tests/fixtures/every-server.py` names it.
+const GIST: &str = "aa5a315d61ae9438b18d";
 
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
+
+/// Reads that a person is asked about all the same: they give away secret
+/// gists, whose links open without a login.
+const ASKED_ABOUT: [&str; 2] = ["github::gist::list", "github::gist::view"];
 
 /// A function that takes a repository, or a list of them.
 struct Takes {
@@ -284,6 +290,11 @@ impl Worker {
                 // Without either it stops before gh, and an address is
                 // fetched by the worker itself.
                 least.insert("artifact".into(), json!(1));
+            }
+            if id == "github::commit::create" {
+                // It looks at what it is given before gh.
+                least.insert("head_sha".into(), json!(SHA));
+                least.insert("delete".into(), json!(["x"]));
             }
             found.push(Takes {
                 id: id.clone(),
@@ -545,12 +556,15 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     );
 
     // And it gets to the end of every function: one that agents may call
-    // without asking writes nothing, any other did write.
+    // without asking writes nothing, any other did write, but for the reads
+    // in `ASKED_ABOUT`.
     let mut texts = Vec::new();
     let real = |id: &str, mut full: Value| {
         for (name, like) in [
             ("repo", "acme/shop"),
             ("head", "feat/x"),
+            // Any but the default one, which that server calls x.
+            ("branch", "feat/x"),
             ("status", "completed"),
             ("commit_sha", SHA),
             ("head_sha", SHA),
@@ -571,9 +585,20 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             own.insert("artifact".into(), json!(3));
         }
         match id {
+            // A path is written or deleted, not both.
+            "github::commit::create" => full["delete"] = json!(["y"]),
+            // Nobody is asked to review a draft.
+            "github::pr::ready" => full["undo"] = json!(false),
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
+        }
+        // A gist is named by its hex id; an edit names what to do to a file.
+        if id.starts_with("github::gist::") && full["id"].is_string() {
+            full["id"] = json!(GIST);
+        }
+        if id == "github::gist::edit" && full.get("files").is_some() {
+            full["files"] = json!({ "x.txt": { "content": "x" } });
         }
         full
     };
@@ -590,8 +615,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         assert!(said.is_ok(), "{id} with {full}: {said:?}");
         assert_eq!(hosts(&asked), BTreeSet::from(["api.github.com"]), "{id}");
         // The app's own reads are denied to agents, not asked about.
-        let reads =
-            ALLOWED.contains(&format!("\n  - {id}\n")) || ALLOWED.contains(&format!("'!{id}'"));
+        let allowed = ALLOWED.contains(&format!("\n  - {id}\n"));
+        let asked_about = ASKED_ABOUT.contains(&id.as_str());
+        assert!(!(allowed && asked_about), "{id} is allowed without asking");
+        let reads = allowed || asked_about || ALLOWED.contains(&format!("'!{id}'"));
         assert_eq!(asked.iter().any(|a| a["writes"] == true), !reads, "{id}");
         // One that takes nothing has no text to fill.
         for (name, of) in schema["properties"].as_object().into_iter().flatten() {
@@ -711,6 +738,22 @@ async fn a_host_that_a_person_listed_is_called_and_no_other() {
         "{ran}"
     );
     assert!(ran.contains("\"repos/acme/shop/pulls/1/"), "{ran}");
+
+    // And so does a commit, of the query it sends.
+    let repo = format!("{}/acme/shop", ours.host);
+    for (id, payload) in [
+        (
+            "github::branch::create",
+            json!({ "repo": repo, "branch": "x" }),
+        ),
+        (
+            "github::commit::create",
+            json!({ "repo": repo, "branch": "x", "head_sha": SHA, "message": "m", "delete": ["a"] }),
+        ),
+    ] {
+        let refused = worker.call(id, payload).await.unwrap_err();
+        assert!(refused.contains("invalid hostname"), "{id}: {refused}");
+    }
 
     refuses_every_other_host(&worker, &stranger).await;
 

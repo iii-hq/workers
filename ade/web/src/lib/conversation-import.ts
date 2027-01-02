@@ -1,3 +1,7 @@
+import {
+  type DateTimePreferences,
+  formatDateTime,
+} from '@iii-dev/console-ui/format'
 import { errText } from '@/lib/errors'
 import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
@@ -26,6 +30,8 @@ export type Discovery = {
   directory: string
   /** Histories on this page that could not be read. Older workers say it in `warnings`. */
   skipped?: number
+  /** Those, each with why. Older workers leave it out. */
+  skipped_histories?: { id: string; reason: string }[]
   warnings: string[]
   available: boolean
   conversations: ExternalConversation[]
@@ -210,15 +216,21 @@ export function projectName(cwd: string | null | undefined): string | null {
 export function fallbackTitle(
   cwd: string | null | undefined,
   timestamp: number,
+  format?: DateTimePreferences,
 ): string {
   const project = projectName(cwd) ?? 'Conversation'
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return project
-  const day = date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  })
+  const day = formatDateTime(
+    date,
+    {
+      locale: 'en-US',
+      timeZone: 'UTC',
+      date: { month: 'short', day: 'numeric' },
+      time: false,
+    },
+    format,
+  )
   return `${project} · ${day}`
 }
 
@@ -245,6 +257,8 @@ const PREVIEW_WINDOW = /^Preview shows the last \d+ messages/
 
 export function discoveryNotices(discovery: Discovery): {
   skipped: number
+  /** Why, each reason once, after how many histories have it. */
+  reasons: string[]
   problems: string[]
 } {
   let skipped = discovery.skipped ?? 0
@@ -254,7 +268,12 @@ export function discoveryNotices(discovery: Discovery): {
     if (match) skipped = Math.max(skipped, Number(match[1]))
     else problems.push(warning)
   }
-  return { skipped, problems }
+  const counts = new Map<string, number>()
+  for (const { reason } of discovery.skipped_histories ?? []) {
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  const reasons = [...counts].map(([reason, count]) => `${count}: ${reason}`)
+  return { skipped, reasons, problems }
 }
 
 export function previewNotices(
@@ -294,6 +313,21 @@ export async function previewConversation(
 // shortcut: the built-in agents' ids only; an entry under another key is not offered. Read it from the catalogue when a harness can say which histories it continues.
 const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
   codex: 'acp-codex',
+  'claude-code': 'claude-code',
+}
+
+/** What the person does about a session that is still open elsewhere, before it continues in a harness. */
+export function openElsewhereNote(harness: string): string {
+  // Its worker follows the terminal, and Claude Code itself hands the session over.
+  return harness === 'claude-code'
+    ? 'A session that is open in a terminal shows here as it goes; type /bg there first to go on with that same session, or messages from here go on in a copy.'
+    : 'Close the session where it is open first.'
+}
+
+/** An agent's name by the id its harness has here, which may be the source's own. */
+export const agentNames: Record<string, string | undefined> = {
+  ...conversationSources,
+  'acp-codex': conversationSources.codex,
 }
 
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */
@@ -443,21 +477,27 @@ export async function previewAgentSession(
   }
 }
 
-/** Attach a listed session to a new chat on its agent, under the title it is shown by. */
+/** Never persist the display preference in a generated session title. */
 export async function attachSession(
   harness: string,
   session: AgentSession,
   title: string,
 ): Promise<{ session_id: string; messages?: number }> {
+  const ownTitle = titleFromPrompt(session.title ?? '') !== null
   return (await getIiiClient()).call<{ session_id: string; messages?: number }>(
     'ade::conversations::attach',
     {
       harness,
       agent_session_id: session.agent_session_id,
       cwd: session.cwd,
-      title,
+      title: ownTitle
+        ? title
+        : fallbackTitle(session.cwd, sessionConversation(session).created_at, {
+            date: 'system',
+            clock: 'system',
+          }),
       // A title the dialog made up gives way to the first message shown.
-      own_title: titleFromPrompt(session.title ?? '') !== null,
+      own_title: ownTitle,
     },
   )
 }

@@ -1,0 +1,182 @@
+{
+  "description": "Talk with GPT-Live over one WebSocket: {model?, voice?, instructions, history?, sample_rate?, input, output}. input is a stream of mono pcm16 and messages to read, output one of the voice and events to write; the reply {model, seconds, reason, confirmed} comes when it ends. What it cannot answer it hands to the caller. OpenAI bills every minute it is open, silence too.",
+  "function_id": "provider::openai::talk",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "InputStream": {
+        "description": "A stream the function reads: the ref of the read end of an engine pipe ({channel_id, access_key, direction: \"read\"}). The SDK opens it on first read.",
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "const": "read",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "title": "InputStream",
+        "type": "object",
+        "x-iii-stream": "read"
+      },
+      "OutputStream": {
+        "description": "A stream the function writes: the ref of the write end of an engine pipe ({channel_id, access_key, direction: \"write\"}). The SDK opens it on first write.",
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "const": "write",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "title": "OutputStream",
+        "type": "object",
+        "x-iii-stream": "write"
+      },
+      "TalkMessage": {
+        "description": "One message of what a talk knows when it starts.",
+        "properties": {
+          "role": {
+            "$ref": "#/definitions/TalkRole"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "type": "object"
+      },
+      "TalkRole": {
+        "oneOf": [
+          {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Context from the application.",
+            "enum": [
+              "developer"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "history": {
+        "default": [],
+        "description": "What it knows when it starts, oldest first: 128 messages and 8,192 tokens at most.",
+        "items": {
+          "$ref": "#/definitions/TalkMessage"
+        },
+        "type": "array"
+      },
+      "input": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/InputStream"
+          }
+        ],
+        "description": "Bytes: what the person says, 16-bit little-endian mono PCM. Messages: `{type: \"tell\", id, how: \"answer\" | \"progress\" | \"instruct\", for?, text}` (`answer` is spoken, `progress` is only known, `for` is the `id` of an `asks`), `{type: \"mute\"}` and `{type: \"unmute\"}`. Its end ends the talk."
+      },
+      "instructions": {
+        "description": "How it behaves, for the whole talk.",
+        "type": "string"
+      },
+      "model": {
+        "default": null,
+        "description": "A model of `provider::openai::talk_options`; `gpt-live-1.2` when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/OutputStream"
+          }
+        ],
+        "description": "Bytes: the voice, in the same form. Messages: `{type: \"started\", expires_at?}`, `{type: \"heard\" | \"spoken\", text, start_ms?, end_ms?}`, `{type: \"asks\", id}` (it needs something looked up or done), `{type: \"told\", id}`, `{type: \"usage\", seconds, context?}` and `{type: \"note\", code, message}`. Read it to its end: a reader that leaves ends the talk."
+      },
+      "sample_rate": {
+        "default": null,
+        "description": "Samples a second of the sound both ways: 16000 or 24000 (default).",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "voice": {
+        "default": null,
+        "description": "A voice of `provider::openai::talk_options`; `marin` when omitted.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "input",
+      "instructions",
+      "output"
+    ],
+    "title": "TalkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What a provider answers when a talk ends.",
+    "properties": {
+      "confirmed": {
+        "default": false,
+        "description": "The service said that the talk closed: `seconds` is final.",
+        "type": "boolean"
+      },
+      "model": {
+        "type": "string"
+      },
+      "reason": {
+        "description": "`close_requested`, `expired`, `content`, `remote_hangup` or `connection_lost`.",
+        "type": "string"
+      },
+      "seconds": {
+        "description": "Seconds billed, as the service counts them.",
+        "format": "double",
+        "type": "number"
+      }
+    },
+    "required": [
+      "model",
+      "reason",
+      "seconds"
+    ],
+    "title": "TalkEnd",
+    "type": "object"
+  }
+}

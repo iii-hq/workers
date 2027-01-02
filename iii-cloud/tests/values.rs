@@ -631,32 +631,35 @@ async fn save_writes_each_choice_once_and_answers_without_a_value() {
         ]
     );
     let base = format!("/api/v1{}", vars(ENV));
+    // Several go at once, and get there in any order.
+    let mut puts = sent(&w.server, "PUT").await;
+    puts.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        sent(&w.server, "PUT").await,
+        puts,
         vec![
-            (
-                format!("{base}/GH_TOKEN"),
-                json!({"type": "secret", "value": typed})
-            ),
-            (
-                format!("{base}/SLACK_CHANNEL"),
-                json!({"type": "variable", "value": "#ops-prod-room"})
-            ),
             (
                 format!("{base}/APP_BASE_URL"),
                 json!({"type": "variable", "value": "https://test.example.app"})
+            ),
+            (
+                format!("{base}/GH_TOKEN"),
+                json!({"type": "secret", "value": typed})
             ),
             (
                 format!("{base}/OPTIONAL_FLAG"),
                 json!({"type": "variable", "value": ""})
             ),
             (
-                format!("{base}/STILL"),
-                json!({"type": "secret", "value": "here"})
-            ),
-            (
                 format!("{base}/SET_ONE"),
                 json!({"type": "variable", "value": "two\nlines"})
+            ),
+            (
+                format!("{base}/SLACK_CHANNEL"),
+                json!({"type": "variable", "value": "#ops-prod-room"})
+            ),
+            (
+                format!("{base}/STILL"),
+                json!({"type": "secret", "value": "here"})
             ),
         ]
     );
@@ -794,14 +797,14 @@ async fn a_refusal_of_the_session_leaves_the_later_chunks_untried() {
 #[tokio::test]
 async fn save_is_refused_whole_for_a_key_another_environment_or_a_bad_item() {
     let w = world(false, "developer").await;
-    let before = w.server.received_requests().await.unwrap().len();
     let err = save(
         &w.h.ctx,
         serde_json::from_value(json!({"environment_id": PROD, "items": []})).unwrap(),
     )
     .await
     .unwrap_err();
-    assert_eq!(err.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(err.code, "NO_ENVIRONMENT");
+    let before = w.server.received_requests().await.unwrap().len();
     let secret = "never-in-a-message-0005";
     for (items, needle) in [
         (
@@ -1640,6 +1643,62 @@ async fn the_page_adds_any_secret_by_name_and_refusals_are_in_person_words() {
     assert_eq!(e.code, "BOUND_BY_CLOUD");
 }
 
+/// 1Password's is a pipe: opened when the person asks for the values, not when a page reads them as it opens.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_env_file_that_is_a_pipe_gives_its_values_when_somebody_asks() {
+    use support::pipe::*;
+    let w = world(false, "developer").await;
+    let file = w.checkout.join(".env.local");
+    let pipe = Pipe::giving(&file, "LOCAL_API=copper-lantern\nGH_TOKEN=tide-lamp-9431\n");
+    let unasked = || {
+        let request = ValuesRequest {
+            unasked: Some(true),
+            ..Default::default()
+        };
+        values(&w.h.ctx, request)
+    };
+    let v = unasked().await.unwrap();
+    assert_eq!((pipe.asked(), v.unopened.len()), (0, 1));
+    assert_eq!(v.unopened, [".env.local"]);
+    // Nothing is said to be missing that may be in it.
+    assert!(v.items.iter().all(|i| i.here != Here::Unset), "{v:?}");
+    let v = read(&w).await;
+    assert_eq!((pipe.asked(), v.unopened.len()), (1, 0));
+    let from = |v: &Values| item(v, "LOCAL_API").here_file.clone();
+    assert_eq!(from(&v).as_deref(), Some(".env.local"));
+    // The page has it from now on.
+    let v = unasked().await.unwrap();
+    assert_eq!(
+        (from(&v).as_deref(), v.unopened.len()),
+        (Some(".env.local"), 0)
+    );
+    assert!(!json!(v).to_string().contains("copper-lantern"));
+    put_ok(&w.server).await;
+    let chosen = || {
+        request(
+            json!([{"name": "GH_TOKEN", "from": "env_file", "type": "secret", "file": ".env.local"}]),
+        )
+    };
+    let out = save(&w.h.ctx, chosen()).await.unwrap();
+    assert_eq!(codes(&out), [("GH_TOKEN", None)]);
+    let puts = sent(&w.server, "PUT").await;
+    assert_eq!(puts[0].1["value"], "tide-lamp-9431");
+    assert_eq!(pipe.asked(), 1);
+    // It gives nothing any more.
+    drop(pipe);
+    iii_cloud::pipe::forget();
+    make(&file);
+    let out = save(&w.h.ctx, chosen()).await.unwrap();
+    assert_eq!(codes(&out), [("GH_TOKEN", Some("NOT_SAVED"))]);
+    let why = json!(out).to_string();
+    assert!(
+        why.contains("GH_TOKEN can't be read from .env.local: it is a pipe"),
+        "{why}"
+    );
+    assert!(is_pipe(&file));
+}
+
 #[tokio::test]
 async fn values_reads_the_environment_of_a_handoff_like_check_secret_and_watch() {
     let w = world(false, "developer").await;
@@ -1710,7 +1769,7 @@ async fn a_provide_by_name_checks_its_input_and_its_environment_before_it_makes_
     .unwrap();
     assert_eq!(e.code, "INVALID_REQUEST");
     assert_eq!(requests(), 0);
-    // The page showed another environment than the selected one.
+    // An environment that isn't there (one that is, and isn't in use: tests/elsewhere.rs).
     let e = provide(
         &w.h.ctx,
         ProvideRequest {
@@ -1723,7 +1782,7 @@ async fn a_provide_by_name_checks_its_input_and_its_environment_before_it_makes_
     .await
     .err()
     .unwrap();
-    assert_eq!(e.code, "ENVIRONMENT_CHANGED");
+    assert_eq!(e.code, "NO_ENVIRONMENT");
     assert_eq!(requests(), 0);
 }
 

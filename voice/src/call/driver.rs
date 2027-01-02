@@ -21,14 +21,14 @@ use tokio::time::Instant;
 
 use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
 use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
-use crate::agreed::{self, Agreed};
-use crate::config::WorkerConfig;
+use crate::agreed::{self, Agreed, BySide};
+use crate::config::{SttBackend, WorkerConfig};
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
 use crate::functions::speak;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
-use crate::problem::Side;
-use crate::session::{self, Output, Session, Sessions, now_ms};
+use crate::problem::{Problem, Side};
+use crate::session::{self, Output, Session, Sessions, TakenBack, now_ms};
 use crate::speech_text::TextFormat;
 
 /// The observers of a call call it. Only their activations count.
@@ -44,8 +44,8 @@ const LAST_WORDS_WAIT: Duration = Duration::from_secs(3);
 /// Longest wait for the end of a call: what is left of it goes on by itself.
 const END_WAIT: Duration = Duration::from_secs(12);
 const OBSERVE_WAIT: Duration = Duration::from_secs(5);
-const READ_TIMEOUT_MS: u64 = 5_000;
-const SEND_TIMEOUT_MS: u64 = 30_000;
+pub(crate) const READ_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const SEND_TIMEOUT_MS: u64 = 30_000;
 /// Messages read back when a turn ends.
 const TAIL: usize = 30;
 /// The agent's own bookkeeping: no work the person waits for. A question comes
@@ -234,6 +234,10 @@ pub struct Call {
     pub session_id: String,
     /// The dictation session that hears the person, until the call ends.
     ear: Mutex<Option<Ear>>,
+    /// Of all the sessions that hear them in it.
+    taken_back: TakenBack,
+    /// Listening was turned off in the middle of it.
+    off: AtomicBool,
     line: Line,
     notes: mpsc::UnboundedSender<Note>,
     observers: Vec<ObserverHandle>,
@@ -295,6 +299,9 @@ impl Call {
             return Err(ended);
         }
         let samples = session::decode(pcm16_base64).map_err(Refused::Other)?;
+        if self.turned_off(&state.sessions).await {
+            return Err(Refused::Other(Problem::off(Side::Listening).into()));
+        }
         let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
         let mut hears = self.ear.lock().await;
         let Some(ear) = hears.as_mut() else {
@@ -359,6 +366,35 @@ impl Call {
         })
     }
 
+    /// What the person says and nobody wrote yet goes to nobody, and is not in
+    /// the account of the call. For one that ends, or that has ended.
+    pub fn take_back(&self) {
+        self.taken_back.say();
+    }
+
+    /// Nobody is to listen any more, by the settings: they were turned off, or
+    /// the service was taken out. Then what is held goes to nobody either. It
+    /// stays so for this call when another is chosen: what it said is dropped,
+    /// and it must not seem to hear.
+    async fn turned_off(&self, sessions: &Sessions) -> bool {
+        if sessions.config().await.stt.backend == SttBackend::Off {
+            self.off.store(true, Ordering::SeqCst);
+            self.take_back();
+        }
+        self.off.load(Ordering::SeqCst)
+    }
+
+    /// Whether `agreed` has no yes to who hears the person now.
+    async fn heard_without(&self, iii: &IIIClient, agreed: &Agreed) -> bool {
+        let had = match &*self.ear.lock().await {
+            Some(ear) => ear.session.lock().await.had.clone(),
+            None => return false,
+        };
+        agreed::held(iii, had, Side::Listening, agreed)
+            .await
+            .is_err()
+    }
+
     /// End the call and wait until nothing of it runs.
     async fn finish(&self, reason: EndReason) {
         let _ = self.notes.send(Note::End(reason));
@@ -377,6 +413,7 @@ impl Call {
     async fn hear_out(&self, sessions: &Sessions) {
         // The last chunks may still be on their way in.
         self.line.quiet().await;
+        self.turned_off(sessions).await;
         if let Some(ear) = self.ear.lock().await.take() {
             // With nothing said, a model may write words of the silence.
             let discard = !ear.session.lock().await.owes_words();
@@ -408,7 +445,7 @@ pub struct Start {
     /// The settings it begins with.
     pub cfg: Arc<WorkerConfig>,
     /// Who the person said yes to.
-    pub agreed: Agreed,
+    pub agreed: BySide,
     /// Said aloud when something begins to wait for a tap.
     pub tap: Option<&'static str>,
     /// The sessions a worker holds at a time.
@@ -452,13 +489,21 @@ impl Calls {
                 start.cfg.clone(),
                 Output::Reader(words),
                 start.language.clone(),
-                start.agreed.clone(),
+                start.agreed.listening.clone(),
                 None,
             )
             .await?;
         let _starting = self.starting.lock().await;
         for call in self.open_calls() {
             if call.session_id == start.session_id {
+                // The last word of the person on who hears them: what they were
+                // saying in the other one goes by it too.
+                if call
+                    .heard_without(&state.iii, &start.agreed.listening)
+                    .await
+                {
+                    call.take_back();
+                }
                 // To the last: its end must not stop a turn of the new one.
                 call.finish(EndReason::Replaced).await;
             }
@@ -475,9 +520,11 @@ impl Calls {
             ear: Mutex::new(Some(Ear {
                 session: session.clone(),
             })),
+            taken_back: session.lock().await.taken_back.clone(),
+            off: AtomicBool::new(false),
             line: Line::default(),
             notes: notes.clone(),
-            observers: observe(&state.iii, &start.session_id),
+            observers: observe(&state.iii, &start.session_id, DELIVER_FN),
             over,
             done,
         });
@@ -497,7 +544,7 @@ impl Calls {
             language: start.language,
             voice: start.voice,
             reads: Mutex::new(start.cfg),
-            agreed: start.agreed,
+            agreed: start.agreed.reading,
         });
         tracing::info!(call_id = %id, "call started");
         let calls = Arc::downgrade(self);
@@ -1151,30 +1198,7 @@ impl World for Chat {
     }
 
     async fn reply(&self, turn_id: &str) -> Vec<Message> {
-        let payload = json!({ "session_id": self.session_id, "limit": TAIL });
-        let Ok(page) = self.ask("session::messages-tail", payload).await else {
-            return Vec::new();
-        };
-        let prefix = format!("e_{turn_id}_");
-        page["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| {
-                let entry_id = item["entry_id"].as_str()?;
-                let ours = item["origin"]["turn_id"].as_str() == Some(turn_id)
-                    || entry_id.starts_with(&prefix);
-                match read_message(item, true)? {
-                    Note::Messages(messages) if ours => messages.into_iter().next(),
-                    _ => None,
-                }
-            })
-            .map(|message| Message {
-                // The turn is over, whatever its last write said.
-                complete: true,
-                ..message
-            })
-            .collect()
+        reply(&self.iii, &self.session_id, turn_id).await
     }
 
     async fn speak(&self, text: &str) -> Result<Sound, String> {
@@ -1226,6 +1250,32 @@ impl World for Chat {
     }
 }
 
+/// The messages of a turn that is over.
+pub(crate) async fn reply(iii: &IIIClient, session_id: &str, turn_id: &str) -> Vec<Message> {
+    let payload = json!({ "session_id": session_id, "limit": TAIL });
+    let Ok(page) = ask(iii, "session::messages-tail", payload, READ_TIMEOUT_MS).await else {
+        return Vec::new();
+    };
+    let prefix = format!("e_{turn_id}_");
+    page["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["origin"]["turn_id"].as_str() == Some(turn_id)
+                || item["entry_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(&prefix))
+        })
+        .filter_map(|item| read_reply(item, true))
+        .map(|message| Message {
+            // The turn is over, whatever its last write said.
+            complete: true,
+            ..message
+        })
+        .collect()
+}
+
 /// What waits for the person in the tree of a side chat.
 pub async fn waiting(iii: &IIIClient, session_id: &str) -> Result<Vec<Approval>, String> {
     let list = ask(
@@ -1254,7 +1304,7 @@ fn read_approval(item: &Value) -> Option<Approval> {
     })
 }
 
-fn text_of(value: &Value, key: &str) -> Option<String> {
+pub(crate) fn text_of(value: &Value, key: &str) -> Option<String> {
     value[key]
         .as_str()
         .filter(|text| !text.is_empty())
@@ -1271,7 +1321,8 @@ const FOLLOWED: [(&str, &str); 7] = [
     ("harness::on-message-returned", "input.session_id"),
 ];
 
-fn observe(iii: &IIIClient, session_id: &str) -> Vec<ObserverHandle> {
+/// Follow a side chat: each event of it calls `deliver`.
+pub(crate) fn observe(iii: &IIIClient, session_id: &str, deliver: &str) -> Vec<ObserverHandle> {
     FOLLOWED
         .iter()
         .map(|(function_id, field)| {
@@ -1279,13 +1330,13 @@ fn observe(iii: &IIIClient, session_id: &str) -> Vec<ObserverHandle> {
                 Source::function(*function_id)
                     .filters(json!({ *field: { "$eq": session_id } }))
                     .capture([Capture::Output]),
-                DELIVER_FN,
+                deliver,
             )
         })
         .collect()
 }
 
-async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
+pub(crate) async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
     for observer in observers {
         tokio::time::timeout(OBSERVE_WAIT, observer.ready())
             .await
@@ -1295,7 +1346,7 @@ async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
     Ok(())
 }
 
-async fn dispose(observers: &[ObserverHandle]) {
+pub(crate) async fn dispose(observers: &[ObserverHandle]) {
     for observer in observers {
         let _ = tokio::time::timeout(OBSERVE_WAIT, observer.dispose()).await;
     }
@@ -1329,34 +1380,40 @@ fn read_event(function_id: &str, event: &Value) -> Option<Note> {
 /// that answered.
 fn read_message(item: &Value, fresh: bool) -> Option<Note> {
     let message = &item["message"];
-    let blocks = || message["content"].as_array().into_iter().flatten();
     match message["role"].as_str()? {
-        "assistant" => Some(Note::Messages(vec![Message {
-            entry_id: text_of(item, "entry_id")?,
-            turn_id: text_of(&item["origin"], "turn_id"),
-            text: blocks()
-                .filter(|block| block["type"] == json!("text"))
-                .filter_map(|block| block["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            complete: message["streaming"] != json!(true),
-            calls: blocks()
-                .filter(|block| block["type"] == json!("function_call"))
-                .filter_map(|block| {
-                    let name = text_of(block, "function_id")?;
-                    // The wrapper every function is called through.
-                    let target = text_of(&block["arguments"], "function")
-                        .filter(|_| !name.contains("::"))
-                        .unwrap_or(name);
-                    (!NOT_WORK.contains(&target.as_str()))
-                        .then_some((text_of(block, "id")?, target))
-                })
-                .collect(),
-            fresh,
-        }])),
+        "assistant" => Some(Note::Messages(vec![read_reply(item, fresh)?])),
         "function_result" => Some(Note::ToolDone(text_of(message, "function_call_id")?)),
         _ => None,
     }
+}
+
+/// An entry of the side chat that the agent writes.
+pub(crate) fn read_reply(item: &Value, fresh: bool) -> Option<Message> {
+    let message = &item["message"];
+    let blocks = || message["content"].as_array().into_iter().flatten();
+    (message["role"] == json!("assistant")).then_some(())?;
+    Some(Message {
+        entry_id: text_of(item, "entry_id")?,
+        turn_id: text_of(&item["origin"], "turn_id"),
+        text: blocks()
+            .filter(|block| block["type"] == json!("text"))
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        complete: message["streaming"] != json!(true),
+        calls: blocks()
+            .filter(|block| block["type"] == json!("function_call"))
+            .filter_map(|block| {
+                let name = text_of(block, "function_id")?;
+                // The wrapper every function is called through.
+                let target = text_of(&block["arguments"], "function")
+                    .filter(|_| !name.contains("::"))
+                    .unwrap_or(name);
+                (!NOT_WORK.contains(&target.as_str())).then_some((text_of(block, "id")?, target))
+            })
+            .collect(),
+        fresh,
+    })
 }
 
 /// What an observer of a call delivers.
@@ -2322,6 +2379,10 @@ mod tests {
     }
 
     fn kept(id: &str, ear: Option<Arc<Mutex<Session>>>) -> Kept {
+        let taken_back = match &ear {
+            Some(ear) => ear.try_lock().unwrap().taken_back.clone(),
+            None => TakenBack::default(),
+        };
         let (notes, _inbox) = mpsc::unbounded_channel();
         let (over_tx, over) = watch::channel(None);
         let (done_tx, done) = watch::channel(false);
@@ -2330,6 +2391,8 @@ mod tests {
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
             ear: Mutex::new(ear.map(|session| Ear { session })),
+            taken_back,
+            off: AtomicBool::new(false),
             line: Line::default(),
             notes,
             observers: Vec::new(),
@@ -2365,7 +2428,7 @@ mod tests {
             language: None,
             voice: None,
             cfg: Arc::default(),
-            agreed: Agreed::default(),
+            agreed: BySide::default(),
             tap: None,
             most: 2,
         };

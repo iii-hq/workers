@@ -65,18 +65,19 @@ afterEach(() => {
 const toVm = (host: WebHost) => host.wire.filter((w) => w.dir === 'toVm').flatMap((w) => JSON.parse(w.text))
 
 describe('a widget in its cell', () => {
+  // The cell is the Home's; the script hears of the body, what the frame and its header leave.
   it('mounts with a surface, and draws the frame, the header and the body in the cell', async () => {
     r = await renderApp(APP, { widget: { id: 'load' } })
     const { host } = r
     expect(host.getState().deck).toEqual([])
     expect(host.getState().widget).toMatchObject({ inst: 1, size: 'M', w: 352, h: 170, params: {} })
-    expect(toVm(host)).toContainEqual([6, 1, 'load', {}, { kind: 'widget', size: 'M', w: 352, h: 170 }])
+    expect(toVm(host)).toContainEqual([6, 1, 'load', {}, { kind: 'widget', size: 'M', w: 320, h: 112 }])
     const cell = r.container.querySelector<HTMLElement>('.nui-widget-cell')!
     expect(cell.style.width).toBe('352px')
     expect(cell.style.height).toBe('170px')
     const widget = r.byTag('load')
     expect(widget.className).toContain('nui-widget')
-    expect(widget.querySelector('.nui-widget-titles')?.textContent).toBe('LoadM 352')
+    expect(widget.querySelector('.nui-widget-titles')?.textContent).toBe('LoadM 320')
     expect(widget.querySelector('.nui-widget-badge')?.textContent).toBe('8')
     expect(widget.style.borderColor).toContain('--nui-attention')
     expect(r.byTag('stats').children).toHaveLength(2)
@@ -92,7 +93,7 @@ describe('a widget in its cell', () => {
     expect(r.byTag('stats').children).toHaveLength(1)
     await act(async () => host.resizeWidget('L'))
     await r.settle()
-    expect(toVm(host)).toContainEqual([10, 1, { size: 'L', w: 352, h: 352 }])
+    expect(toVm(host)).toContainEqual([10, 1, { size: 'L', w: 320, h: 294 }])
     expect(host.getState().roots.get(1)).toBe(root)
     expect(r.byTag('stats').children).toHaveLength(2)
     expect(r.container.querySelector<HTMLElement>('.nui-widget-cell')!.style.height).toBe('352px')

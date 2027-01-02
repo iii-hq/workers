@@ -119,9 +119,10 @@ type Ask = { manifest?: string | null; from?: 'workspace' | 'checkout' }
 /**
  * `iii-cloud::values` for one compose file in the selected environment, read again when the file or the environment
  * changes, when a check finishes and on `refetch`. `ask` null reads nothing. An answer to an older request, or for
- * an environment that is no longer the selected one, is dropped: another environment's values never show.
+ * an environment that is no longer the selected one, is dropped: another environment's values never show. Until
+ * `refetch` it is the page that reads, not the person: 1Password is not asked for a value then. `pressed`: it is the person.
  */
-export function useValues(host: Host, status: Status, ask: Ask | null): ValuesRead {
+export function useValues(host: Host, status: Status, ask: Ask | null, pressed = false): ValuesRead {
   const env = status.project?.environment?.id ?? ''
   const key = ask ? JSON.stringify([ask.manifest ?? null, ask.from ?? null, env]) : null
   const [state, setState] = useState<{ key: string | null; data: Values | null; error: WorkerError | null }>({
@@ -131,6 +132,7 @@ export function useValues(host: Host, status: Status, ask: Ask | null): ValuesRe
   })
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
+  const unasked = !pressed && tick === 0
   const seq = useRef(0)
   const refetch = useCallback(() => setTick((t) => t + 1), [])
   const check = status.check ? `${status.check.id}:${status.check.run?.status ?? ''}` : ''
@@ -142,7 +144,7 @@ export function useValues(host: Host, status: Status, ask: Ask | null): ValuesRe
     host.iii
       .call<Values>(
         'iii-cloud::values',
-        { ...(manifest ? { manifest } : {}), ...(from ? { from } : {}) },
+        { ...(manifest ? { manifest } : {}), ...(from ? { from } : {}), ...(unasked ? { unasked } : {}) },
         {
           timeoutMs: 60_000,
         },
@@ -160,7 +162,7 @@ export function useValues(host: Host, status: Status, ask: Ask | null): ValuesRe
           setBusy(false)
         },
       )
-  }, [host, key, check, tick])
+  }, [host, key, check, tick, unasked])
   const fresh = state.key === key
   return {
     data: fresh ? state.data : null,
@@ -246,8 +248,19 @@ const fileOf = (p: Pick) => (p.source.startsWith('env_file:') ? p.source.slice('
 
 /** The names a compose file reads that need a value, then the optional ones, and one Save for the values chosen. */
 export function ValuesEditor(props: ValuesEditorProps) {
-  const own = useValues(props.host, props.status, props.read ? null : { manifest: props.manifest, from: props.from })
+  const own = useValues(
+    props.host,
+    props.status,
+    props.read ? null : { manifest: props.manifest, from: props.from },
+    true,
+  )
   const read = props.read ?? own
+  // The page's own read left them closed: the person opened the values now.
+  const closed = !!read.data?.unopened?.length
+  const { refetch } = read
+  useEffect(() => {
+    if (closed) refetch()
+  }, [closed, refetch])
   // Choices belong to one environment: another one starts with none, so a typed value never follows a switch.
   return <Editor key={read.data?.environment_id ?? ''} {...props} read={read} />
 }

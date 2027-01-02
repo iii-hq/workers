@@ -111,11 +111,24 @@ impl Worker {
     }
 
     /// Waits for the transcript reader to be idle, then reads what is left:
-    /// tool results land before the next reply.
-    async fn catch_up(self: &Arc<Self>, id: &str) {
-        for _ in 0..40 {
-            if self.with(id, |s| s.busy) != Some(true) {
+    /// tool results land before the next reply. A look for who got a message,
+    /// which has an end of its own, is waited for, and its result after it.
+    pub(crate) async fn catch_up(self: &Arc<Self>, id: &str) {
+        let mut left = 40;
+        loop {
+            let reads = self.with(id, |s| {
+                let looks = s.looks_until.is_some_and(|until| until > Instant::now());
+                s.busy.then_some(looks)
+            });
+            let Some(looks) = reads.flatten() else {
                 break;
+            };
+            if looks {
+                left = 40;
+            } else if left == 0 {
+                break;
+            } else {
+                left -= 1;
             }
             sleep_ms(25).await;
         }
@@ -153,7 +166,7 @@ impl Worker {
             .and_then(crate::cli::catalog::model_id)
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
-        let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
+        let size = self.compact_window(id, &model);
         self.call_void(
             "harness::turn::report",
             json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } }),
@@ -308,6 +321,8 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
+                    // A message from another session opens it itself.
+                    me.wait_for_peer(&sid).await;
                     // During a "Switch now": what the stop caused opens no
                     // turn (`wake_on_output`).
                     if me.needs_wake(&sid) {

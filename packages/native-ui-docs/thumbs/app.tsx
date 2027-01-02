@@ -11,21 +11,27 @@
 import {
   Avatar,
   Badge,
+  Blocks,
   type Bound,
   Box,
   Button,
+  Canvas,
   Card,
   Chart,
   Checkbox,
   Chip,
   CodeView,
   Column,
+  Compare,
+  Countdown,
   createList,
   Divider,
   defineApp,
   defineWidget,
   EmptyState,
   Gauge,
+  HeatGrid,
+  HtmlView,
   type Hue,
   Icon,
   IconButton,
@@ -39,13 +45,20 @@ import {
   Markdown,
   Meter,
   Page,
+  type Part,
+  Pin,
   Progress,
   RemoteScreen,
+  Ring,
+  Road,
   Row,
   Scroll,
   Segmented,
+  Sentence,
   Sheet,
+  Slider,
   Spacer,
+  Spine,
   Spinner,
   Stat,
   StatusDot,
@@ -54,6 +67,8 @@ import {
   Switch,
   Text,
   TextField,
+  Tiles,
+  Timeline,
   Timestamp,
   Waveform,
   Widget,
@@ -727,12 +742,256 @@ const ClockThumb = () => (
   </Column>
 )
 
-// ── Catalogues 5 and 6 ──────────────────────────────────────────────────────
+// ── The canvas (catalogue 7), and a page in its box ─────────────────────────
 
-/**
- * The pieces newer than what the web port draws (catalogue 4): each has a static card (its icon, what it does,
- * and who draws it) in place of a scene, made of pieces the web port draws.
- */
+const shot = (path: string) => ({ fn: 'docs::shots::file', payload: { path }, key: 'thumb' })
+
+const CanvasThumb = () => (
+  <Thumb name="Canvas">
+    <Canvas
+      height={150}
+      label="Checkout, 4 screens"
+      boards={['cart', 'address', 'pay', 'done'].map((id, i) => ({
+        id,
+        x: i * 430,
+        y: 0,
+        w: 390,
+        h: 844,
+        state: id === 'pay' ? 'drawing' : 'ready',
+        files: [{ w: 585, ...shot(`${id}.webp`) }],
+      }))}
+      selected="address"
+    />
+  </Thumb>
+)
+
+const CompareThumb = () => (
+  <Thumb name="Compare" align="center">
+    <Compare
+      height={150}
+      width={250}
+      mode="side"
+      label="Payment, round 3 and now"
+      beforeLabel="Round 3"
+      afterLabel="Now"
+      before={shot('pay-3.webp')}
+      after={shot('pay-4.webp')}
+      aspect={390 / 844}
+    />
+  </Thumb>
+)
+
+const BlocksThumb = () => (
+  <Thumb name="Blocks">
+    <Text role="strong">Round 4</Text>
+    <Blocks
+      size="tile"
+      label="2 of 5 screens are drawn"
+      items={[{}, {}, { state: 'doing', w: 2 }, { state: 'todo' }, { state: 'todo' }]}
+    />
+    <Text role="small" tone="secondary">
+      2 of 5 drawn
+    </Text>
+  </Thumb>
+)
+
+const PinThumb = () => (
+  <Thumb name="Pin" gap={6}>
+    <Row gap={10} align="center">
+      <Pin n={1} state="done" />
+      <Text>The total goes above the button</Text>
+    </Row>
+    <Row gap={10} align="center">
+      <Pin n={2} state="doing" />
+      <Text>Say when the order arrives</Text>
+    </Row>
+    <Row gap={10} align="center">
+      <Pin n={3} />
+      <Text>A larger map</Text>
+    </Row>
+  </Thumb>
+)
+
+const HtmlViewThumb = () => (
+  <Thumb name="HtmlView">
+    <HtmlView height={150} label="Checkout" src={shot('cart.html')} page={{ w: 640, h: 380, radius: 24 }} />
+  </Thumb>
+)
+
+// ── What is made of parts, and when it lands (catalogue 8) ──────────────────
+
+const DAY = 24 * 60 * MIN
+const parts = (done: number, review: number, doing: number, todo: number): Part[] => [
+  { state: 'done', value: done },
+  { state: 'review', value: review },
+  { state: 'doing', value: doing },
+  { state: 'todo', value: todo },
+]
+
+const RingThumb = () => (
+  <Thumb name="Ring" align="center">
+    <Ring
+      label="24 of 44 done"
+      size={136}
+      hue="blue"
+      parts={parts(24, 3, 4, 13)}
+      arcs={[parts(14, 0, 0, 0), parts(7, 1, 3, 1), parts(3, 1, 1, 4), parts(0, 1, 0, 8)].map((p, i) => ({
+        id: String(i),
+        label: `Milestone ${i + 1}`,
+        parts: p,
+      }))}
+      text="55"
+      unit="%"
+      detail="24 of 44"
+    />
+  </Thumb>
+)
+
+const RoadThumb = () => (
+  <Thumb name="Road" gap={14}>
+    <Row justify="spaceBetween">
+      <Text role="strong">Signed payloads</Text>
+      <Text role="small" tone="attention">
+        2 days late
+      </Text>
+    </Row>
+    <Road
+      label="Due in 5 days, lands 2 days late"
+      hue="blue"
+      from={CLOCK - 14 * DAY}
+      due={CLOCK + 5 * DAY}
+      lands={CLOCK + 7 * DAY}
+      words={{ now: 'Today', due: 'Due', lands: 'Lands' }}
+    />
+  </Thumb>
+)
+
+const TilesThumb = () => (
+  <Thumb name="Tiles">
+    <Tiles
+      gap={6}
+      ids={['a', 'b', 'c', 'd', 'e']}
+      layouts={[
+        {
+          rows: [
+            { cells: [{ w: 2, tiles: ['a'] }, { tiles: ['b'] }], height: 70 },
+            { each: ['c', 'd', 'e'], min: 60 },
+          ],
+        },
+      ]}
+    >
+      <Block label="For you" />
+      <Block label="Week" />
+      <Block label="One" />
+      <Block label="Two" />
+      <Block label="Three" />
+    </Tiles>
+  </Thumb>
+)
+
+const SpineThumb = () => (
+  <Thumb name="Spine">
+    <Spine
+      gap={8}
+      items={[
+        { mark: 'now', label: 'Today' },
+        { mark: 'due', label: 'Friday', detail: '3 days' },
+        { mark: 'due', label: 'Monday', detail: '6 days' },
+      ]}
+    >
+      <Text role="small">7 agents are working</Text>
+      <Block label="Signed payloads" />
+      <Block label="Last details" />
+    </Spine>
+  </Thumb>
+)
+
+const TimelineThumb = () => (
+  <Thumb name="Timeline">
+    <Timeline
+      from={CLOCK - 20 * DAY}
+      to={CLOCK + 16 * DAY}
+      zone="UTC"
+      now
+      nowLabel="Today"
+      tracks={[
+        {
+          id: 'webhooks',
+          label: 'Webhooks v2',
+          hue: 'blue',
+          spans: [
+            { id: 'retry', from: CLOCK - 20 * DAY, to: CLOCK - 15 * DAY, parts: parts(1, 0, 0, 0) },
+            {
+              id: 'signed',
+              from: CLOCK - 14 * DAY,
+              to: CLOCK + 5 * DAY,
+              due: CLOCK + 5 * DAY,
+              lands: CLOCK + 10 * DAY,
+              parts: parts(7, 1, 3, 1),
+              label: 'Signed',
+            },
+          ],
+        },
+      ]}
+    />
+  </Thumb>
+)
+
+const HeatGridThumb = () => (
+  <Thumb name="HeatGrid" align="center">
+    <HeatGrid
+      width={250}
+      a11yLabel="Tickets done each day"
+      rows={['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']}
+      columns={Array.from({ length: 13 }, (_, i) => `week ${i + 1}`)}
+      cells={Array.from({ length: 91 }, (_, i) => ({
+        r: i % 7,
+        c: Math.floor(i / 7),
+        level: i % 7 > 4 ? 0 : ((i * 5) % 8) / 8,
+      }))}
+      cell={14}
+      hue="green"
+    />
+  </Thumb>
+)
+
+const SentenceThumb = () => (
+  <Thumb name="Sentence">
+    <Sentence
+      parts={[
+        'With',
+        { id: 'agents', text: '4 agents', step: true },
+        'it lands on',
+        { id: 'day', text: 'Jan 9' },
+        ',',
+        { text: '4 days late', tone: 'attention' },
+        '.',
+      ]}
+      onChange={() => {}}
+      onSelect={() => {}}
+    />
+  </Thumb>
+)
+
+const SliderThumb = () => (
+  <Thumb name="Slider" gap={18}>
+    <Slider value={21} min={16} max={28} step={0.5} hue="amber" marks={[18, 24]} label="21°" a11yLabel="Temperature" />
+    <Slider value={0.3} min={0} max={1} step={0.1} hue="purple" label="30%" a11yLabel="Volume" />
+  </Thumb>
+)
+
+const CountdownThumb = () => (
+  <Thumb name="Countdown" align="center" gap={2}>
+    <Countdown until={CLOCK + 9 * 60 * MIN + 23 * MIN} size={52} />
+    <Text role="small" tone="muted">
+      until the doors open
+    </Text>
+  </Thumb>
+)
+
+// ── What the web port doesn't draw ──────────────────────────────────────────
+
+/** A static card (its icon, what it does, and who draws it) in place of a scene, made of pieces the web port draws. */
 function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: string; catalog: number }) {
   return (
     <Thumb name={props.name} align="center" gap={10}>
@@ -745,24 +1004,23 @@ function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: s
   )
 }
 
-const CATALOG5: [string, KnownIcon, Hue, string][] = [
-  ['Slider', 'sliders-horizontal', 'blue', 'A number on a track, with steps and marks'],
-  ['TimePicker', 'calendar-clock', 'teal', "The platform's time and date picker, in place"],
-  ['Sentence', 'text-cursor-input', 'purple', 'A schedule in words, with gaps to tap'],
-  ['DataGrid', 'table-2', 'blue', 'A table of many rows that sorts and filters'],
-  ['Countdown', 'timer', 'amber', "The time left, counted by the host's clock"],
-  ['Timeline', 'rows-3', 'teal', 'Lanes of runs over the hours, and now'],
-  ['Dial', 'clock', 'purple', 'A day on a 24-hour face, with a hand to turn'],
-  ['HeatGrid', 'layout-grid', 'green', 'What starts when: rows by columns of colour'],
-  ['ValueView', 'braces', 'blue', 'Any JSON value as a form, edited in place'],
-  ['Diff', 'file-diff', 'rose', 'What changed between two values'],
-  ['Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
-  ['Flow', 'waypoints', 'purple', 'Who writes, where, and who listens'],
-]
-
-const CATALOG6: [string, KnownIcon, Hue, string][] = [
-  ['Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
-  ['HtmlView', 'app-window', 'teal', 'A published page, in a sealed box'],
+const NATIVE_ONLY: [number, string, KnownIcon, Hue, string][] = [
+  [5, 'TimePicker', 'calendar-clock', 'teal', "The platform's time and date picker, in place"],
+  [5, 'DataGrid', 'table-2', 'blue', 'A table of many rows that sorts and filters'],
+  [5, 'Dial', 'clock', 'purple', 'A day on a 24-hour face, with a hand to turn'],
+  [5, 'ValueView', 'braces', 'blue', 'Any JSON value as a form, edited in place'],
+  [5, 'Diff', 'file-diff', 'rose', 'What changed between two values'],
+  [5, 'Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
+  [5, 'Flow', 'waypoints', 'purple', 'Who writes, where, and who listens'],
+  [6, 'Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
+  [10, 'Band', 'square', 'green', "A stretch in the worker's own colour"],
+  [10, 'Head', 'app-window', 'green', "A message's first line"],
+  [10, 'Places', 'columns-3', 'green', 'One thing in the place it is in'],
+  [10, 'Crew', 'users', 'green', 'An i for each check, or each run of a day'],
+  [12, 'FileFace', 'image', 'amber', 'What a file looks like, read by the app'],
+  [12, 'FileView', 'file-text', 'amber', 'One file, whole, in the app’s own viewer'],
+  [12, 'Mosaic', 'layout-dashboard', 'amber', 'Pieces of different sizes that touch'],
+  [10, 'Message', 'message-square', 'green', 'What a function did, drawn in the Chat'],
 ]
 
 const INLINE = {
@@ -804,13 +1062,25 @@ const INLINE = {
   Waveform: WaveformThumb,
   RemoteScreen: RemoteScreenThumb,
   Widget: WidgetThumb,
+  Canvas: CanvasThumb,
+  Compare: CompareThumb,
+  Blocks: BlocksThumb,
+  Pin: PinThumb,
+  Ring: RingThumb,
+  Road: RoadThumb,
+  Tiles: TilesThumb,
+  Spine: SpineThumb,
+  Timeline: TimelineThumb,
+  HeatGrid: HeatGridThumb,
+  Sentence: SentenceThumb,
+  Slider: SliderThumb,
+  Countdown: CountdownThumb,
+  HtmlView: HtmlViewThumb,
   ...Object.fromEntries(
-    [...CATALOG5.map((piece) => [5, ...piece] as const), ...CATALOG6.map((piece) => [6, ...piece] as const)].map(
-      ([catalog, name, icon, hue, caption]) => [
-        name,
-        () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} catalog={catalog} />,
-      ],
-    ),
+    NATIVE_ONLY.map(([catalog, name, icon, hue, caption]) => [
+      name,
+      () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} catalog={catalog} />,
+    ]),
   ),
   clock: ClockThumb,
 }
@@ -818,8 +1088,8 @@ const INLINE = {
 const PAGES = { Page: PageThumb, ListDetail: ListDetailThumb, Sheet: SheetThumb }
 
 defineApp({
-  catalog: 3,
-  // Declared so the thumbnails may draw a Widget (catalogue 4).
+  catalog: 8,
+  // Declared so the thumbnails may draw a Widget.
   widgets: {
     machine: defineWidget({ title: 'Machine', icon: 'cpu', sizes: ['S', 'M', 'L'], view: WidgetScene }),
   },

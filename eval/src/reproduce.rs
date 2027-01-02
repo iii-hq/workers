@@ -535,7 +535,7 @@ async fn rebuild(
 /// The model-facing window the Harness derives from these entries of `session_id`
 /// (its own attachments are the ones the model saw as files).
 fn window(session_id: &str, entries: &[LoadedEntry]) -> Result<Vec<(String, Value)>, EvalError> {
-    harness::window::build(session_id, entries, 0, None, None)
+    harness::window::build(session_id, entries, 0, &Default::default(), None, None)
         .candidate
         .into_iter()
         .map(|(id, message)| Ok((id, serde_json::to_value(message)?)))
@@ -655,10 +655,12 @@ async fn plan(
             allow_prune: harness::window::binds_thinking(&rebuilt.model).then_some(false),
             provenance: false,
             // A reproduction rebuilds one request as it was sent: no
-            // autocompact budget, and no summary (and so no account) of its own.
+            // autocompact budget, and no summary (and so no account, and no
+            // notices to cut around) of its own.
             compaction_budget: None,
             compaction_instructions: None,
             provider_options: None,
+            notice_indices: Vec::new(),
         })
         .await
         .map_err(EvalError::Dependency)?;

@@ -1,0 +1,306 @@
+{
+  "proto": 1,
+  "supervisorPid": 697692,
+  "updatedAt": 1798079362780,
+  "workers": {
+    "d17827be": {
+      "pid": 709481,
+      "procStart": "139965797",
+      "sessionId": "d17827be-ae0a-4c0e-a078-b6d49df407cf",
+      "rendezvousSock": "/tmp/cc-daemon-1000/b18aa691/rv/d17827be.sock",
+      "ptySock": "/tmp/cc-daemon-1000/b18aa691/spare/1c19f56e.pty.sock",
+      "cliVersion": "2.1.357",
+      "startedAt": 1798078189810,
+      "attempt": 1,
+      "cwd": "/w/acme-api",
+      "dispatch": {
+        "proto": 1,
+        "short": "d17827be",
+        "nonce": "00000000",
+        "sessionId": "d17827be-ae0a-4c0e-a078-b6d49df407cf",
+        "createdAt": 1798078189799,
+        "source": "shell",
+        "cwd": "/w/acme-api",
+        "launch": {
+          "mode": "prompt",
+          "args": [
+            "--session-id",
+            "d17827be-ae0a-4c0e-a078-b6d49df407cf",
+            "--settings",
+            "/home/demo/state/claude-settings/s_demo.json",
+            "--permission-mode",
+            "manual",
+            "--append-system-prompt",
+            "[Note]"
+          ],
+          "restoresTranscript": false
+        },
+        "env": {
+          "CLAUDE_CONFIG_DIR": "/home/demo/.claude",
+          "CLAUDE_BG_SESSION_CREDENTIAL": "none",
+          "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+          "DISABLE_ERROR_REPORTING": "1",
+          "BUN_ENABLE_CRASH_REPORTING": "0",
+          "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": ","
+        },
+        "isolation": "none",
+        "respawnFlags": [
+          "--settings",
+          "/home/demo/state/claude-settings/s_demo.json",
+          "--permission-mode",
+          "manual",
+          "--append-system-prompt",
+          "[Note]"
+        ],
+        "crashUploadJudged": true,
+        "seed": {
+          "intent": ""
+        }
+      },
+      "decModes": [
+        2004,
+        2031,
+        1004,
+        1000,
+        1002,
+        1003,
+        1006,
+        1049
+      ],
+      "rvAuth": "demo",
+      "ptyAuth": "demo",
+      "replPid": 709490,
+      "replProcStart": "139965800"
+    },
+    "5f29b76d": {
+      "pid": 788704,
+      "procStart": "140097882",
+      "sessionId": "5f29b76d-2eaf-41a1-aa64-ab91fa59aa2c",
+      "rendezvousSock": "/tmp/cc-daemon-1000/b18aa691/rv/5f29b76d.sock",
+      "ptySock": "/tmp/cc-daemon-1000/b18aa691/spare/1c6d18f8.pty.sock",
+      "cliVersion": "2.1.357",
+      "startedAt": 1798079258902,
+      "attempt": 2,
+      "cwd": "/w/acme-api",
+      "dispatch": {
+        "proto": 1,
+        "short": "5f29b76d",
+        "nonce": "00000000",
+        "sessionId": "5f29b76d-2eaf-41a1-aa64-ab91fa59aa2c",
+        "createdAt": 1798079258893,
+        "source": "fleet",
+        "cwd": "/w/acme-api",
+        "launch": {
+          "mode": "resume",
+          "sessionId": "5f29b76d-2eaf-41a1-aa64-ab91fa59aa2c",
+          "transcriptPath": "/home/demo/.claude/projects/-w-acme-api/5f29b76d-2eaf-41a1-aa64-ab91fa59aa2c.jsonl",
+          "fork": false,
+          "flagArgs": [
+            "--settings",
+            "/home/demo/state/claude-settings/s_demo.json",
+            "--permission-mode",
+            "manual",
+            "--append-system-prompt",
+            "[Note]"
+          ],
+          "restoresTranscript": true
+        },
+        "env": {
+          "CLAUDE_CONFIG_DIR": "/home/demo/.claude",
+          "CLAUDE_BG_SESSION_CREDENTIAL": "none",
+          "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+          "DISABLE_ERROR_REPORTING": "1",
+          "BUN_ENABLE_CRASH_REPORTING": "0",
+          "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": ","
+        },
+        "isolation": "none",
+        "respawnFlags": [
+          "--settings",
+          "/home/demo/state/claude-settings/s_demo.json",
+          "--permission-mode",
+          "manual",
+          "--append-system-prompt",
+          "[Note]"
+        ],
+        "crashUploadJudged": true,
+        "wakes": true,
+        "seed": {
+          "intent": ""
+        }
+      },
+      "decModes": [
+        2004,
+        2031,
+        1004,
+        1000,
+        1002,
+        1003,
+        1006,
+        1049
+      ],
+      "firedInteractiveMarks": [
+        {
+          "kind": "content_paint",
+          "msgsLoaded": 36,
+          "msgsInJsonl": 36,
+          "msgsRenderedAtFirstPaint": 36
+        },
+        {
+          "kind": "prompt_idle"
+        }
+      ],
+      "rvAuth": "demo",
+      "ptyAuth": "demo",
+      "replPid": 788713,
+      "replProcStart": "140097885"
+    },
+    "dedbcfc9": {
+      "pid": 743210,
+      "procStart": "140024833",
+      "sessionId": "dedbcfc9-233c-40d7-9513-59ce44013d7f",
+      "rendezvousSock": "/tmp/cc-daemon-1000/b18aa691/rv/dedbcfc9.sock",
+      "ptySock": "/tmp/cc-daemon-1000/b18aa691/spare/bba847af.pty.sock",
+      "cliVersion": "2.1.357",
+      "startedAt": 1798078788433,
+      "attempt": 1,
+      "cwd": "/w/acme-api",
+      "dispatch": {
+        "proto": 1,
+        "short": "dedbcfc9",
+        "nonce": "00000000",
+        "sessionId": "dedbcfc9-233c-40d7-9513-59ce44013d7f",
+        "createdAt": 1798078788426,
+        "source": "shell",
+        "cwd": "/w/acme-api",
+        "launch": {
+          "mode": "resume",
+          "sessionId": "6fc310bb-5c72-4c83-a7f5-18b95e73252a",
+          "fork": true,
+          "flagArgs": [],
+          "restoresTranscript": true
+        },
+        "env": {
+          "CLAUDE_CONFIG_DIR": "/home/demo/.claude",
+          "CLAUDE_BG_SESSION_CREDENTIAL": "none",
+          "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+          "DISABLE_ERROR_REPORTING": "1",
+          "BUN_ENABLE_CRASH_REPORTING": "0",
+          "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": ","
+        },
+        "isolation": "none",
+        "respawnFlags": [],
+        "crashUploadJudged": true,
+        "seed": {
+          "intent": ""
+        }
+      },
+      "decModes": [
+        2004,
+        2031,
+        1004,
+        1000,
+        1002,
+        1003,
+        1006,
+        1049
+      ],
+      "firedInteractiveMarks": [
+        {
+          "kind": "content_paint",
+          "msgsLoaded": 56,
+          "msgsInJsonl": 56,
+          "msgsRenderedAtFirstPaint": 56
+        },
+        {
+          "kind": "prompt_idle"
+        }
+      ],
+      "rvAuth": "demo",
+      "ptyAuth": "demo",
+      "replPid": 743217,
+      "replProcStart": "140024836"
+    },
+    "f863c217": {
+      "pid": 792024,
+      "procStart": "140106731",
+      "sessionId": "f863c217-7914-4c95-865c-864eb65bc0cb",
+      "rendezvousSock": "/tmp/cc-daemon-1000/b18aa691/rv/f863c217.sock",
+      "ptySock": "/tmp/cc-daemon-1000/b18aa691/spare/bd5d687d.pty.sock",
+      "cliVersion": "2.1.357",
+      "startedAt": 1798079339458,
+      "attempt": 2,
+      "cwd": "/w/acme-api",
+      "dispatch": {
+        "proto": 1,
+        "short": "f863c217",
+        "nonce": "00000000",
+        "sessionId": "f863c217-7914-4c95-865c-864eb65bc0cb",
+        "createdAt": 1798079339452,
+        "source": "fleet",
+        "cwd": "/w/acme-api",
+        "launch": {
+          "mode": "resume",
+          "sessionId": "f863c217-7914-4c95-865c-864eb65bc0cb",
+          "transcriptPath": "/home/demo/.claude/projects/-w-acme-api/f863c217-7914-4c95-865c-864eb65bc0cb.jsonl",
+          "fork": false,
+          "flagArgs": [
+            "--settings",
+            "/home/demo/state/claude-settings/s_demo.json",
+            "--permission-mode",
+            "manual",
+            "--append-system-prompt",
+            "[Note]"
+          ],
+          "restoresTranscript": true
+        },
+        "env": {
+          "CLAUDE_CONFIG_DIR": "/home/demo/.claude",
+          "CLAUDE_BG_SESSION_CREDENTIAL": "none",
+          "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+          "DISABLE_ERROR_REPORTING": "1",
+          "BUN_ENABLE_CRASH_REPORTING": "0",
+          "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": ","
+        },
+        "isolation": "none",
+        "respawnFlags": [
+          "--settings",
+          "/home/demo/state/claude-settings/s_demo.json",
+          "--permission-mode",
+          "manual",
+          "--append-system-prompt",
+          "[Note]"
+        ],
+        "crashUploadJudged": true,
+        "wakes": true,
+        "seed": {
+          "intent": ""
+        }
+      },
+      "decModes": [
+        2004,
+        2031,
+        1004,
+        1000,
+        1002,
+        1003,
+        1006,
+        1049
+      ],
+      "firedInteractiveMarks": [
+        {
+          "kind": "content_paint",
+          "msgsLoaded": 28,
+          "msgsInJsonl": 28,
+          "msgsRenderedAtFirstPaint": 28
+        },
+        {
+          "kind": "prompt_idle"
+        }
+      ],
+      "rvAuth": "demo",
+      "ptyAuth": "demo",
+      "replPid": 792035,
+      "replProcStart": "140106737"
+    }
+  }
+}

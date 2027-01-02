@@ -17,6 +17,7 @@ use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
 use crate::functions::{PublishAck, PublishInput, not_a_topic};
 use crate::insiders::{Asked, Missed};
+use crate::stamp::Stamp;
 use crate::subscribers::{Invoker, Subscribers};
 use crate::tries::{self, Delivery};
 
@@ -358,6 +359,9 @@ impl FunctionQueueRuntime {
             return Err(Error::Handler("messageReceiptId is required".to_string()));
         }
 
+        crate::functions::check_depth(&input.data)
+            .map_err(|err| Error::Handler(format!("{err:#}")))?;
+
         // Keep the config snapshot and transport stable through publication,
         // while still allowing unrelated enqueue calls to run concurrently.
         let _guard = self.apply_lock.read().await;
@@ -368,6 +372,15 @@ impl FunctionQueueRuntime {
             ))
         })?;
         let priority = priority_from_data(&input.data, config.priority_field.as_deref());
+        // The trace in the request is the engine's word when it is the engine
+        // that calls. A conversation calls this itself, so there it would be
+        // the agent's: its call has its own.
+        let call = iii_sdk::current_invocation();
+        let stamp = call.as_ref().and_then(Stamp::of);
+        let (traceparent, baggage) = match call.filter(|_| stamp.is_some()) {
+            Some(call) => (call.traceparent, call.baggage),
+            None => (input.traceparent, input.baggage),
+        };
         self.adapter
             .publish_to_function_queue(
                 queue,
@@ -376,10 +389,11 @@ impl FunctionQueueRuntime {
                 &input.message_receipt_id,
                 config.max_retries,
                 config.backoff_ms,
-                input.traceparent,
-                input.baggage,
+                traceparent,
+                baggage,
                 input.namespace,
                 priority,
+                stamp,
             )
             .await
             .map_err(|err| Error::Handler(format!("enqueue to '{queue}' failed: {err}")))?;
@@ -1244,13 +1258,17 @@ async fn invoke_message(
         "messaging.operation.type" = "process",
         "iii.tag.kind" = "queue.process",
     );
-    if message.traceparent.is_some() || baggage.is_some() {
+    if message.traceparent.is_some() || baggage.is_some() || message.stamp.is_some() {
         use tracing_opentelemetry::OpenTelemetrySpanExt;
 
         let parent = iii_helpers::observability::extract_context(
             message.traceparent.as_deref(),
             baggage.as_deref(),
         );
+        let parent = match &message.stamp {
+            Some(stamp) => stamp.within(&parent),
+            None => parent,
+        };
         if let Err(error) = span.set_parent(parent) {
             tracing::warn!(queue = %queue, error = %error, "failed to attach queue trace context");
         }
@@ -1261,6 +1279,7 @@ async fn invoke_message(
             message.data.clone(),
             timeout_ms,
             message.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
+            message.stamp.as_ref(),
         )
         .instrument(span)
         .await
@@ -1479,6 +1498,7 @@ mod tests {
             _data: Value,
             _traceparent: Option<String>,
             _baggage: Option<String>,
+            _stamp: Option<Stamp>,
         ) {
         }
 
@@ -1535,6 +1555,7 @@ mod tests {
             baggage: Option<String>,
             namespace: Option<String>,
             _priority: Option<u8>,
+            _stamp: Option<Stamp>,
         ) -> anyhow::Result<()> {
             self.published.lock().unwrap().push((
                 queue_name.to_string(),
@@ -1721,6 +1742,7 @@ mod tests {
             _payload: Value,
             timeout_ms: u64,
             namespace: &str,
+            _stamp: Option<&Stamp>,
         ) -> Result<Option<Value>, String> {
             self.timeout_ms.store(timeout_ms, Ordering::SeqCst);
             *self.invocation_namespace.lock().unwrap() = Some(namespace.to_string());
@@ -1885,6 +1907,7 @@ mod tests {
             traceparent: None,
             baggage: None,
             namespace: None,
+            stamp: None,
         }
     }
 
@@ -2380,6 +2403,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -2549,7 +2573,7 @@ mod tests {
                 let data = json!({ "session_id": session });
                 builtin
                     .publish_to_function_queue(
-                        queue, function, data, receipt, 2, 1, None, None, None, None,
+                        queue, function, data, receipt, 2, 1, None, None, None, None, None,
                     )
                     .await
                     .unwrap();
@@ -2671,6 +2695,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -2703,5 +2728,39 @@ mod tests {
     #[tokio::test]
     async fn a_fifo_message_that_gives_up_keeps_why_each_try_failed() {
         give_up("fifo").await;
+    }
+
+    #[tokio::test]
+    async fn enqueue_holds_the_limit_of_nesting() {
+        let adapter = Arc::new(RecordingAdapter::default());
+        let mut config = QueueConfig::default();
+        config
+            .queue_configs
+            .insert("emails".to_string(), FunctionQueueConfig::default());
+        let runtime = FunctionQueueRuntime::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            Arc::new(SwappableAdapter::new(adapter.clone(), "recording")),
+            Arc::new(TimingInvoker::default()),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+            Arc::new(tokio::sync::RwLock::new(())),
+        );
+        let send = |depth: usize| {
+            let data = (0..depth).fold(json!(1), |inner, _| json!([inner]));
+            runtime.enqueue(EnqueueInput {
+                queue: "emails".to_string(),
+                function_id: "mailer::send".to_string(),
+                data,
+                message_receipt_id: "receipt".to_string(),
+                traceparent: None,
+                baggage: None,
+                namespace: None,
+                _caller_worker_id: None,
+            })
+        };
+        send(crate::functions::MAX_DATA_DEPTH).await.unwrap();
+        let refused = send(crate::functions::MAX_DATA_DEPTH + 1).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("at most 122"), "{refused}");
+        assert_eq!(adapter.published.lock().unwrap().len(), 1);
     }
 }

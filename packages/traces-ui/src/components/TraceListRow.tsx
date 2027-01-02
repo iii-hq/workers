@@ -1,3 +1,5 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronRight, EyeOff } from '@iii-workers/icons'
 import type { TraceListItem } from '../hooks/useTraceData'
 import { getWorkerColor } from '../lib/traceColors'
@@ -9,11 +11,15 @@ function formatTime(timestamp: number): string {
   const ms = timestamp > 4_102_444_800_000 ? timestamp / 1_000_000 : timestamp
   const date = new Date(ms)
   if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+  return formatDateTime(date, {
+    locale: 'en-US',
+    date: false,
+    time: {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    },
   })
 }
 
@@ -58,6 +64,7 @@ export function TraceListRow({
   isLive,
   tabIndex,
 }: TraceListRowProps) {
+  useDateTimeFormat()
   const resolved = resolveRowLabel(trace, label)
   const canHide = !!onHideFunction && !!trace.functionId
   const pending = trace.status === 'pending' || isLive

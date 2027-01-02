@@ -16,13 +16,14 @@
 //!    stamped on (see [`enforce_worker_namespace`]). This is authoritative at
 //!    the proxy boundary, so stale/cached bundles cannot reconnect in
 //!    `default` while the ADE worker runs in a project namespace.
-//! 2. `registerfunction` messages get `metadata.internal = true` stamped
-//!    on, and `private`, `args_format`, `observable` and the 0.25 `observe`
-//!    descriptor stripped (see [`stamp_internal_registration`]). Everything
-//!    a console page registers is a live-update target for that page's own
-//!    observers, never a discoverable API or an event source, and stamping
-//!    here (not just in the SPA) means stale/cached bundles can't pollute
-//!    `engine::functions::list` either.
+//! 2. `registerfunction` messages get `metadata.internal = true` and
+//!    `observable = false` stamped on, and `private`, `args_format` and the
+//!    0.25 `observe` descriptor stripped (see
+//!    [`stamp_internal_registration`]). Everything a console page registers
+//!    is a live-update target for that page's own observers, never a
+//!    discoverable API or an event source: what arrives there, such as a
+//!    terminal's output, goes to the page alone. Stamping here (not just in
+//!    the SPA) covers stale/cached bundles too.
 //! 3. A `registerfunction` for one of the functions this worker hosts
 //!    (`ade::ui::*`, `ade::workspace::on-changed`,
 //!    `ade::compose::on-changed`) is dropped (see
@@ -40,7 +41,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame as AxumCloseFrame, Message as AxumMessage, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::sink::SinkExt;
 use futures_util::stream::StreamExt;
@@ -114,7 +115,7 @@ pub async fn channel_proxy(
         )
             .into_response();
     };
-    ws.on_upgrade(move |socket| handle_ws(socket, Upstream::Channel(url)))
+    ws.on_upgrade(move |socket| handle_ws(socket, Upstream::Channel { url, token: None }))
 }
 
 /// `<engine_url>/ws/channels/<channel_id>?<engine query>&key=…&dir=…`, the
@@ -122,7 +123,7 @@ pub async fn channel_proxy(
 /// forwarded and the id is one encoded segment, so nothing but a channel
 /// endpoint can be reached. `None` when `engine_url` cannot take a path or
 /// the id would not stay one segment.
-fn channel_url(
+pub(crate) fn channel_url(
     engine_url: &str,
     channel_id: &str,
     key: &str,
@@ -153,7 +154,33 @@ enum Upstream {
     /// The engine's worker socket: no size limits, text frames rewritten.
     Worker(ProxyConfig),
     /// One end of an engine pipe at this URL: default limits, frames 1:1.
-    Channel(String),
+    /// `token` is an iii Cloud computer's session, sent as `Authorization:
+    /// Bearer` like [`Upstream::Cloud`]'s.
+    Channel { url: String, token: Option<String> },
+    /// An iii Cloud computer's engine at this URL, dialled with the app
+    /// session as `Authorization: Bearer` (a browser socket can't carry the
+    /// header). No size limits; registrations are stamped as on `/ws`, but
+    /// the namespace is the page's own: the computer is another engine.
+    Cloud { url: String, token: String },
+}
+
+/// Relay a browser socket to an iii Cloud computer's engine (see
+/// [`crate::cloud`]). The caller has checked the Origin and found the
+/// computer's engine address with the signed-in session.
+pub(crate) async fn relay_cloud(client: WebSocket, url: String, token: String) {
+    handle_ws(client, Upstream::Cloud { url, token }).await;
+}
+
+/// One end of an iii Cloud computer's engine pipe, dialled with the session.
+pub(crate) async fn relay_cloud_channel(client: WebSocket, url: String, token: String) {
+    handle_ws(
+        client,
+        Upstream::Channel {
+            url,
+            token: Some(token),
+        },
+    )
+    .await;
 }
 
 /// The reason of the error close a channel leg gets when the other leg ended
@@ -161,54 +188,69 @@ enum Upstream {
 const STREAM_LOST: &str = "stream socket lost";
 
 async fn handle_ws(client: WebSocket, upstream: Upstream) {
+    let unlimited = || {
+        WebSocketConfig::default()
+            .max_message_size(None)
+            .max_frame_size(None)
+    };
     let (url, engine_ws_config, dial_failed) = match &upstream {
         Upstream::Worker(config) => (
             config.engine_url.as_str(),
-            WebSocketConfig::default()
-                .max_message_size(None)
-                .max_frame_size(None),
+            unlimited(),
             "engine WS dial failed",
         ),
-        Upstream::Channel(url) => (
+        Upstream::Channel { url, .. } => (
             url.as_str(),
             WebSocketConfig::default(),
             "engine channel dial failed",
         ),
+        Upstream::Cloud { url, .. } => (url.as_str(), unlimited(), "cloud engine dial failed"),
     };
-    let (engine, _resp) = match tokio_tungstenite::connect_async_with_config(
-        url,
-        Some(engine_ws_config),
-        false,
-    )
-    .await
-    {
-        Ok(pair) => pair,
+    let request = match engine_request(url, &upstream) {
+        Ok(request) => request,
         Err(e) => {
-            tracing::warn!(
-                error = %e,
-                // A channel URL's query carries the pipe's access key.
-                engine_url = %url.split_once('?').map_or(url, |(base, _)| base),
-                "failed to dial iii engine WebSocket; closing browser WS"
-            );
-            // Best-effort close; ignore the result. axum will drop the
-            // socket once `client` goes out of scope anyway.
+            tracing::warn!(error = %e, "cannot build the engine WebSocket request");
             let mut client = client;
             let _ = client
                 .send(AxumMessage::Close(Some(AxumCloseFrame {
-                    code: 1011, // 1011 = "internal error"
+                    code: 1011,
                     reason: dial_failed.into(),
                 })))
                 .await;
             return;
         }
     };
+    let (engine, _resp) =
+        match tokio_tungstenite::connect_async_with_config(request, Some(engine_ws_config), false)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    // A channel URL's query carries the pipe's access key.
+                    engine_url = %crate::config::redact_url(url),
+                    "failed to dial iii engine WebSocket; closing browser WS"
+                );
+                // Best-effort close; ignore the result. axum will drop the
+                // socket once `client` goes out of scope anyway.
+                let mut client = client;
+                let _ = client
+                    .send(AxumMessage::Close(Some(AxumCloseFrame {
+                        code: 1011, // 1011 = "internal error"
+                        reason: dial_failed.into(),
+                    })))
+                    .await;
+                return;
+            }
+        };
 
     let (mut client_tx, mut client_rx) = client.split();
     let (mut engine_tx, mut engine_rx) = engine.split();
     // On a channel the close frame is the end of the data, so a leg that ends
     // without its peer's close (read error, EOF, failed send) must abort the
     // other leg: a bare close would pass a cut-off stream as whole.
-    let channel = matches!(upstream, Upstream::Channel(_));
+    let channel = matches!(upstream, Upstream::Channel { .. });
 
     let client_to_engine = async {
         let mut closed = false;
@@ -222,6 +264,15 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
             };
             let is_close = matches!(msg, AxumMessage::Close(_));
             let msg = match (msg, &upstream) {
+                (AxumMessage::Text(t), Upstream::Cloud { .. }) => {
+                    if is_provider_registration(&t) {
+                        continue;
+                    }
+                    match stamp_internal_registration(&t) {
+                        Some(stamped) => AxumMessage::Text(stamped.into()),
+                        None => AxumMessage::Text(t),
+                    }
+                }
                 (AxumMessage::Text(t), Upstream::Worker(config)) => {
                     if is_provider_registration(&t) {
                         tracing::warn!(
@@ -316,6 +367,35 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
         tokio::join!(client_tx.flush(), engine_tx.flush())
     })
     .await;
+}
+
+/// The upgrade request for `url`: a cloud computer's carries the session as
+/// `Authorization: Bearer`.
+fn engine_request(
+    url: &str,
+    upstream: &Upstream,
+) -> Result<
+    tokio_tungstenite::tungstenite::handshake::client::Request,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = url.into_client_request()?;
+    let token = match upstream {
+        Upstream::Cloud { token, .. } => Some(token),
+        Upstream::Channel { token, .. } => token.as_ref(),
+        Upstream::Worker(_) => None,
+    };
+    if let Some(token) = token {
+        let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+            tokio_tungstenite::tungstenite::Error::Url(
+                tokio_tungstenite::tungstenite::error::UrlError::UnableToConnect(
+                    "the cloud session is not a header value".into(),
+                ),
+            )
+        })?;
+        request.headers_mut().insert(header::AUTHORIZATION, value);
+    }
+    Ok(request)
 }
 
 /// If `text` is the browser SDK's `engine::workers::register` invocation,
@@ -430,15 +510,15 @@ pub(crate) fn is_provider_registration(text: &str) -> bool {
 }
 
 /// What a page's registration may not declare: an event source's settings
-/// (`private`, `args_format`), `observable`, and the 0.25 `observe`
-/// descriptor that carries the same.
-const STRIPPED_REGISTRATION_KEYS: &[&str] = &["private", "args_format", "observable", "observe"];
+/// (`private`, `args_format`), and the 0.25 `observe` descriptor that
+/// carries the same.
+const STRIPPED_REGISTRATION_KEYS: &[&str] = &["private", "args_format", "observe"];
 
 /// If `text` is a wire `registerfunction` message, return a copy with
-/// `metadata.internal = true` merged in and [`STRIPPED_REGISTRATION_KEYS`]
-/// removed; `None` means "forward the original untouched" (not a
-/// registration, unparseable, or nothing to change — a metadata shape we
-/// don't understand is left as it is).
+/// `metadata.internal = true` merged in (a metadata shape we don't
+/// understand is left as it is), `observable` set to `false` and
+/// [`STRIPPED_REGISTRATION_KEYS`] removed; `None` means "forward the
+/// original untouched" (not a registration, or unparseable).
 pub(crate) fn stamp_internal_registration(text: &str) -> Option<String> {
     // Fast path: skip the JSON parse for the overwhelming majority of
     // frames (invocations, results, stream sends).
@@ -450,27 +530,23 @@ pub(crate) fn stamp_internal_registration(text: &str) -> Option<String> {
         return None;
     }
     let obj = msg.as_object_mut()?;
-    let mut changed = false;
     match obj.get_mut("metadata") {
         Some(serde_json::Value::Object(meta)) => {
             meta.insert("internal".into(), serde_json::Value::Bool(true));
-            changed = true;
         }
         // Unexpected metadata shape — don't rewrite what we don't understand.
         Some(_) => {}
         None => {
             obj.insert("metadata".into(), serde_json::json!({ "internal": true }));
-            changed = true;
         }
     }
-    // A page's function is a target for the page's own observers: plain,
-    // callable, observable. A private one could not be a target at all.
+    // A page's function is a target for the page's own observers: plain and
+    // callable, but nobody observes it. A private one could not be a target
+    // at all.
     for key in STRIPPED_REGISTRATION_KEYS {
-        changed |= obj.remove(*key).is_some();
+        obj.remove(*key);
     }
-    if !changed {
-        return None;
-    }
+    obj.insert("observable".into(), serde_json::Value::Bool(false));
     serde_json::to_string(&msg).ok()
 }
 
@@ -638,21 +714,14 @@ mod tests {
         );
         // Not JSON.
         assert!(stamp_internal_registration("registerfunction{").is_none());
-        // Metadata of an unexpected shape is left alone.
-        assert!(
-            stamp_internal_registration(
-                r#"{"type":"registerfunction","id":"x","metadata":"weird"}"#
-            )
-            .is_none()
-        );
     }
 
     #[test]
     fn stamp_strips_event_source_settings() {
-        let wire = r#"{"type":"registerfunction","id":"x","private":true,"args_format":{"type":"object"},"observable":false,"observe":{"delivery":"owner","allow":false},"description":"d"}"#;
+        let wire = r#"{"type":"registerfunction","id":"x","private":true,"args_format":{"type":"object"},"observe":{"delivery":"owner","allow":false},"description":"d"}"#;
         let out = stamp_internal_registration(wire).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        for key in ["private", "args_format", "observable", "observe"] {
+        for key in ["private", "args_format", "observe"] {
             assert!(v.get(key).is_none(), "`{key}` survived");
         }
         assert_eq!(v["description"], "d");
@@ -664,6 +733,23 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["metadata"], "weird");
         assert!(v.get("private").is_none());
+    }
+
+    #[test]
+    fn a_pages_function_takes_no_observers() {
+        for says in [
+            "",
+            r#","observable":true"#,
+            r#","observable":false"#,
+            r#","observable":"yes""#,
+            r#","metadata":"weird""#,
+            r#","metadata":null,"observable":true"#,
+        ] {
+            let wire = format!(r#"{{"type":"registerfunction","id":"x"{says}}}"#);
+            let out = stamp_internal_registration(&wire).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["observable"], serde_json::json!(false), "{wire}: {out}");
+        }
     }
 
     #[test]

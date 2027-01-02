@@ -1,9 +1,18 @@
 {
-  "description": "Read-only. What an issue or a pull request of a repository can be given: its labels, the people it can be assigned to, its open milestones, and the ways it merges.",
+  "description": "Read-only. What an issue or a pull request of a repository can be given: its labels, the people it can be assigned to and its open milestones; with the `number` of a pull request, who GitHub suggests to review it.",
   "function_id": "github::repo::choices",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "number": {
+        "description": "A pull request of it, to know who could review that one.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "repo": {
         "description": "Target repository, \"owner/name\".",
         "type": "string"
@@ -103,6 +112,28 @@
           "login"
         ],
         "type": "object"
+      },
+      "Suggested": {
+        "description": "Somebody who knows what a pull request changes, by GitHub's account.",
+        "properties": {
+          "reviewed": {
+            "description": "They commented on it in other reviews.",
+            "type": "boolean"
+          },
+          "who": {
+            "$ref": "#/definitions/Person"
+          },
+          "wrote": {
+            "description": "They committed to what it changes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reviewed",
+          "who",
+          "wrote"
+        ],
+        "type": "object"
       }
     },
     "description": "`github::repo::choices` response.",
@@ -137,6 +168,13 @@
           "$ref": "#/definitions/Person"
         },
         "type": "array"
+      },
+      "suggested": {
+        "description": "Who GitHub suggests for a review of the pull request `number`.",
+        "items": {
+          "$ref": "#/definitions/Suggested"
+        },
+        "type": "array"
       }
     },
     "required": [
@@ -144,7 +182,8 @@
       "milestones",
       "more_labels",
       "more_people",
-      "people"
+      "people",
+      "suggested"
     ],
     "title": "ChoicesResponse",
     "type": "object"

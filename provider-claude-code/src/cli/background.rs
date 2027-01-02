@@ -1940,23 +1940,20 @@ impl Worker {
 
     /// At the start, before the transcript is skipped to its end: what
     /// Claude Code wrote about background tasks while the worker was away.
-    pub fn bg_catch_up(&self, id: &str) -> Vec<String> {
+    pub fn bg_catch_up(&self, id: &str, end: u64) -> Vec<String> {
         let Some(offset) = self.with(id, |s| s.offset) else {
             return Vec::new();
         };
         let Some(file) = self.jsonl_path(id) else {
             return Vec::new();
         };
-        let Ok(size) = std::fs::metadata(&file).map(|m| m.len()) else {
-            return Vec::new();
-        };
-        if size <= offset {
+        if end <= offset {
             return Vec::new();
         }
         // At most the last 8 MiB: older lines than that only end items,
         // which their files end too.
-        let from = offset.max(size.saturating_sub(8 * 1024 * 1024));
-        let Ok(bytes) = crate::cli::mirror::read_at(&file, from, size - from) else {
+        let from = offset.max(end.saturating_sub(8 * 1024 * 1024));
+        let Ok(bytes) = crate::cli::mirror::read_at(&file, from, end - from) else {
             return Vec::new();
         };
         let now = now_ms();
@@ -2280,21 +2277,21 @@ impl Worker {
         Ok(json!({"id": req.id, "state": "stopping", "via": "signal"}))
     }
 
-    /// A prompt's `UserPromptSubmit` hook: a prompt that carries the
+    /// For a prompt's `UserPromptSubmit` hook: a prompt that carries the
     /// `<task-notification>` of a task the person stopped from the Chat
     /// gets a note for the model (`additionalContext`) that the person
     /// stopped it, so the model neither reports a failure nor starts it
     /// again. Claude Code has no stop of its own a worker can reach: the
     /// `stop` signals the task's processes, and Claude Code reports the
     /// exit (144) as a failure, then answers it in a turn.
-    pub fn bg_prompt_context(&self, id: &str, prompt: &str) -> Option<Value> {
+    pub fn bg_stop_notes(&self, id: &str, prompt: &str) -> Vec<String> {
         let found = notifications(prompt);
+        let mut notes = Vec::new();
         if found.is_empty() {
-            return None;
+            return notes;
         }
-        let notes = self.with(id, |s| {
+        self.with(id, |s| {
             let mut ids: Vec<&str> = Vec::new();
-            let mut notes = Vec::new();
             // A task's ending, not a monitor's event (Claude Code runs the
             // hook for each queued notification): one note per task.
             for n in found.iter().filter(|n| n.status.is_some()) {
@@ -2308,18 +2305,11 @@ impl Worker {
                     notes.push(item.stop_note());
                 }
             }
-            notes
-        })?;
-        if notes.is_empty() {
-            return None;
+        });
+        if !notes.is_empty() {
+            tracing::info!(session = %id, count = notes.len(), "telling Claude Code the person stopped a background task");
         }
-        tracing::info!(session = %id, count = notes.len(), "telling Claude Code the person stopped a background task");
-        Some(json!({
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": notes.join("\n"),
-            },
-        }))
+        notes
     }
 
     /// The Chat's line for a `<task-notification>` prompt whose task the

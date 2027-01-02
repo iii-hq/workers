@@ -272,6 +272,15 @@ function scoreField(
       ? SCORE.fieldLabelPrefix
       : SCORE.fieldLabel
   }
+  // Short terms like "24" or "dd" are too broad in prose, but can
+  // belong to an exact keyword such as "24-hour" or "dd.mm.yyyy".
+  if (
+    entry.field.keywords?.some(
+      (keyword) => normalizeSearchText(keyword) === terms.join(' '),
+    )
+  ) {
+    return SCORE.fieldLabel
+  }
   // "appearance theme", "github token": the rest of the words may land on
   // the section or the page, but the field must carry at least one.
   if (
@@ -378,18 +387,26 @@ export function suggestSettingsQuery(
     const max = term.length >= 7 ? 2 : 1
     let best: string | null = null
     let bestDistance = max + 1
+    let bestPrefix = 0
     for (const word of index.vocabulary) {
       const candidate =
         word.length > term.length + max ? word.slice(0, term.length) : word
       const distance = editDistance(term, candidate, max)
+      // "thme" is one edit from both "theme" and "time". Prefer the
+      // matching start of the word before breaking ties by length.
+      if (distance > max) continue
+      let prefix = 0
+      while (prefix < term.length && term[prefix] === word[prefix]) prefix++
       if (
         distance < bestDistance ||
         (distance === bestDistance &&
           best !== null &&
-          word.length < best.length)
+          (prefix > bestPrefix ||
+            (prefix === bestPrefix && word.length < best.length)))
       ) {
         best = word
         bestDistance = distance
+        bestPrefix = prefix
       }
     }
     if (best === null) return term

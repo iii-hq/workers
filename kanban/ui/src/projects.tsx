@@ -32,6 +32,7 @@ import {
   Plus,
   RotateCcw,
   Tag,
+  Users,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Callout, Crumbs, FolderGlyph, LeadPicker, Prop, Section, TonePicker } from './plan/parts'
@@ -59,6 +60,7 @@ import {
   RELEASES_PAGE_ID,
   type TicketSummary,
 } from './shared'
+import { useBoards } from './team/boards'
 import { assigneeName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { IconAction } from './ui/icon-action'
@@ -331,6 +333,7 @@ function ProjectDetail({
   onOpenBoard: (project: string, layout?: 'list') => void
   onOpenTicket: (key: string) => void
 }) {
+  const boards = useBoards()
   const { confirm, dialog } = useConfirm()
   const archived = project.status === 'archived'
   const [busy, setBusy] = useState(false)
@@ -457,7 +460,7 @@ function ProjectDetail({
             title={archived ? 'Derived: archived' : 'Derived: not archived'}
             tone={archived ? 'ghost' : 'ink'}
           >
-            {archived ? 'Archived' : 'Active'}
+            {project.moved_to ? 'Moved' : archived ? 'Archived' : 'Active'}
           </StatusBadge>
           {project.source_label ? (
             <span className="kb-plan-head__source">
@@ -489,7 +492,13 @@ function ProjectDetail({
                     <Pencil size={16} />
                     Rename…
                   </ShadcnDropdownMenuItem>
-                  {archived ? (
+                  {boards?.share && !archived ? (
+                    <ShadcnDropdownMenuItem onClick={() => boards.share?.({ name: project.name, project: project.id })}>
+                      <Users size={16} />
+                      Move to the team board…
+                    </ShadcnDropdownMenuItem>
+                  ) : null}
+                  {project.moved_to ? null : archived ? (
                     <ShadcnDropdownMenuItem disabled={busy} onClick={() => void restore()}>
                       <RotateCcw size={16} />
                       Restore
@@ -529,7 +538,25 @@ function ProjectDetail({
 
       <div className="kb-plan-detail__grid">
         <div className="kb-plan-detail__main">
-          {archived ? (
+          {project.moved_to ? (
+            <Callout
+              action={
+                boards?.remote ? (
+                  <ShadcnButton
+                    onClick={() => boards.change('team', { project: project.moved_to ?? undefined })}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Open it there
+                  </ShadcnButton>
+                ) : null
+              }
+              detail="Its tickets went with it. The old keys still find them."
+              icon={Users}
+              title="This project is on the team board"
+            />
+          ) : archived ? (
             <Callout
               action={
                 <ShadcnButton disabled={busy} onClick={() => void restore()} size="sm" type="button" variant="outline">

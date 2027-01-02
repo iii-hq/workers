@@ -116,6 +116,7 @@ aliases below.
 | `accent-muted` / `accent-border` | `primary` at 10% / 35% | Accent tint / legacy accent stroke |
 | `alert` / `alert-muted` / `alert-strong` | `destructive` / 10% / mixed 85% into `foreground` | Errors, failed calls |
 | `warn` / `warn-muted` / `warn-strong` | `#a87a00` / 12% / `#7a5700` (dark `#f5a524` / 12% / `#d49b00`) | Warnings, pending approval |
+| `person` | `#4f39f6` (dark `#a3b3ff`) | A chat that asks the person something |
 | `ok` / `ok-muted` | `#356f3d` / 12% (dark `#36c98f` / 12%) | Success, completed calls, diff additions |
 | `workdir` / `workdir-muted` | `#0ea5e9` / 12% | Console-only: the chat activity folder mark |
 | `ring` | `ring` | Tailwind's `ring` colour; `--tw-ring-color` defaults to 5% `foreground` |
@@ -202,8 +203,9 @@ mark and `display_name`, with a Configure link per provider. Every row carries a
 beside the select button, so starring never selects and selecting never stars; a sixth star
 does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
 limit. Add provider and Configure push the picker's provider pages into the same popover
-(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. Provider marks take a brand tint from `lib/provider-brand` (Anthropic
-terracotta, Codex purple, Copilot blue); brands whose mark is black keep the ink. Do not pair
+(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+`lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
+harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
 a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;
 the existing compact blur/collapse behavior applies once a conversation has started.

@@ -99,7 +99,7 @@ impl Data {
             "session::ensure" => {
                 Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
             }
-            "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::patch-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
@@ -335,6 +335,7 @@ async fn recall_invoke_only_a_locked_self_send_is_local_and_keeps_agent_channel(
                     allow: vec![crate::functions::SEND_ID.into()],
                     deny: Vec::new(),
                     expose: Default::default(),
+                    ..Default::default()
                 }));
             let mut args = json!({"message":"Ledgerly PostgreSQL", "model":"inert-model", "options":{"thinking_level":"low","metadata":{"origin":{"kind":"direct"},"caller_holds_session_lock":true}}});
             if target != "new" {
@@ -462,6 +463,7 @@ async fn recall_invoked_send_respects_caller_and_target_deletion_tombstones() {
                 allow: vec![crate::functions::SEND_ID.into()],
                 deny: Vec::new(),
                 expose: Default::default(),
+                ..Default::default()
             }));
         let args = json!({"session_id":"target","message":"must not arrive","model":"inert-model"});
         let result = crate::functions::observe::invoke(
@@ -885,6 +887,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
                     request(session, "Ledgerly PostgreSQL", None),
                     "caller",
                     false,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -928,6 +931,7 @@ async fn recall_delivery_real_send_invoked_and_notification_ignore_claims() {
             .deps
             .hooks
             .run_pre_generate(
+                &stack.deps,
                 &record,
                 0,
                 None,
@@ -1010,7 +1014,8 @@ async fn recall_delivery_explicit_continuation_uses_active_path_same_channel_onl
             &stack.deps,
             request("continuation", "Continue.", Some(&prior)),
             "caller",
-            false
+            false,
+            None
         )
         .await
         .is_err()
@@ -1047,6 +1052,65 @@ async fn recall_delivery_explicit_continuation_uses_active_path_same_channel_onl
         stack.context("continuation").await["source"]["kind"],
         "unknown"
     );
+}
+
+/// Prevents: a receipt from before the query named the files of a message
+/// refusing that message's delivery again, or a continuation of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recall_receipt_is_over_the_stored_text_and_the_query_names_the_files() {
+    let stack = Stack::new().await;
+    let session = "names";
+    let entry = crate::ids::idem_user_entry_id("first");
+    let stored = format!(
+        r#"Read @attachment(id="a_1") first. {}"#,
+        "x".repeat(MAX_TEXT_BYTES)
+    );
+    let mut first = request(session, &stored, None);
+    first.idempotency_key = Some("first".into());
+    first.message = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+        { "type": "text", "text": &stored },
+        { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 },
+    ] }))
+    .unwrap();
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    let receipts = json!([{
+        "session_id": session, "entry_id": &entry, "channel": "direct",
+        "full_text_sha256": digest(&stored),
+        "query": { "entry_id": &entry, "digest": digest(&stored[..MAX_TEXT_BYTES]) },
+        "continuation": null,
+    }]);
+    let ledger = |stack: &Stack| stack.data.lock().unwrap().get(SCOPE, session);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .state
+        .insert((SCOPE.into(), session.into()), receipts.clone());
+    let named = |query: &Value| {
+        let text = query["text"].as_str().unwrap();
+        assert!(text.starts_with("Read plan.md first. xxx"), "{text}");
+        assert_eq!(text.len(), MAX_TEXT_BYTES);
+    };
+    for (send, query) in [
+        (first, "query"),
+        (
+            request(session, "Continue.", Some(entry.as_str())),
+            "continuation",
+        ),
+    ] {
+        stack
+            .reset_turn(session, crate::types::turn::TurnStatus::Completed)
+            .await;
+        crate::functions::send::handle(&stack.deps, send)
+            .await
+            .unwrap();
+        let context = stack.context(session).await;
+        assert_eq!(context["source"]["kind"], "direct");
+        named(&context[query]);
+        if query == "query" {
+            assert_eq!(ledger(&stack), receipts, "the same delivery");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1275,6 +1339,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             message: &AgentMessage::user_text("Ledgerly PostgreSQL"),
             entry_id: Some("child-entry"),
             origin: Some(&json!({"kind":"direct"})),
+            sender: None,
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1358,6 +1423,7 @@ async fn recall_authority_agent_cannot_write_private_receipts_even_with_allow_al
         allow: vec!["*".into()],
         deny: Vec::new(),
         expose: Default::default(),
+        ..Default::default()
     }));
     let before = stack
         .data
@@ -1414,6 +1480,11 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
     crate::functions::send::handle(&stack.deps, request(victim, "Original direct query", None))
         .await
         .unwrap();
+    // The send names the conversation in the background; the calls counted
+    // below are the guard's alone.
+    while stack.deps.titling.contains(victim) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let rows = crate::state::list_queued(&stack.deps.iii, victim, 1000)
         .await
         .unwrap();
@@ -1439,6 +1510,7 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
                 allow: vec![allow.into()],
                 deny: Vec::new(),
                 expose: Default::default(),
+                ..Default::default()
             }));
         assert!(policy.allows(crate::functions::EDIT_QUEUED_ID));
         for caller in ["editing-agent", victim] {

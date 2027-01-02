@@ -7,13 +7,21 @@
 
 import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
-import { ENUMS, IN, METHOD, type MicEnd } from './generated/catalog'
+import { ENUMS, type FileRefused, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { checkSince } from './runtime/tree'
+import { checkSince, hostCatalog, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
-import type { JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
+import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
 export { IiiError }
+
+/** Where the screen bends (catalogue 7), in dp of the box that `env.width` and `env.height` measure. */
+export interface Hinge {
+  /** From the box's start side with posture `book`, from its top with `tabletop`. */
+  at: number
+  /** How wide (or tall) the hinge is; 0 for a screen that bends without a gap: the second half begins at `at + size`. */
+  size: number
+}
 
 export interface Env {
   /** The window's 720 dp cut (the app's navigation rules). */
@@ -45,6 +53,28 @@ export interface Env {
    */
   width: number
   height: number
+  /**
+   * The app sends files of the person's itself to an address of this
+   * worker's: `filesTo` on a node takes what is dropped there, and
+   * `iii.openUrl` of such an address with `?upload=files` or `?upload=folder`
+   * lets them choose. A computer's; false on a phone and on an iii app older
+   * than catalogue 12, where a button for it isn't shown.
+   */
+  sendsFiles: boolean
+  /**
+   * The hinge, for a page laid out on both sides of it; null when the device
+   * is flat, has none, or it isn't inside the box. Catalogue 7: an older iii
+   * app does not send it, and it stays null.
+   */
+  hinge: Readonly<Hinge> | null
+  /**
+   * The catalogue the iii app draws: what an app that goes on declaring an
+   * older one asks before it uses a newer piece (`iii.env.catalog >= 9`), to
+   * have another way where the app can't draw it. It never changes while the
+   * script runs. Every iii app has always sent it, with `init`: while the
+   * bundle loads it is still 1, so read it in a component or a handler.
+   */
+  catalog: number
 }
 
 export interface CallOptions {
@@ -152,6 +182,35 @@ export interface ShareFile {
   mime: string
   filename: string
 }
+/** A file the worker has, in place of its bytes (catalogue 7): the app fetches it, at most 100 MB. */
+export interface ShareHostFile {
+  file: HostFile
+  filename: string
+  /** Missing = the file's own. */
+  mime?: string
+}
+
+export interface Clipboard {
+  /** Puts words on it. A message of the Chat does within 5 s of a touch on it, else `forbidden`. */
+  writeText(text: string): Promise<void>
+  /**
+   * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
+   * WebP `as` an `image` that other apps paste, or UTF-8 `as` `text`. The app
+   * fetches it, and this resolves once it is there: say "Copied" then, not
+   * before. Only within 60 s of a touch of the person on a page (what
+   * `iii.mic.start` counts, and a press on a Canvas), so the script may first
+   * ask its worker to make the picture; else `forbidden`, and always from a
+   * widget. Another page on top doesn't take that touch away, as it does
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue,
+   * `unsupported` at once (`share` and `saveFile` of a file too); what
+   * `defineApp` declares doesn't matter, so ask `iii.env.catalog >= 7`, and
+   * have something to say: some iii apps for Android (catalogues 7 to 9)
+   * answer it to an app that declares less. Rejects also with `too_big`, `unsupported` (another type),
+   * `cancelled` (a newer copy took its place) and what the file's function
+   * fails with.
+   */
+  writeFile(file: HostFile, as: 'image' | 'text'): Promise<void>
+}
 
 /** The app's Chat (catalogue 6). */
 export interface Chat {
@@ -183,8 +242,16 @@ export interface Chat {
    * other error of the engine, when it hasn't answered within 10 s, or when
    * the person left the page before it did: then nothing moves later either.
    * Over a Sheet, from a widget, and by a page that isn't on screen: as `start`.
+   *
+   * With `text` (catalogue 9) it is in the conversation's field, for the person
+   * to read, change and send, as `start`'s: never sent, and after what they
+   * have there already, a blank line between; when it ends with this very text
+   * nothing is added. False, and nothing moves, for a conversation nobody can
+   * write in here (a sub-agent's, an archived one). In an iii app that draws an
+   * older catalogue it rejects with `unsupported`, as it would open the
+   * conversation without the text: offer something else there, as "Copy".
    */
-  open(session: string): Promise<boolean>
+  open(session: string, opts?: { text?: string | null }): Promise<boolean>
 }
 
 /** Where a recording goes: a function of the app's own namespace, called with `args` for each piece of sound. */
@@ -253,6 +320,106 @@ export interface Mic {
   start(opts?: MicOptions): Promise<MicRecording>
 }
 
+/** What the person may choose, and how much of it. */
+export interface PickOptions {
+  /**
+   * Types (`application/pdf`), kinds (`image/*`) and endings (`.pdf`), at most
+   * 50: a file that fits one of them is taken. Missing or empty: any file.
+   * Anything else, `*\/*` too, fails with `invalid`.
+   */
+  accept?: readonly string[]
+  /** At most how many; default 1, at most 20. */
+  max?: number
+  /** The largest each may be; 100 MiB by default and at most. */
+  maxBytes?: number
+  /** A small picture of each picture, to show at once. */
+  preview?: boolean
+}
+
+/** Where a file goes: a function of the app's own namespace, called with `args` for each piece of it. */
+export interface FileTarget {
+  fn: string
+  /**
+   * Its input. A string equal to one of these, at any depth, becomes the
+   * value: `$data` the piece (base64 of at most 768 KiB; once, or it is
+   * `invalid`), `$offset` where it begins, `$more` true when pieces follow and `$last` true in the last one,
+   * `$name`, `$mime`, `$size`, and a picture's `$width` and `$height` (a file
+   * without them drops the key): `{ upload, data: '$data', offset: '$offset', more: '$more' }`.
+   */
+  args: JsonObject
+}
+
+export interface SendOptions {
+  /** How much of it is there, from 0 to 1: about once a second, and 1 at the end. */
+  onProgress?: (part: number) => void
+}
+
+/** A file the person chose. The script never gets its bytes. */
+export interface PickedFile {
+  readonly id: number
+  /** The last part only, never a path, at most 255 characters. The person's words, or a stranger's. */
+  readonly name: string
+  /** In small letters; `application/octet-stream` when nobody knows. */
+  readonly mime: string
+  /** In bytes. */
+  readonly size: number
+  /** A picture's, in pixels, as it is shown. */
+  readonly width?: number
+  readonly height?: number
+  /** With `preview: true`, of a picture: a `data:` URI for an `Image`'s `src`, no side over 320 px. */
+  readonly preview?: string
+  /**
+   * Sends all of it, a piece at a time, and resolves with what the function
+   * answered to the last one. After a moment without the engine it goes on
+   * by itself, three times in a row at most (1, 2 and 4 s later); then it
+   * rejects with why, and the next `sendTo` goes on from the last piece
+   * known to be there, or begins again when `target` isn't the same. **A
+   * piece may come twice**: the function looks at `$offset` and takes once
+   * what it has. It goes on when the person leaves
+   * the page; one that begins with only messages of the worker in the Chat
+   * needs what a call of `fn` needs there, else `forbidden`.
+   * `invalid` once it was all sent, or dropped; `busy` while it is
+   * being sent; `unreadable` when the file changed or is gone; `cancelled`
+   * when it was dropped meanwhile.
+   */
+  sendTo<T = JsonValue>(target: FileTarget, opts?: SendOptions): Promise<T>
+  /** Not wanted any more, also while it is being sent: the app forgets it. Drop each file you don't send. */
+  drop(): void
+}
+
+export interface RefusedFile {
+  readonly name: string
+  /** `too_many` (past `max`), `type` (not in `accept`), `too_big` (over `maxBytes`) or `unreadable` (a folder too). */
+  readonly why: FileRefused
+}
+
+export interface PickedFiles {
+  /** In the order chosen. */
+  files: PickedFile[]
+  /** What was chosen and can't be taken, at most 100: say it. */
+  refused: RefusedFile[]
+}
+
+/** The person's own photos and files (catalogue 11). */
+export interface Files {
+  /**
+   * Lets the person choose, in the system's own way: photos, the camera and
+   * files on a phone or a tablet, the system's dialog on a computer. Within
+   * 5 s of a touch of theirs on a page, one that `iii.mic.start` would take
+   * too, and used up the same: else `forbidden`, and always from a widget
+   * or a message of the Chat.
+   * Nothing is sent: that is each file's `sendTo`. Nothing chosen: both lists
+   * are empty, no error. `busy` while the person is choosing already, `quota`
+   * when the app keeps too many files of this worker (40, or 1 GiB: send or
+   * drop them), `invalid` for an `accept` it can't read.
+   *
+   * The app draws it from catalogue 11 on, whatever `defineApp` declares;
+   * in an older one this fails with `unsupported`, so ask first:
+   * `iii.env.catalog >= 11`.
+   */
+  pick(opts?: PickOptions): Promise<PickedFiles>
+}
+
 /** Key/value on the device, per (environment, worker). Key up to 128 characters; value JSON up to 64 KiB; 256 KiB in all. */
 export interface KvStorage {
   get<T extends JsonValue = JsonValue>(key: string): Promise<T | null>
@@ -281,15 +448,35 @@ export interface Iii {
   readonly env: Readonly<Env>
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
-  readonly clipboard: { writeText(text: string): Promise<void> }
-  /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
+  readonly clipboard: Clipboard
+  /**
+   * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
+   * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
+   * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
+   * message both, within 5 s of a touch on it. With `iii.env.sendsFiles`, a folder's address with `?upload=files` or
+   * `?upload=folder` lets the person choose what the app then sends there.
+   */
   openUrl(url: string): Promise<boolean>
-  share(item: ShareText | ShareFile): Promise<void>
-  /** Saves into Downloads/iii (Android) and resolves with the path shown to the person. A phone or a tablet saves at once; a computer asks where first, as `ui.confirm` asks. */
-  saveFile(file: ShareFile): Promise<{ path: string }>
+  /**
+   * The system's own sheet for sharing. It resolves when the sheet is shown,
+   * not when something was sent: don't say "Sent" then. With a file the worker has (catalogue
+   * 7) it comes once the app has all of it, and only within 60 s of a touch of
+   * the person on a page, as `clipboard.writeFile`: else `forbidden`.
+   * `cancelled` when the person stopped it, or left the page meanwhile.
+   */
+  share(item: ShareText | ShareFile | ShareHostFile): Promise<void>
+  /**
+   * Saves into Downloads/iii (Android) and resolves with the path shown to
+   * the person. A phone or a tablet saves at once; a computer asks where
+   * first, as `ui.confirm` asks. A file the worker has (catalogue 7) needs a
+   * touch of the last 60 s, as `share`'s, and goes on downloading when the
+   * person leaves the page.
+   */
+  saveFile(file: ShareFile | ShareHostFile): Promise<{ path: string }>
   readonly storage: KvStorage
   readonly chat: Chat
   readonly mic: Mic
+  readonly files: Files
   /** Not fatal: the log (and a toast in a debug build of the app). Fatal: the failure screen with Restart. */
   reportError(error: unknown, opts?: { fatal?: boolean }): void
 }
@@ -333,6 +520,9 @@ const ENV_DEFAULTS: Env = {
   timeZone: 'UTC',
   width: 0,
   height: 0,
+  hinge: null,
+  sendsFiles: false,
+  catalog: 1,
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -340,7 +530,13 @@ const env = {} as Env
 for (const key of Object.keys(ENV_DEFAULTS) as EnvKey[]) {
   const [get, set] = createSignal<unknown>(ENV_DEFAULTS[key])
   envSetters[key] = set
-  Object.defineProperty(env, key, { get, enumerable: true })
+  Object.defineProperty(env, key, {
+    get() {
+      if (key === 'catalog') hostCatalog.asked = true
+      return get()
+    },
+    enumerable: true,
+  })
 }
 Object.freeze(env)
 const envHandlers = new Set<(env: Readonly<Env>, changed: ReadonlyArray<EnvKey>) => void>()
@@ -350,7 +546,7 @@ function applyEnv(changes: unknown): void {
   const changed: EnvKey[] = []
   batch(() => {
     for (const [key, value] of Object.entries(changes as Record<string, unknown>)) {
-      if (!(key in ENV_DEFAULTS) || value === undefined || env[key as EnvKey] === value) continue
+      if (!(key in ENV_DEFAULTS) || value === undefined || sameValue(env[key as EnvKey], value)) continue
       envSetters[key as EnvKey](() => value)
       changed.push(key as EnvKey)
     }
@@ -369,6 +565,12 @@ onEntry(IN.init, ([, info]) => {
     app.ns = given.ns
     app.key = typeof given.key === 'string' ? given.key : `worker:${given.ns}`
   }
+  const draws = hostInfo.catalog
+  if (typeof draws === 'number') {
+    hostCatalog.version = draws
+    // Before the rest, and no change of the env that onEnv tells of: it was so all along.
+    envSetters.catalog(() => draws)
+  }
   applyEnv(hostInfo.env)
 })
 
@@ -381,6 +583,32 @@ function args(fields: Record<string, unknown>): JsonObject {
   const out: JsonObject = {}
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) out[k] = v as JsonValue
   return out
+}
+
+/**
+ * A file of the worker (catalogue 7) as a request names it, whatever this app declares. Refused here where the iii app
+ * that runs this one draws an older catalogue, which would take it for something else.
+ */
+function fileOf(asked: string, file: HostFile): JsonObject {
+  if (typeof file?.fn !== 'string' || !file.fn)
+    throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
+  const old = older(7, `${asked}: a file`)
+  if (old) throw old
+  checkOwn('call', file.fn)
+  return args({ fn: file.fn, payload: file.payload, key: file.key })
+}
+
+/** Why the iii app that runs this one can't do `what`, whatever this app declares: it draws a catalogue before `version`. */
+function older(version: number, what: string): IiiError | null {
+  const draws = hostInfo?.catalog
+  if (Number(draws) >= version) return null
+  return new IiiError('unsupported', `${what} is catalogue ${version}, this iii app draws ${draws}`)
+}
+
+/** What `share` and `saveFile` send of a file: its bytes, or where the worker has it. */
+function sent(asked: string, { data, file, mime, filename }: Partial<ShareFile & ShareHostFile>): JsonObject {
+  if (data === undefined && file === undefined) throw new IiiError('invalid', `${asked} has nothing to send`)
+  return args({ file: file === undefined ? file : fileOf(asked, file), data, mime, filename })
 }
 
 function enumIndex(name: 'toastKind' | 'keyboardType', value: string | undefined): number | undefined {
@@ -501,23 +729,30 @@ const storage: KvStorage = {
   },
 }
 
+const isChatText = (text: unknown): text is string =>
+  typeof text === 'string' && text.trim() !== '' && text.length <= LIMITS.maxChatTextChars
+const badChatText = (asked: 'start' | 'open') =>
+  new IiiError('invalid', `iii.chat.${asked} needs a text of 1 to ${LIMITS.maxChatTextChars} characters`)
+
 const chat: Chat = {
   start(text) {
     checkSince('iii.chat', 6)
-    const said = typeof text === 'string' ? text : ''
-    if (!said.trim() || said.length > LIMITS.maxChatTextChars) {
-      return Promise.reject(
-        new IiiError('invalid', `iii.chat.start needs a text of 1 to ${LIMITS.maxChatTextChars} characters`),
-      )
-    }
-    return request(METHOD.chatStart, { text: said }).then((v) => field<boolean>('opened', false)(v) === true)
+    if (!isChatText(text)) return Promise.reject(badChatText('start'))
+    return request(METHOD.chatStart, { text }).then((v) => field<boolean>('opened', false)(v) === true)
   },
-  open(session) {
+  open(session, opts) {
     checkSince('iii.chat', 6)
     if (typeof session !== 'string' || !session) {
       return Promise.reject(new IiiError('invalid', 'iii.chat.open needs a session id'))
     }
-    return request(METHOD.chatOpen, { session }).then((v) => field<boolean>('opened', false)(v) === true)
+    const text = opts?.text ?? undefined
+    if (text !== undefined) {
+      if (!isChatText(text)) return Promise.reject(badChatText('open'))
+      // An older app would open it without the text and say that it did. No warning: it fails here by itself.
+      const old = older(9, 'iii.chat.open: a text')
+      if (old) return Promise.reject(old)
+    }
+    return request(METHOD.chatOpen, args({ session, text })).then((v) => field<boolean>('opened', false)(v) === true)
   },
 }
 
@@ -561,6 +796,80 @@ const mic: Mic = {
   },
 }
 
+// <files> Left out of the bundle of an app that never asks for files (build.mjs).
+
+/** The engine was away for a moment: sending goes on after it. */
+const AWAY = /^(connection_lost|timeout|not_connected)$/
+
+/** A file as the host told of it, with what the script does with it. No name in what it says: that goes in the log. */
+function pickedFile(told: PickedFile): PickedFile {
+  const { id, size } = told
+  /** Where the next piece begins, as the host said last. */
+  let sent = 0
+  /** What got the pieces up to there: another target has none of them. */
+  let sentTo = ''
+  let sending = false
+  let dropped = false
+  let wake: (() => void) | undefined
+  return {
+    ...told,
+    async sendTo<T>(target: FileTarget, opts?: SendOptions) {
+      checkOwn('call', target?.fn)
+      if (sending) throw new IiiError('busy', `iii.files: file ${id} is being sent`)
+      const to = { fn: target.fn, args: target.args ?? {} }
+      const now = JSON.stringify(to)
+      if (now !== sentTo) sent = 0
+      sentTo = now
+      sending = true
+      let tries = 0
+      try {
+        for (;;) {
+          try {
+            const answered = await request(METHOD.filesSend, { id, to, offset: sent })
+            tries = 0
+            sent = field('sent', size)(answered)
+            run(() => opts?.onProgress?.(size ? sent / size : 1))
+            if (sent >= size) return field('answer', null)(answered) as T
+          } catch (err) {
+            if (!AWAY.test((err as IiiError).code) || (tries > 2 && !dropped)) throw err
+            const ms = 1000 << tries++
+            // Dropped before this was heard of: nothing to wait for.
+            if (!dropped)
+              await new Promise<void>((done) => {
+                wake = done
+                setTimeout(done, ms)
+              })
+          }
+          if (dropped) throw new IiiError('cancelled', `iii.files: file ${id} was dropped`)
+        }
+      } finally {
+        sending = false
+      }
+    },
+    drop() {
+      if (dropped) return
+      dropped = true
+      notify(METHOD.filesDrop, { id })
+      wake?.()
+    },
+  }
+}
+
+const files: Files = {
+  async pick(opts) {
+    const old = older(11, 'iii.files')
+    if (old) throw old
+    const max = within(opts?.max, 1, LIMITS.maxFilesPicked)
+    const maxBytes = within(opts?.maxBytes, 1, LIMITS.maxFileBytes)
+    const told = await request(METHOD.filesPick, args({ accept: opts?.accept, max, maxBytes, preview: opts?.preview }))
+    return {
+      files: field<PickedFile[]>('files', [])(told).map(pickedFile),
+      refused: field<RefusedFile[]>('refused', [])(told),
+    }
+  },
+}
+// </files>
+
 const URL_SCHEMES = /^(https?|mailto):/i
 
 export const iii: Iii = {
@@ -601,28 +910,37 @@ export const iii: Iii = {
   ui,
   chat,
   mic,
+  // <files>
+  files,
+  // </files>
   clipboard: {
     writeText(text) {
       return request(METHOD.clipboardWrite, { text: String(text) }).then(() => undefined)
     },
+    async writeFile(file, as) {
+      if (as !== 'image' && as !== 'text') {
+        throw new IiiError('invalid', "iii.clipboard.writeFile: as is 'image' or 'text'")
+      }
+      await request(METHOD.clipboardWrite, { file: fileOf('iii.clipboard.writeFile', file), as })
+    },
   },
   openUrl(url) {
-    if (!URL_SCHEMES.test(String(url))) {
-      return Promise.reject(new IiiError('forbidden', `openUrl only opens http, https and mailto URLs (not ${url})`))
+    const own = `iii://${iii.app.ns}/`
+    if (!URL_SCHEMES.test(String(url)) && !String(url).startsWith(own)) {
+      return Promise.reject(
+        new IiiError('forbidden', `openUrl only opens http, https and mailto URLs, and ${own}… (not ${url})`),
+      )
     }
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },
-  share(item) {
-    const fields =
-      'data' in item
-        ? { data: item.data, mime: item.mime, filename: item.filename }
-        : { text: item.text, title: (item as ShareText).title }
-    return request(METHOD.share, args(fields)).then(() => undefined)
+  async share(item) {
+    const it: Partial<ShareText & ShareFile & ShareHostFile> = item ?? {}
+    const words = it.text !== undefined && it.data === undefined && it.file === undefined
+    await request(METHOD.share, words ? args({ text: it.text, title: it.title }) : sent('iii.share', it))
   },
-  saveFile(file) {
-    return request(METHOD.saveFile, { data: file.data, mime: file.mime, filename: file.filename }).then((v) => ({
-      path: String(field<string>('path', '')(v)),
-    }))
+  async saveFile(item) {
+    const saved = await request(METHOD.saveFile, sent('iii.saveFile', item ?? {}))
+    return { path: String(field<string>('path', '')(saved)) }
   },
   storage,
   reportError(error, opts) {

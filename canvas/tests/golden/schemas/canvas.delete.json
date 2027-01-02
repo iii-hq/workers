@@ -1,37 +1,35 @@
 {
-  "description": "Delete a stored canvas by its stable 8-character id. Deleting an unknown id is not an error: the response reports deleted=false instead.",
+  "description": "Deletes a canvas with its folder: screens, rounds and notes. Only a person does this; to put one away there is canvas::update with `archived`.",
   "function_id": "canvas::delete",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "properties": {
-      "id": {
-        "description": "Stable 8-character canvas id.",
+      "canvas_id": {
         "type": "string"
       }
     },
     "required": [
-      "id"
+      "canvas_id"
     ],
-    "title": "Request",
+    "title": "DeleteRequest",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
-      "deleted": {
-        "description": "`true` when a record existed and was removed; `false` for an unknown id.",
-        "type": "boolean"
+      "canvas_id": {
+        "type": "string"
       },
-      "id": {
-        "description": "The id the call asked to delete.",
+      "title": {
         "type": "string"
       }
     },
     "required": [
-      "deleted",
-      "id"
+      "canvas_id",
+      "title"
     ],
-    "title": "Response",
+    "title": "DeleteResponse",
     "type": "object"
   }
 }

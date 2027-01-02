@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-http"
-version = "0.23.10"
+version = "0.23.12"
 edition = "2024"
 description = "HTTP server worker for iii — serves the routes declared by observers of http::on-request"
 license = "Apache-2.0"
@@ -46,6 +46,10 @@ tower-http = { version = "0.6", features = ["cors", "limit"] }
 futures = "0.3"
 uuid = { version = "1", features = ["v4"] }
 dashmap = "6"
+
+# The musl build's allocator (src/main.rs). `no_thp`: it does not ask for huge pages, as in the engine.
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 
 [dev-dependencies]
 # Local fake engine/channel transport; same version already resolved by iii-sdk.

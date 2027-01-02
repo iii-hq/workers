@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) or the environment's machines stream (kind machines: a snapshot on every change, scaling steps). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.",
+  "description": "The page's own: open a deployment's events (kind deployment, with deployment_id: stages, log lines, statuses) the environment's machines stream (kind machines: a snapshot on every change, scaling steps) or what happens in the environment (kind environment: its deployments and what is broken). Returns {follow_id}; every event reaches iii-cloud::on-stream with that follow_id. Ends by itself with the deployment's terminal status, when the stream ends and after 30 minutes. Agents never call it.",
   "function_id": "iii-cloud::stream::follow",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -18,6 +18,13 @@
             "description": "The environment's machines: a snapshot on every change, and scaling steps.",
             "enum": [
               "machines"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What happens in the environment: its deployments, and what iii cloud finds broken.",
+            "enum": [
+              "environment"
             ],
             "type": "string"
           }

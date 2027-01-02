@@ -35,6 +35,27 @@ pub const STEER_DESC: &str = "Internal: a message sent while a Chat turn runs, t
      Code at once so its model reads it at its next step (chat-harnesses H24); refused, the \
      harness queues it for after the turn.";
 
+pub const ADOPT_ID: &str = "claude-code::harness::adopt";
+pub const ADOPT_DESC: &str = "Internal: binds a new Chat conversation to a session of Claude \
+     Code's own on this computer, which its next message resumes; until then the conversation \
+     shows what happens in it. With `history`, its earlier messages are written into the \
+     conversation first.";
+
+pub const TERMINALS_LIST_ID: &str = "claude-code::terminals::list";
+pub const TERMINALS_LIST_DESC: &str = "Internal: the Claude Code sessions open in a terminal of \
+     this computer that no conversation continues and the person was not asked about, newest \
+     first. claude-code::harness::adopt, through the ADE's import, continues one.";
+
+pub const TERMINALS_SET_ID: &str = "claude-code::terminals::set";
+pub const TERMINALS_SET_DESC: &str = "Internal: keeps what the person answered: `dismiss`, the \
+     sessions not to ask about again, and `ask`, whether to ask about new ones at all. Answers \
+     what claude-code::terminals::list does.";
+
+pub const TERMINALS_ON_CHANGED_ID: &str = "claude-code::terminals::on-changed";
+pub const TERMINALS_ON_CHANGED_DESC: &str = "Internal: what claude-code::terminals::list answers \
+     changed: read it again. Looked for every two seconds while someone observes this. Only this \
+     worker calls it.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -99,8 +120,21 @@ pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that app
      ends; state active | removing), local (This project · this machine: \
      .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the \
      conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, \
-     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app? }. Also mode (the \
+     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app?, kind? \
+     (peer_messages: other conversations' messages, held-messages §3) }. Also mode (the \
      conversation's Claude Code permission mode) and directories (its added folders).";
+
+pub const PERMISSIONS_CHECK_ID: &str = "claude-code::permissions::check";
+pub const PERMISSIONS_CHECK_DESC: &str = "Internal, read-only: whether a claude-code conversation \
+     could make a call now without asking (chat-harnesses H38), for the iii side chat that consults \
+     it. { session_id, tool: Bash | Read | Grep | Glob | Edit | WebFetch, input: Bash { argv: the \
+     words the program gets, cwd? }, Read, Grep, Glob and Edit { file_path }, WebFetch { url }, \
+     allow?: rules the person gave that side chat } answers { decision: allow | deny | ask, reads: \
+     it changes nothing, reason?, card?: the permission object of a card (ask), rule?: the rule \
+     that would allow this call alone from now on (ask), leaves_out?: files and folders (`…/`) a \
+     Grep must leave out, runs?: the words a Bash must run in place of its own }. In Claude Code's \
+     order (deny, ask, allow, mode); what it cannot tell, a hook's answer or the auto mode's \
+     classifier, is ask.";
 
 pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
 pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule that \
@@ -117,6 +151,23 @@ pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission car
      Claude Code's terminal again after its relay failed (the card's Try again). Answers { \
      state: applied | failed }; the card's relay state follows through harness::ask::relay. \
      Error not_found when no answer to that card waits to be given.";
+
+pub const INBOX_GET_ID: &str = "claude-code::inbox::get";
+pub const INBOX_GET_DESC: &str = "Internal: whether what other Claude Code sessions send reaches \
+     Claude without the person's review (held-messages §4), in every conversation of this \
+     computer: Claude Code's own crossSessionInbound setting, read in the user settings of every \
+     Claude Code folder known here (the main one and each account's). Answers { v, always: all \
+     of them accept, value: accept | hold | refuse | null (accept with always false: some \
+     accept and some do not), locked: null | { text } (the organization's settings decide) }. \
+     Error invocation_failed when one of the files cannot be read.";
+
+pub const INBOX_SET_ID: &str = "claude-code::inbox::set";
+pub const INBOX_SET_DESC: &str = "Internal: turns claude-code::inbox::get's always on (writes \
+     accept in each of those files, or in none when one cannot be written; Claude Code delivers \
+     what it holds at once) or off (removes the key where it is accept; a hold or refuse the \
+     person wrote stays). Every other byte of a file stays, and a link is written at its target. \
+     Answers the state read back. Errors: locked, and invocation_failed when a file could not be \
+     read or written (after off, that one may still accept).";
 
 pub const TERMINAL_NEEDS_ID: &str = "claude-code::terminal::needs";
 pub const TERMINAL_NEEDS_DESC: &str = "Internal: each time Claude Code waited on the person \
@@ -228,11 +279,60 @@ pub struct NeedsAnswer {
     pub file: String,
 }
 
+/// `claude-code::inbox::set`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InboxSetRequest {
+    /// Messages from other conversations reach Claude without the person's
+    /// review.
+    pub always: bool,
+}
+
+/// The answer of `claude-code::inbox::*`, for the schemas the functions
+/// register (built as JSON by `inbox.rs`).
+pub mod inbox_shape {
+    #![allow(dead_code)]
+
+    use schemars::JsonSchema;
+
+    #[derive(JsonSchema)]
+    pub struct Locked {
+        /// Why it cannot change, for the person.
+        pub text: String,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct InboxAnswer {
+        /// 1
+        pub v: u32,
+        pub always: bool,
+        /// accept | hold | refuse
+        pub value: Option<String>,
+        pub locked: Option<Locked>,
+    }
+}
+
 /// `claude-code::permissions::list`'s request.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PermissionsListRequest {
     /// The conversation's iii session (a sub-agent's names its parent's rules).
     pub session_id: String,
+}
+
+/// `claude-code::permissions::check`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PermissionsCheckRequest {
+    /// The conversation's iii session.
+    pub session_id: String,
+    /// Bash | Read | Grep | Glob | Edit | WebFetch
+    pub tool: String,
+    /// The tool's input: `{ argv, cwd? }` (the words the program gets, with
+    /// no shell between), `{ file_path }` or `{ url }` (a plain GET that
+    /// follows no redirect).
+    pub input: Value,
+    /// Rules the person gave the asker, beside the conversation's
+    /// (`Bash(npm test)`).
+    #[serde(default)]
+    pub allow: Vec<String>,
 }
 
 /// `claude-code::permissions::remove`'s request.
@@ -272,6 +372,10 @@ pub mod permissions_shape {
         pub at_ms: Option<u64>,
         /// A local rule the Chat did not add.
         pub outside_app: Option<bool>,
+        /// A conversation rule that is no permission: peer_messages (what
+        /// other conversations of this computer send is delivered without
+        /// the person's review; removed at once).
+        pub kind: Option<String>,
     }
 
     #[derive(JsonSchema)]
@@ -293,6 +397,26 @@ pub mod permissions_shape {
         /// default | acceptEdits | plan | auto | bypassPermissions
         pub mode: String,
         pub directories: Vec<String>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct CheckAnswer {
+        /// allow | deny | ask
+        pub decision: String,
+        /// It changes nothing.
+        pub reads: bool,
+        /// Why not allow.
+        pub reason: Option<String>,
+        /// ask: the permission object of a card.
+        pub card: Option<serde_json::Value>,
+        /// ask: the rule that would allow this call alone from now on.
+        pub rule: Option<String>,
+        /// Grep: files and folders (`…/`) under the folder that the
+        /// conversation may not read. The search runs only without them.
+        pub leaves_out: Option<Vec<String>>,
+        /// Bash: the words that must run in place of its own: the same
+        /// command, with what it would read or run besides turned off.
+        pub runs: Option<Vec<String>>,
     }
 
     #[derive(JsonSchema)]
@@ -338,6 +462,9 @@ pub struct Capabilities {
     pub model: bool,
     pub effort: bool,
     pub attachments: bool,
+    /// `@attachment(id="…")` in a message's words is read as the file's name
+    /// (`cli/attachments/named.rs`).
+    pub attachment_mentions: bool,
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
@@ -349,6 +476,9 @@ pub struct Capabilities {
     /// A message sent while a turn runs goes into it
     /// (`claude-code::harness::steer`).
     pub steer: bool,
+    /// What was said aloud in the conversation reaches Claude Code beside the
+    /// next message, as a turn's `said`.
+    pub said: bool,
     /// The conversation's background shells and monitors
     /// (`claude-code::background::*`, H26).
     pub background: bool,
@@ -360,6 +490,17 @@ pub struct Capabilities {
     /// person's own conversations (`cli/delegated.rs`). The harness starts a
     /// sub-agent only in a harness that declares it.
     pub delegation: bool,
+    /// Its conversations have side chats, iii sessions that may do what the
+    /// conversation may (`claude-code::permissions::check`, chat-harnesses
+    /// H34, H38).
+    pub side_chats: bool,
+    /// Claude Code is told a turn's `instructions` (chat-harnesses Part 9,
+    /// H47).
+    pub instructions: bool,
+    /// The iii functions of a conversation with limits (`limited: true` in
+    /// its turns) are held to them: `harness::limits::check` judges each
+    /// shell command that calls one (chat-harnesses Part 9, H53).
+    pub limits: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -399,12 +540,31 @@ pub struct TurnRequest {
     /// person answers its cards (`delegated.rs`).
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// What the conversation's client tells the agent about it, for the
+    /// system prompt; on every turn of it.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// The conversation has limits: the harness judges each iii call of its
+    /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
+    #[serde(default)]
+    pub limited: bool,
+    /// A person wrote `message`; said in a conversation with limits alone,
+    /// where any other one is no command of Claude Code's and answers no card.
+    #[serde(default)]
+    pub person: bool,
+    /// What was said aloud in the conversation before `message`, for Claude
+    /// Code to know: never typed.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// Whether the worker took the turn.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+    /// Why it was not taken, as the person reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A message sent while the turn `turn_id` runs.
@@ -419,6 +579,12 @@ pub struct SteerRequest {
     /// The transcript entry the harness appends for `message` once it is
     /// taken.
     pub user_entry_id: String,
+    /// As a turn's.
+    #[serde(default)]
+    pub person: bool,
+    /// As a turn's.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// Whether the message went into the turn.
@@ -467,6 +633,66 @@ pub struct AnswerResponse {
     pub delivered: bool,
 }
 
+/// The session a new conversation continues.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AdoptRequest {
+    pub session_id: String,
+    /// Claude Code's own session id.
+    pub agent_session_id: String,
+    /// The folder the session was started in, where the conversation resumes
+    /// it.
+    pub cwd: String,
+    /// Write the session's earlier messages into the conversation, when it
+    /// has no message yet.
+    #[serde(default)]
+    pub history: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AdoptResponse {
+    Adopted {
+        /// Only when `history` was asked for.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history: Option<AdoptHistory>,
+        /// The person's and Claude's messages written, those with words.
+        messages: usize,
+        /// The results of commands and other calls written.
+        commands: usize,
+        /// The person's first message, on one line.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        first_message: Option<String>,
+    },
+    Refused {
+        reason: AdoptRefusal,
+        /// Why, for the person.
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptHistory {
+    Loaded,
+    /// The conversation had messages already.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptRefusal {
+    /// Not a Claude Code session id.
+    InvalidId,
+    /// The folder is not there.
+    NoFolder,
+    /// Claude Code has no messages of it here.
+    CannotResume,
+    /// The conversation ran already.
+    Started,
+    /// Another conversation continues the session.
+    InUse,
+}
+
 /// `harness::harnesses::models`' rows: one provider row (`claude-code`,
 /// with the person's default model and effort) and its models.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -498,6 +724,40 @@ pub struct SessionDeleted {
     #[serde(default)]
     pub output: Option<Value>,
 }
+
+/// The sessions in terminals to ask the person about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TerminalSessions {
+    /// Whether the person is asked about new sessions; off, none is listed.
+    pub ask: bool,
+    pub sessions: Vec<TerminalSession>,
+}
+
+/// A Claude Code session open in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct TerminalSession {
+    /// Claude Code's own session id.
+    pub agent_session_id: String,
+    /// Claude Code's name for it, else the start of the person's first prompt.
+    pub title: String,
+    pub cwd: String,
+    pub started_at_ms: u64,
+}
+
+/// What the person answered about the sessions in their terminals.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TerminalsSetRequest {
+    /// Claude Code's own ids of the sessions not to ask about again.
+    #[serde(default)]
+    pub dismiss: Vec<String>,
+    /// Whether to ask about new sessions; as it is when absent.
+    #[serde(default)]
+    pub ask: Option<bool>,
+}
+
+/// The event of a change: it says only that the list changed.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsChanged {}
 
 /// The conversations this worker runs.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -791,6 +1051,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
+        spec::<AdoptRequest, AdoptResponse>(ADOPT_ID, ADOPT_DESC),
         spec::<NoInput, ModelList>(MODELS_ID, MODELS_DESC),
         spec::<NoInput, CommandList>(COMMANDS_ID, COMMANDS_DESC),
         spec::<SessionDeleted, ()>(ON_SESSION_DELETED_ID, ON_SESSION_DELETED_DESC),
@@ -815,6 +1076,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_LIST_ID,
             PERMISSIONS_LIST_DESC,
         ),
+        spec::<PermissionsCheckRequest, permissions_shape::CheckAnswer>(
+            PERMISSIONS_CHECK_ID,
+            PERMISSIONS_CHECK_DESC,
+        ),
         spec::<PermissionsRemoveRequest, permissions_shape::RemoveAnswer>(
             PERMISSIONS_REMOVE_ID,
             PERMISSIONS_REMOVE_DESC,
@@ -823,9 +1088,17 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_RETRY_RELAY_ID,
             PERMISSIONS_RETRY_RELAY_DESC,
         ),
+        spec::<NoInput, inbox_shape::InboxAnswer>(INBOX_GET_ID, INBOX_GET_DESC),
+        spec::<InboxSetRequest, inbox_shape::InboxAnswer>(INBOX_SET_ID, INBOX_SET_DESC),
         spec::<NeedsRequest, NeedsAnswer>(TERMINAL_NEEDS_ID, TERMINAL_NEEDS_DESC),
         spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
         spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),
+        spec::<NoInput, TerminalSessions>(TERMINALS_LIST_ID, TERMINALS_LIST_DESC),
+        spec::<TerminalsSetRequest, TerminalSessions>(TERMINALS_SET_ID, TERMINALS_SET_DESC),
+        spec::<TerminalsChanged, TerminalsChanged>(
+            TERMINALS_ON_CHANGED_ID,
+            TERMINALS_ON_CHANGED_DESC,
+        ),
     ]
 }
 

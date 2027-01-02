@@ -1,6 +1,6 @@
 {
   "name": "@iii-dev/native-ui",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "SDK for a worker's native app in the iii app: TSX on a solid-js/universal renderer that turns into the json-v0 ops the app draws as Jetpack Compose and SwiftUI, the capability object, the bundle build and a QuickJS test harness. Linked by workspace:* inside this repository and published to npm by .github/workflows/publish-npm-packages.yml.",
   "license": "Apache-2.0",
   "repository": {
@@ -27,6 +27,22 @@
       "types": "./src/testing/index.d.mts",
       "default": "./src/testing/index.mjs"
     },
+    "./surface": {
+      "types": "./src/surface.d.mts",
+      "default": "./src/surface.mjs"
+    },
+    "./parts": {
+      "types": "./src/parts.d.mts",
+      "default": "./src/parts.mjs"
+    },
+    "./mosaic": {
+      "types": "./src/mosaic.d.mts",
+      "default": "./src/mosaic.mjs"
+    },
+    "./face": {
+      "types": "./src/face.d.mts",
+      "default": "./src/face.mjs"
+    },
     "./catalog.json": "./catalog.json",
     "./tsconfig.app.json": "./tsconfig.app.json",
     "./tsconfig.test.json": "./tsconfig.test.json"
@@ -50,6 +66,8 @@
     "build:catalog3": "node examples/catalog3/build.mjs",
     "build:catalog5": "node examples/catalog5/build.mjs",
     "build:catalog6": "node examples/catalog6/build.mjs",
+    "build:catalog7": "node examples/catalog7/build.mjs",
+    "build:catalog8": "node examples/catalog8/build.mjs",
     "build:widgets": "node examples/widgets/build.mjs"
   },
   "dependencies": {

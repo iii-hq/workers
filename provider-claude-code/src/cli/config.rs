@@ -200,6 +200,16 @@ impl Config {
     pub fn attach_dir(&self) -> PathBuf {
         self.state_dir.join("attachments")
     }
+    /// Claude Code's folder for its sessions' scratchpads. Tests have one of
+    /// their own: the person's has the sessions running on this computer.
+    pub fn claude_tmp(&self) -> PathBuf {
+        if cfg!(test) {
+            return self.state_dir.join("tmp");
+        }
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        PathBuf::from(format!("/tmp/claude-{uid}"))
+    }
     pub fn tls_dir(&self) -> PathBuf {
         self.state_dir.join("tls")
     }

@@ -685,6 +685,14 @@
         ],
         "type": "string"
       },
+      "ExposeMode": {
+        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
+        "enum": [
+          "agent_call",
+          "native"
+        ],
+        "type": "string"
+      },
       "FinishedTodo": {
         "description": "A list the session finished, kept after the agent writes the next one.",
         "properties": {
@@ -703,6 +711,64 @@
           "finished_at_ms",
           "items"
         ],
+        "type": "object"
+      },
+      "FunctionPolicy": {
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).\n\nA call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.",
+        "properties": {
+          "allow": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ask": {
+            "description": "Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ask_each": {
+            "description": "Functions reached by `allow` or `ask` that ask at every call, with no way to always allow them. It grants nothing by itself.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deny": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expose": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ExposeMode"
+              }
+            ],
+            "default": "agent_call"
+          },
+          "rev": {
+            "description": "Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: over a conversation's that asks and has a number, one with a lower number, or with none, changes nothing. It is a small counter of whoever owns the policy, from 1 on, and never a clock: any other sender's would be behind it for good.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "unheld": {
+            "description": "Whoever sends this knows that the conversation's harness may not hold it to a policy that asks, and has the message go there all the same. Without it, a harness that does not declare `limits` gets no message under such a policy (`limits_not_held`). To say only where the person was told so. iii holds every policy, whatever this says.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "FunctionResultMessage": {
@@ -772,6 +838,32 @@
           "tokens"
         ],
         "type": "object"
+      },
+      "NotReady": {
+        "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
+        "oneOf": [
+          {
+            "description": "The provider's usage limit.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
@@ -847,6 +939,18 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "carry_on": {
+            "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
+            "type": "boolean"
+          },
+          "carry_on_at": {
+            "description": "When that was asked (epoch ms). Unlike `queued_at` it stays when the queue is reordered.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "channel": {
             "anyOf": [
               {
@@ -872,6 +976,17 @@
           "queued_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Sender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The chat whose agent sent it; absent when none is known to have."
           },
           "session_id": {
             "type": "string"
@@ -959,6 +1074,34 @@
             "type": "string"
           }
         ]
+      },
+      "Sender": {
+        "additionalProperties": true,
+        "description": "Who sent a message or stopped a run, when no person at this chat did. Every field but `kind` is optional so a kind this version does not know still reads.",
+        "properties": {
+          "kind": {
+            "description": "`session`: the agent of a chat. Ignore a kind you do not know.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "`session`: that chat's id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "`session`: that chat's title at the time. Only for a chat that is gone; show the live title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
       },
       "SkipPermissionsSource": {
         "description": "Which level decided a turn's setting.",
@@ -1128,7 +1271,11 @@
             ]
           },
           "returnable": {
-            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No. In any conversation; what else is here counts in side chats alone.",
+            "type": "boolean"
+          },
+          "settles": {
+            "description": "The person may still be speaking: until `harness::side-chat::settle` names this message, its turn only reads, asks the person nothing, and `harness::side-chat::take-back` can take it back. Needs an `idempotency_key`; a side chat of another harness's conversation only.",
             "type": "boolean"
           }
         },
@@ -1239,7 +1386,7 @@
           },
           "observing": {
             "default": false,
-            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
+            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running. Also true while the session waits for its usage limit (`waiting_for_limit`), or its provider (`waiting_for_provider`), and carries on by itself: a `failed` turn is not the outcome then.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
             "type": "boolean"
           },
           "open_asks": {
@@ -1311,6 +1458,18 @@
               "null"
             ]
           },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Sender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The chat whose agent stopped the turn, `{ kind: \"session\", session_id, title }`; also while the turn is still stopping. Absent when a person did, and when nobody knows who. Lean and verbose."
+          },
           "todo": {
             "anyOf": [
               {
@@ -1350,6 +1509,30 @@
               "integer",
               "null"
             ]
+          },
+          "waiting_for_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The failed turn hit its provider's usage limit, and the session carries on by itself: until when it waits. The turn is then not the run's outcome; without this field it is. Lean and verbose."
+          },
+          "waiting_for_provider": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The same for a provider that gave no answer, or wants a new sign-in, when the send asked to be carried on (`options.carry_on`). Lean and verbose."
           }
         },
         "required": [
@@ -1477,7 +1660,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone; for a provider's own code, that it wants a new sign-in."
           },
           "retryable": {
             "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
@@ -1509,6 +1692,10 @@
               "null"
             ]
           },
+          "signed_out": {
+            "description": "The provider wants a new sign-in, whatever code it says so with.",
+            "type": "boolean"
+          },
           "usage_limit": {
             "description": "The Claude Code account reached its plan's usage limit.",
             "type": "boolean"
@@ -1526,6 +1713,18 @@
       "TurnOpts": {
         "description": "What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.",
         "properties": {
+          "carry_on": {
+            "description": "`options.carry_on` of the turn's message.",
+            "type": "boolean"
+          },
+          "carry_on_at": {
+            "description": "When that was asked last (epoch ms): what somebody ended since then is over.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cwd": {
             "description": "The session's working folder (`options.metadata.fs_scope.root`).",
             "type": [
@@ -1533,11 +1732,33 @@
               "null"
             ]
           },
+          "instructions": {
+            "description": "`options.system_prompt`, for a harness that declares `instructions`: what its agent is told beside its own system prompt. The conversation's later turns keep it until a send brings another (chat-harnesses H47).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`options.functions` when it asks the person: the conversation's limits, which stay with it as an iii conversation's do. The worker gets `limited: true` for them and asks `harness::limits::check`."
+          },
           "model": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "news": {
+            "description": "`carry_on` is there only because the message is news: no send asked for it.",
+            "type": "boolean"
           },
           "parent_session_id": {
             "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",
@@ -1545,6 +1766,10 @@
               "string",
               "null"
             ]
+          },
+          "person": {
+            "description": "The turn's message is a person's own (`send::written_by_a_person`). The worker is told in a conversation with limits, where any other message may not be a command of its agent's (`!ls`, `/login`).",
+            "type": "boolean"
           },
           "provider": {
             "type": [
@@ -1673,6 +1898,74 @@
           "user"
         ],
         "type": "string"
+      },
+      "WaitingForLimit": {
+        "description": "What `harness::status` says of a chat that carries on by itself.",
+        "properties": {
+          "provider_named": {
+            "description": "The provider named that time. False: the chat tries again after 2, 5 and 15 minutes, and one a send asked to carry on after 30 and then every hour, for a day.",
+            "type": "boolean"
+          },
+          "since_ms": {
+            "description": "When the chat began to wait (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tries": {
+            "description": "How often it has tried again in vain.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it starts next (epoch ms). A try the limit refuses moves it; in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider_named",
+          "since_ms",
+          "tries",
+          "until_ms"
+        ],
+        "type": "object"
+      },
+      "WaitingForProvider": {
+        "description": "What `harness::status` says of a chat that carries on by itself once its provider answers, or somebody has signed in.",
+        "properties": {
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NotReady"
+              }
+            ],
+            "description": "`provider_away` or `signed_out`."
+          },
+          "since_ms": {
+            "description": "When the chat began to wait (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tries": {
+            "description": "How often it has tried again in vain: 0 after the first failure.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it tries next (epoch ms); in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "since_ms",
+          "tries",
+          "until_ms"
+        ],
+        "type": "object"
       }
     },
     "title": "Nullable_StatusReport"

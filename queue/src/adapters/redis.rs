@@ -41,6 +41,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::adapter::{QueueAdapter, QueueMessage, TopicInfo};
+use crate::config::broker_address;
+use crate::stamp::Stamp;
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
@@ -51,6 +53,9 @@ const DEFAULT_REDIS_URL: &str = "redis://localhost:6379";
 /// Verbatim engine error string
 /// (`engine/src/workers/queue/adapters/redis_adapter.rs:338` etc.).
 const DLQ_NOT_SUPPORTED: &str = "RedisAdapter does not support DLQ operations (pub/sub only)";
+
+/// Where a message's stamp is, beside its trace and its data.
+const STAMP_KEY: &str = "stamp";
 
 pub struct RedisAdapter {
     publisher: Arc<Mutex<ConnectionManager>>,
@@ -79,10 +84,13 @@ impl RedisAdapter {
             anyhow::anyhow!(
                 "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",
                 DEFAULT_REDIS_CONNECTION_TIMEOUT,
-                redis_url
+                broker_address(&redis_url)
             )
         })?
-        .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {}: {}", redis_url, e))?;
+        .map_err(|e| {
+            let address = broker_address(&redis_url);
+            anyhow::anyhow!("Failed to connect to Redis at {address}: {e}")
+        })?;
 
         Ok(Self {
             publisher: Arc::new(Mutex::new(manager)),
@@ -124,6 +132,7 @@ impl QueueAdapter for RedisAdapter {
         data: Value,
         traceparent: Option<String>,
         baggage: Option<String>,
+        stamp: Option<Stamp>,
     ) {
         let topic = topic.to_string();
         let publisher = Arc::clone(&self.publisher);
@@ -132,14 +141,18 @@ impl QueueAdapter for RedisAdapter {
 
         // Wrap data in an envelope that includes trace context — kept
         // exactly like the engine even though nothing here parents a span
-        // off of it (see module doc).
-        let envelope = serde_json::json!({
+        // off of it (see module doc). The stamp is beside the two, and a
+        // version that doesn't know it still finds the data.
+        let mut envelope = serde_json::json!({
             "__trace": {
                 "traceparent": traceparent,
                 "baggage": baggage,
             },
             "data": data,
         });
+        if let Some(stamp) = &stamp {
+            envelope[STAMP_KEY] = stamp.metadata();
+        }
 
         let json = match serde_json::to_string(&envelope) {
             Ok(json) => json,
@@ -238,7 +251,7 @@ impl QueueAdapter for RedisAdapter {
                 // object AND "data" is present, so payloads that merely
                 // contain a "__trace" key are not silently clobbered — same
                 // guard as the engine.
-                let (data, traceparent, baggage) =
+                let (data, traceparent, baggage, stamp) =
                     if parsed.get("__trace").and_then(|v| v.as_object()).is_some()
                         && parsed.get("data").is_some()
                     {
@@ -252,12 +265,19 @@ impl QueueAdapter for RedisAdapter {
                             .get("baggage")
                             .and_then(|v| v.as_str())
                             .map(|s| s.to_string());
-                        (data, traceparent, baggage)
+                        (data, traceparent, baggage, parsed.get(STAMP_KEY).cloned())
                     } else {
                         // Legacy format or non-envelope payload: use entire
                         // payload as data.
-                        (parsed, None, None)
+                        (parsed, None, None, None)
                     };
+                let stamp: Option<Stamp> = match stamp.map(serde_json::from_value).transpose() {
+                    Ok(stamp) => stamp,
+                    Err(e) => {
+                        tracing::error!(error = %e, topic = %topic_for_task, "Failed to parse the stamp of a message");
+                        continue;
+                    }
+                };
 
                 tracing::debug!(topic = %topic_for_task, subscriber = %subscriber_id_for_task, traceparent = ?traceparent, baggage = ?baggage, "Received message from Redis queue, delivering it");
 
@@ -266,7 +286,8 @@ impl QueueAdapter for RedisAdapter {
                 let topic_for_call = topic_for_task.clone();
 
                 tokio::spawn(async move {
-                    if let Err(e) = subscriber.deliver(invoker.as_ref(), data).await {
+                    let delivered = subscriber.deliver(invoker.as_ref(), data, stamp.as_ref());
+                    if let Err(e) = delivered.await {
                         tracing::error!(
                             error = %e,
                             subscriber = %subscriber.id(),
@@ -340,11 +361,12 @@ impl QueueAdapter for RedisAdapter {
         // RabbitMQ-only feature; the redis pub/sub adapter ignores it, same
         // as the engine.
         _priority: Option<u8>,
+        stamp: Option<Stamp>,
     ) -> anyhow::Result<()> {
         let channel = format!("__queue::{}", queue_name);
         let publisher = Arc::clone(&self.publisher);
 
-        let envelope = serde_json::json!({
+        let mut envelope = serde_json::json!({
             "__trace": {
                 "traceparent": traceparent,
                 "baggage": baggage,
@@ -354,6 +376,9 @@ impl QueueAdapter for RedisAdapter {
             "data": data,
             "namespace": namespace,
         });
+        if let Some(stamp) = &stamp {
+            envelope[STAMP_KEY] = stamp.metadata();
+        }
 
         let json = serde_json::to_string(&envelope).map_err(|err| {
             anyhow::anyhow!("failed to serialize function queue message for '{queue_name}': {err}")
@@ -416,6 +441,27 @@ impl QueueAdapter for RedisAdapter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_failed_connect_has_no_user_and_no_password_in_its_error() {
+        struct Nobody;
+        #[async_trait]
+        impl Invoker for Nobody {
+            async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+        }
+        // Port 1: nothing listens.
+        let url = "redis://user:made-up@127.0.0.1:1".to_string();
+        let connect = RedisAdapter::new(url, Arc::new(Nobody)).await;
+        let error = connect.err().unwrap().to_string();
+        assert!(error.contains("Redis"), "{error}");
+        assert!(error.contains("127.0.0.1:1"), "{error}");
+        assert!(
+            !error.contains("made-up") && !error.contains("user"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn resolve_redis_url_defaults_when_absent() {

@@ -121,6 +121,9 @@ describe('the choice of who listens and who reads', () => {
     expect(takes(accurate)).toBe('1 MB')
     expect(takes(service)).toBeNull()
     expect(takes({ ...service, needs: [{ kind: 'key', provider: 'demo', says: '' }] })).toBe('Needs a key')
+    const worker = { kind: 'worker' as const, worker: 'provider-demo', name: 'Demo', brings: [], says: '' }
+    const states = [{}, { installed: true as const }, { stopped: true as const }]
+    expect(states.map((it) => takes({ ...service, needs: [{ ...worker, ...it }] }))).toEqual(['Not installed', 'Starting', 'Stopped'])
     expect([43_649_301, 670_576_784, 1_432_647_067].map(megabytes)).toEqual(['44 MB', '671 MB', '1.4 GB'])
   })
 

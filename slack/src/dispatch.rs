@@ -1,12 +1,13 @@
 //! Route inbound Slack events and interactions: gate harness turns on explicit
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
-use crate::clients::{approval, slack};
+use crate::access;
+use crate::approvals;
+use crate::attached;
 use crate::deps::Deps;
 use crate::kv::{self, PendingMsg};
 use crate::turn;
 use crate::types::{EventCallback, InteractionPayload, MessageEvent, SlackEvent};
-use serde_json::json;
 
 /// Slack retries a failed delivery for a few minutes; keep the dedupe window a
 /// bit longer, and evict beyond it so the map cannot grow unbounded.
@@ -80,6 +81,7 @@ async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         &thread_ts,
         m.user.as_deref(),
         &text,
+        &m.files,
         &ts,
     )
     .await
@@ -89,8 +91,9 @@ async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
 }
 
 async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
-    // Ignore bot/self messages and edits/joins/etc. (any subtype).
-    if m.bot_id.is_some() || m.subtype.is_some() || is_self(deps, m.user.as_deref()).await {
+    // Ignore bot/self messages and edits/joins/etc.; one with files is a message.
+    let said = m.subtype.as_deref().is_none_or(|kind| kind == "file_share");
+    if m.bot_id.is_some() || !said || is_self(deps, m.user.as_deref()).await {
         return;
     }
     let Some(channel) = m.channel.clone() else {
@@ -109,6 +112,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
             &thread_ts,
             m.user.as_deref(),
             &text,
+            &m.files,
             &ts,
         )
         .await
@@ -123,8 +127,9 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
     if mentions_bot(deps, &text).await {
         return;
     }
-    // With require_mention disabled, every channel message runs a turn.
-    if !deps.cfg().await.require_mention {
+    // With require_mention disabled, every channel message runs a turn; and a turn
+    // that runs is stopped without a mention.
+    if !deps.cfg().await.require_mention || turn::stops(deps, &channel, &thread_ts, &text).await {
         if let Err(e) = turn::handle_addressed(
             deps,
             team,
@@ -132,6 +137,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
             &thread_ts,
             m.user.as_deref(),
             &text,
+            &m.files,
             &ts,
         )
         .await
@@ -148,7 +154,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         &thread_ts,
         PendingMsg {
             user: m.user.clone(),
-            text,
+            text: text + &attached::names(&m.files),
         },
         deps.cfg().await.backfill_max_messages,
     )
@@ -167,73 +173,25 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         return;
     }
     let cfg = deps.cfg().await;
+    if cfg.internal_only {
+        let user = payload.user.as_ref().map(|u| u.id.as_str());
+        let Some(channel) = payload.channel.as_ref().map(|c| c.id.as_str()) else {
+            return;
+        };
+        if let Err(refusal) = access::check(deps, user, channel).await {
+            tracing::info!(channel, ?refusal, "approval refused (internal_only)");
+            let message = payload.message.as_ref().and_then(|m| m.ts.as_deref());
+            access::tell(deps, refusal, user, channel, message.unwrap_or_default()).await;
+            return;
+        }
+    }
+    let message = payload.message.as_ref().and_then(|m| m.ts.as_deref());
     for action in &payload.actions {
         let Some(token) = action.value.clone() else {
             continue;
         };
-        let Some(cb) = kv::load_approval_cb(deps, &token).await else {
-            continue;
-        };
-        let result = match action.action_id.as_str() {
-            "slack_approve" => {
-                approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    true,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            "slack_reject" => {
-                approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    false,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            "slack_approve_always" => {
-                let _ = approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    true,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await;
-                approval::approve_always(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_id,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            _ => continue,
-        };
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "approval resolve failed");
-        }
-        // Clear the buttons.
-        let _ = slack::call(
-            deps,
-            "chat.update",
-            json!({
-                "channel": cb.channel,
-                "ts": cb.message_ts,
-                "text": format!("Approval resolved: {}", action.action_id.trim_start_matches("slack_")),
-                "blocks": [],
-            }),
-        )
-        .await;
-        kv::delete_approval_cb(deps, &token).await;
+        let user = payload.user.as_ref().map(|user| user.id.as_str());
+        approvals::decide(deps, &action.action_id, &token, message, user).await;
     }
 }
 

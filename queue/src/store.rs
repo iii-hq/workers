@@ -41,6 +41,7 @@ use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
 use crate::adapters::builtin::has_envelope;
+use crate::stamp::Stamp;
 use crate::tries::Try;
 
 const STORE_FILE_NAME: &str = "queue_store.json";
@@ -78,6 +79,10 @@ pub struct Job {
     /// `FileStore::open` has read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) written_by: Option<WrittenBy>,
+    /// The conversation that queued it. Not in the payload, which is all that
+    /// a reading shows and that somebody else may have written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stamp: Option<Stamp>,
 }
 
 impl Job {
@@ -169,9 +174,19 @@ pub type FixPayload<'a> = dyn Fn(&Job) -> anyhow::Result<Value> + Send + Sync + 
 #[async_trait]
 pub trait QueueStore: Send + Sync + 'static {
     /// Store what somebody published.
-    async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String>;
+    async fn enqueue(
+        &self,
+        topic: &str,
+        payload: Value,
+        stamp: Option<Stamp>,
+    ) -> anyhow::Result<String>;
     /// Store a call through a named queue: `envelope` is this worker's own.
-    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String>;
+    async fn enqueue_call(
+        &self,
+        queue: &str,
+        envelope: Value,
+        stamp: Option<Stamp>,
+    ) -> anyhow::Result<String>;
     /// Hand out the next ready job, moving it in flight. An error means the
     /// move could not be made durable: no job is handed out and the store is
     /// unchanged.
@@ -262,12 +277,14 @@ pub trait QueueStore: Send + Sync + 'static {
     /// Put a dead letter back in line with the payload `fixed` makes of its
     /// own, as one change: there is no moment with both contents, nor with
     /// neither. `false` when it is not there any more, an error when `fixed`
-    /// refuses: it stays as it was.
+    /// refuses: it stays as it was. With a `stamp` it has that one from then
+    /// on; without, the one it had.
     async fn replace_dlq_message(
         &self,
         _topic: &str,
         _job_id: &str,
         _fixed: &FixPayload<'_>,
+        _stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
         anyhow::bail!("this queue store cannot replace a dead letter")
     }
@@ -349,6 +366,9 @@ enum Mutation {
         job_id: String,
         payload: Value,
         ready_at_ms: u64,
+        /// Of the conversation that wrote the new payload, if one did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<Stamp>,
     },
 }
 
@@ -496,12 +516,22 @@ impl FileStore {
 
 #[async_trait]
 impl QueueStore for InMemoryStore {
-    async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, topic, payload, WrittenBy::Publisher).await
+    async fn enqueue(
+        &self,
+        topic: &str,
+        payload: Value,
+        stamp: Option<Stamp>,
+    ) -> anyhow::Result<String> {
+        enqueue(&self.shared, topic, payload, WrittenBy::Publisher, stamp).await
     }
 
-    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, queue, envelope, WrittenBy::Worker).await
+    async fn enqueue_call(
+        &self,
+        queue: &str,
+        envelope: Value,
+        stamp: Option<Stamp>,
+    ) -> anyhow::Result<String> {
+        enqueue(&self.shared, queue, envelope, WrittenBy::Worker, stamp).await
     }
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -591,8 +621,9 @@ impl QueueStore for InMemoryStore {
         topic: &str,
         job_id: &str,
         fixed: &FixPayload<'_>,
+        stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
-        replace_dlq_message(&self.shared, topic, job_id, fixed).await
+        replace_dlq_message(&self.shared, topic, job_id, fixed, stamp).await
     }
 
     async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
@@ -606,12 +637,22 @@ impl QueueStore for InMemoryStore {
 
 #[async_trait]
 impl QueueStore for FileStore {
-    async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, topic, payload, WrittenBy::Publisher).await
+    async fn enqueue(
+        &self,
+        topic: &str,
+        payload: Value,
+        stamp: Option<Stamp>,
+    ) -> anyhow::Result<String> {
+        enqueue(&self.shared, topic, payload, WrittenBy::Publisher, stamp).await
     }
 
-    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, queue, envelope, WrittenBy::Worker).await
+    async fn enqueue_call(
+        &self,
+        queue: &str,
+        envelope: Value,
+        stamp: Option<Stamp>,
+    ) -> anyhow::Result<String> {
+        enqueue(&self.shared, queue, envelope, WrittenBy::Worker, stamp).await
     }
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -701,8 +742,9 @@ impl QueueStore for FileStore {
         topic: &str,
         job_id: &str,
         fixed: &FixPayload<'_>,
+        stamp: Option<&Stamp>,
     ) -> anyhow::Result<bool> {
-        replace_dlq_message(&self.shared, topic, job_id, fixed).await
+        replace_dlq_message(&self.shared, topic, job_id, fixed, stamp).await
     }
 
     async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
@@ -719,6 +761,7 @@ async fn enqueue(
     topic: &str,
     payload: Value,
     written_by: WrittenBy,
+    stamp: Option<Stamp>,
 ) -> anyhow::Result<String> {
     let now = now_ms();
     let job = Job {
@@ -729,6 +772,7 @@ async fn enqueue(
         ready_at_ms: now,
         tries: Vec::new(),
         written_by: Some(written_by),
+        stamp,
     };
     let id = job.id.clone();
     let mutation = Mutation::Enqueue {
@@ -1044,6 +1088,7 @@ async fn replace_dlq_message(
     topic: &str,
     job_id: &str,
     fixed: &FixPayload<'_>,
+    stamp: Option<&Stamp>,
 ) -> anyhow::Result<bool> {
     {
         let mut data = shared.inner.lock().await;
@@ -1059,6 +1104,7 @@ async fn replace_dlq_message(
             job_id: job_id.to_string(),
             payload: fixed(job)?,
             ready_at_ms: now_ms(),
+            stamp: stamp.cloned(),
         };
         commit(shared, &mut data, &mutation)?;
     }
@@ -1225,11 +1271,16 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             job_id,
             payload,
             ready_at_ms,
+            stamp,
         } => {
             let Some(mut job) = take_dlq_message(data, topic, job_id) else {
                 return;
             };
             job.payload = payload.clone();
+            // Who writes the data is who asks for the call.
+            if stamp.is_some() {
+                job.stamp = stamp.clone();
+            }
             job.attempts = 0;
             job.tries.clear();
             job.ready_at_ms = *ready_at_ms;
@@ -1303,11 +1354,49 @@ fn append_journal(shared: &SharedStore, revision: u64, mutation: &Mutation) -> a
     Ok(())
 }
 
+/// Well above [`crate::functions::MAX_DATA_DEPTH`]: a file written before that
+/// limit can hold deeper jobs. The bound keeps the recursion within a thread's
+/// stack.
+const MAX_STORED_DEPTH: usize = 512;
+
+fn read_stored<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
+    if nesting(bytes) <= MAX_STORED_DEPTH {
+        reader.disable_recursion_limit();
+    }
+    let value = T::deserialize(&mut reader)?;
+    reader.end()?;
+    Ok(value)
+}
+
+/// The most arrays and objects open at once in `json`.
+fn nesting(json: &[u8]) -> usize {
+    let (mut open, mut most) = (0_usize, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for &byte in json {
+        if in_string {
+            in_string = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                open += 1;
+                most = most.max(open);
+            }
+            b']' | b'}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    most
+}
+
 fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
     let snapshot = dir.join(STORE_FILE_NAME);
     let has_snapshot = snapshot.exists();
     let mut data: StoreData = if has_snapshot {
-        serde_json::from_slice(&std::fs::read(snapshot)?)?
+        read_stored(&std::fs::read(snapshot)?)?
     } else {
         StoreData::default()
     };
@@ -1370,7 +1459,7 @@ fn replay_journal(data: &mut StoreData, path: &Path) -> anyhow::Result<()> {
         if line.is_empty() {
             continue;
         }
-        let entry: JournalEntry<Mutation> = match serde_json::from_slice(line) {
+        let entry: JournalEntry<Mutation> = match read_stored(line) {
             Ok(entry) => entry,
             Err(error) if error.is_eof() => {
                 tracing::warn!(path = %path.display(), "ignoring a queue journal line cut short by a failed write or a crash");
@@ -1525,7 +1614,7 @@ mod tests {
     async fn enqueue_dequeue_ack_removes_ready_job() {
         for_each_backend(|store| {
             Box::pin(async move {
-                let id = store.enqueue("demo", json!({"x": 1})).await.unwrap();
+                let id = store.enqueue("demo", json!({"x": 1}), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 assert_eq!(job.id, id);
                 assert_eq!(job.payload, json!({"x": 1}));
@@ -1542,7 +1631,7 @@ mod tests {
     async fn nack_requeues_after_exponential_backoff() {
         for_each_backend(|store| {
             Box::pin(async move {
-                store.enqueue("demo", json!("job")).await.unwrap();
+                store.enqueue("demo", json!("job"), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 // The backoff must dwarf CI scheduling + FileStore persist
                 // stalls: the store reads the wall clock, so if more than the
@@ -1563,7 +1652,7 @@ mod tests {
     async fn exhausted_nack_moves_to_dlq() {
         for_each_backend(|store| {
             Box::pin(async move {
-                store.enqueue("demo", json!("job")).await.unwrap();
+                store.enqueue("demo", json!("job"), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 store.nack("demo", job, 1, 1).await.unwrap();
                 assert!(store.dequeue("demo").await.unwrap().is_none());
@@ -1584,7 +1673,7 @@ mod tests {
         for_each_backend(|store| {
             Box::pin(async move {
                 for n in 0..2 {
-                    store.enqueue("demo", json!(n)).await.unwrap();
+                    store.enqueue("demo", json!(n), None).await.unwrap();
                     let job = store.dequeue("demo").await.unwrap().unwrap();
                     store.nack("demo", job, 1, 1).await.unwrap();
                 }
@@ -1604,7 +1693,7 @@ mod tests {
     async fn redrive_single_dlq_message_operates_by_id() {
         for_each_backend(|store| {
             Box::pin(async move {
-                store.enqueue("demo", json!("a")).await.unwrap();
+                store.enqueue("demo", json!("a"), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 store.nack("demo", job, 1, 1).await.unwrap();
                 let id = store.dlq_messages("demo", 10).await[0].id.clone();
@@ -1621,7 +1710,7 @@ mod tests {
     async fn discard_single_dlq_message_operates_by_id() {
         for_each_backend(|store| {
             Box::pin(async move {
-                store.enqueue("demo", json!("a")).await.unwrap();
+                store.enqueue("demo", json!("a"), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 store.nack("demo", job, 1, 1).await.unwrap();
                 let id = store.dlq_messages("demo", 10).await[0].id.clone();
@@ -1638,9 +1727,12 @@ mod tests {
     async fn topics_and_stats_reflect_depths() {
         for_each_backend(|store| {
             Box::pin(async move {
-                store.enqueue("demo", json!("ready")).await.unwrap();
-                store.enqueue("demo", json!("still-ready")).await.unwrap();
-                store.enqueue("other", json!("ready")).await.unwrap();
+                store.enqueue("demo", json!("ready"), None).await.unwrap();
+                store
+                    .enqueue("demo", json!("still-ready"), None)
+                    .await
+                    .unwrap();
+                store.enqueue("other", json!("ready"), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 store.nack("demo", job, 1, 1).await.unwrap();
                 assert_eq!(store.list_topics().await, vec!["demo", "other"]);
@@ -1675,7 +1767,7 @@ mod tests {
         for_each_backend(|store| {
             Box::pin(async move {
                 assert_signals(&store, "enqueue", async {
-                    store.enqueue("demo", json!("a")).await.unwrap();
+                    store.enqueue("demo", json!("a"), None).await.unwrap();
                 })
                 .await;
                 let job = store.dequeue("demo").await.unwrap().unwrap();
@@ -1685,7 +1777,7 @@ mod tests {
                 .await;
 
                 // The backed-off "a" is skipped; "b" is the ready job.
-                store.enqueue("demo", json!("b")).await.unwrap();
+                store.enqueue("demo", json!("b"), None).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 assert_eq!(job.payload, json!("b"));
                 assert_signals(&store, "requeue", async {
@@ -1718,7 +1810,7 @@ mod tests {
         for_each_backend(|store| {
             Box::pin(async move {
                 assert_eq!(store.next_ready_delay("demo").await, None);
-                store.enqueue("demo", json!("job")).await.unwrap();
+                store.enqueue("demo", json!("job"), None).await.unwrap();
                 assert_eq!(store.next_ready_delay("demo").await, Some(Duration::ZERO));
 
                 let job = store.dequeue("demo").await.unwrap().unwrap();
@@ -1729,7 +1821,7 @@ mod tests {
                     "a backed-off retry is due after its backoff, got {due_in:?}"
                 );
 
-                store.enqueue("demo", json!("ready")).await.unwrap();
+                store.enqueue("demo", json!("ready"), None).await.unwrap();
                 assert_eq!(
                     store.next_ready_delay("demo").await,
                     Some(Duration::ZERO),
@@ -1747,7 +1839,7 @@ mod tests {
         {
             let store = FileStore::open(&dir, 5).await.unwrap();
             store
-                .enqueue("demo", json!({"survives": true}))
+                .enqueue("demo", json!({"survives": true}), None)
                 .await
                 .unwrap();
         }
@@ -1762,8 +1854,8 @@ mod tests {
         let dir = temp_store_dir();
         let first_id = {
             let store = FileStore::open(&dir, 5).await.unwrap();
-            let first_id = store.enqueue("demo", json!("first")).await.unwrap();
-            store.enqueue("demo", json!("second")).await.unwrap();
+            let first_id = store.enqueue("demo", json!("first"), None).await.unwrap();
+            store.enqueue("demo", json!("second"), None).await.unwrap();
             let delivery = store.dequeue("demo").await.unwrap().unwrap();
             assert_eq!(delivery.id, first_id);
             first_id
@@ -1785,7 +1877,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::write(&dir, b"not a directory").unwrap();
 
-        let result = store.enqueue("demo", json!("ghost")).await;
+        let result = store.enqueue("demo", json!("ghost"), None).await;
         assert!(result.is_err());
         assert!(store.dequeue("demo").await.unwrap().is_none());
         assert_eq!(store.topic_stats("demo").await.depth, 0);
@@ -1819,16 +1911,19 @@ mod tests {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         for payload in ["acked", "retried", "requeued", "one", "discarded", "all"] {
-            store.enqueue("demo", json!(payload)).await.unwrap();
+            store.enqueue("demo", json!(payload), None).await.unwrap();
         }
         let mut many = Vec::new();
         for payload in ["first", "second", "third", "fourth"] {
-            store.enqueue("many", json!(payload)).await.unwrap();
+            store.enqueue("many", json!(payload), None).await.unwrap();
             let job = store.dequeue("many").await.unwrap().unwrap();
             many.push(job.id.clone());
             store.nack("many", job, 1, 1).await.unwrap();
         }
-        store.enqueue("other", json!("untouched")).await.unwrap();
+        store
+            .enqueue("other", json!("untouched"), None)
+            .await
+            .unwrap();
 
         let acked = store.dequeue("demo").await.unwrap().unwrap();
         store.ack("demo", &acked.id).await.unwrap();
@@ -1888,8 +1983,8 @@ mod tests {
     async fn torn_final_journal_line_is_ignored_and_the_store_stays_usable() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
-        store.enqueue("demo", json!("first")).await.unwrap();
-        store.enqueue("demo", json!("second")).await.unwrap();
+        store.enqueue("demo", json!("first"), None).await.unwrap();
+        store.enqueue("demo", json!("second"), None).await.unwrap();
         drop(store);
         let mut journal = OpenOptions::new()
             .append(true)
@@ -1900,7 +1995,10 @@ mod tests {
 
         let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(reopened.topic_stats("demo").await.depth, 2);
-        reopened.enqueue("demo", json!("third")).await.unwrap();
+        reopened
+            .enqueue("demo", json!("third"), None)
+            .await
+            .unwrap();
         drop(reopened);
 
         let again = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
@@ -1956,12 +2054,12 @@ mod tests {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         for n in 0..9 {
-            store.enqueue("demo", json!(n)).await.unwrap();
+            store.enqueue("demo", json!(n), None).await.unwrap();
         }
         rotate_journal(&dir, 9).unwrap();
-        store.enqueue("demo", json!(9)).await.unwrap();
+        store.enqueue("demo", json!(9), None).await.unwrap();
         rotate_journal(&dir, 10).unwrap();
-        store.enqueue("demo", json!(10)).await.unwrap();
+        store.enqueue("demo", json!(10), None).await.unwrap();
         drop(store);
 
         let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
@@ -1977,10 +2075,16 @@ mod tests {
     async fn entries_at_or_below_the_snapshot_revision_are_not_applied_twice() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
-        store.enqueue("demo", json!("in snapshot")).await.unwrap();
+        store
+            .enqueue("demo", json!("in snapshot"), None)
+            .await
+            .unwrap();
         // A crash between the snapshot rename and the journal delete.
         write_snapshot(&dir, &state(&store).await).unwrap();
-        store.enqueue("demo", json!("journal only")).await.unwrap();
+        store
+            .enqueue("demo", json!("journal only"), None)
+            .await
+            .unwrap();
         drop(store);
 
         let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
@@ -1999,7 +2103,7 @@ mod tests {
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let snapshot = std::fs::read(dir.join(STORE_FILE_NAME)).unwrap();
         for n in 0..1000 {
-            store.enqueue("demo", json!(n)).await.unwrap();
+            store.enqueue("demo", json!(n), None).await.unwrap();
         }
         assert_eq!(std::fs::read(dir.join(STORE_FILE_NAME)).unwrap(), snapshot);
         let journal = std::fs::read_to_string(dir.join(JOURNAL_FILE_NAME)).unwrap();
@@ -2011,7 +2115,7 @@ mod tests {
     async fn compaction_folds_the_journal_into_the_snapshot_and_skips_when_nothing_moved() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
-        store.enqueue("demo", json!("job")).await.unwrap();
+        store.enqueue("demo", json!("job"), None).await.unwrap();
         store.dequeue("demo").await.unwrap().unwrap();
 
         let revision = compact(&store.shared, &dir, 0).await.unwrap();
@@ -2030,7 +2134,7 @@ mod tests {
     async fn failed_snapshot_keeps_the_segment_and_the_next_compaction_recovers() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
-        store.enqueue("demo", json!("kept")).await.unwrap();
+        store.enqueue("demo", json!("kept"), None).await.unwrap();
         let blocker = dir.join(format!("{STORE_FILE_NAME}.tmp"));
         std::fs::create_dir(&blocker).unwrap();
 
@@ -2057,14 +2161,14 @@ mod tests {
     async fn retried_compaction_keeps_the_segment_a_failed_snapshot_left() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
-        store.enqueue("demo", json!("kept")).await.unwrap();
+        store.enqueue("demo", json!("kept"), None).await.unwrap();
         let blocker = dir.join(format!("{STORE_FILE_NAME}.tmp"));
         std::fs::create_dir(&blocker).unwrap();
 
         assert!(compact(&store.shared, &dir, 0).await.is_err());
         std::fs::write(dir.join(JOURNAL_FILE_NAME), CUT_SHORT_ENTRY).unwrap();
         assert!(compact(&store.shared, &dir, 0).await.is_err());
-        store.enqueue("demo", json!("later")).await.unwrap();
+        store.enqueue("demo", json!("later"), None).await.unwrap();
         drop(store);
         std::fs::remove_dir(&blocker).unwrap();
 
@@ -2082,15 +2186,15 @@ mod tests {
     async fn acknowledged_entries_after_a_write_cut_short_survive_a_restart() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
-        store.enqueue("demo", json!("before")).await.unwrap();
+        store.enqueue("demo", json!("before"), None).await.unwrap();
         let mut journal = OpenOptions::new()
             .append(true)
             .open(dir.join(JOURNAL_FILE_NAME))
             .unwrap();
         journal.write_all(CUT_SHORT_ENTRY).unwrap();
         drop(journal);
-        store.enqueue("demo", json!("after")).await.unwrap();
-        store.enqueue("demo", json!("last")).await.unwrap();
+        store.enqueue("demo", json!("after"), None).await.unwrap();
+        store.enqueue("demo", json!("last"), None).await.unwrap();
         drop(store);
 
         let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
@@ -2126,7 +2230,7 @@ mod tests {
 
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         // Published after the update, in the same words.
-        store.enqueue("turns", call.clone()).await.unwrap();
+        store.enqueue("turns", call.clone(), None).await.unwrap();
         drop(store);
         for _ in 0..2 {
             let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
@@ -2159,7 +2263,7 @@ mod tests {
             "max_retries": 3, "backoff_ms": 1,
         });
         let fixed = store
-            .replace_dlq_message("turns", "dead", &|_| Ok(forged.clone()))
+            .replace_dlq_message("turns", "dead", &|_| Ok(forged.clone()), None)
             .await;
         assert!(fixed.unwrap());
         drop(store);
@@ -2189,6 +2293,7 @@ mod tests {
                     error: "no \"reply\"\u{e9}".to_string(),
                 }],
                 written_by: Some(WrittenBy::Worker),
+                stamp: None,
             },
             retrying: true,
         };
@@ -2213,15 +2318,15 @@ mod tests {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let mut beyond_the_parser_limit = json!(1);
-        for _ in 0..128 {
+        for _ in 0..MAX_STORED_DEPTH {
             beyond_the_parser_limit = json!([beyond_the_parser_limit]);
         }
-        store.enqueue("demo", json!("before")).await.unwrap();
+        store.enqueue("demo", json!("before"), None).await.unwrap();
         store
-            .enqueue("demo", beyond_the_parser_limit)
+            .enqueue("demo", beyond_the_parser_limit, None)
             .await
             .unwrap();
-        store.enqueue("demo", json!("after")).await.unwrap();
+        store.enqueue("demo", json!("after"), None).await.unwrap();
         drop(store);
         let journal = std::fs::read(dir.join(JOURNAL_FILE_NAME)).unwrap();
 
@@ -2267,7 +2372,7 @@ mod tests {
             let dir = temp_store_dir();
             let store = FileStore::open(&dir, 1).await.unwrap();
             for n in 0..10 {
-                store.enqueue("demo", json!(n)).await.unwrap();
+                store.enqueue("demo", json!(n), None).await.unwrap();
             }
             if iteration % 2 == 0 {
                 sleep(Duration::from_millis(1)).await;
@@ -2275,7 +2380,7 @@ mod tests {
                 tokio::task::yield_now().await;
             }
             for n in 10..20 {
-                store.enqueue("demo", json!(n)).await.unwrap();
+                store.enqueue("demo", json!(n), None).await.unwrap();
             }
             drop(store);
 
@@ -2289,7 +2394,7 @@ mod tests {
     async fn open_starts_a_compactor_that_honours_the_interval() {
         let dir = temp_store_dir();
         let store = FileStore::open(&dir, 1).await.unwrap();
-        store.enqueue("demo", json!("job")).await.unwrap();
+        store.enqueue("demo", json!("job"), None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
             while snapshot_on_disk(&dir).revision == 0 {
                 sleep(Duration::from_millis(1)).await;
@@ -2309,7 +2414,7 @@ mod tests {
     }
 
     async fn dead_letter(store: &dyn QueueStore, payload: Value) -> String {
-        let id = store.enqueue("demo", payload).await.unwrap();
+        let id = store.enqueue("demo", payload, None).await.unwrap();
         let mut job = store.dequeue("demo").await.unwrap().unwrap();
         job.tries.push(no_reply(7));
         store.nack("demo", job, 1, 1).await.unwrap();
@@ -2345,14 +2450,14 @@ mod tests {
                 let fixed = json!({"to": "casa-lume.com.br"});
                 assert!(
                     store
-                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()))
+                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()), None)
                         .await
                         .unwrap()
                 );
                 // A second tap finds nothing: the message exists once.
                 assert!(
                     !store
-                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()))
+                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()), None)
                         .await
                         .unwrap()
                 );
@@ -2373,7 +2478,7 @@ mod tests {
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let id = dead_letter(&store, json!("wrong")).await;
         store
-            .replace_dlq_message("demo", &id, &|was| Ok(json!([was.payload, "right"])))
+            .replace_dlq_message("demo", &id, &|was| Ok(json!([was.payload, "right"])), None)
             .await
             .unwrap();
         drop(store);
@@ -2435,7 +2540,7 @@ mod tests {
             Box::pin(async move {
                 let id = dead_letter(store.as_ref(), json!("wrong")).await;
                 let refused = store
-                    .replace_dlq_message("demo", &id, &|_| anyhow::bail!("not like this"))
+                    .replace_dlq_message("demo", &id, &|_| anyhow::bail!("not like this"), None)
                     .await;
                 assert!(refused.unwrap_err().to_string().contains("not like this"));
                 let dead = store.dlq_messages("demo", 9).await;
@@ -2453,8 +2558,8 @@ mod tests {
         for_each_backend(|store| {
             Box::pin(async move {
                 dead_letter(store.as_ref(), json!(1)).await;
-                store.enqueue("line", json!(1)).await.unwrap();
-                store.enqueue("done", json!(1)).await.unwrap();
+                store.enqueue("line", json!(1), None).await.unwrap();
+                store.enqueue("done", json!(1), None).await.unwrap();
                 let job = store.dequeue("done").await.unwrap().unwrap();
                 store.ack("done", &job.id).await.unwrap();
                 assert_eq!(store.holding().await, ["demo", "line"]);
@@ -2471,7 +2576,7 @@ mod tests {
                 let all = || async { store.waiting("demo", Look::First(9)).await.unwrap() };
                 let depth = || async { store.topic_stats("demo").await.depth };
                 for payload in ["first", "second", "third"] {
-                    store.enqueue("demo", json!(payload)).await.unwrap();
+                    store.enqueue("demo", json!(payload), None).await.unwrap();
                 }
                 let first = store.dequeue("demo").await.unwrap().unwrap();
                 let second = store.dequeue("demo").await.unwrap().unwrap();
@@ -2522,7 +2627,7 @@ mod tests {
                     (all.running.len(), all.running_since)
                 };
                 for payload in ["first", "second", "third"] {
-                    store.enqueue("demo", json!(payload)).await.unwrap();
+                    store.enqueue("demo", json!(payload), None).await.unwrap();
                 }
                 assert_eq!(since().await, (0, None));
                 let before = now_ms();
@@ -2556,7 +2661,7 @@ mod tests {
         for_each_backend(|store| {
             Box::pin(async move {
                 for payload in ["later", "sooner", "runs"] {
-                    store.enqueue("demo", json!(payload)).await.unwrap();
+                    store.enqueue("demo", json!(payload), None).await.unwrap();
                 }
                 for backoff in [90_000, 60_000] {
                     let mut job = store.dequeue("demo").await.unwrap().unwrap();
@@ -2564,7 +2669,7 @@ mod tests {
                     store.nack("demo", job, 5, backoff).await.unwrap();
                 }
                 let runs = store.dequeue("demo").await.unwrap().unwrap().id;
-                store.enqueue("demo", json!("in line")).await.unwrap();
+                store.enqueue("demo", json!("in line"), None).await.unwrap();
 
                 let all = store.waiting("demo", Look::First(10)).await.unwrap();
                 assert_eq!((all.waiting, all.retrying), (3, 2));
@@ -2612,5 +2717,10 @@ mod tests {
         written["written_by"] = json!("publisher");
         assert_eq!(serde_json::to_value(read).unwrap(), written);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nesting_counts_no_bracket_inside_a_string() {
+        assert_eq!(nesting(br#"{"a\"[[":["]{\\",{}]}"#), 3);
     }
 }

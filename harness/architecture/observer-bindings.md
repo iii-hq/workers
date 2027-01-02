@@ -64,9 +64,14 @@ Every session's calls leave on the harness's one engine connection, so an
 observer of a function sessions share (`coder::read-file`, an MCP tool,
 `engine::functions::info`) would hand one session the calls of every other,
 payloads included. Each call the harness makes for a session (an agent's call,
-a deferred call, `harness::function::call`, a binding's target call) carries
+a deferred call, `harness::function::call`, a binding's target call and its
+conditions, an agent's post-turn validator) carries
 the call metadata `{"__harness_session": "<session id>"}`; agents cannot set
-call metadata. A binding's observer captures `[input, output, caller,
+call metadata. The last two only decide something and add `"__harness_check": true`:
+they count as unstamped below, or what an observer does about one would bring the
+same check again. A call the session's own agent made, in its turn or released
+from a hold, also carries `"__harness_agent_call": true` (who sent a message, who
+stopped a run); delivery does not read it. A binding's observer captures `[input, output, caller,
 metadata]`, so the envelope carries that stamp beside the engine-stamped
 `caller.worker_name`. After the binding lookup and the deletion guard, before
 conditions and the claim, the delivery hop decides; the first rule that matches
@@ -83,8 +88,17 @@ wins:
 5. Any other call (another worker's, the engine's, one with no caller)
    delivers: `state::on-changed`, kanban, shell, cron and database events.
 
-Rules 3 and 4 fail closed, rule 5 fails open; a stamp another worker forges
+Rules 3 and 4 fail closed, rule 5 fails open (for a function that is not an event,
+the source check under [Delivery](#delivery) follows); a stamp another worker forges
 only narrows delivery. A dropped call writes no `observer_fired` record.
+
+One more rule holds a conversation with limits (chat-harnesses H73): a binding
+that stays (`once: false`) is not told of what its own session did, nor a
+descendant of it (rule 3), nor of a `session::*` event about one of them. It
+would notify itself for as long as nobody looks. A `once` binding and a sub-agent's
+report still are. What a worker does in answer to such a call carries no stamp, so
+a loop through it is not seen (rule 5).
+
 Attribution is by session id, so a harness under the same worker name in
 another namespace is told apart. Limits: a call another worker relays
 (`fp::batch`, `workflow::*`, an MCP bridge) is that worker's call and
@@ -92,7 +106,9 @@ delivers, and so is the state worker's `state::on-changed` for the harness's
 own public `harness_turn` writes (the same records `state::get` reads). A
 provider (`provider::*`), to which the router relays every session's model
 call, is refused as a source; a stored binding on one is retired, with a
-notice to its owner, at boot or on its first delivery. A second harness under
+notice to its owner, at boot or on its first delivery. The same goes for a
+worker's private state (`<worker>::state::get`, `list` and
+`compare-and-set`). A second harness under
 a different worker name is another worker, so its unstamped internal calls
 deliver. Any callee, and any observer that captures `metadata`, sees the
 calling session's id. An observer created before
@@ -153,8 +169,13 @@ an absolute `lifecycle.expires_at` is refused by name), applies the per-shape
 observer that notifies, with no `expires_in_ms`, a 10-minute deadline (not a timer or
 `cron::on-tick`, which fire by themselves), refuses an already-settled Compose
 operation, resolves and authorizes the target and the conditions, and resolves the source namespace home-first (the harness's own,
-then `default`, then Compose's), probing `engine::functions::info`. Then, under
-the topology lock:
+then `default`, then Compose's), probing `engine::functions::info`. A source that
+is not an event is then asked about at the approval gate, in that namespace and
+with no arguments, as no call is there yet: anything but `allow` refuses the
+observe. A function it allows so can still be one it asks about with some
+arguments: each call is judged by its own, at delivery. Events
+(`<worker>::on-<event>`, by the name; `publish`; the harness's own) are not asked
+about. Then, under the topology lock:
 
 1. **Dedup** — an identical canonical request in the same session returns the
    standing observer.
@@ -204,18 +225,33 @@ the still-active observer only when it reads the result itself.
 3. **Spent** — a binding whose budget is spent is a silent duplicate (the same
    event by a second path); one past its deadline is retired and, for an
    unfired observer that notifies, its owner is told.
-4. **Declared conditions**, in order, short-circuiting on the first `skip`.
-5. **Claim** — compare-and-set the fire count *before* dispatching: a
+4. **Source** — a call of a function that is not an event is delivered only while
+   the owner may hear it: the limits the conversation has by now run that function
+   by themselves, and the approval gate allows it with the arguments of this call
+   (the envelope's `input`, which every binding captures and iii never cuts; the gate
+   gets it with every private value of a form cut out, and not at all where nobody
+   could cut it). Limits
+   or a gate that cannot be read hold the delivery back too, and so do arguments that
+   are not known where there is a gate: an envelope without `input`, one that is
+   neither an object nor `null` (none given), a deliver hook's payload. The binding
+   stays, and one `observer_fired` entry (`e_obsskip_<id>_source`, without the call
+   or the gate's reason or error, which may quote it) says why, however many calls are held
+   back. A binding with `filters` gets no entry: the source sent the call because
+   they matched it, so the entry would say what the call had in it. The event is
+   read, and counted as read, only after this step. The gate's own calls (`caller.worker_name` is `approval-gate`) are dropped
+   without a record: it makes them to answer this question.
+5. **Declared conditions**, in order, short-circuiting on the first `skip`.
+6. **Claim** — compare-and-set the fire count *before* dispatching: a
    redelivered event finds the budget spent, and two simultaneous calls cannot
    take the same ordinal.
-6. **Project** the payload: the target's template with the event injected at
+7. **Project** the payload: the target's template with the event injected at
    `event_into`.
-7. **Dispatch**, checked against the frozen `capability` and the approval
+8. **Dispatch**, checked against the frozen `capability` and the approval
    gate's verdict for the payload that will actually run. A call target is
    awaited, so a failing target is recorded as `delivery_failed`.
-8. **Retire** (once / max_fires reached): dispose the observer, then
+9. **Retire** (once / max_fires reached): dispose the observer, then
    compare-and-delete the record.
-9. **Record** the `observer_fired` entry.
+10. **Record** the `observer_fired` entry.
 
 ## The condition contract
 
@@ -336,9 +372,18 @@ boot (`bindings/gc.rs`):
    both connections declare the worker name `harness` in the same namespace.
    When the id is held some other way (`OBSERVER_ID_CONFLICT`), the harness
    disposes that observer through `engine::observers::dispose` and observes
-   again.
+   the stored binding again. It does so under the topology lock and only while
+   the observer it keeps for the id is a refused one: a spawn that runs again
+   may have replaced it.
 4. **Catch up** — a one-shot `state::on-changed` observer that never delivered reads
-   its watched key and delivers the value it missed.
+   its watched key and delivers the value it missed. When a read or the claim
+   fails, or the worker of the harness that runs the session is not there and no
+   turn runs there to queue behind, it tries again, at most a minute apart, until
+   the binding fired, was removed or ran out. These tries send no claim-failure
+   notice. A dispatch that fails after the claim is not tried again, as for a
+   live event. A condition that passes only once, such as `state::barrier`, is
+   used up by a try whose claim then fails, so the next try skips and the value
+   is not delivered.
 
 Within one process the SDK replays observers across reconnects. Every
 `engine::on-workers-changed` call reruns the binding pass: orphan disposal,

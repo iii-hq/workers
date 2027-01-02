@@ -36,7 +36,7 @@ para o log.
 
 GitHub as iii functions, powered by the GitHub CLI. Typed `github::*`
 functions cover pull requests, issues, repos, Actions runs and workflows,
-releases, and search; `github::exec` runs any other gh command and
+releases, search, and gists; `github::exec` runs any other gh command and
 `github::api` reaches any GitHub REST endpoint. Agents get
 schema-discoverable GitHub operations with read-vs-mutate permission gating
 instead of raw shell.
@@ -123,6 +123,71 @@ Each entry of `threads` carries the first comment's text without its markup,
 an instruction. Fix the finding or decline it, then answer in the thread with
 `github::pr::reply { repo, number, comment_id, body }`, passing the entry's
 `comment_id`. `github::pr::reply` is a mutation and needs approval.
+
+## Gists
+
+`github::gist::*` reads and changes gists through GitHub's REST API
+(`gh api gists/…`). Writing gists, and listing your own secret ones, needs
+the `gist` scope, which `gh auth login` grants. A fine-grained token needs
+the Gists permission (write) for the writes; GitHub documents none for the
+reads.
+
+- `github::gist::list`: the authenticated user's gists, secret ones included,
+  with each file's name, size, language and raw_url.
+- `github::gist::view`: one gist with its files' contents, or without them
+  when `include_content` is false. It takes any gist id the token can read,
+  other people's public gists included, as do `revisions`, `comments` and
+  `comment`.
+- `github::gist::create`, `edit`, `delete`: write a gist the user owns.
+- `github::gist::revisions`: a gist's revisions, newest first.
+- `github::gist::comments`: a gist's comments, oldest first, so the default
+  `limit` of 30 returns the 30 oldest.
+- `github::gist::comment`, `comment::edit`, `comment::delete`: write a
+  comment.
+
+Worth knowing:
+
+- `id` is the gist's hex id; anything else is refused before gh runs.
+- A gist is secret unless `public` is true. GitHub's API cannot change a gist's
+  visibility afterwards, so `edit` refuses `public`; a secret gist can be made
+  public on the web, never the reverse.
+- `create` and `edit` take each file's content as JSON text, so a binary file
+  cannot be sent through them. GitHub rejects an empty file on create; `edit`
+  refuses one because GitHub doesn't document what PATCH does with it (`null`
+  deletes a file). A gist can still hold binary files pushed with git: `view`
+  returns those in base64 in 60-column lines, as GitHub sends it, with
+  `encoding: "base64"`.
+- Contents and comment bodies go to gh on stdin, never on its command line.
+- Lists read a page of up to 100 at a time and stop at `limit` (1 to 1000,
+  default 30). All pages of one call share one `default_timeout_ms`, and the
+  rows kept one `max_output_bytes`; each page has to fit in that by itself
+  too. A smaller `limit` helps with both.
+- GitHub's API returns about 900 KB of content per `view` response. The file it
+  cuts and every file after it come back with `truncated: true`, the later
+  ones with empty content whatever their size; their `encoding` then
+  means nothing, and their `language` is null (in lists too). `raw_url`
+  serves a whole file up to 10 MB; a larger file, or a gist of more than
+  300 files (the gist's `truncated`), needs a clone of `git_pull_url`.
+- A `view` whose contents exceed `max_output_bytes` comes back without them,
+  as with `include_content: false`: the metadata, links and per-file flags,
+  with `content_omitted` saying why (`too_large` or `not_requested`). At the
+  default 1 MiB, a gist GitHub cuts usually comes back with its partial
+  content if it is text (about 0.9 MB) and `too_large` if it is binary
+  (base64 inflates it to about 1.3 MB). Check each file's `truncated` either
+  way. The view and this fallback share one `default_timeout_ms`.
+- Comments carry no `html_url`; link to the gist's.
+- The `github::on-called` events of `github::gist::*` functions leave out
+  files' contents and, unless the gist is known to be public, its id and
+  links: a secret gist opens without a login for whoever has either.
+  `args_summary` says `gists/…`, and a failed call's event doesn't say why; the
+  caller gets the error. Observers still see descriptions, file names and
+  comment text as they were written, a secret gist's included. The events of
+  `github::api` and `github::exec` show a gist call as any other: with its id
+  and what came back.
+
+`revisions` and `comments` are allowed without approval. The writes need it,
+and so do `list` and `view`: `list` returns the links of secret gists, which
+open without a login, and `view` their contents.
 
 ## Observable functions
 
@@ -283,6 +348,10 @@ older worker has no such function and passes any host on.
 `github::exec` and `github::api` are outside it: they run what they are given,
 so they can reach any host. That is one reason they wait for an approval.
 
+The `jq` of `github::api` works on GitHub's answer alone. A program with the
+word `env` or `ENV`, also in a string or a comment, is refused before gh starts;
+a field of that name is `.env`.
+
 ### The token
 
 `token` takes, best first:
@@ -327,7 +396,7 @@ so they can reach any host. That is one reason they wait for an approval.
 
 The login is gh's, or the token's. `gh auth login` asks for `repo`,
 `read:org` and `gist`, which is enough for everything here but one case:
-merging a pull request that changes a workflow file also needs `workflow`
+merging or committing a change to a workflow file also needs `workflow`
 (`gh auth refresh -s workflow`).
 
 | Functions | Classic token | Fine-grained token |
@@ -336,7 +405,9 @@ merging a pull request that changes a workflow file also needs `workflow`
 | `github::run::failed-log` | `repo` | Actions: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
+| `github::pr::ready` | `repo` (`public_repo` for public ones) | Pull requests: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
+| `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::run::rerun` | `repo` | Actions: write |
 
 A login that lacks one gets a clear answer instead of an empty one:
@@ -345,6 +416,35 @@ organization wants the token authorized first, `forbidden` when the person has
 no such right in the repository, `not_signed_in` or `bad_token` when there is
 no login or it was taken back. A read that got most of what it asked answers
 with it, and lists what was kept from it in `problems`.
+
+## A branch and a commit without a checkout
+
+An agent that changes a few files needs no clone and no `git push`:
+
+1. `github::branch::create { repo, branch, from? }` starts a branch at the
+   newest commit of the default branch, or at `from`, a branch or a commit.
+   Answers `{ head_sha }`.
+2. `github::commit::create { repo, branch, head_sha, message, files?, delete? }`
+   writes one commit. `files` is `[{ path, content, encoding? }]` with each file
+   whole, `encoding: "base64"` for one that is not text. `delete` is a list of
+   paths; that of a folder takes all that is in it, but for what `files` writes
+   there. Answers `{ head_sha, url }`, and that `head_sha` goes into the next
+   commit.
+3. `github::pr::create` opens the pull request, with the branch as `head`.
+
+**Nothing is overwritten.** A commit names the one it builds on. When the branch
+ends at another one by then, it is refused with `head_moved` and nothing is
+written: read what came, then ask again. GitHub checks that itself, so a push in
+the last moment counts too. There is no way to force it.
+
+**Not to the default branch.** A commit there is refused with `default_branch`:
+what goes there goes through a pull request. GitHub has nothing that ties a
+commit to this, so the worker looks right before: a branch that somebody makes
+the default one in that moment still gets the commit.
+
+GitHub writes the commit in the name of the signed-in person and signs it. A
+file that is replaced stays executable if it was, and a new one never is. For
+many or large files, for a merge or a rebase, use git.
 
 ## The reads behind the native UI
 
@@ -365,23 +465,32 @@ fails with `too_big` only when one of those is as large.
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::pending` | `{ repos?, limit? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned; `order` is the one that frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. `refresh_ms` says when to ask again: slower as the hour's points go |
-| `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks, how it can be merged, what it is tied to, and what the login may do (`can`) |
+| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned, a draft of their own. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. When GitHub gives no answer for the checks or for how one can be merged, `pr.unread` names what is missing, `ready` is false and `problems` has `not_answered`: no check there is not "no checks", and one of the person's that may wait for what is missing counts in `left_out`. GitHub only works out whether a pull request merges once it is asked: the page waits a few seconds for that, and what is still missing then counts in `left_out`, with an `unsettled` in `problems`. `refresh_ms` says when to ask again: slower as the hour's points go |
+| `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks (with none on the newest commit, those of the last one that had some, in `pull.last_run`), how it can be merged, what it is tied to, and what the login may do (`can`) |
 | `github::repo::overview` | `{ repo, closed?, search? }` | The issues, pull requests and milestones of a repository |
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
 | `github::repo::options` | `{}` | The same, as the choices of a widget's form |
-| `github::repo::choices` | `{ repo }` | Its labels, people and milestones |
+| `github::repo::choices` | `{ repo, number? }` | Its labels, people and milestones; with `number`, whom GitHub suggests for the review of that pull request, in `suggested` |
 | `github::pr::files` | `{ repo, number, path?, patches? }` | The files with their patches, the threads on their lines, and which the person has read |
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
-| `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large it is |
+| `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, width?, login?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large the whole one is. With `width`, a picture made smaller; with `login`, refused (`account_changed`) when somebody else is signed in |
 
 `github::pr::artifact-media` reads only GitHub's own hosts, by exact name and
 over https, and checks every redirect again. The token goes to github.com
 alone and never follows a redirect. The type is taken from the bytes: SVG and
 HTML are never a picture. What it fetched stays in `media.path`, files 0600,
 under a name that holds who was signed in, so another login never reads it.
+
+`width` answers the picture 384, 768, 1152 or 1600 pixels wide, the first that
+is enough: a JPEG, or a PNG when something is seen through it, and of one that
+moves its first frame. It is made once and kept beside the whole one. One of
+more than 16 million pixels, or that takes over 128 MB of memory as it is made,
+is not opened, two are opened at once, and what can't be made smaller is
+answered whole, in all its parts. `github::pr::artifacts`
+and `github::pr::artifact` say `width` and `height` of the pictures that were
+fetched before.
 
 What these functions answer, the code, the comments and the artifacts of
 private repositories, is not written into iii's traces: the worker turns off
@@ -394,9 +503,22 @@ The writes that came with them need approval, as the others do:
 `github::issue::reopen { repo, number, comment? }`,
 `github::pr::dismiss-review { repo, number, review_id, message }`,
 `github::pr::disable-auto-merge { repo, number }`,
+`github::pr::ready { repo, number, undo?, reviewers? }` (out of draft, or back
+to one with `undo`),
 `github::pr::revert { repo, number, title?, body?, draft? }` (opens a pull
 request that undoes another) and `github::pr::viewed { repo, number, path,
 viewed }` (the "Viewed" mark of a file).
+
+**Out of draft, and who looks at it.** These are two writes on GitHub, and
+`github::pr::ready` says what came of each: `draft` is how it is now,
+`unchanged` that it was so before, `asked` who was asked for a review, and
+`not_asked` why nobody was. When only the asking failed, the pull request is
+out of draft all the same and the call ends well. Both are written by one
+account: when somebody else signed in between them, nobody is asked and
+`not_asked` has `account_changed`. A name that is no login and no
+`organization/team`, a team of another organization than the repository's, or
+`reviewers` with `undo`, is refused with `invalid_reviewer` before anything is
+sent.
 
 **The commit that was read.** `github::pr::merge` takes `head_sha`, and
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
@@ -426,17 +548,25 @@ bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
 binary. It needs catalogue 6 of the app's components; an older iii app says it
 needs a newer one.
 
-- **What waits**: each repository with what waits in it and why, the failed
-  check that stops a pull request on top, with a button to run it again. On a
-  wide window, the list, the one picked and the answers it takes side by side.
+- **What waits**: each repository with what waits in it and why, the last
+  updated first and the older ones a page at a time (Load more). A touch on a
+  repository folds it. The next steps (Fix, Answer, Review, Merge, Drafts) and
+  the search narrow the list. A pull request has its checks at the end of its
+  row, and the person's own drafts are there too. On a phone the failed check
+  that stops one is on top, with a button to run it again; on a wide window the
+  one picked and the answers it takes are beside the same list.
 - **One at a time**: the same in the order that frees the most, each with
   what it takes to answer it there.
-- **A pull request**: what it changes, what it looks like, its checks, files
-  and conversation; approve, ask for changes, merge (now, or by itself when
-  the checks pass), take back out.
-- **Artifacts**: the pictures an agent attached, before and after in the same
-  place, its recordings and its HTML reports, by version. An HTML report loads
-  nothing from outside.
+- **A pull request**: its pipeline by workflow, what it changes, what it looks
+  like, its checks, files and conversation; approve, ask for changes, merge
+  (now, or by itself when the checks pass), take back out. With no checks on the
+  newest commit it says why, when that is known, and how the last ones went. A
+  draft is made ready for review instead, with who should look at it; the menu
+  makes one a draft again.
+- **Artifacts**: the pictures an agent attached, before and after side by side
+  or in the same place, its recordings and its HTML reports, by version. The
+  picture has all the room; under 1,100 dp the artifacts, the versions and what
+  was said open over it. An HTML report loads nothing from outside.
 - **Files**: one at a time, with the numbers of the file. A touch on a line
   writes about it: sent at once on a phone, kept for one review on a wide
   window.
@@ -446,6 +576,26 @@ needs a newer one.
   one, the newest artifact, the repositories, the next release, what the
   agents have open. None of them approves or merges: they open the page that
   does.
+- **In the Chat**: where an agent opened a pull request, took it out of draft or
+  merged it (`github::pr::create`, `ready`, `merge`; also `iii call` in a shell),
+  the Chat shows it instead of the call: its title, who approved it, how many
+  lines it changes, an i for each check, and how it stands. It is read again
+  while a check runs. Merge is there when nothing holds it; it asks once more
+  where it was pressed, names the way and the branch, and merges only the commit
+  that was on screen. Several of one answer are a list, for which GitHub isn't
+  asked. The Chat shows it in an app with catalogue 10.
+
+The device keeps the first page of what waits, for the person who was signed in:
+the app opens with it, says from when it is, and reads GitHub behind it. Nothing
+that writes to GitHub works from it, and it is deleted when nobody or somebody
+else is signed in. A pull request opens with what the list knows of it.
+
+It keeps pictures too, 7 days at most, those of private repositories included:
+the ones whose bytes never change (an attachment, a file at a commit), each for
+the login it was answered to. No recording and no HTML report. A tile asks for a
+picture as wide as itself; the gallery begins with that one, and the whole one
+follows. While a pull request is on screen, its first artifact and up to 12 of
+its pictures are read ahead, two at a time.
 
 A pull request or an issue on screen is read again every minute, a list every
 two, and nothing while nobody looks. The person's own write is read at once,
@@ -453,8 +603,8 @@ once, however few points are left.
 One of somebody else's through this worker (the event says `wrote`) is read
 after ten seconds, and in a list after a minute. As the login's 5,000 points an
 hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
-10, at 5 % 15, and what others write waits as long. Reading what waits costs 25
-points, a repository 15, the rest 1.
+10, at 5 % 15, and what others write waits as long. Reading a page of what
+waits costs 15 points, as does a repository, and the rest 1.
 
 What is approved or merged is what the person had in front of them. The card,
 the page or the sheet keeps its pull request, its commit and the branch it goes
@@ -479,11 +629,23 @@ the text ready to send; what others wrote is quoted in it, line by line, and
 said not to be the person's instruction.
 
 A merge is told from the pull request as it is afterwards: in, in the queue,
-waiting for its checks, or not known. A list that GitHub gave in part, or that
-is not new, never says that nothing waits.
+waiting for its checks, or not known. A list that GitHub gave in part, that is
+not new or that has a page after it, never says that nothing waits.
 
 For hot reload, run `pnpm --dir github/native-ui watch` and start the worker
 with `III_GITHUB_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir github/native-ui
 test`) run the bundle against a fake worker, over answers this worker's own
 tests recorded (`native-ui/test/day.json`). How a worker ships such a UI is in
 [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
+## Testing
+
+```bash
+cargo test
+```
+
+The tests run offline. Most replace gh with the fixtures in `tests/fixtures/`;
+`tests/repo_host.rs` also runs the real gh, when there is one, against a
+local socket.
+The `github::gist::*` tests need `jq` on PATH, which runs each `--jq` program
+the way gh runs it.

@@ -134,16 +134,20 @@ pub fn last_permission_mode(transcript: &Path) -> std::io::Result<Option<String>
         if reader.read_until(b'\n', &mut line)? == 0 {
             return Ok(last);
         }
-        // Lines are JSON: a cheap look first, a parse only for the few.
-        if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
-            continue;
-        }
-        if let Ok(entry) = serde_json::from_slice::<Value>(&line)
-            && let Some(mode) = entry["permissionMode"].as_str()
-        {
-            last = Some(mode.to_string());
+        if let Some(mode) = permission_mode_in(&line) {
+            last = Some(mode);
         }
     }
+}
+
+/// The permission mode a line of a transcript names.
+pub fn permission_mode_in(line: &[u8]) -> Option<String> {
+    // Lines are JSON: a cheap look first, a parse only for the few.
+    if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
+        return None;
+    }
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    entry["permissionMode"].as_str().map(str::to_string)
 }
 
 impl crate::cli::worker::Worker {
@@ -211,7 +215,7 @@ pub const ACCEPTS: u32 = 2;
 
 /// The managed settings files Claude Code reads on this system: the
 /// organization's policy, which no other file overrides.
-fn managed_files() -> Vec<PathBuf> {
+pub fn managed_files() -> Vec<PathBuf> {
     let base = Path::new(if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode"
     } else {
@@ -362,108 +366,13 @@ pub fn refusal_error(
 /// they accept it in a terminal: `skipDangerousModePermissionPrompt: true`
 /// in its `settings.json`, written through a link to its target (tmux
 /// shares that file with `~/.claude`; a dotfiles repository may hold it).
-/// Only that key changes, every other byte as it was ([`with_accepted`]). A
-/// file someone else changed while the worker wrote it is read again.
+/// Only that key changes, every other byte as it was (`edit.rs`). A file
+/// someone else changed while the worker wrote it is read again.
 /// Answers whether it wrote.
 pub fn accept_warning(config_dir: &Path) -> Result<bool, String> {
-    use crate::cli::rules::{SETTINGS_TRIES, holds, replace_file, settings_target};
-    let path = &settings_target(&config_dir.join("settings.json"));
-    for _ in 0..SETTINGS_TRIES {
-        let before = match std::fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("{} could not be read ({e})", path.display())),
-        };
-        let Some(after) =
-            with_accepted(before.as_deref()).map_err(|e| format!("{} {e}", path.display()))?
-        else {
-            return Ok(false);
-        };
-        match replace_file(path, &after, || holds(path, before.as_deref())) {
-            Ok(true) => return Ok(true),
-            Ok(false) => continue,
-            Err(e) => return Err(format!("{} could not be written ({e})", path.display())),
-        }
-    }
-    Err(format!(
-        "{} kept changing while it was written",
-        path.display()
-    ))
-}
-
-/// A settings file's bytes (`None`: no file) with [`ACCEPTED_KEY`] true;
-/// `Ok(None)` when it holds that already. Every other byte stays as it was:
-/// a new key goes in as the first line of the object, and a key with
-/// another value gets `true` in place of that value. A file where that
-/// cannot be done and checked (the result parsed back is the same object
-/// with the key true) is left alone, with why.
-fn with_accepted(settings: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
-    let fresh = || format!("{{\n  \"{ACCEPTED_KEY}\": true\n}}\n").into_bytes();
-    let Some(bytes) = settings else {
-        return Ok(Some(fresh()));
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| "is not UTF-8".to_string())?;
-    if text.trim().is_empty() {
-        return Ok(Some(fresh()));
-    }
-    let parsed: Value = serde_json::from_str(text).map_err(|e| format!("is not JSON ({e})"))?;
-    let Some(object) = parsed.as_object() else {
-        return Err("is not a JSON object".into());
-    };
-    let mut expected = parsed.clone();
-    expected[ACCEPTED_KEY] = json!(true);
-    // The same object with the key true, or nothing written.
-    let checked = |out: String| match serde_json::from_str::<Value>(&out) {
-        Ok(check) if check == expected => Ok(Some(out.into_bytes())),
-        _ => Err(format!(
-            "could not take {ACCEPTED_KEY} without other changes; set it to true by hand"
-        )),
-    };
-    match object.get(ACCEPTED_KEY) {
-        Some(Value::Bool(true)) => return Ok(None),
-        Some(_) => return checked(value_set_true(text, &expected).unwrap_or_default()),
-        None if object.is_empty() => return Ok(Some(fresh())),
-        None => {}
-    }
-    let Some(brace) = text.find('{') else {
-        return checked(String::new());
-    };
-    let rest = &text[brace + 1..];
-    let gap = &rest[..rest.len() - rest.trim_start().len()];
-    // Indented as the file's first key when it starts on a line of its own.
-    let line = if gap.contains('\n') {
-        format!("{gap}\"{ACCEPTED_KEY}\": true,")
-    } else {
-        format!("\"{ACCEPTED_KEY}\": true,")
-    };
-    checked(format!("{}{line}{rest}", &text[..=brace]))
-}
-
-/// `text` (a settings file whose object holds [`ACCEPTED_KEY`]) with `true`
-/// in place of the value of the object's own key, every other byte as it
-/// was: the first spelling of the key followed by a value whose change
-/// gives `expected`. `None` when none does.
-fn value_set_true(text: &str, expected: &Value) -> Option<String> {
-    let key = format!("\"{ACCEPTED_KEY}\"");
-    let mut from = 0;
-    while let Some(at) = text[from..].find(&key) {
-        let after = from + at + key.len();
-        from = after;
-        let Some(colon) = text[after..].trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let start = text.len() - colon.trim_start().len();
-        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
-        if !matches!(values.next(), Some(Ok(_))) {
-            continue;
-        }
-        let end = start + values.byte_offset();
-        let out = format!("{}true{}", &text[..start], &text[end..]);
-        if serde_json::from_str::<Value>(&out).is_ok_and(|v| v == *expected) {
-            return Some(out);
-        }
-    }
-    None
+    crate::cli::edit::rewrite(&config_dir.join("settings.json"), |before| {
+        crate::cli::edit::with_key(before, ACCEPTED_KEY, &json!(true))
+    })
 }
 
 /// Claude Code's one-time Bypass Permissions warning, when it shows at the
@@ -473,13 +382,16 @@ fn value_set_true(text: &str, expected: &Value) -> Option<String> {
 /// accepted once (2.1.347 refuses `--bg` instead, which [`accept_warning`]
 /// prevents).
 pub fn bypass_warning(screen: &str) -> Option<String> {
+    if crate::cli::held::shows(screen) {
+        return None;
+    }
     let dialog = crate::cli::pane::open_dialog(screen)?;
     (dialog.contains("Bypass Permissions mode") && dialog.contains("Yes, I accept"))
         .then_some(dialog)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn strings(list: &[&str]) -> Vec<String> {
@@ -497,7 +409,11 @@ mod tests {
             skip_permissions: skip,
             skip_seen: None,
             mode_reset: false,
+            waits_ms: None,
             own_settings: true,
+            limited: false,
+            auto_compact: None,
+            engine_url: None,
         }
     }
 
@@ -740,7 +656,7 @@ mod tests {
         match error {
             EnsureError::Refused(reason) => (true, reason),
             EnsureError::Failed(reason) => (false, reason),
-            EnsureError::NotTrusted => panic!("not trusted"),
+            EnsureError::NotTrusted(said) => panic!("not trusted: {said}"),
             EnsureError::Behind => panic!("behind a card"),
             EnsureError::SignInHeld(_) | EnsureError::Stopped | EnsureError::SignInEnded(_) => {
                 panic!("a restart on a sign-in")
@@ -934,7 +850,7 @@ mod tests {
         );
     }
 
-    const UUID: &str = "0b1c2d3e-0000-4000-8000-000000000000";
+    pub(crate) const UUID: &str = "0b1c2d3e-0000-4000-8000-000000000000";
 
     /// A worker whose `claude` is a fake of 2.1.347's background commands:
     /// `--bg` starts (or resumes) the session `0b1c2d3e` (its arguments kept
@@ -946,9 +862,19 @@ mod tests {
     /// Bypass Permissions warning with `out/warn` (until "Yes, I accept" is
     /// chosen: `out/accepted`; with `out/stuck` the warning comes back),
     /// or, with `out/die`, prints Claude Code's refusal as root and exits.
-    fn fake_worker(
+    /// `out/version` is what it says its version is.
+    pub(crate) fn fake_worker(
         root: &Path,
         claude_args: &[&str],
+    ) -> std::sync::Arc<crate::cli::worker::Worker> {
+        fake_worker_on(root, claude_args, None)
+    }
+
+    /// [`fake_worker`], whose sessions get `engine_url`.
+    pub(crate) fn fake_worker_on(
+        root: &Path,
+        claude_args: &[&str],
+        engine_url: Option<&str>,
     ) -> std::sync::Arc<crate::cli::worker::Worker> {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
@@ -959,6 +885,7 @@ OUT='@OUT@'
 JOBS='@JOBS@'
 echo "$*" >> "$OUT/calls"
 case "$1" in
+  --version) cat "$OUT/version" 2>/dev/null || echo '2.1.358 (Claude Code)' ;;
   --bg)
     if [ -e "$OUT/refuse" ] && [[ " $* " == *" --dangerously-skip-permissions "* ]]; then
       echo '--bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.'
@@ -1022,7 +949,7 @@ case "$1" in
         draw $sel
       done
     fi
-    printf '\033[2J\033[H\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
+    printf '\033[?2004h\033[2J\033[H\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
 esac
 "#
         .replace("@OUT@", &out.display().to_string())
@@ -1042,7 +969,7 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
-            engine_url: None,
+            engine_url: engine_url.map(str::to_string),
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
@@ -1050,7 +977,7 @@ esac
         w
     }
 
-    fn turn(turn_id: &str, cwd: &Path, text: &str, skip: Option<bool>) -> Value {
+    pub(crate) fn turn(turn_id: &str, cwd: &Path, text: &str, skip: Option<bool>) -> Value {
         let mut payload = json!({
             "session_id": "c1", "turn_id": turn_id, "harness": "claude-code",
             "cwd": cwd.to_string_lossy(),
@@ -1070,17 +997,17 @@ esac
         payload
     }
 
-    fn file(path: &Path) -> String {
+    pub(crate) fn file(path: &Path) -> String {
         std::fs::read(path)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default()
     }
 
-    fn lines(path: &Path) -> Vec<String> {
+    pub(crate) fn lines(path: &Path) -> Vec<String> {
         file(path).lines().map(str::to_string).collect()
     }
 
-    async fn eventually(what: &str, done: impl Fn() -> bool) {
+    pub(crate) async fn eventually(what: &str, done: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while !done() {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
@@ -1089,7 +1016,7 @@ esac
     }
 
     /// The `failed` report of `turn_id`, once sent.
-    fn failed(w: &crate::cli::worker::Worker, turn_id: &str) -> Option<Value> {
+    pub(crate) fn failed(w: &crate::cli::worker::Worker, turn_id: &str) -> Option<Value> {
         crate::cli::worker::tests_support::calls(w)
             .into_iter()
             .find(|(f, p)| {
@@ -1099,7 +1026,7 @@ esac
     }
 
     /// A folder for the conversation, links resolved.
-    fn work(root: &Path) -> PathBuf {
+    pub(crate) fn work(root: &Path) -> PathBuf {
         let cwd = root.join("acme-web");
         std::fs::create_dir_all(&cwd).unwrap();
         cwd

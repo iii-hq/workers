@@ -7,6 +7,78 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Agents are told how to write to another conversation's agent**
+  (`harness::tell`, `harness::peers`). Needs a harness that has them.
+
+### Changed
+
+- **Agents ask by default: a permission request follows the chat's permission
+  mode.** With no `auto_allow` in the entry, an agent's permission request
+  was allowed with no card in every chat. It is now allowed only in a chat on
+  Full, and shows a card on Manual and Auto, or when approval-gate is not
+  installed or does not answer.
+  - **If you relied on the old default,** set `"auto_allow": true` (Settings,
+    ACP agents, Permission requests: "Allow every request"), or put the chat
+    on Full. Without that, a chat nobody watches, such as a delegated one,
+    waits at its first permission request until someone answers the card.
+  - This covers the requests an agent sends, not whether it asks. Codex in
+    its default mode, Auto review, lets a second model decide and sends
+    none, so no card shows for it on Manual either.
+  - `true`, `"edits"` and `false` mean what they did, and win over the chat's
+    mode. A mode picked in the agent's own list still makes that chat ask.
+  - The new value `"chat"` is the default written out. An acp-client from
+    before it doesn't take it: remove it before you go back.
+  - The options view's `auto_allow_level` can be `"chat"`.
+  - An ADE from before this change shows a missing `auto_allow` as "Allow
+    every request" in the form, though it no longer does that.
+- **A permission request that needs a card while one is open waits for its
+  own.** It was declined with a notice before, so an agent that asks for
+  several tools at once lost all but the first.
+
+### Added
+
+- **The agents know when and how to use a canvas.** The note on iii says that
+  screens are shown on a canvas of the `canvas` worker before they are built,
+  where the guide to pulling what one has and saving to it is
+  (`directory::skills::get id=canvas`, then `id=canvas/craft`), and to give the
+  session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. Codex, Antigravity and
+  every other agent that gets the note have it.
+- **An `iii call` from an agent's shell says whose conversation it is for.** Some
+  functions take the caller's own conversation and say so in their metadata
+  (`caller_session_field`), such as `kanban`'s writes: the agent no longer has
+  to remember to give it. The worker puts it in `III_CALL_DEFAULTS`, which `iii
+  call` reads since iii 0.27, with the defaults in the entry's own `env`. A
+  call that says another conversation still says that one. An entry with
+  `"III_CALL_DEFAULTS": ""` in its `env` gets none.
+- **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
+  harness says a conversation asks the person first (`limited`), the built-in
+  `codex` runs in `workspace-write` or `read-only`, where a command has no network;
+  a request to run one that calls iii goes to the harness, which allows it, refuses
+  it or has the person asked, `auto_allow` allows nothing, and no card has an "always"
+  of the agent's own. A yes holds for one command, so a request for access for a whole
+  turn is refused. A turn whose commands would not know their engine, or whose message
+  is a command no person wrote, fails and says why. The description of that built-in
+  declares `limits`; no other agent's does. While a rule of the
+  person's own (`~/.codex/rules`, the project's, the machine's) lets `iii`, or a
+  program that runs anything, out of the sandbox with no request, it doesn't:
+  `limits_detail` names the rule and its file, and a turn fails with the same words
+  unless the person knows (`unheld`).
+- **The agents' descriptions say that a file's name in the sentence is read**
+  (`capabilities.attachment_mentions`), so an app can write
+  `@attachment(id="…")` where the person put the file.
+- **What a client says of a conversation** (`instructions` of a turn) ends the note
+  on iii. The description declares `instructions` where the agent gets that note.
+- **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
+  block of its own after the person's message, for every agent. The description
+  declares `said`.
+- **Files in a reply open on a click.** The note on iii asks for each file a
+  reply names as a link to its absolute path, with the line, as
+  `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in.
+- **Agents link the chats they name.** The note on iii says to write
+  `@session(id="…")` for another chat, which the console draws as its title and
+  opens on a click.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises
@@ -100,7 +172,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Linux and macOS the agent's own sign-in command in a terminal that the app
   shows, and its sign-out. Both end in a probe. A chat's kept agent process
   from before a sign-in or sign-out is replaced at the next message. What a
-  signed-out agent's row and chat say points to Settings › Harnesses when the
+  signed-out agent's row and chat say points to that harness's settings when the
   sign-in can run there. See "Signing in and out from the app" in the README.
 - **ACP version 2 for the built-in Codex.** The worker offers version 2 to
   the `codex` built-in and speaks version 1 with every other agent and with
@@ -179,6 +251,19 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Changed
 
+- **The agent reads a file's name where the message has it.** The sentence had
+  the file's path in that place. Now it has the name, as the person sees it
+  (`compare report.pdf with login.png`), and the list below says which path each
+  name is. With more than one picture, each comes behind its name, for agents
+  that take pictures. The prompt of a message without such a file is the same as
+  before.
+- **Attached files of up to 200 MiB.** A file comes from session-manager in
+  pieces of 8 MiB, straight to the disk, and is checked against its size and
+  SHA-256; it was asked for whole, which one message carries up to 47 MiB. A
+  piece that fails is asked for twice more, and a session-manager that does not
+  answer holds a message up for a minute in all. When the disk is full, the list
+  of files says so and no part of the file stays. The uploads folder now keeps
+  1 GiB (it was 256 MiB) before the oldest go, room for five of the largest.
 - **A mode the agent left by itself stays left.** When an agent changes its
   mode on its own, the next message no longer sets the entry's `mode` again.
   One chat's mode no longer becomes the mode every other chat of the agent
@@ -212,6 +297,29 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A command of Codex that does several things shows without its shell.** Its row and card read
+  `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
+  shell and its script stays whole.
+- **A Codex chat follows your trust in its folder.** Codex uses a folder's own
+  settings (`.codex`) once you trust the folder there. A chat now looks that
+  answer up and gives it to the adapter: in a folder you have not trusted, Codex
+  works without those settings and without the folder's `AGENTS.md`, and the chat
+  says so once when you have not decided yet. The probe, the sign-in, the session
+  list and the copy of a session's earlier messages do the same. Trusted folders,
+  and folders without a `.codex`, are as before. Through `npx` the adapter is now
+  `@agentclientprotocol/codex-acp@2.18.0` (it was 2.13.0), so a conversation on it
+  starts a new agent session with its next message, which gets the earlier
+  messages as text. With an older adapter installed, no session opens in a folder
+  that has a `.codex` and that you have not trusted, and the chat says how to
+  update it.
+- **A picture's file is the one that was attached.** The app also sends an image
+  to show, which may be a smaller copy, and that one was saved under the
+  picture's name. The agent's file is now the original. The image's own bytes are
+  saved when the original can't be fetched, or is a picture that agents don't
+  open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
+  `IMG_1.jpg` on the disk.
+- **A warning an agent gives twice in a row shows once.** Codex gives some for each
+  session it opens, as a `/review` does.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
@@ -224,6 +332,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   knows the field. A text field that is not one choice's own free text (required, extending
   no choice, or one of several that extend the same choice) is a question of its own; before,
   the whole form was not shown.
+- **A permission card takes only the agent's options.** It showed the "Something else" row,
+  and what the person typed there never reached the agent: it declined the request. The
+  card says `free_text: false`, and the row is gone, with a harness worker that knows the
+  field.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
   prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
   left the chat's "stopped by user." line. The chat now says "The agent stopped the turn

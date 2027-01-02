@@ -3,8 +3,7 @@
 //! Function ids are unique per engine namespace, so two proxies on one engine
 //! that register the same ids collide: the engine refuses the second one's
 //! (`FUNCTION_NAMESPACE_CONFLICT`) while the first is connected, and the
-//! second's observers then call the first's handlers, so the second applies
-//! no configuration change. A proxy started with an instance name
+//! second stops ([`crate::claim`]). A proxy started with an instance name
 //! (`--instance`, or `RBAC_PROXY_INSTANCE`) registers its functions under
 //! `rbac-proxy::<instance>::`; without one it registers today's ids, so an
 //! existing deployment is unchanged.

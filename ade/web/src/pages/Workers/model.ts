@@ -1,3 +1,4 @@
+import { formatDateTime, getDateTimeFormat } from '@iii-dev/console-ui/format'
 import { parseDocument } from 'yaml'
 import type {
   Checkout,
@@ -135,7 +136,7 @@ export const inPlaceVersion = (
 ) => declared.source === 'package' && basename(declared.ref) === declared.name
 
 /** The registry tag a selector follows (`latest`, `next`…); null for an exact version or a range. */
-const channelOf = (selector: string | null) =>
+export const channelOf = (selector: string | null) =>
   selector && /^[a-z][\w.-]*$/i.test(selector) ? selector : null
 
 /** What a selector picks today: the tag it follows, else the registry's `latest`. */
@@ -779,7 +780,13 @@ export function parseLogLine(line: string): LogParts | null {
   const date = new Date(`${seconds}${fraction.slice(0, 4)}Z`)
   if (Number.isNaN(date.getTime())) return null
   return {
-    time: `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`,
+    time:
+      getDateTimeFormat().clock !== 'system'
+        ? formatDateTime(date, {
+            date: false,
+            time: { fractionalSecondDigits: 3 },
+          })
+        : `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`,
     stamp: `${seconds}${fraction}Z`,
     level: level as LogParts['level'],
     target,

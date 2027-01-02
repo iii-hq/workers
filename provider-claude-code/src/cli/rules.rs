@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::cli::bg;
+use crate::cli::js;
 use crate::cli::labels::LabelCtx;
 use crate::cli::permission::{self, Decision};
 use crate::cli::util::{now_ms, random_hex};
@@ -84,7 +85,16 @@ pub struct Rule {
     /// with the ones it added).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<String>,
+    /// What it is about, when that is no permission: [`PEERS`]. Its `update`
+    /// is then no permission entry, so nothing allows a call with it (this
+    /// worker, or an older one that reads the ledger).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
+
+/// The kind of the rule that delivers what other conversations of this
+/// computer send (held-messages §3).
+pub const PEERS: &str = "peer_messages";
 
 impl Rule {
     pub fn entries(&self) -> Vec<Value> {
@@ -120,7 +130,7 @@ pub fn session_file(state: &Path, session_id: &str) -> PathBuf {
 /// rule and a removal) both stay. Never held across an await.
 static RULES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn rules_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn rules_lock() -> std::sync::MutexGuard<'static, ()> {
     RULES_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -359,6 +369,10 @@ fn resolve_at(path: &str, cwd: &str) -> Option<PathBuf> {
 /// `updatedPermissions` entry `entry`. Loose on purpose: the gate asking
 /// once too often is safe, letting a removed rule allow is not.
 pub fn covers(entry: &Value, tool: &str, input: &Value, cwd: &str) -> bool {
+    // Claude Code judges a Monitor's command by the rules for Bash too.
+    if tool == "Monitor" && covers(entry, "Bash", input, cwd) {
+        return true;
+    }
     match entry["type"].as_str() {
         Some("addRules") => entry["rules"]
             .as_array()
@@ -418,7 +432,7 @@ fn rule_covers(rule: &Value, tool: &str, input: &Value) -> bool {
                 .map(|at| content[..at].trim_end_matches([':', ' ']).trim());
             let segments = command
                 .split(['\n', ';', '&', '|', '(', ')', '`'])
-                .map(str::trim)
+                .map(js::trim)
                 .filter(|s| !s.is_empty());
             let mut segments = segments.peekable();
             if segments.peek().is_none() {
@@ -590,7 +604,7 @@ impl RemoveError {
 
 /// `not_found` for a conversation the worker doesn't know (the rules list or
 /// a remove for a session id that isn't one of its conversations).
-fn unknown_conversation(session_id: &str) -> Error {
+pub(crate) fn unknown_conversation(session_id: &str) -> Error {
     Error::Remote {
         code: "not_found".into(),
         message: format!("No conversation {session_id} on this engine."),
@@ -764,7 +778,7 @@ fn rules_mode(ledger: &Ledger, claude_args: &[String], files: &[Option<Value>]) 
 
 /// The settings files whose `defaultMode` counts for a conversation in
 /// `cwd` run from `config`'s folder, in the order [`rules_mode`] reads them.
-fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
+pub(crate) fn settings_files(cwd: &str, config: &crate::cli::config::Config) -> [PathBuf; 3] {
     [
         Path::new(cwd).join(".claude/settings.local.json"),
         Path::new(cwd).join(".claude/settings.json"),
@@ -1018,6 +1032,26 @@ impl Worker {
     /// call, at once.
     pub fn gate(&self, id: &str, event: &Value) -> Option<Value> {
         let tool = event["tool_name"].as_str()?;
+        // Stopped while a held message's dialog kept Escape from it. A call
+        // known to be another turn's is not refused.
+        let stopped = self.with(id, |s| {
+            let owed = s.stop_owed.as_ref();
+            owed.is_some_and(|owed| owed.is_for(event) != Some(false))
+        });
+        if stopped == Some(true) {
+            tracing::info!(session = %id, %tool, "Claude stops at this call: the turn was stopped");
+            // The turn ends after this call, which would run first.
+            let why = "Stopped from the Chat.";
+            return Some(json!({
+                "continue": false,
+                "stopReason": why,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                },
+            }));
+        }
         if tool == "AskUserQuestion" {
             return None;
         }
@@ -1118,6 +1152,7 @@ impl Worker {
                                 undo_sent: false,
                                 tool: tool.to_string(),
                                 dirs: Vec::new(),
+                                kind: None,
                             });
                         }
                     }
@@ -1169,6 +1204,7 @@ impl Worker {
                             undo_sent: false,
                             tool: tool.to_string(),
                             dirs,
+                            kind: None,
                         },
                     );
                     save(&path, &ledger)
@@ -1210,6 +1246,94 @@ impl Worker {
             .collect()
     }
 
+    /// Keeps "Always deliver in this conversation" (held-messages §3), once.
+    pub(crate) fn record_peers_rule(
+        &self,
+        id: &str,
+        by: Option<&str>,
+        question: &str,
+    ) -> Result<(), String> {
+        let failed = |error: std::io::Error| {
+            tracing::warn!(%error, session = %id, "the rule for messages from other conversations could not be kept");
+            format!("the rule could not be saved: {error}")
+        };
+        let _lock = rules_lock();
+        let (path, mut ledger) = self.ledger_of(id).map_err(failed)?;
+        record(
+            &mut ledger,
+            Rule {
+                id: format!("r_{}", random_hex(4)),
+                scope: "session".into(),
+                update: json!({ "type": "peerMessages" }),
+                updates: Vec::new(),
+                text: "Messages from other conversations".into(),
+                plain: "Delivered without your review".into(),
+                by: by.map(str::to_string),
+                at_ms: now_ms(),
+                question_id: question.to_string(),
+                state: ACTIVE.into(),
+                undo_sent: false,
+                tool: String::new(),
+                dirs: Vec::new(),
+                kind: Some(PEERS.into()),
+            },
+        );
+        save(&path, &ledger).map_err(failed)
+    }
+
+    /// Whether the conversation takes what other conversations of this
+    /// computer send without the person's review.
+    pub(crate) fn peers_ruled(&self, id: &str) -> bool {
+        let (_, ledger) = self.session_ledger(id);
+        ledger
+            .rules
+            .iter()
+            .any(|r| r.kind.as_deref() == Some(PEERS) && r.state == ACTIVE)
+    }
+
+    /// The conversation's own allow rules in force, as a settings file
+    /// writes them.
+    pub(crate) fn conversation_rules(&self, id: &str) -> Vec<String> {
+        let (_, ledger) = self.session_ledger(id);
+        let entries = ledger
+            .rules
+            .iter()
+            .filter(|rule| rule.state == ACTIVE && rule.kind.is_none())
+            .flat_map(Rule::entries)
+            .filter(|entry| entry["type"] == "addRules" && entry["behavior"] == "allow");
+        entries
+            .flat_map(|entry| entry["rules"].as_array().cloned().unwrap_or_default())
+            .filter_map(|rule| {
+                let tool = rule["toolName"].as_str()?;
+                Some(match rule["ruleContent"].as_str() {
+                    Some(content) => format!("{tool}({content})"),
+                    None => tool.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The mode the conversation's rules and settings give ([`rules_mode`]).
+    pub(crate) fn mode_of(&self, id: &str) -> String {
+        let (cwd, folder) = self
+            .with(id, |s| (s.cwd.clone(), s.config_dir.clone()))
+            .unwrap_or_default();
+        let config = self.config.on(folder.as_deref());
+        let files = settings_files(&cwd, &config).map(|path| read_json(&path));
+        let (_, ledger) = self.session_ledger(id);
+        rules_mode(&ledger, &self.mode_args(id), &files)
+    }
+
+    /// The arguments that say the permission mode of the conversation `id`:
+    /// `harness.claude_args`, or those of one with limits (`limited.rs`).
+    fn mode_args(&self, id: &str) -> Vec<String> {
+        let args = &self.config.claude_args;
+        match self.with(id, |s| s.limited) {
+            Some(true) => crate::cli::delegated::limited_args(args),
+            _ => args.clone(),
+        }
+    }
+
     /// `claude-code::permissions::list`.
     pub fn permissions_list(&self, session_id: &str) -> Result<Value, Error> {
         let owner = self
@@ -1231,10 +1355,14 @@ impl Worker {
             .rules
             .iter()
             .map(|r| {
-                json!({
+                let mut row = json!({
                     "id": r.id, "text": r.text, "plain": r.plain, "behavior": "allow",
                     "state": r.state, "by": r.by, "at_ms": r.at_ms,
-                })
+                });
+                if let Some(kind) = &r.kind {
+                    row["kind"] = json!(kind);
+                }
+                row
             })
             .collect();
         let records = load(&project_file(&self.config.state_dir, &cwd));
@@ -1299,7 +1427,7 @@ impl Worker {
                 "rules": rows(&files[2], "g", false),
             },
         ]);
-        let mode = rules_mode(&ledger, &self.config.claude_args, &files);
+        let mode = rules_mode(&ledger, &self.mode_args(&owner), &files);
         // An agent's sub-agent never runs in bypassPermissions (`delegated.rs`).
         let (delegated, launch) = self
             .with(&owner, |s| (s.delegated, s.launch.clone()))
@@ -1377,9 +1505,17 @@ impl Worker {
             let (path, mut ledger) = self
                 .ledger_of(&owner)
                 .map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
-            let Some(rule) = ledger.rules.iter_mut().find(|r| r.id == id) else {
+            let Some(at) = ledger.rules.iter().position(|r| r.id == id) else {
                 return Err(RemoveError::NotFound.into_error(id));
             };
+            // Only the worker reads it: Claude Code holds nothing of it.
+            if ledger.rules[at].kind.is_some() {
+                ledger.rules.remove(at);
+                save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
+                tracing::info!(session = %owner, rule = %id, "removed a conversation rule");
+                return Ok(json!({ "removed": true, "state": "removed" }));
+            }
+            let rule = &mut ledger.rules[at];
             if rule.state != REMOVING {
                 rule.state = REMOVING.into();
                 save(&path, &ledger).map_err(|e| RemoveError::Io(e.to_string()).into_error(id))?;
@@ -1550,7 +1686,11 @@ impl Worker {
     /// They end with the restart.
     fn rules_idle(&self, id: &str) -> bool {
         self.with(id, |s| {
-            s.turn.is_none() && s.asks.is_empty() && s.hooks_in_flight == 0 && s.term_card.is_none()
+            s.turn.is_none()
+                && s.asks.is_empty()
+                && s.hooks_in_flight == 0
+                && s.term_card.is_none()
+                && s.held.is_none()
         }) == Some(true)
             && self.running_subagents(id) == 0
     }

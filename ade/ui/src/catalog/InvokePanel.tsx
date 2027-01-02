@@ -18,6 +18,8 @@
  */
 
 import { Button, CodeEditor, type Host, JsonHighlight, StatusDot, StatusPanel } from '@iii-dev/console-ui'
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Play, Square } from '@iii-workers/icons'
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDuration } from './ActivityFeed'
@@ -65,6 +67,7 @@ export function InvokePanel({
       Mod+Enter command can reach it without lifting this form up. */
   runRef?: MutableRefObject<(() => void) | null>
 }) {
+  useDateTimeFormat()
   const [body, setBody] = useState('{}')
   const [running, setRunning] = useState(false)
   const [attempts, setAttempts] = useState<Attempt[]>([])
@@ -289,7 +292,7 @@ export function InvokePanel({
 }
 
 function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour12: false })
+  return formatDateTime(ms, { date: false, time: { hour12: false } })
 }
 
 function safeJson(text: string): unknown {

@@ -29,6 +29,9 @@ pub struct Deps {
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
     pub topology: Arc<tokio::sync::Mutex<()>>,
+    /// Taken before `topology` by a takeover of a held observer id
+    /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
+    pub takeovers: Arc<tokio::sync::Mutex<()>>,
     pub deletion_commands: SessionLocks,
     pub turn_activity: SessionLocks,
     pub deletion_changed: Arc<tokio::sync::Notify>,
@@ -41,6 +44,8 @@ pub struct Deps {
     /// Bindings, by id, whose delivery runs in this process from its claim to
     /// its retirement; the binding pass leaves those records to the delivery.
     pub deliveries: crate::inflight::InflightSteps,
+    /// Conversations being named in this process ([`crate::titles`]).
+    pub titling: crate::inflight::InflightSteps,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
@@ -50,6 +55,9 @@ pub struct Deps {
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// What the workers know of the conversations asked about
+    /// (`harness::context-widgets`).
+    pub context_widgets: crate::context_widgets::Hub,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -72,11 +80,30 @@ pub struct Deps {
     /// Timers and registry-absence marks of turns other harnesses run; see
     /// [`crate::functions::ext_turn`].
     pub ext_turns: crate::functions::ext_turn::ExtTurns,
+    /// This harness's own connection, once proven; see [`crate::calling_chat`].
+    pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// Which chats stand at a usage limit; see [`crate::limit_wait`].
+    pub limit_waits: crate::limit_wait::LimitWaits,
+    /// The private forms agents asked a person to fill in; see
+    /// [`crate::private_form`].
+    pub private_forms: crate::private_form::Forms,
+    /// The jobs `shell::exec_bg` left running, by conversation; see
+    /// [`crate::background`].
+    pub background: crate::background::Background,
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// Which sessions are side chats that consult another harness's
+    /// conversation, as read so far; see [`crate::side_chat::consult`].
+    pub consults: crate::side_chat::consult::Consults,
+    /// The spoken messages whose person stopped speaking; see
+    /// [`crate::side_chat::consult::talk`].
+    pub settled: crate::side_chat::consult::talk::Settled,
+    /// The calls made outside a turn that wait for the person's yes; see
+    /// [`crate::functions::outside`].
+    pub outside: crate::functions::outside::Asks,
 }
 
 impl Deps {
@@ -89,8 +116,10 @@ impl Deps {
         hooks: HookRegistry,
     ) -> Self {
         let deletion_events = crate::deletion_events::DeletionEvents::new(&iii);
+        let cancels = hooks.cancels.clone();
         Self {
             topology: Arc::new(tokio::sync::Mutex::new(())),
+            takeovers: Arc::new(tokio::sync::Mutex::new(())),
             deletion_commands: SessionLocks::new(),
             turn_activity: SessionLocks::new(),
             deletion_changed: Arc::new(tokio::sync::Notify::new()),
@@ -103,12 +132,14 @@ impl Deps {
             events,
             hooks,
             locks: SessionLocks::new(),
-            cancels: TurnCancels::new(),
+            cancels,
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
+            titling: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            context_widgets: crate::context_widgets::Hub::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
@@ -117,8 +148,15 @@ impl Deps {
             compactions: crate::compaction::Compactions::default(),
             routes: crate::functions::harnesses::Routes::default(),
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
+            own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            limit_waits: crate::limit_wait::LimitWaits::default(),
+            private_forms: crate::private_form::Forms::default(),
+            background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            consults: crate::side_chat::consult::Consults::default(),
+            settled: crate::side_chat::consult::talk::Settled::default(),
+            outside: crate::functions::outside::Asks::default(),
         }
     }
 
@@ -140,7 +178,7 @@ impl Deps {
         }
         crate::filesystem_scope::effective_boundary(
             self.cfg().await.filesystem_boundary,
-            self.hooks.filesystem_boundary(function_id),
+            self.hooks.filesystem_boundary(function_id).await,
         )
     }
 
@@ -167,7 +205,7 @@ impl Deps {
 
     pub async fn session(&self) -> SessionClient {
         let cfg = self.cfg().await;
-        SessionClient::new(self.iii.clone(), cfg.session_timeout_ms)
+        SessionClient::of(self, cfg.session_timeout_ms)
     }
 
     pub async fn context(&self) -> ContextClient {

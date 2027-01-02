@@ -1,9 +1,17 @@
 {
-  "description": "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.",
+  "description": "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes, and their own drafts; reviews asked of them; issues assigned to them or naming them. The last updated come first, and only what the last 30 days touched: `next`, sent back as `before`, gives the ones before. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.",
   "function_id": "github::pending",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "before": {
+        "description": "The page after another one: its `next`. Only what was last updated then or before is in it, however old. Omitted: the first page, of the last 30 days.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "fresh": {
         "description": "Read GitHub again instead of answering what was read in the last 20 seconds.",
         "type": [
@@ -12,7 +20,7 @@
         ]
       },
       "limit": {
-        "description": "How many items at most, the most useful first (50 by default, 100 at most). The others count in `left_out`.",
+        "description": "How many items at most, the last updated first (50 by default, 100 at most). `next` goes on from there.",
         "format": "uint",
         "minimum": 0.0,
         "type": [
@@ -348,7 +356,7 @@
         "description": "Something GitHub kept from an answer that still came.",
         "properties": {
           "code": {
-            "description": "`missing_scope`, `saml` (the organization wants the token authorized) or `forbidden`.",
+            "description": "`missing_scope`, `saml` (the organization wants the token authorized), `forbidden`, or `not_answered` for a part GitHub failed to give this time.",
             "type": "string"
           },
           "message": {
@@ -422,6 +430,13 @@
             "description": "True when nothing keeps it from being merged now.",
             "type": "boolean"
           },
+          "unread": {
+            "description": "What GitHub did not answer of it this time: nothing is known of that, so `checks.total: 0` is not \"no checks\", and `ready` is false.",
+            "items": {
+              "$ref": "#/definitions/Unread"
+            },
+            "type": "array"
+          },
           "waits_for": {
             "description": "Who was asked for a review and has not answered. A team has its `organization/team` for a login.",
             "items": {
@@ -442,6 +457,7 @@
           "head_sha",
           "opinions",
           "ready",
+          "unread",
           "waits_for"
         ],
         "type": "object"
@@ -524,6 +540,13 @@
               "assigned"
             ],
             "type": "string"
+          },
+          {
+            "description": "Theirs, still a draft, and nothing of the above: it waits for them to go on with it or to take it out of draft. Its checks may have failed.",
+            "enum": [
+              "draft"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -550,7 +573,7 @@
         "description": "One repository in `github::pending`.",
         "properties": {
           "items": {
-            "description": "What waits, in the order of `order`.",
+            "description": "What waits, the last updated first.",
             "items": {
               "$ref": "#/definitions/Card"
             },
@@ -591,6 +614,25 @@
           "repo"
         ],
         "type": "object"
+      },
+      "Unread": {
+        "description": "A part of a pull request that is read apart from the others in a list.",
+        "oneOf": [
+          {
+            "description": "Whether it merges: `conflicts` and `decision`.",
+            "enum": [
+              "merge"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its checks.",
+            "enum": [
+              "checks"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Waits": {
         "description": "What waits for the person asking.",
@@ -690,20 +732,27 @@
         "description": "Why this is an older answer, when GitHub did not give a new one: `offline`, `rate_limited`, `timeout` or `github_error`."
       },
       "left_out": {
-        "description": "Open items GitHub's search found that are not here: past the first 30 of each search (not looked at, so some may not wait), or past `limit`.",
+        "description": "Open items GitHub's search found that are neither here nor in the pages before: not looked at, kept back, read only in part, or not worked out by GitHub yet, so some may not wait.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
       },
+      "next": {
+        "description": "Send it back as `before` for the page after this one. Nothing when this is the last. A page can be empty and still have one after it: what GitHub found there waits for others.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "order": {
-        "description": "Every item in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then assigned issues.",
+        "description": "The items of this page in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then their own drafts and assigned issues.",
         "items": {
           "$ref": "#/definitions/Ref"
         },
         "type": "array"
       },
       "problems": {
-        "description": "What GitHub kept back, such as an organization the token is not authorized for.",
+        "description": "What GitHub kept back, such as an organization the token is not authorized for. Also `unsettled`: it has not worked out yet whether some pull requests can be merged, and asking again in a moment gives them; and `too_many`: more were updated in one second than one read takes.",
         "items": {
           "$ref": "#/definitions/Problem"
         },
@@ -731,7 +780,7 @@
         "type": "integer"
       },
       "repos": {
-        "description": "The repositories, the ones with most waiting first.",
+        "description": "The repositories, the ones with something updated last first.",
         "items": {
           "$ref": "#/definitions/RepoPending"
         },

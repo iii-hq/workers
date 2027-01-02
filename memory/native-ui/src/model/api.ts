@@ -36,6 +36,8 @@ export interface Memory {
   /** When it was learnt, and when it was last said, epoch ms. */
   first: number
   last: number
+  /** When it was last written, whatever for: what one write of the worker's changed has the same instant. */
+  written: number
   /** When chats stop being told it; 0: they did already. null: when a person says so. */
   until: number | null
   /** When it left, and what took its place. */
@@ -73,6 +75,7 @@ export function readMemory(raw: unknown, bank: string): Memory | null {
     title: null,
     first,
     last: number(m.stated_at) ?? number(m.updated_at) ?? first,
+    written: number(m.updated_at) ?? first,
     until: null,
     gone: number(m.invalid_at),
     into: text(m.superseded_by),

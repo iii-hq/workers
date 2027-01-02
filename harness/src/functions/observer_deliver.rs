@@ -20,7 +20,7 @@
 //! Order is load-bearing:
 //!
 //! ```text
-//! resolve → caller check → stale-target check → declared conditions → claim → project → dispatch → record
+//! resolve → caller check → stale-target check → spent check → source check → private values, filters → declared conditions → claim → project → dispatch → record
 //! ```
 //!
 //! The claim (the persisted fire count) lands BEFORE dispatch: a redelivered
@@ -29,6 +29,9 @@
 //! exactly two shapes — notify the owner, or call a plain function — and never
 //! creates an agent.
 
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
 use iii_sdk::Observed;
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
@@ -37,13 +40,17 @@ use schemars::schema::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bindings::Binding;
-use crate::clients::engine::{SESSION_STAMP, session_stamp};
+use crate::bindings::filters::{self, Read};
+use crate::bindings::{Binding, SourceSpec};
+use crate::clients::engine::{CHECK_STAMP, SESSION_STAMP, session_stamp};
 use crate::conditions::{self, Skip};
 use crate::deps::Deps;
+use crate::hooks::gate::GATE_WORKER;
 use crate::policy::CompiledPolicy;
-use crate::subscriptions::fired;
+use crate::private_form::{Held, Reader, clean_call, clean_text, clean_value, for_the_log};
+use crate::subscriptions::{fired, hears_others_calls};
 use crate::types::message::AgentMessage;
+use crate::types::turn::{FunctionPolicy, TurnOptions};
 
 pub const DELIVER_ID: &str = "harness::observer::deliver";
 pub const DELIVER_DESC: &str = "Internal target of every observer an agent created with harness::observe: evaluates the \
@@ -114,14 +121,21 @@ impl JsonSchema for DeliverInput {
 /// observer id too, the same id; it names the binding only when the call has
 /// no sidecar. The value is an envelope when it decodes as one that names
 /// this binding's observer, and its event is then the envelope's
-/// [`observed_event`], and its [`Origin`] is who made the call; any other
-/// value is a payload sent through the observer, and is the event as the
+/// [`observed_event`], and its [`Origin`] is who made the call and with what; any
+/// other value is a payload sent through the observer, and is the event as the
 /// source sent it: the top-level `_caller_worker_id` the engine stamps on
 /// every call through an observer (the host's connection id) is removed.
+/// Neither has the text of a message that waits for the person.
 pub fn delivered(
     input: Value,
     metadata: Option<&Value>,
 ) -> (Option<String>, Value, Option<Origin>) {
+    let (binding, mut event, origin) = as_delivered(input, metadata);
+    crate::tell::held::keep_from_agents(&mut event);
+    (binding, event, origin)
+}
+
+fn as_delivered(input: Value, metadata: Option<&Value>) -> (Option<String>, Value, Option<Origin>) {
     let sidecar = metadata
         .and_then(|metadata| metadata.get("__binding"))
         .and_then(Value::as_str);
@@ -137,12 +151,18 @@ pub fn delivered(
                     .caller
                     .as_ref()
                     .and_then(|caller| caller.worker_name.clone()),
+                handler: envelope
+                    .caller
+                    .as_ref()
+                    .and_then(|caller| caller.function_id.clone()),
                 session: envelope
                     .metadata
                     .as_ref()
+                    .filter(|metadata| metadata.get(CHECK_STAMP).is_none())
                     .and_then(|metadata| metadata.get(SESSION_STAMP))
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                call: input,
             };
             (Some(binding), observed_event(&envelope), Some(origin))
         }
@@ -156,19 +176,31 @@ pub fn delivered(
     }
 }
 
-/// Who made an observed call: what [`admits`] decides delivery on.
+/// Who made an observed call, and with what: what [`admits`] and [`may_hear`]
+/// decide delivery on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     /// The observed function.
     pub function_id: String,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
-    /// The harness session the call was made for, from its call metadata.
+    /// The handler the call was made from, as the calling worker says it. None for
+    /// a call made from no handler.
+    pub handler: Option<String>,
+    /// The harness session the call was made for, from its call metadata. None
+    /// for one that only decides something ([`CHECK_STAMP`]), which is nobody's
+    /// to hear of.
     pub session: Option<String>,
+    /// The call itself, as a filter and the gate read it, with its arguments whole:
+    /// iii drops a delivery that is too large, and cuts none.
+    pub call: Value,
 }
 
 /// pub/sub's function: a topic crosses sessions by design.
-const PUBLISH_FN: &str = "publish";
+pub(crate) const PUBLISH_FN: &str = "publish";
+
+/// In front of every function of the approval gate.
+const GATE_FUNCTIONS: &str = "approval::";
 
 /// How many parents [`admits`] walks up from a calling session.
 const MAX_LINEAGE: usize = 64;
@@ -208,21 +240,10 @@ where
         return Ok(());
     }
     if let Some(session) = &origin.session {
-        let mut current = session.clone();
-        for _ in 0..=MAX_LINEAGE {
-            if current == owner {
-                return Ok(());
-            }
-            current = match parent_of(current).await {
-                Ok(Some(parent)) => parent,
-                Ok(None) => break,
-                Err(error) => {
-                    tracing::warn!(%error, "observed call's session lineage unreadable; dropping");
-                    break;
-                }
-            };
-        }
-        return Err(refused());
+        return match is_of(session, owner, parent_of).await {
+            true => Ok(()),
+            false => Err(refused()),
+        };
     }
     if origin.worker_name.as_deref() == Some(own_worker_name)
         && origin.function_id != crate::timer::ON_TIMER_FN
@@ -230,6 +251,193 @@ where
         return Err(refused());
     }
     Ok(())
+}
+
+/// [`admits`], of a call this harness may have made. The one place that says whose
+/// calls a conversation hears: its bindings ask here, and so does what is observed
+/// for it outside a turn ([`super::outside::feed`]). Nobody hears what the approval
+/// gate asks of a function: it reads the session's settings to answer [`may_hear`],
+/// which, told of that read, would ask again. The gate is known by its worker's name,
+/// and by the handler it calls from: a compose file may name its container otherwise.
+pub(crate) async fn heard_by(
+    deps: &Deps,
+    origin: &Origin,
+    owner: &str,
+) -> Result<(), DeliverResult> {
+    let from_gate = |handler: &str| handler.starts_with(GATE_FUNCTIONS);
+    let gates = origin.worker_name.as_deref() == Some(GATE_WORKER)
+        || origin.handler.as_deref().is_some_and(from_gate);
+    if gates && hears_others_calls(&origin.function_id) {
+        return Err(DeliverResult::stopped(
+            "caller",
+            "the approval gate's own calls are not delivered",
+        ));
+    }
+    let own = crate::engine_worker_name();
+    admits(origin, owner, &own, |session| parent_session(deps, session)).await
+}
+
+/// Whether `session` is `owner` or one that `owner` started, at any depth.
+async fn is_of<F, Fut>(session: &str, owner: &str, parent_of: F) -> bool
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<Option<String>, String>>,
+{
+    let mut current = session.to_string();
+    for _ in 0..=MAX_LINEAGE {
+        if current == owner {
+            return true;
+        }
+        current = match parent_of(current).await {
+            Ok(Some(parent)) => parent,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "observed call's session lineage unreadable; dropping");
+                return false;
+            }
+        };
+    }
+    false
+}
+
+/// Whether a standing observer of a conversation with limits would be told of
+/// what the conversation did itself: told of that it does it again, a turn or
+/// a call each time, with nobody writing. A call names the session it was made
+/// for, and an event of a session is about it; what a worker tells of a change
+/// (`state::on-changed`) says neither, so a loop through one is not seen here.
+async fn is_its_own_echo(
+    deps: &Deps,
+    binding: &Binding,
+    origin: Option<&Origin>,
+    event: &Value,
+) -> bool {
+    if binding.lifecycle.once || crate::child_report::is_report_id(&binding.id) {
+        return false;
+    }
+    let source = binding.source.as_ref().map(|source| &source.function_id);
+    let about = source
+        .filter(|source| source.starts_with("session::"))
+        .and_then(|_| event["session_id"].as_str());
+    let session = origin.and_then(|origin| origin.session.as_deref());
+    let Some(session) = session.or(about) else {
+        return false;
+    };
+    let limited = match crate::limits::by_now(deps, binding).await {
+        Ok(policy) => policy.is_some_and(|policy| policy.asks()),
+        Err(_) => true,
+    };
+    limited
+        && is_of(session, &binding.owner.session_id, |session| {
+            parent_session(deps, session)
+        })
+        .await
+}
+
+/// The gate of the record [`hears_source`] leaves.
+const SOURCE_GATE: &str = "source";
+
+/// Whether the owner may hear this call of the function it observes ([`may_hear`]).
+/// The binding stays: the next call may be allowed, and a state worker that is away
+/// for a moment takes nothing from the agent. An owner with filters of its own
+/// (`filtered`) is not told of a call that is held back: the source sent it because
+/// they matched, so that would say what the call had in it.
+async fn hears_source(
+    deps: &Deps,
+    binding: &Binding,
+    agent: Reader<'_>,
+    filtered: bool,
+    origin: Option<&Origin>,
+) -> Result<(), DeliverResult> {
+    let Some(source) = &binding.source else {
+        return Ok(());
+    };
+    let hears = may_hear(deps, source, &binding.owner.session_id, agent, origin);
+    let Err(reason) = hears.await else {
+        return Ok(());
+    };
+    if filtered {
+        tracing::info!(binding = %binding.id, "a call was held back, and an observer with filters is not told");
+        return Err(DeliverResult::stopped(SOURCE_GATE, "not a call it hears"));
+    }
+    // The reason has none of a worker's words: nothing to cut.
+    let skip = Skip {
+        gate: SOURCE_GATE,
+        reason,
+        retire: false,
+    };
+    // Nothing of the call goes on the record.
+    Err(record_stop(deps, binding, &Value::Null, skip, None).await)
+}
+
+/// Whether the conversation `session_id`, which observes `source`, may hear this call
+/// of it: one the approval gate allows with the same arguments. Asked before each
+/// delivery, for a rule of the gate can allow only some arguments, what the agent may
+/// do can have changed, and nobody asked about a binding an earlier harness stored.
+/// Where there is a gate, a call whose arguments are not known is not heard, as that
+/// of a source that delivers itself. An event is there to be heard. The one place that
+/// says so: the bindings ask here, and so does what is observed for a conversation
+/// outside a turn ([`super::outside::feed`]). The gate gets the arguments as `reader`
+/// would read them: it is a worker, and a private value goes to none but the one that
+/// needs it. What the gate says when it fails may quote them, so it goes to the log
+/// and not into the reason.
+pub(crate) async fn may_hear(
+    deps: &Deps,
+    source: &SourceSpec,
+    session_id: &str,
+    reader: Reader<'_>,
+    origin: Option<&Origin>,
+) -> Result<(), String> {
+    use crate::functions::observe::{SOURCE_ADVICE, Verdict, approval_verdict, authorize_source};
+    if !hears_others_calls(&source.function_id) {
+        return Ok(());
+    }
+    let (function_id, namespace) = (&source.function_id, source.namespace.as_deref());
+    let now = crate::limits::read_now(deps, session_id).await?;
+    let limits = now.filter(FunctionPolicy::asks);
+    if let Some(limits) = &limits {
+        authorize_source(&CompiledPolicy::from(Some(limits)), namespace, function_id)
+            .map_err(|e| e.to_string())?;
+    }
+    let limited = limits.is_some();
+    // The gate's rules read arguments by name, and `null` as none given. Not the
+    // envelope's own, which reads `null` as not captured.
+    let input = origin.and_then(|origin| origin.call.get("input"));
+    let arguments = input.filter(|input| input.is_object() || input.is_null());
+    // Not counted as read: the gate may say no. Where nobody can cut them, they are
+    // not known, and the entry about the call says so.
+    let arguments = match arguments {
+        Some(arguments) => clean_call(deps, reader.counting(false), arguments.clone())
+            .await
+            .ok(),
+        None => None,
+    };
+    let arguments = arguments.as_ref();
+    let verdict = approval_verdict(deps, function_id, namespace, session_id, arguments, limited);
+    match verdict.await {
+        Ok(Verdict::Allow) => Ok(()),
+        // Without the gate's reason: a policy words it, and may quote the call.
+        Ok(Verdict::Withheld { verdict, .. }) => Err(format!(
+            "a call of `{function_id}` is `{verdict}` for this session. {SOURCE_ADVICE}"
+        )),
+        // What to do goes with it: the entry is all the agent and the person see.
+        Err(problem) => {
+            // Asked about a call, the gate may quote it in its error. Asked about none,
+            // it has nothing of one, and what is wrong is that it is not known.
+            let why = match arguments {
+                None => format!(" ({problem})"),
+                Some(_) => {
+                    let problem = for_the_log(&problem);
+                    tracing::warn!(%function_id, session = %session_id, "the approval gate did not answer about an observed call: {problem}");
+                    String::new()
+                }
+            };
+            Err(format!(
+                "could not check whether a call of `{function_id}` needs approval{why}. The \
+                 next call is asked about again. To hear this worker without that, observe \
+                 its event (`<worker>::on-<event>`)."
+            ))
+        }
+    }
 }
 
 /// The parent session of `session_id`, from its turn record; an error when
@@ -304,12 +512,40 @@ impl DeliverResult {
 /// An observed call reached a binding. Never errors: an erroring observer
 /// target only fills the engine's activation failures, so every failure
 /// becomes a recorded non-delivery. `origin` is who made the call ([`admits`]);
-/// `None` for an event sent as itself.
-pub async fn handle(
+/// `None` for an event sent as itself. It is [`fire`]'s own future, so no poll
+/// frame comes on top of a delivery.
+pub fn handle(
     deps: &Deps,
     event: Value,
     metadata: Option<Value>,
     origin: Option<&Origin>,
+) -> impl Future<Output = Result<DeliverResult, crate::error::HarnessError>> {
+    fire(deps, event, metadata, origin, false)
+}
+
+/// [`handle`] for a missed `event` the harness replays itself, and replays
+/// again after a `store` stop. A failed claim sends the owner no notice: the
+/// notice starts a turn when the owner's last one has ended, and would start
+/// one per try.
+///
+/// Boxed here, not at the call: the callers up to the startup sweep would each
+/// hold a whole delivery in their poll frame, which overflows a default thread
+/// stack in debug builds.
+pub(crate) fn replay<'a>(
+    deps: &'a Deps,
+    event: Value,
+    binding_id: &str,
+) -> BoxFuture<'a, Result<DeliverResult, crate::error::HarnessError>> {
+    let metadata = json!({ "__binding": binding_id });
+    Box::pin(fire(deps, event, Some(metadata), None, true))
+}
+
+async fn fire(
+    deps: &Deps,
+    event: Value,
+    metadata: Option<Value>,
+    origin: Option<&Origin>,
+    replayed: bool,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let Some(meta) = metadata.and_then(|m| serde_json::from_value::<DeliverMetadata>(m).ok())
     else {
@@ -319,6 +555,13 @@ pub async fn handle(
             "no __binding in the observer metadata",
         ));
     };
+
+    if crate::clients::session::is_person_only(&event) {
+        return Ok(DeliverResult::stopped(
+            "person-only",
+            "only the person sees this entry of the conversation",
+        ));
+    }
 
     let store = deps.bindings().await;
     let binding = match store.get(&meta.binding).await {
@@ -354,21 +597,22 @@ pub async fn handle(
 
     // Before conditions and the claim: another session's call leaves no trace.
     if let Some(origin) = origin
-        && let Err(stopped) = admits(
-            origin,
-            &binding.owner.session_id,
-            &crate::engine_worker_name(),
-            |session| parent_session(deps, session),
-        )
-        .await
+        && let Err(stopped) = heard_by(deps, origin, &binding.owner.session_id).await
     {
         return Ok(stopped);
     }
+    if is_its_own_echo(deps, &binding, origin, &event).await {
+        return Ok(DeliverResult::stopped(
+            "own-call",
+            "this conversation did it itself, and a standing observer of a conversation with \
+             limits is not told of that",
+        ));
+    }
 
-    // A record that may no longer run (a spawn target, a provider source) must
-    // never dispatch: retire it on both sides and tell the owner why. The
-    // startup sweep mass-retires these; this is the race backstop for a
-    // delivery already in flight.
+    // A record that may no longer run (a spawn target, a source no agent
+    // observes) must never dispatch: retire it on both sides and tell the owner
+    // why. The startup sweep mass-retires these; this is the race backstop for
+    // a delivery already in flight.
     if let Some(why) = crate::bindings::gc::Retirement::of(&binding) {
         crate::bindings::gc::retire_binding(deps, &binding, why).await;
         return Ok(match why {
@@ -380,6 +624,11 @@ pub async fn handle(
                 "provider-source",
                 "a provider is not observable; the binding was retired and its owner notified",
             ),
+            crate::bindings::gc::Retirement::PrivateStateSource => DeliverResult::stopped(
+                "private-state-source",
+                "a worker's private state is not observable; the binding was retired and its \
+                 owner notified",
+            ),
         });
     }
 
@@ -387,6 +636,34 @@ pub async fn handle(
     if binding.is_exhausted(now) {
         return Ok(stop_spent(deps, &binding, "binding already spent").await);
     }
+
+    // From here on nothing reads a private value: not the gate, not a filter,
+    // not a condition, not the target, not the record.
+    let owner = &binding.owner.session_id;
+    let agent = Reader::agent(owner);
+    let filters = binding
+        .source
+        .as_ref()
+        .and_then(|source| source.filters.as_ref())
+        // The harness's own, on the ids of two sessions.
+        .filter(|_| crate::child_report::mode(&binding).is_none());
+    // Nobody is told, or the agent would read a value from which of its
+    // filters matched.
+    let unmatched = || DeliverResult::stopped("filter", "not a call it observes");
+    // The gate before the event is read: what the agent does not hear uses up
+    // nothing of what it may still read. Boxed: its future is deep.
+    let filtered = filters
+        .and_then(Value::as_object)
+        .is_some_and(|paths| !paths.is_empty());
+    let hears = hears_source(deps, &binding, agent, filtered, origin);
+    if let Err(stopped) = Box::pin(hears).await {
+        return Ok(stopped);
+    }
+    let event = match readable(deps, agent, filters, origin, event).await {
+        Readable::Event(event) => event,
+        Readable::Held(held) => held.event(),
+        Readable::Unmatched => return Ok(unmatched()),
+    };
 
     // A child report's event only points at an ending: the gate rebuilds the report.
     let event = match crate::child_report::gate(deps, &binding, event).await {
@@ -396,7 +673,8 @@ pub async fn handle(
 
     let event = match conditions::evaluate(deps, &binding, event).await {
         Ok(event) => event,
-        Err(skip) => {
+        Err(mut skip) => {
+            skip.reason = clean_text(deps, agent, skip.reason).await;
             // A skipped fire does NOT consume the lifecycle: a barrier that
             // answers "not yet" ten times still gets its one delivery.
             let e = json!({ "skipped": skip.reason });
@@ -422,6 +700,13 @@ pub async fn handle(
             return Ok(DeliverResult::stopped(
                 "unknown-binding",
                 "binding retired while this fire was in flight",
+            ));
+        }
+        Err(e) if replayed => {
+            tracing::warn!(binding = %binding.id, error = %e, "claim failed; the replay is tried again");
+            return Ok(DeliverResult::stopped(
+                "store",
+                format!("claim failed: {e}"),
             ));
         }
         Err(e) => {
@@ -470,7 +755,21 @@ pub async fn handle(
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
 
+    // A condition can put another event in its place, and a report is new.
+    let event = match binding.conditions.is_empty() && crate::child_report::mode(&claimed).is_none()
+    {
+        true => event,
+        false => clean_value(deps, agent, event)
+            .await
+            .unwrap_or_else(Held::event),
+    };
+
     let (delivered, outcome) = dispatch(deps, &claimed, &event).await;
+    // The target is a worker, and its error quotes what it likes.
+    let outcome = match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => Err(clean_text(deps, agent, error).await),
+    };
 
     if retiring && !retire(deps, &claimed).await {
         // The next binding pass cleans up the spent record this left.
@@ -519,6 +818,99 @@ pub async fn handle(
         Ok(()) => DeliverResult::delivered(),
         Err(e) => DeliverResult::stopped("dispatch", e),
     })
+}
+
+/// What is left of an observed event for who reads it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Readable {
+    /// The event, without private values.
+    Event(Value),
+    /// Its filters do not match what may be read of it: no event at all, and
+    /// nobody is told that there was one.
+    Unmatched,
+    /// It would tell a value even with it cut out, or it has no filters and
+    /// nobody could check it. An agent reads why ([`Held::event`]); a widget
+    /// hears nothing.
+    Held(Held),
+}
+
+/// An observed event as `reader` may read it: the one place that cuts the
+/// private values out of an event and compares its filters without them (see
+/// [`crate::bindings::filters`]). The engine compared only a part of
+/// `filters`, so they are given whole here. `origin` is the call that made
+/// the event, as [`delivered`] reads it.
+pub(crate) async fn readable(
+    deps: &Deps,
+    reader: Reader<'_>,
+    filters: Option<&Value>,
+    origin: Option<&Origin>,
+    event: Value,
+) -> Readable {
+    let Some(filters) = filters.filter(|filters| !filters.is_null()) else {
+        return match clean_value(deps, reader, event).await {
+            Ok(event) => Readable::Event(event),
+            Err(held) => Readable::Held(held),
+        };
+    };
+    let call = match origin {
+        Some(origin) => origin.call.clone(),
+        // Sent by the source itself: an event is what its function takes and
+        // what it returns.
+        None => json!({ "output": event, "input": event }),
+    };
+    let mut again = AGAIN_AFTER.iter();
+    let (clean, held) = loop {
+        match clean_call(deps, reader, call.clone()).await {
+            Ok(clean) => break (clean, None),
+            Err(kept) => match (kept.clean, kept.why) {
+                (Some(clean), why) => break (clean, Some(why)),
+                // Nobody looked. The engine compared it before, so that there
+                // is something to hold back would say that it matched.
+                (None, why) => match again.next().filter(|_| why == Held::Unchecked) {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => {
+                        tracing::warn!(
+                            ?why,
+                            "an event was dropped: nobody checked it for private values"
+                        );
+                        return Readable::Unmatched;
+                    }
+                },
+            },
+        }
+    };
+    let matches = match filters::reads(filters, &call, &clean, origin.is_none()) {
+        Read::Matches => true,
+        Read::Differs => false,
+        // The agent's own words, which count whoever reads the event.
+        Read::Unseen(asked) => clean_value(deps, reader, asked.clone())
+            .await
+            .is_ok_and(|clean| clean == asked),
+    };
+    match (matches, held) {
+        (false, _) => Readable::Unmatched,
+        (true, Some(held)) => Readable::Held(held),
+        (true, None) => Readable::Event(event_of(clean)),
+    }
+}
+
+/// When an event with filters is checked again while `secrets` does not
+/// answer: nobody is told of one that is dropped.
+const AGAIN_AFTER: [Duration; 3] = match cfg!(test) {
+    true => [Duration::from_millis(1); 3],
+    false => [
+        Duration::from_secs(6),
+        Duration::from_secs(15),
+        Duration::from_secs(40),
+    ],
+};
+
+/// [`observed_event`] of a call as it is written.
+fn event_of(mut call: Value) -> Value {
+    ["output", "input"]
+        .into_iter()
+        .find_map(|part| call.get_mut(part).map(Value::take))
+        .unwrap_or_default()
 }
 
 /// Dispatch the projected event to the binding's target: a notification into
@@ -588,13 +980,14 @@ async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<
     let message = AgentMessage::user_text(notification_text(binding, event));
     let entry_id = fire_entry_id(&binding.id, binding.fires);
     let child_report = crate::child_report::read_origin_report(deps, binding).await;
-    crate::functions::send::inject(
+    // Boxed: a send is a deep future inside a delivery's.
+    Box::pin(crate::functions::send::inject(
         deps,
         &session_id,
         message,
         Some(&entry_id),
         Some(&notification_origin(binding, child_report)),
-    )
+    ))
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -614,19 +1007,87 @@ pub(crate) fn notification_origin(binding: &Binding, child_report: Option<Value>
 /// the target is checked against what the registrant could call WHEN IT
 /// REGISTERED — never the owner's policy now, which may have widened since.
 fn call_allowed(binding: &Binding, target: &str) -> Result<(), String> {
-    if target.starts_with("harness::") {
-        return Err(format!(
-            "`{target}` is an internal harness function and cannot be a deferred call target"
-        ));
+    // A binding stored before one of these refusals existed must not fire either.
+    if let Some(reason) = crate::functions::observe::own_turn_only(target) {
+        return Err(reason);
     }
-    // A binding stored before this refusal existed must not fire either.
-    if let Some(e) = crate::functions::observe::unstamped_target_refusal(target) {
-        return Err(e);
+    if crate::functions::observe::agents_never_call(target) {
+        return Err(format!(
+            "`{target}` is not available to agents, including through bindings"
+        ));
     }
     if !CompiledPolicy::from(binding.capability.as_ref()).allows(target) {
         return Err(format!(
             "`{target}` is outside the policy this binding was created with"
         ));
+    }
+    Ok(())
+}
+
+/// Make `payload` what a call that `session_id`'s agent set up sends to
+/// `target` now, with nobody there to ask, or say why the call does not run:
+/// the conversation's limits, its folder, and the approval gate on the payload
+/// as it goes out. What an observer calls and a post-turn validator go through
+/// here. `turn` is the session's, `now` the policy it has by now, and `advice`
+/// what the agent reads when the gate refuses.
+pub(crate) async fn as_agents_call(
+    deps: &Deps,
+    session_id: &str,
+    turn: Option<&TurnOptions>,
+    now: Option<&FunctionPolicy>,
+    target: &str,
+    payload: &mut Value,
+    advice: &str,
+) -> Result<(), String> {
+    use crate::functions::observe::{approval_allows, with_job_owner};
+    if payload.is_null() {
+        *payload = json!({});
+    }
+    // Functions take their fields by name.
+    if payload.is_array() {
+        return Err(format!(
+            "{target} was not called: what it is given may not be a list. Give it an object \
+             with its fields by name."
+        ));
+    }
+    crate::limits::still_runs(now, target, payload)?;
+    // A starting scaffold runs compose::add inside the ide, which nobody asks
+    // about there.
+    let adds = crate::limits::also_calls(target, payload, None);
+    if let Some(adds) = adds {
+        let files_only = crate::limits::FILES_ONLY;
+        let namespace = crate::clients::engine::resolve_namespace(target, None);
+        if crate::limits::in_another_stack(target, &namespace) {
+            let reason = crate::limits::starts_elsewhere(target);
+            return Err(format!("{reason}. {files_only}"));
+        }
+        crate::limits::still_runs(now, adds, payload)
+            .map_err(|reason| format!("{reason}. {files_only}"))?;
+    }
+    let limited = now.is_some_and(FunctionPolicy::asks);
+    let grants = if turn.is_some() {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::filesystem_grants::roots(&deps.iii, session_id, timeout)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    let root = turn.and_then(TurnOptions::filesystem_root);
+    let boundary = deps.filesystem_boundary(target, turn).await;
+    *payload = crate::filesystem_scope::inject(target, payload.take(), root, &grants, boundary);
+    // The payload is the agent's, and a job shows in its session's Chat.
+    if target == "shell::exec_bg" {
+        *payload = with_job_owner(payload, session_id, None).map_err(|e| e.to_string())?;
+    }
+    let policy = now.map(|now| CompiledPolicy::from(Some(now)));
+    crate::limits::inner_calls(deps, session_id, policy.as_ref(), target, None, payload).await?;
+    // Argument-constrained approval rules must see the payload that will
+    // actually run, after event projection and trusted filesystem stamping.
+    approval_allows(deps, target, None, session_id, payload, limited, advice).await?;
+    if let Some(adds) = adds {
+        let nothing = json!({});
+        approval_allows(deps, adds, None, session_id, &nothing, limited, advice).await?;
     }
     Ok(())
 }
@@ -644,6 +1105,20 @@ async fn call_target(
     if let Err(e) = call_allowed(binding, target) {
         return (payload, Err(e));
     }
+    if let Some(reason) = crate::limits::persons_only(target, &payload) {
+        return (payload, Err(reason));
+    }
+    // What it queues, and its steps, are held to that policy too, and like the
+    // target itself to what it runs with nobody asked.
+    let set_up_with = CompiledPolicy::from(binding.capability.as_ref());
+    if let Some(reason) = crate::limits::inner_calls_refused(&set_up_with, target, &payload) {
+        return (payload, Err(reason));
+    }
+    if let Err(reason) = crate::limits::runs_unattended(&set_up_with, target, &payload) {
+        let why = reason.trim_end_matches('.');
+        let reason = format!("{why}, under the policy this binding was created with");
+        return (payload, Err(reason));
+    }
     let cfg = deps.cfg().await;
     let turn =
         match crate::state::get_turn(&deps.iii, &binding.owner.session_id, cfg.session_timeout_ms)
@@ -652,53 +1127,31 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
-    let grants = if turn.is_some() {
-        match crate::filesystem_grants::roots(
-            &deps.iii,
-            &binding.owner.session_id,
-            cfg.session_timeout_ms,
-        )
-        .await
-        {
-            Ok(grants) => grants,
-            Err(e) => return (payload, Err(e.to_string())),
-        }
-    } else {
-        Vec::new()
-    };
-    let root = turn
-        .as_ref()
-        .and_then(|record| record.options.filesystem_root());
-    payload = crate::filesystem_scope::inject(
-        target,
-        payload,
-        root,
-        &grants,
-        deps.filesystem_boundary(target, turn.as_ref().map(|record| &record.options))
-            .await,
-    );
-    // Argument-constrained approval rules must see the payload that will
-    // actually run, after event projection and trusted filesystem stamping.
-    if let Err(e) = crate::functions::observe::approval_allows_unattended(
-        deps,
-        target,
-        &binding.owner.session_id,
-        &payload,
-    )
-    .await
+    // No turn here, so no folder to put on the call.
+    if turn.is_none()
+        && let Some(reason) = crate::limits::persons_only_without_folder(target, &payload)
     {
-        return (payload, Err(e));
+        return (payload, Err(reason));
     }
-    // A starting scaffold runs compose::add inside the ide, unseen by approval.
-    if crate::call::scaffold_starts(target, &payload)
-        && let Err(e) = crate::functions::observe::approval_allows_unattended(
-            deps,
-            crate::functions::observe::COMPOSE_ADD_ID,
-            &binding.owner.session_id,
-            &serde_json::json!({}),
-        )
-        .await
-    {
+    let now = match &turn {
+        Some(record) => record.options.functions.clone(),
+        // Never run, or run by another harness.
+        None => match crate::limits::by_now(deps, binding).await {
+            Ok(now) => now,
+            Err(e) => return (payload, Err(e)),
+        },
+    };
+    let allowed = as_agents_call(
+        deps,
+        &binding.owner.session_id,
+        turn.as_ref().map(|record| &record.options),
+        now.as_ref(),
+        target,
+        &mut payload,
+        crate::functions::observe::OBSERVER_ADVICE,
+    )
+    .await;
+    if let Err(e) = allowed {
         return (payload, Err(e));
     }
     // AWAITED, not fire-and-forget. A void dispatch reports success the moment
@@ -1141,6 +1594,11 @@ fn condition_failure_entry_id(binding_id: &str) -> String {
 }
 
 fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
+    // One for the binding, however many calls it does not hear: session-manager is
+    // idempotent on entry ids.
+    if gate == SOURCE_GATE {
+        return format!("e_obsskip_{binding_id}_{gate}");
+    }
     format!(
         "e_obsskip_{binding_id}_{gate}_{}",
         uuid::Uuid::new_v4().simple()
@@ -1150,6 +1608,270 @@ fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Other workers know an agent's observer by this id (browser, computer,
+    /// ios-simulator, state, cron, code-runner, iii-directory): a rename has
+    /// to reach them.
+    #[test]
+    fn the_delivery_function_keeps_the_id_other_workers_match() {
+        assert_eq!(DELIVER_ID, "harness::observer::deliver");
+    }
+
+    // Prevents: a worker added unasked, by an observer's scaffold, in a
+    // conversation that would have the person asked about compose::add.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scaffold_that_starts_a_worker_is_judged_as_adding_it_too() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
+        let laptop = "laptop::coder::scaffold-worker";
+        let fake = Fake::with_conversation().await;
+        for (allow, start, runs) in [
+            (vec![scaffold], true, false),
+            (vec![scaffold], false, true),
+            (vec![scaffold, "compose::add"], true, true),
+            // Another machine's, to a stack of its own.
+            (vec![laptop, "compose::add"], true, false),
+            (vec![laptop], false, true),
+        ] {
+            let scaffold = allow[0];
+            let policy = json!({ "allow": allow, "ask": ["*"] });
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": policy,
+                "owner": { "session_id": MAIN }, "target": { "function_id": scaffold },
+            }))
+            .unwrap();
+            let payload = json!({ "name": "stock", "start": start });
+            let before = fake.calls_to(scaffold).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, scaffold, payload).await;
+            let ran = fake.calls_to(scaffold).len() > before;
+            assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
+        }
+    }
+
+    // Prevents: a function the conversation may not call, called for it by a
+    // queue that its observer fills.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_queues_only_what_its_conversation_may_call() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        const QUEUE: &str = "engine::queue::enqueue";
+        let fake = Fake::with_conversation().await;
+        // What is asked about is for the gate to say of the call to the queue:
+        // here it lets that one run.
+        let all = json!({ "allow": ["*"] });
+        let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
+        for (queued, set_up_with, now, gate_denies, runs) in [
+            ("shop::refund", &all, &all, None, true),
+            ("shop::refund", &refunds_not, &all, None, false),
+            ("shop::refund", &all, &refunds_not, None, false),
+            ("shop::refund", &all, &all, Some("shop::refund"), false),
+            // No target of an observer either.
+            ("harness::spawn", &all, &all, None, false),
+            ("workflow::start", &all, &all, None, false),
+            // What it is given starts an agent.
+            ("cron::schedules::create", &all, &all, None, false),
+        ] {
+            {
+                let mut data = fake.data.lock().unwrap();
+                data.denied = gate_denies.into_iter().map(String::from).collect();
+                data.open = [QUEUE.to_string()].into();
+            }
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(now.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": set_up_with,
+                "owner": { "session_id": MAIN }, "target": { "function_id": QUEUE },
+            }))
+            .unwrap();
+            let agent = json!({ "target": { "agent": { "prompt": "x" } } });
+            let message = json!({ "queue": "later", "function_id": queued, "data": agent });
+            let before = fake.calls_to(QUEUE).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, QUEUE, message).await;
+            let ran = fake.calls_to(QUEUE).len() > before;
+            assert_eq!(
+                ran, runs,
+                "{queued} {set_up_with} {now} {gate_denies:?}: {outcome:?}"
+            );
+            let told = outcome.err().unwrap_or_default();
+            assert_eq!(told.contains(queued), !runs, "{told}");
+        }
+    }
+
+    // What an observer calls through another worker is held to the policy the
+    // conversation has, and to the one it was set up with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observers_target_makes_only_what_its_conversation_may_call() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        const PIPE: &str = "fp::pipe";
+        const SHELL: &str = "shell::exec";
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().open = [PIPE.to_string(), SHELL.to_string()].into();
+        let all = json!({ "allow": ["*"] });
+        let refunds_not = json!({ "allow": ["*"], "deny": ["shop::refund"] });
+        let refund = "shop::refund";
+        let asked = json!({ "allow": [PIPE, SHELL], "ask": ["*"] });
+        let runs_it = json!({ "allow": [PIPE, SHELL, refund], "ask": ["*"] });
+        let adds_not = json!({ "allow": ["*"], "deny": ["compose::*"] });
+        let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
+        for (target, step, set_up_with, now, runs) in [
+            (PIPE, scaffold, &all, &all, true),
+            (PIPE, scaffold, &adds_not, &all, false),
+            (PIPE, scaffold, &all, &adds_not, false),
+            (PIPE, refund, &all, &all, true),
+            (PIPE, refund, &refunds_not, &all, false),
+            (PIPE, refund, &all, &refunds_not, false),
+            (PIPE, "harness::spawn", &all, &all, false),
+            (SHELL, refund, &all, &all, true),
+            (SHELL, refund, &refunds_not, &all, false),
+            (SHELL, refund, &all, &refunds_not, false),
+            // Asked about when it was set up, whatever runs by now.
+            (PIPE, refund, &asked, &all, false),
+            (SHELL, refund, &asked, &all, false),
+            (PIPE, refund, &runs_it, &all, true),
+            (SHELL, refund, &runs_it, &all, true),
+        ] {
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(now.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": set_up_with,
+                "owner": { "session_id": MAIN }, "target": { "function_id": target },
+            }))
+            .unwrap();
+            let given = match target {
+                PIPE => json!({ "through": [{ "function": step, "payload": {} }] }),
+                _ => json!({ "command": format!("iii call {step}") }),
+            };
+            let before = fake.calls_to(target).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, target, given).await;
+            let ran = fake.calls_to(target).len() > before;
+            assert_eq!(
+                ran, runs,
+                "{target} {step} {set_up_with} {now}: {outcome:?}"
+            );
+            let told = outcome.err().unwrap_or_default();
+            assert_eq!(told.contains(step), !runs, "{told}");
+        }
+    }
+
+    // Prevents: a job in another conversation's Chat, put there by the payload
+    // an agent gave its observer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_an_observer_starts_is_its_owner_s() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let fake = Fake::with_conversation().await;
+        // Known, and with it that there is no gate to ask.
+        let exec_bg = crate::clients::engine::FunctionDescriptor {
+            function_id: "shell::exec_bg".into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        crate::discovery::apply(&fake.deps.functions, vec![exec_bg]).await;
+        let policy = json!({ "allow": ["shell::exec_bg"] });
+        let mut record = main_record();
+        record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+        fake.put_turn(&record).await;
+        let binding = serde_json::from_value(json!({
+            "id": "b_1", "created_at": 0, "capability": policy,
+            "owner": { "session_id": MAIN }, "target": { "function_id": "shell::exec_bg" },
+        }))
+        .unwrap();
+        let payload = json!({ "command": "sleep", "session_id": "s_other",
+            "function_call_id": "call_9" });
+        let (_, outcome) = call_target(&fake.deps, &binding, "shell::exec_bg", payload).await;
+        let sent = fake.calls_to("shell::exec_bg");
+        assert_eq!(sent.len(), 1, "{outcome:?}");
+        assert_eq!(sent[0]["session_id"], MAIN);
+        assert!(sent[0].get("function_call_id").is_none(), "{}", sent[0]);
+    }
+
+    // Prevents: a chat that its own call wakes, to call the same again, for as
+    // long as nobody looks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_standing_observer_is_not_told_of_what_its_conversation_did() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().open = ["shop::restock".to_string()].into();
+        let mut child = main_record();
+        child.session_id = "s_child".into();
+        child.parent = serde_json::from_value(json!({
+            "session_id": MAIN, "function_call_id": "fc_1", "turn_id": "t_1",
+        }))
+        .unwrap();
+        fake.put_turn(&child).await;
+        let binding = |source: &str, once: bool| -> Binding {
+            serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+                "source": { "function_id": source }, "lifecycle": { "once": once },
+                "target": { "function_id": crate::functions::SEND_ID },
+            }))
+            .unwrap()
+        };
+        let call = |session: Option<&str>| Origin {
+            function_id: "shop::restock".into(),
+            worker_name: Some("shop".into()),
+            handler: None,
+            session: session.map(str::to_string),
+            call: Value::Null,
+        };
+        for limited in [true, false] {
+            let mut record = main_record();
+            record.options.functions = limited
+                .then(|| serde_json::from_value(json!({ "allow": ["*"], "ask": [] })).unwrap());
+            fake.put_turn(&record).await;
+            let echo = async |source: &str, once, origin: Option<Origin>, event: Value| {
+                is_its_own_echo(&fake.deps, &binding(source, once), origin.as_ref(), &event).await
+            };
+            for (session, own) in [
+                (Some(MAIN), limited),
+                (Some("s_child"), limited),
+                // Another chat's, through a topic; and nobody's.
+                (Some("s_other"), false),
+                (None, false),
+            ] {
+                let origin = || Some(call(session));
+                let told = echo("shop::restock", false, origin(), json!({})).await;
+                assert_eq!(told, own, "{session:?} {limited}");
+                // It waits for the end of what it started, once.
+                assert!(!echo("shop::restock", true, origin(), json!({})).await);
+            }
+            let event = |id: &str| json!({ "session_id": id });
+            let added = "session::on-message-added";
+            assert_eq!(echo(added, false, None, event(MAIN)).await, limited);
+            assert!(!echo(added, false, None, event("s_other")).await);
+            // The field is a session only where sessions are what is told of.
+            assert!(!echo("shop::on-sale", false, None, event(MAIN)).await);
+
+            // As iii delivers it.
+            let mut kept = binding("shop::restock", false);
+            kept.id = format!("b_{limited}");
+            fake.deps.bindings().await.reserve(&kept).await.unwrap();
+            let mut observed = envelope_of(&kept.id, json!({}));
+            observed["function_id"] = json!("shop::restock");
+            observed["metadata"] = json!({ SESSION_STAMP: MAIN });
+            let sidecar = Some(json!({ "__binding": kept.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar).await;
+            let result = result.unwrap();
+            assert_eq!(result.delivered, !limited, "{result:?}");
+            assert_eq!(result.gate.as_deref(), limited.then_some("own-call"));
+
+            // Prevents: a message that waits for the person handed to the
+            // agent that would get it, which observes its own chat.
+            let mut kept = binding(added, false);
+            kept.id = format!("b_added_{limited}");
+            fake.deps.bindings().await.reserve(&kept).await.unwrap();
+            let shown = json!({ "session_id": "s_other", "origin": { "person_only": true } });
+            let mut observed = envelope_of(&kept.id, shown);
+            observed["function_id"] = json!(added);
+            let sidecar = Some(json!({ "__binding": kept.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar).await;
+            assert_eq!(result.unwrap().gate.as_deref(), Some("person-only"));
+        }
+    }
 
     #[test]
     fn injection_creates_missing_objects_along_the_pointer() {
@@ -1651,6 +2373,69 @@ mod tests {
         assert_eq!(record_entry_id("sub_1", 2), record_entry_id("sub_1", 2));
     }
 
+    /// What the event brings into the payload counts as if the agent wrote it.
+    #[tokio::test]
+    async fn a_delivered_call_changes_nothing_that_only_a_person_changes() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let mut binding = notify_binding("state::on-changed");
+        binding.capability = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let scope = json!({ "scope": "approval_settings", "key": "s", "value": {} });
+        for (target, payload) in [
+            (
+                "configuration::set",
+                json!({ "id": "default-harness", "value": {} }),
+            ),
+            ("harness::projects::create", json!({ "name": "x" })),
+            (
+                "queue::replace",
+                json!({ "queue": "q", "message_id": "m1", "changes": [] }),
+            ),
+            ("state::set", scope.clone()),
+            (
+                "session::append",
+                json!({ "session_id": "s_other", "message": {} }),
+            ),
+            ("session::set-meta", json!({ "session_id": "s_owner" })),
+            // Of an observer older than its refusal, too.
+            (
+                "cron::state::compare-and-set",
+                json!({ "scope": "cron_schedules", "key": "s", "value": {} }),
+            ),
+            (
+                "fp::pipe",
+                json!({ "through": [{ "function": "state::set", "payload": scope }] }),
+            ),
+            // An event that is a list, as the whole payload.
+            ("configuration::set", json!(["default-harness", {}])),
+            ("state::set", json!(["approval_settings", "s", {}])),
+            ("shell::fs::write", json!([{ "kind": "host" }, "a.md", "x"])),
+            ("fp::pipe", json!([[{ "function": "shell::fs::rm" }]])),
+        ] {
+            let call = call_target(&deps, &binding, target, payload.clone());
+            let delivered = tokio::time::timeout(std::time::Duration::from_millis(100), call);
+            let (shown, outcome) = delivered
+                .await
+                .unwrap_or_else(|_| panic!("{target} went on"));
+            assert_eq!(shown, payload);
+            assert!(outcome.is_err(), "{target}");
+        }
+    }
+
+    /// The folder comes from the conversation's turn: without one, no write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_delivered_file_write_needs_a_turn_of_this_harness() {
+        use crate::side_chat::tests::Fake;
+        let fake = Fake::with_conversation().await;
+        let mut binding = notify_binding("state::on-changed");
+        binding.owner.session_id = "s_never_run".into();
+        binding.capability = serde_json::from_value(json!({ "allow": ["*"] })).unwrap();
+        let write = "coder::create-file";
+        let payload = json!({ "files": [{ "path": "notes/a.md", "content": "x" }] });
+        let (_, outcome) = call_target(&fake.deps, &binding, write, payload).await;
+        assert!(outcome.is_err_and(|e| e.contains("was not called")));
+        assert!(fake.calls_to(write).is_empty());
+    }
+
     fn notify_binding(function_id: &str) -> Binding {
         use crate::bindings::{BindingTarget, Lifecycle, OwnerScope, SourceSpec};
         let mut target = BindingTarget::new(crate::functions::SEND_ID);
@@ -1719,6 +2504,7 @@ mod tests {
             allow: vec!["run::*".into(), "state::get".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         assert!(call_allowed(&b, "run::record").is_ok());
         assert!(call_allowed(&b, "state::get").is_ok());
@@ -1747,6 +2533,7 @@ mod tests {
             allow: vec!["workflow::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         let err = call_allowed(&b, "workflow::start").unwrap_err();
         assert!(err.contains("skips the pre-call hook"), "got: {err}");
@@ -1818,6 +2605,330 @@ mod tests {
         })
     }
 
+    // ---- a private value in what is observed ----
+
+    use crate::private_form::tests::KEY;
+
+    /// The conversation a private value was given in, after `output` was
+    /// observed for `binding`, and what the engine heard of it.
+    async fn fired(more: Value, output: Value) -> (crate::side_chat::tests::Fake, DeliverResult) {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().private = Some(KEY);
+        // Known, and with it that there is no gate to ask.
+        let known = [
+            "payments::fails",
+            "payments::repeats",
+            "state::barrier",
+            "secrets::form::scrub",
+        ]
+        .map(|id| crate::clients::engine::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        });
+        crate::discovery::apply(&fake.deps.functions, known.to_vec()).await;
+        let mut binding = json!({
+            "id": "b_1", "created_at": 0, "capability": { "allow": ["*"] },
+            "owner": { "session_id": MAIN }, "source": { "function_id": "shop::on-sale" },
+            "target": { "function_id": "harness::send" },
+        });
+        for (name, value) in more.as_object().unwrap() {
+            binding[name] = value.clone();
+        }
+        let binding: Binding = serde_json::from_value(binding).unwrap();
+        fake.deps.bindings().await.reserve(&binding).await.unwrap();
+        let mut observed = envelope_of(&binding.id, output);
+        observed["function_id"] = json!("shop::on-sale");
+        observed["metadata"] = json!({ SESSION_STAMP: MAIN });
+        let sidecar = Some(json!({ "__binding": binding.id }));
+        let result = deliver(&fake.deps, DeliverInput(observed), sidecar)
+            .await
+            .unwrap();
+        (fake, result)
+    }
+
+    /// Everything the harness wrote anywhere, without what it asked `secrets`.
+    fn kept(fake: &crate::side_chat::tests::Fake) -> String {
+        let data = fake.data.lock().unwrap();
+        let writes = data.calls.iter().filter(|(function, _)| {
+            function.starts_with("session::") || function.contains("state::")
+        });
+        writes.map(|call| format!("{call:?}\n")).collect()
+    }
+
+    /// The observer calls a function that takes `secret://NAME`, and that
+    /// quotes the value in its error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_error_of_an_observers_target_is_kept_without_the_value() {
+        let target = json!({ "target": { "function_id": "payments::fails",
+            "payload": { "key": "secret://quay" } } });
+        let (fake, result) = fired(target, json!({ "sale": 1 })).await;
+        let kept = kept(&fake);
+        assert!(
+            kept.contains("dispatch failed") && kept.contains("[private]"),
+            "{kept}"
+        );
+        assert!(!kept.contains(KEY), "{kept}");
+        assert!(!format!("{result:?}").contains(KEY), "{result:?}");
+    }
+
+    /// A condition is a worker too: it reads what the agent may read, and
+    /// what it says of it is told to the agent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_condition_neither_reads_nor_tells_the_value() {
+        let conditions = json!({ "conditions": [
+            { "function_id": "state::barrier", "config": { "id": "x" } }] });
+        let (fake, result) = fired(conditions, json!({ "repeated": KEY })).await;
+        let asked = fake.calls_to("state::barrier");
+        assert_eq!(asked[0]["event"], json!({ "repeated": "[private]" }));
+        let kept = kept(&fake);
+        assert!(
+            kept.contains("unexpected event") && !kept.contains(KEY),
+            "{kept}"
+        );
+        assert!(!format!("{result:?}").contains(KEY), "{result:?}");
+    }
+
+    /// Whether a filter matched is an answer, so nothing says it did: not a
+    /// message, not a row, not a count.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_filter_on_what_is_cut_is_not_answered() {
+        let watch = |filters: Value| json!({ "source": { "function_id": "shop::on-sale", "filters": filters } });
+        let sale = json!({ "key": KEY, "total": 700 });
+        for filters in [
+            json!({ "output.key": { "$gte": "qy" } }),
+            json!({ "output.key": { "$prefix": "qy_live" } }),
+            json!({ "output.key": { "$eq": KEY } }),
+        ] {
+            let (fake, result) = fired(watch(filters.clone()), sale.clone()).await;
+            assert_eq!(result.gate.as_deref(), Some("filter"), "{filters}");
+            assert!(fake.calls_to("session::append").is_empty(), "{filters}");
+            let binding = fake.deps.bindings().await.get("b_1").await.unwrap();
+            assert_eq!(binding.unwrap().fires, 0, "{filters}");
+        }
+        // The rest of the same call can be watched, and arrives without it.
+        let filters = json!({ "output.total": { "$gte": 500 } });
+        let (fake, result) = fired(watch(filters), sale).await;
+        assert!(result.delivered, "{result:?}");
+        let kept = kept(&fake);
+        assert!(kept.contains("700") && !kept.contains(KEY), "{kept}");
+    }
+
+    /// The gate is a worker too: it is asked with the value cut out, and of no call
+    /// where nobody could cut it. The entry about a call that is held back has nothing
+    /// of the call in it, not in the gate's own words either. An observer with filters
+    /// gets none: the source sent the call because they matched it. What the agent does
+    /// not hear uses up nothing of what it may still read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_the_gate_holds_back_tells_no_value() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let (guess, total) = (
+            json!({ "input.key": { "$eq": KEY } }),
+            json!({ "input.total": { "$gte": 500 } }),
+        );
+        // The filters, a gate that fails, and a `secrets` that fails.
+        for (filters, fails, uncut) in [
+            (guess, false, false),
+            (total.clone(), false, false),
+            (total.clone(), true, false),
+            (total, false, true),
+            (json!({}), false, false),
+            (Value::Null, false, false),
+            (Value::Null, true, false),
+            (Value::Null, false, true),
+        ] {
+            let case = format!("{filters}, fails: {fails}, uncut: {uncut}");
+            let told = filters.as_object().is_none_or(|paths| paths.is_empty());
+            let fake = Fake::with_conversation().await;
+            {
+                let mut data = fake.data.lock().unwrap();
+                (data.private, data.verdicts_fail) = (Some(KEY), fails);
+            }
+            let binding: Binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+                "source": { "function_id": "shop::sell", "filters": filters },
+                "target": { "function_id": crate::functions::SEND_ID },
+            }))
+            .unwrap();
+            fake.deps.bindings().await.reserve(&binding).await.unwrap();
+            // From here on the harness knows that a value is stored.
+            let own = || clean_value(&fake.deps, Reader::agent(MAIN), json!({ "own": KEY }));
+            assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
+            {
+                let mut data = fake.data.lock().unwrap();
+                // The guess is the agent's own, and is kept with its observer.
+                data.calls.clear();
+                data.scrub_fails = uncut.then_some("VAULT_ERROR");
+            }
+            let mut observed = envelope_of(&binding.id, json!({ "sold": true }));
+            observed["function_id"] = json!("shop::sell");
+            let sidecar = Some(json!({ "__binding": binding.id }));
+            // Each call another: the same words read twice count once.
+            for n in 0..10_usize {
+                observed["input"] = json!({ "key": KEY, "total": 700 + n, "to": "Quay Road" });
+                observed["output"] = json!({ "sold": n, "key": KEY });
+                let result = deliver(&fake.deps, DeliverInput(observed.clone()), sidecar.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(result.gate.as_deref(), Some(SOURCE_GATE), "{case}");
+                let kept = kept(&fake);
+                assert_eq!(kept.contains("observer_fired"), told, "{case}: {kept}");
+                let said = format!("{result:?} {kept}");
+                for of_the_call in [KEY, "Quay Road", "cannot judge"] {
+                    assert!(!said.contains(of_the_call), "{case}: {said}");
+                }
+                // Why, for who is told: the gate failed, or the arguments are not known.
+                let why = |words: &str| said.contains(words);
+                assert_eq!(why("could not check"), told && (fails || uncut), "{case}");
+                assert_eq!(why("not known by name"), told && uncut, "{case}: {said}");
+                let asked = fake.calls_to("approval::evaluate");
+                assert_eq!(asked.len(), n + 1, "{case}");
+                // Asked of no call where nobody cut it: that says only that a gate is there.
+                let cut = match uncut {
+                    true => json!({}),
+                    false => json!({ "key": "[private]", "total": 700 + n, "to": "Quay Road" }),
+                };
+                assert_eq!(asked[n]["arguments"], cut, "{case}");
+            }
+            // A `secrets` that failed is left alone for a while, and counted nothing.
+            if !uncut {
+                assert_eq!(own().await, Ok(json!({ "own": "[private]" })), "{case}");
+            }
+        }
+    }
+
+    /// The filters are compared after the gate's yes, on what the owner may read: it
+    /// hears the calls they match, and of the others nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_filters_of_a_function_are_compared_after_the_gate() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        for (least, heard) in [(500, true), (5000, false)] {
+            let fake = Fake::with_conversation().await;
+            fake.data.lock().unwrap().open = ["shop::sell".to_string()].into();
+            let binding: Binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "owner": { "session_id": MAIN },
+                "source": { "function_id": "shop::sell",
+                    "filters": { "input.total": { "$gte": least } } },
+                "target": { "function_id": crate::functions::SEND_ID },
+            }))
+            .unwrap();
+            fake.deps.bindings().await.reserve(&binding).await.unwrap();
+            fake.data.lock().unwrap().calls.clear();
+            let mut observed = envelope_of(&binding.id, json!({ "sold": true }));
+            observed["function_id"] = json!("shop::sell");
+            observed["input"] = json!({ "total": 700 });
+            let sidecar = Some(json!({ "__binding": binding.id }));
+            let result = deliver(&fake.deps, DeliverInput(observed), sidecar)
+                .await
+                .unwrap();
+            assert_eq!(result.delivered, heard, "{least}: {result:?}");
+            assert_eq!(
+                result.gate.as_deref(),
+                (!heard).then_some("filter"),
+                "{least}"
+            );
+            assert_eq!(kept(&fake).contains("observer_fired"), heard, "{least}");
+            assert_eq!(fake.calls_to("approval::evaluate").len(), 1, "{least}");
+        }
+    }
+
+    /// What observes for a conversation without a binding, a widget's events,
+    /// reads by the same rule, and can tell why there is no event.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_is_read_without_a_binding() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().private = Some(KEY);
+        let known = ["secrets::form::scrub"].map(|id| crate::clients::engine::FunctionDescriptor {
+            function_id: id.into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        });
+        crate::discovery::apply(&fake.deps.functions, known.to_vec()).await;
+        let sale = json!({ "key": KEY, "total": 700 });
+        let (_, event, origin) = delivered(envelope_of("widget", sale.clone()), None);
+        let read = |filters: Value| {
+            let (deps, origin, event) = (&fake.deps, origin.as_ref(), event.clone());
+            async move { readable(deps, Reader::widgets(MAIN), Some(&filters), origin, event).await }
+        };
+        let clean = Readable::Event(json!({ "key": "[private]", "total": 700 }));
+        assert_eq!(read(Value::Null).await, clean);
+        assert_eq!(
+            read(json!({ "output.total": { "$gte": 500 } })).await,
+            clean
+        );
+        for filters in [
+            json!({ "output.key": { "$gte": "qy" } }),
+            json!({ "output.key": { "$eq": KEY } }),
+        ] {
+            assert_eq!(
+                read(filters.clone()).await,
+                Readable::Unmatched,
+                "{filters}"
+            );
+        }
+    }
+
+    /// "Held back" is an answer as well: to a filter that names a guess, eight
+    /// of them in one `$in`, it would say that one is right.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_event_that_is_held_back_answers_no_filter() {
+        use crate::side_chat::tests::{Fake, MAIN};
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().private = Some(KEY);
+        let read = async |filters: Value, total: usize, own_form: bool| {
+            let sale = json!({ "key": KEY, "total": total });
+            let (_, event, origin) = delivered(envelope_of("widget", sale), None);
+            let origin = origin.as_ref().filter(|_| !own_form);
+            let agent = Reader::agent(MAIN);
+            readable(&fake.deps, agent, Some(&filters), origin, event).await
+        };
+        let guesses = [
+            json!({ "output.key": { "$eq": KEY } }),
+            json!({ "output.key": { "$in": ["a", "b", "c", "d", "e", "f", "g", KEY] } }),
+            json!({ "output.key": { "$prefix": "qy" } }),
+            // The source compared this one with its call and sent another
+            // thing; that it sent anything would say that it matched.
+            json!({ "input.path": { "$eq": KEY } }),
+        ];
+        let total = json!({ "output.total": { "$gte": 1 } });
+        let path = json!({ "input.path": { "$eq": "/sales" } });
+        // More different events with the key than an agent is shown.
+        let mut over = false;
+        for n in 1..12 {
+            for own_form in [false, true] {
+                for guess in &guesses {
+                    let said = read(guess.clone(), n, own_form).await;
+                    assert_eq!(said, Readable::Unmatched, "{n} {own_form} {guess}");
+                }
+                let said = read(total.clone(), n, own_form).await;
+                match said {
+                    Readable::Event(_) => assert!(!over, "{n}"),
+                    said => {
+                        assert_eq!(said, Readable::Held(Held::Again), "{n}");
+                        over = true;
+                    }
+                }
+                // What the source compared by itself arrives as before.
+                let said = read(path.clone(), n, own_form).await;
+                assert_eq!(said == Readable::Unmatched, !own_form, "{n} {said:?}");
+            }
+        }
+        assert!(over, "the count was never over");
+        // Nobody can look at it: the same for a right guess and a wrong one.
+        fake.data.lock().unwrap().scrub_fails = Some("VAULT_ERROR");
+        let wrong = json!({ "output.key": { "$eq": "qy_live_other" } });
+        for guess in [&guesses[0], &wrong, &total] {
+            let said = read(guess.clone(), 20, false).await;
+            assert_eq!(said, Readable::Unmatched, "{guess}");
+        }
+        let said = read(Value::Null, 20, false).await;
+        assert_eq!(said, Readable::Held(Held::Unchecked));
+    }
+
     /// iii's delivery: the envelope's output is the event, and the sidecar
     /// names the binding.
     #[test]
@@ -1829,6 +2940,30 @@ mod tests {
         );
         assert_eq!(binding.as_deref(), Some("sub_1"));
         assert_eq!(event, output);
+    }
+
+    /// Prevents: an agent that observes who reads its chat, or its questions,
+    /// getting a message before the person lets it through.
+    #[test]
+    fn an_event_has_no_text_of_a_message_that_waits_for_the_person() {
+        let said = json!({ "entry_id": "e_2" });
+        let shown = json!({ "entry_id": "e_1", "origin": { "person_only": true } });
+        let page = json!({ "messages": [shown, said] });
+        let card =
+            json!({ "deliver_to": "harness::tell", "held_message": { "body": "secret", "v": 1 } });
+        for (given, event) in [
+            (page, json!({ "messages": [said] })),
+            (
+                card,
+                json!({ "deliver_to": "harness::tell", "held_message": { "v": 1 } }),
+            ),
+        ] {
+            assert_eq!(
+                delivered(envelope_of("sub_1", given.clone()), None).1,
+                event
+            );
+            assert_eq!(delivered(given, None).1, event);
+        }
     }
 
     /// An envelope without a sidecar names its binding by the observer id it
@@ -1885,7 +3020,8 @@ mod tests {
     fn an_envelope_names_its_origin() {
         let mut envelope = envelope_of("sub_6", json!({ "n": 6 }));
         envelope["function_id"] = json!("coder::read-file");
-        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness" });
+        envelope["caller"] = json!({ "worker_id": "w-1", "worker_name": "harness",
+            "function_id": "harness::send" });
         envelope["metadata"] = json!({ SESSION_STAMP: "s_a" });
         let (_, _, origin) = delivered(envelope.clone(), Some(&json!({ "__binding": "sub_6" })));
         assert_eq!(
@@ -1893,20 +3029,36 @@ mod tests {
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: Some("harness".into()),
+                handler: Some("harness::send".into()),
                 session: Some("s_a".into()),
+                call: envelope.clone(),
             })
         );
+        // A check of its session's is told to nobody, as one without a stamp.
+        envelope["metadata"] = crate::clients::engine::check_stamp("s_a");
+        let (_, _, origin) = delivered(envelope.clone(), None);
+        let origin = origin.unwrap();
+        assert_eq!(origin.session, None);
+        assert!(!admitted(&origin, "s_a"));
         envelope.as_object_mut().unwrap().remove("caller");
         envelope.as_object_mut().unwrap().remove("metadata");
-        let (_, _, origin) = delivered(envelope, None);
+        // Called with nothing, which is not the same as not known.
+        envelope["input"] = Value::Null;
+        let (_, _, origin) = delivered(envelope.clone(), None);
         assert_eq!(
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
                 worker_name: None,
+                handler: None,
                 session: None,
+                call: envelope.clone(),
             })
         );
+        assert_eq!(origin.unwrap().call.get("input"), Some(&Value::Null));
+        envelope.as_object_mut().unwrap().remove("input");
+        let (_, _, origin) = delivered(envelope, None);
+        assert_eq!(origin.unwrap().call.get("input"), None);
     }
 
     /// Session lineage for [`admits`]: `s_root` → `s_child` → `s_grand`, a
@@ -1926,7 +3078,9 @@ mod tests {
         Origin {
             function_id: function_id.into(),
             worker_name: worker_name.map(str::to_string),
+            handler: None,
             session: session.map(str::to_string),
+            call: Value::Null,
         }
     }
 

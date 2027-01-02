@@ -43,6 +43,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::elevenlabs::transcribe_live",
             "provider::elevenlabs::speak",
             "provider::elevenlabs::voices",
+            "provider::elevenlabs::accents",
             "provider::elevenlabs::check",
             "provider::elevenlabs::refresh_models",
             "provider::elevenlabs::on_router_ready",

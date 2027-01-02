@@ -19,7 +19,9 @@ import {
   useDecisionChatBinding,
 } from '@/components/chat/decision/host'
 import { EmailPrompt } from '@/components/EmailPrompt'
+import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
+import { EngineHost } from '@/components/engine/EngineHost'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
@@ -29,6 +31,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { TitleNotice } from '@/components/TitleNotice'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
@@ -94,6 +97,7 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
@@ -604,6 +608,10 @@ export function App({
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
     },
+    // Read at the keystroke: without an offer the key stays the browser's.
+    get 'chat.undo'() {
+      return shortcutUndo(document.activeElement)
+    },
     'project.add': () => {
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('add-project')
@@ -665,7 +673,10 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
+        <TitleNotice />
         <ExtOverlays />
+        <EngineDisconnectOverlay />
+        <EngineHost />
         <ConfirmDialog
           open={discardPrompt !== null}
           onOpenChange={(open) => {

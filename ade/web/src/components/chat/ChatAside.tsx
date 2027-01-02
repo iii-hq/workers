@@ -1,4 +1,6 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   BookmarkPlus,
   Check,
@@ -160,9 +162,9 @@ const ASIDE_TAB =
   'h-full flex-none gap-1.5 rounded-none px-2 text-body font-medium text-muted-foreground hover:text-foreground data-active:text-foreground data-active:shadow-none group-data-horizontal/tabs:after:bottom-0 group-data-horizontal/tabs:after:h-0.5 dark:data-active:border-transparent dark:data-active:bg-transparent'
 
 function clockTime(at: number): string {
-  return new Date(at).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
+  return formatDateTime(at, {
+    date: false,
+    time: { hour: '2-digit', minute: '2-digit' },
   })
 }
 
@@ -266,6 +268,7 @@ export function ChatAside({
   engineSideChats = false,
   onSideChatsChanged,
 }: ChatAsideProps) {
+  useDateTimeFormat()
   const ctx = useConversationsCtx()
   const [tab, setTabState] = useState<AsideTab>(readStoredTab)
   const setTab = useCallback((next: AsideTab) => {
@@ -1490,6 +1493,7 @@ function SideChatBar({
   onKeep: () => void
   onDiscard: () => void
 }) {
+  useDateTimeFormat()
   return (
     <div
       className="flex h-10 shrink-0 items-center gap-2 border-b border-edge pr-1.5 pl-3 font-inter"
@@ -1567,6 +1571,7 @@ function SideChatIntro({
   since?: number
   action?: { label: string; onClick: () => void }
 }) {
+  useDateTimeFormat()
   const facts: { icon: typeof History; label: string; value: string }[] = [
     {
       icon: History,
@@ -2004,6 +2009,7 @@ function SideChatOptions({
   onKeep: () => void
   onDiscard: () => void
 }) {
+  useDateTimeFormat()
   const [open, setOpen] = useState(false)
   const row =
     'flex h-12 w-full items-center gap-3 rounded-md px-3 text-left text-base hover:bg-surface-hover [&>svg]:size-4.5 [&>svg]:shrink-0'

@@ -3,6 +3,7 @@
 import { NativeUiStill } from '@iii-dev/native-ui-web'
 import type { NodeView } from '@iii-dev/native-ui-web/host'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { calls } from '@/lib/fixtures'
 
 /** The width a page thumbnail is laid out at (a phone, or a wide window) before it is scaled into its pane. */
 const PAGE_WIDTH = { compact: 390, wide: 760 }
@@ -51,6 +52,7 @@ export function Thumb({ tree, place, clock, wide }: ThumbProps) {
             tree={shifted}
             place="page"
             windowClass={wide ? 'wide' : 'compact'}
+            ownPages
             style={{
               width,
               height: (size?.h ?? 0) / scale,
@@ -62,14 +64,33 @@ export function Thumb({ tree, place, clock, wide }: ThumbProps) {
       </div>
     )
   }
-  return <div className="thumb">{shifted ? <NativeUiStill tree={shifted} /> : null}</div>
+  return (
+    <div className="thumb">{shifted ? <NativeUiStill tree={shifted} calls={calls} ns="docs" ownPages /> : null}</div>
+  )
 }
 
-/** The tree with every Timestamp moved by `shift` ms, so "5 minutes ago" stays five minutes ago. */
+/** The moments in the props of each type that has them, however deep (a Timeline's in its tracks). */
+const MOMENTS: Record<string, readonly string[]> = {
+  Timestamp: ['at'],
+  Road: ['from', 'due', 'lands'],
+  Timeline: ['from', 'to', 'at', 'due', 'lands'],
+}
+
+function moved(value: unknown, keys: readonly string[], shift: number): unknown {
+  if (Array.isArray(value)) return value.map((v) => moved(v, keys, shift))
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, v]) => [
+      key,
+      typeof v === 'number' && keys.includes(key) ? v + shift : moved(v, keys, shift),
+    ]),
+  )
+}
+
+/** The tree with every moment in it moved by `shift` ms, so "5 minutes ago" stays five minutes ago, and now is where it was. */
 function rebase(node: NodeView, shift: number): NodeView {
-  const at = node.props?.at
-  const props =
-    node.type === 'Timestamp' && typeof at === 'number' && node.props ? { ...node.props, at: at + shift } : node.props
+  const keys = MOMENTS[node.type]
+  const props = node.props && keys ? (moved(node.props, keys, shift) as NodeView['props']) : node.props
   const slots = node.slots
     ? Object.fromEntries(Object.entries(node.slots).map(([name, list]) => [name, list.map((c) => rebase(c, shift))]))
     : undefined

@@ -6,6 +6,21 @@ How pull requests are gated for workers in this monorepo.
 [`.github/scripts/discover_changed_workers.py`](../../.github/scripts/discover_changed_workers.py),
 [`.github/scripts/validate_worker.py`](../../.github/scripts/validate_worker.py).
 
+## Draft and ready pull requests
+
+A draft pull request runs only the light checks: the script tests, terminology,
+discovery, `pr-checks`, links, the dependency audit and the kits. Everything
+that compiles, starts an engine or needs macOS or Windows waits for the pull
+request to be marked ready (`gh pr ready`), which starts a run of its own, and
+then runs on every push. In `ci.yml` the gate is `discover_changed_workers.py
+--draft`, which selects none of the heavy jobs; the other workflows skip their
+jobs on `github.event.pull_request.draft`. A new workflow with a `pull_request`
+trigger does the same, or its jobs join `LIGHT_JOBS` in
+[`test_rust_ci_workflows.py`](../../.github/scripts/tests/test_rust_ci_workflows.py).
+
+Re-running a run repeats the event that started it: one that started on a draft
+stays a draft's. How agents work with this: [`AGENTS.md`](../../AGENTS.md).
+
 ## Discovery
 
 `discover` runs `discover_changed_workers.py` comparing a PR to its base or a
@@ -53,6 +68,10 @@ gates still apply only to workers the PR author edited).
 6. `screenshots/screenshots.yaml`, when present, passes the Registry's limits
    (see [`../sops/screenshots.md`](../sops/screenshots.md))
 
+[`new_for_home.py`](../../.github/scripts/new_for_home.py) warns, and never
+fails, when the pull request adds a function that nobody has sorted for the chat
+on the iii app's Dashboard (`cockpit/src/dashboard/chat/lines.rs`).
+
 Skill documentation is optional and is not part of this validation gate.
 
 ## Language jobs
@@ -67,6 +86,15 @@ Workers with a frontend (`web/`, `ui/` or `native-ui/`) pre-build it before
 cargo. On a pull request the `rust` job ends with the interface boot smoke
 below, on the binary its tests already compiled; the `interface-smoke` job
 covers Go workers and Voice, which boots its release archive.
+
+**The ADE's cold start limits.** After its boot smoke, the `ade` row opens the
+built console in Chromium with 129 worker page files installed and fails when
+a visit asks for more files or bytes than
+[`cold-start.spec.ts`](../../ade/web/e2e/stress/cold-start.spec.ts) allows. The
+median of three rounds is compared with each limit, so one odd visit does not
+fail a run. The limits are counts and sizes, which the machine hardly moves;
+times are printed only. A change that makes opening the console cheaper lowers
+them ([README](../../ade/web/e2e/stress/README.md#cold-start)).
 
 ### Rust reproducibility and caches
 
@@ -163,7 +191,7 @@ prove that this metadata is present or typed.
    observer in state `error` (a `pending` observer whose target is not
    registered is a warning)
 
-**Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `lsp`).
+**Opt-out:** `registry_interface: false` in `iii.worker.yaml` (for example `acp`).
 The release compiler records this as `interface_capture: skipped`; only that
 explicit immutable policy permits empty `functions` in Registry.
 
@@ -185,7 +213,15 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
-| `mesh-e2e.yml` | `mesh`, with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
+| `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
+| `router-writing-e2e.yml` | The titles and drafts of `llm-router`, with real `state` and `provider-openai` binaries and a made-up model server |
+| `router-writing-prompts.yml` | The prompts of those titles and drafts, and of the check of a goal, with a real model, every Monday and on demand; not on pull requests |
+
+The suites with live models
+([`harness-e2e.yml`](../../.github/workflows/harness-e2e.yml): the harness `pr`
+suite, and the `memory` ones when memory changed) spend LLM tokens. They run
+when the label `e2e` is put on a pull request, never on a push, and gate
+nothing. Remove the label and add it back to run them on a newer commit.
 
 Add a dedicated workflow when integration with the full harness stack is
 release-blocking and too slow for the per-PR matrix.

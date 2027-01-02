@@ -73,8 +73,10 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { TerminalSessionsRow } from './TerminalSessionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -338,6 +340,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <DateTimeRows />
         </SettingsList>
       </SettingsSection>
 
@@ -470,6 +473,7 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}
@@ -488,13 +492,15 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          {/* Only while the harness has the tool: one that writes no
+              descriptions any more has nothing to switch off. */}
           {chatCaps.chatSettings && chatCaps.setDescription ? (
             <SettingsRow
               id={GENERAL_ANCHOR.sessionDescriptions}
               label="Session descriptions"
               description={
                 descriptionsError ??
-                'A one-line summary on each chat. Ones you edit stay yours.'
+                'No longer shown here, but this harness still writes them. Off saves the extra work.'
               }
               control={
                 <span className="flex items-center gap-3 text-sm text-ink">

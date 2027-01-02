@@ -1,5 +1,7 @@
 # mesh
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it has no CI checks of its own and gets no new releases. Published versions remain installable.
+
 Mesh joins iii engines. One project runs the hub. Other projects run the same
 worker in client mode: they join the hub with its URL and a join code or token,
 need no root, and share chosen local workers. A shared function keeps its id
@@ -941,7 +943,7 @@ make -C mesh ui
 ```
 
 The UI uses the shared Console build driver, workspace catalog and lockfile.
-Mesh E2E CI rebuilds the frontend and checks that committed bundles match.
+The Mesh E2E workflow, run by hand, rebuilds the frontend and checks that committed bundles match.
 Release builds use the embedded bundles without installing frontend packages.
 For browser checks, install the Console SPA's dependencies too, then run
 `pnpm --dir mesh/ui test` from the repository root (it builds the page first). The check starts an

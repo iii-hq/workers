@@ -4,7 +4,7 @@
 //! Voice installs no worker and takes no key. An app does both, and this
 //! worker says what is missing, in the order to do it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -20,10 +20,11 @@ use tokio::task::AbortHandle;
 use super::{AppState, catalog};
 use crate::address::{self, Look, Server};
 use crate::choices::{
-    self, Choice, Facts, Getting, MemoryReport, Named, Pick, Provider, Removal, SideChoices,
-    Voices, Wish,
+    self, Choice, Facts, Getting, Manner, MemoryReport, Named, Pick, Provider, Removal,
+    SideChoices, SummaryWish, Voices, Wish,
 };
 use crate::cleanup::Tidier;
+use crate::compose::{self, Added, Project};
 use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
 use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
@@ -31,6 +32,7 @@ use crate::models::{self, ModelKind, ModelSpec, Progress, ProgressSink};
 use crate::problem::{Fault, Problem, Side, WayOut};
 use crate::screens;
 use crate::store::Store;
+use crate::summary::Summaries;
 use crate::{configuration, language_choice, memory, router, tts, whisper_cpp};
 
 pub const LIST_ID: &str = "voice::choices::list";
@@ -77,6 +79,9 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 pub struct Desk {
     store: Store,
+    project: Project,
+    changed: OptionsChanged,
+    speech: Mutex<Speech>,
     host: tokio::sync::Mutex<Option<(Instant, Vec<HostVoice>)>>,
     /// One writer of the settings at a time: they are read, changed and set.
     writing: tokio::sync::Mutex<()>,
@@ -84,6 +89,7 @@ pub struct Desk {
     /// replaced and applied as one.
     deciding: tokio::sync::Mutex<()>,
     on_the_way: Mutex<HashMap<Side, OnTheWay>>,
+    manners: Mutex<Manners>,
     /// Who brings a model, when it is not the engine.
     carrier: Option<Carrier>,
     /// The yes to live words that a service charges for, as it was given on
@@ -91,6 +97,58 @@ pub struct Desk {
     yes: Mutex<Option<String>>,
     /// Names of the voices listed, for the one that is chosen by its id.
     names: Mutex<HashMap<(String, String), String>>,
+    /// The last messages that were summarized.
+    pub(super) summaries: Summaries,
+    /// Which models are told the country to read with.
+    pub(super) told: router::Told,
+}
+
+/// What calls said of how messages are read, in the order in which they came:
+/// one that takes longer, or waits for a download, gives way to a later one.
+#[derive(Default)]
+struct Manners {
+    /// How many calls came.
+    came: u64,
+    said: VecDeque<(u64, Manner)>,
+}
+
+const MANNERS_KEPT: usize = 64;
+
+impl Manners {
+    fn turn(&mut self) -> u64 {
+        self.came += 1;
+        self.came
+    }
+
+    /// `manner` without what a call after `turn` said something of.
+    fn still(&self, turn: u64, manner: &Manner) -> Manner {
+        let mut manner = manner.clone();
+        for (_, later) in self.said.iter().filter(|(at, _)| *at > turn) {
+            manner.give_way(later);
+        }
+        manner
+    }
+
+    fn keep(&mut self, turn: u64, manner: Manner) {
+        if manner.is_empty() {
+            return;
+        }
+        if self.said.len() >= MANNERS_KEPT {
+            self.said.pop_front();
+        }
+        self.said.push_back((turn, manner));
+    }
+}
+
+/// The workers that serve speech, as the list that began last read them.
+#[derive(Default)]
+struct Speech {
+    /// How many lists began.
+    begun: u64,
+    /// Their connections to the engine.
+    connections: HashSet<String>,
+    /// One was added and is not here: whoever comes now may be it.
+    awaited: bool,
 }
 
 /// Brings the files of a model into the folder of the models.
@@ -112,6 +170,30 @@ impl Desk {
             store,
             ..Self::default()
         }
+    }
+
+    /// Somebody came to the engine. It does not say who, so whoever draws the
+    /// list hears of it only while a speech worker is awaited.
+    pub(super) fn came(&self) {
+        self.told.forget();
+        if locked(&self.speech).awaited {
+            self.changed.tell();
+        }
+    }
+
+    /// Without Compose the list would say that whoever left is to be added, so
+    /// a restart passes in silence.
+    pub(super) fn left(&self, connection: &str) {
+        self.told.forget();
+        let mut speech = locked(&self.speech);
+        if self.project.is_known() && speech.connections.contains(connection) {
+            speech.awaited = true;
+            self.changed.tell();
+        }
+    }
+
+    pub fn with_project(self, project: Project) -> Self {
+        Self { project, ..self }
     }
 
     pub fn with_carrier(self, carrier: Carrier) -> Self {
@@ -171,16 +253,21 @@ async fn in_time<T: Default>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(LOOK, work).await.unwrap_or_default()
 }
 
-/// Names of the workers connected to the engine.
-async fn workers(iii: &IIIClient) -> HashSet<String> {
-    let reply = router::ask(iii, "engine::workers::list", json!({})).await;
-    let rows = reply["workers"].as_array().into_iter().flatten();
-    rows.filter_map(|row| row["name"].as_str().map(str::to_string))
-        .collect()
+/// On the heap: it asks a dozen places at once, and whoever awaits it would
+/// carry all of that on the stack, twice.
+pub(super) fn facts<'a>(state: &'a AppState, cfg: &'a WorkerConfig) -> BoxFuture<'a, Facts> {
+    Box::pin(look(state, cfg))
 }
 
-pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
+async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
     let iii = &state.iii;
+    // One that comes while this looks may be missed here, so it is told.
+    let turn = {
+        let mut speech = locked(&state.desk.speech);
+        speech.awaited = true;
+        speech.begun += 1;
+        speech.begun
+    };
     let dir = cfg.models_path();
     let faster = async {
         let mut faster = HashMap::new();
@@ -194,25 +281,39 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         faster
     };
     let speech = async |modality| in_time(async { router::models(iii, modality).await.ok() }).await;
-    let (listed, functions, listens, reads, workers, store, host_voices, faster, in_memory) = tokio::join!(
+    let pinned = in_time(async { crate::cleanup::chosen(iii, cfg).await.ok() });
+    let (listed, functions, listens, reads, workers, store, host_voices, faster, in_memory, pinned) = tokio::join!(
         in_time(router::providers(iii)),
         in_time(router::speech_functions(iii)),
         speech("stt"),
         speech("tts"),
-        in_time(workers(iii)),
+        in_time(compose::workers(iii)),
         state.desk.store.speech_providers(),
         state.desk.host_voices(),
         faster,
         in_time(state.engine.in_memory()),
+        pinned,
     );
-    let pinned = &cfg.stt.cleanup.model;
-    let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
-    let tidies = in_time(tidies).await;
+    let tidies = async {
+        // One is chosen and can't be told: nobody tidies then, so nobody is named.
+        let pinned = &pinned.as_ref()?.model;
+        Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned).await
+    };
+    let summarizes = summarizes(state, cfg, listed.as_deref());
+    let accents = in_time(accents(
+        iii,
+        &functions,
+        reads.as_deref().unwrap_or_default(),
+    ));
+    let (tidies, summarizes, accents) = tokio::join!(in_time(tidies), in_time(summarizes), accents);
     let whisper = cfg.stt.whisper_cpp.clone();
     let custom_whisper = tokio::task::spawn_blocking(move || {
         whisper_cpp::custom_model_size(whisper.model.trim()).is_ok()
     });
-    Facts {
+    let known = listed.iter().flatten();
+    let mut facts = Facts {
+        listed: known.map(|it| (it.id.clone(), it.configured)).collect(),
+        added: Added::default(),
         installed: models::catalog()
             .iter()
             .filter(|spec| spec.is_installed(&dir))
@@ -226,15 +327,63 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         router: listed.is_some(),
         providers: providers(listed.unwrap_or_default(), &functions),
         store,
-        workers,
+        workers: workers.iter().map(|(_, name)| name.clone()).collect(),
         listens: listens.unwrap_or_default(),
         reads: reads.unwrap_or_default(),
         chats: None,
         tidies,
+        tidier_unsaid: pinned.is_none(),
+        summarizes,
+        accents,
         host: tts::host_command().is_some(),
         host_voices,
         piper: which::which(&cfg.tts.piper.command).is_ok(),
+    };
+    let speech = workers.iter().filter(|(_, name)| {
+        let mut providers = facts.providers.iter();
+        name == "llm-router" || providers.any(|it| *name == format!("provider-{}", it.id))
+    });
+    let project = &state.desk.project;
+    project.saw(speech.clone().map(|(_, name)| name));
+    let connections = speech.map(|(connection, _)| connection.clone()).collect();
+    let mut missing = facts.missing(cfg);
+    if !missing.is_empty() {
+        facts.added = project.look(iii).await;
     }
+    // No option waits for what a provider brings along.
+    missing.retain(|worker| worker == "llm-router" || worker.starts_with("provider-"));
+    let mut speech = locked(&state.desk.speech);
+    // One that ends late knows less than the one that began after it.
+    if speech.begun == turn {
+        speech.connections = connections;
+        speech.awaited = missing.iter().any(|worker| facts.added.has(worker));
+    }
+    drop(speech);
+    let emitter = state.emitter.clone();
+    project.follow(iii, &missing, &facts.added, move || {
+        let emitter = emitter.clone();
+        tokio::spawn(async move { say_options(&emitter).await });
+    });
+    facts
+}
+
+/// What each provider that knows countries says of them and of its models.
+async fn accents(
+    iii: &IIIClient,
+    functions: &[(String, String)],
+    models: &[router::RouterSpeechModel],
+) -> HashMap<String, router::Accents> {
+    let able = functions.iter().filter(|(_, name)| name == "accents");
+    let asked = able.map(|(provider, _)| async move {
+        let own = models.iter().filter(|model| model.provider == *provider);
+        let own: Vec<String> = own
+            .map(|model| choices::bare(provider, &model.id).to_string())
+            .collect();
+        let known = router::accents(iii, provider, &own).await?;
+        Some((provider.clone(), known))
+    });
+    let known = futures::future::join_all(asked).await;
+    known.into_iter().flatten().collect()
 }
 
 /// Whoever serves a speech function on the engine, with what the router says
@@ -363,6 +512,15 @@ pub struct SetRequest {
     /// Only for `address`: secret://NAME, env://NAME or empty. Never a key.
     #[serde(default)]
     pub key_ref: Option<String>,
+    /// With `for: reading`, beside an option or without one: the countries to
+    /// read with, as `pt-BR`, one for each language at most, in place of those
+    /// that were chosen; `[]` for none.
+    #[serde(default)]
+    pub accents: Option<Vec<String>>,
+    /// With `for: reading`, beside an option or without one: the chat model
+    /// that shortens a message before it is read. What is left out stays.
+    #[serde(default)]
+    pub summary: Option<SummaryWish>,
     /// The person's yes to the size of what the option still needs.
     #[serde(default)]
     pub download: Option<bool>,
@@ -424,9 +582,7 @@ async fn write(
         *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
     }
     configuration::store(&state.iii, stored).await?;
-    let cfg = configuration::fetch_config(&state.iii).await?;
-    configuration::apply_config(&state.cfg, cfg).await;
-    Ok(state.cfg.read().await.clone())
+    configuration::reload(&state.iii, &state.cfg).await
 }
 
 /// The settings were read: when the worker `begins`, or another screen changed
@@ -467,17 +623,28 @@ fn plain_name(name: &str) -> bool {
 fn checked_id(field: &str, id: Option<String>) -> Result<Option<String>, String> {
     let id = id.map(|id| id.trim().to_string());
     match &id {
-        Some(id) if id.chars().count() > MAX_ID_CHARS || id.contains(char::is_control) => {
+        // `${NAME}` would be read as the variable of the engine.
+        Some(id)
+            if id.chars().count() > MAX_ID_CHARS
+                || id.contains(char::is_control)
+                || id.contains("${") =>
+        {
             Err(format!("`{field}` is not an id"))
         }
         _ => Ok(id),
     }
 }
 
-pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, String> {
+pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, String> {
+    let turn = locked(&state.desk.manners).turn();
+    let manner = Manner::checked(req.accents.take(), req.summary.take())?;
+    if !manner.is_empty() && req.side != Some(Side::Reading) {
+        return Err("`accents` and `summary` go with `for: reading`".into());
+    }
     let (side, option) = match (req.side, req.option.as_deref()) {
         (Some(side), Some(option)) => (side, option),
         (None, None) => return set_alone(state, req).await,
+        (Some(_), None) if !manner.is_empty() => return set_manner(state, req, manner, turn).await,
         _ => return Err("`for` and `option` go together".into()),
     };
     let cfg = state.cfg.read().await.clone();
@@ -489,6 +656,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         live_by_service: false,
         address: None,
         key_ref: None,
+        manner,
     };
     let voice = checked_id("voice", req.voice)?;
     if pick == Pick::Address {
@@ -504,7 +672,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
 
     let mut facts = facts(state, &cfg).await;
     let choice = choices::option(&cfg, &facts, side, &pick).ok_or(NOT_AN_OPTION)?;
-    if let Some(problem) = choices::refusal(side, &choice) {
+    if let Some(problem) = choices::refusal(&facts, side, &choice) {
         return Err(problem.into());
     }
     let live_from = req.live_words_from.as_deref().map(str::trim);
@@ -561,19 +729,27 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
 
     let works_now = model.is_none_or(|spec| facts.installed.contains(spec.id))
         && live.is_none_or(|spec| facts.installed.contains(spec.id));
+    let _deciding = state.desk.deciding.lock().await;
     let decision = Decision {
         side,
         pick,
         choice,
         wish,
+        turn,
+        made_over: match coming.is_empty() {
+            true => None,
+            false => configuration::stored(&state.iii).await.ok(),
+        },
     };
-    let _deciding = state.desk.deciding.lock().await;
     let comes_already = !coming.is_empty() && state.desk.join(&decision, &coming);
     if !comes_already {
         stop_download(state, side).await;
     }
     if works_now {
         let cfg = decision.apply(state).await?;
+        if decision.wish.manner.summary.model.is_some() {
+            facts.summarizes = summarizes(state, &cfg, None).await;
+        }
         if !coming.is_empty() && !comes_already {
             decision.bring(state, coming, total);
         }
@@ -592,6 +768,49 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         false,
         report(state, &cfg, &facts, side),
     ))
+}
+
+/// How messages are read, and whoever reads them stays.
+async fn set_manner(
+    state: &AppState,
+    req: SetRequest,
+    manner: Manner,
+    turn: u64,
+) -> Result<SetResponse, String> {
+    if req.model.is_some() || req.voice.is_some() {
+        return Err("`model` and `voice` need the `option` they are of".into());
+    }
+    // A choice whose download ends now is kept first, and this after it.
+    let _deciding = state.desk.deciding.lock().await;
+    let manner = locked(&state.desk.manners).still(turn, &manner);
+    let cfg = write(state, |stored, _| manner.put(stored)).await?;
+    locked(&state.desk.manners).keep(turn, manner);
+    // The other screens show it too.
+    say_options(&state.emitter).await;
+    let facts = facts(state, &cfg).await;
+    let choices = report(state, &cfg, &facts, Side::Reading);
+    Ok(SetResponse::of(Side::Reading, true, choices))
+}
+
+/// Who summarizes with `cfg`, among the providers that are `listed` or, without
+/// a list, that the router has now.
+async fn summarizes(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    listed: Option<&[router::RouterProvider]>,
+) -> Option<Tidier> {
+    let pinned = cfg.tts.summary.model.trim();
+    if pinned.is_empty() {
+        return None;
+    }
+    let iii = &state.iii;
+    match listed {
+        Some(listed) => Tidier::among(iii, listed, pinned).await,
+        None => {
+            let listed = in_time(router::providers(iii)).await.unwrap_or_default();
+            Tidier::among(iii, &listed, pinned).await
+        }
+    }
 }
 
 const NOT_AN_OPTION: &str = "`option` is not one of voice::choices::list";
@@ -689,14 +908,25 @@ struct Decision {
     pick: Pick,
     choice: Choice,
     wish: Wish,
+    /// Of its call, among those of [`Manners`].
+    turn: u64,
+    /// The raw settings when it began to wait for a download.
+    made_over: Option<Value>,
 }
 
 impl Decision {
     async fn apply(&self, state: &AppState) -> Result<Arc<WorkerConfig>, String> {
+        let mut wish = self.wish.clone();
+        wish.manner = locked(&state.desk.manners).still(self.turn, &wish.manner);
         let cfg = write(state, |stored, cfg| {
-            choices::apply(stored, cfg, self.side, &self.pick, &self.choice, &self.wish);
+            // What the settings page changed while it waited was said later.
+            if let Some(before) = &self.made_over {
+                wish.manner.give_way(&Manner::changed(before, stored));
+            }
+            choices::apply(stored, cfg, self.side, &self.pick, &self.choice, &wish);
         })
         .await?;
+        locked(&state.desk.manners).keep(self.turn, wish.manner);
         // What the one before kept in memory has no use now.
         state.engine.unload_idle(Duration::ZERO).await;
         self.tell(state, ChoiceState::Chosen, None).await;
@@ -1137,7 +1367,7 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
 }
 
 /// Says that there is something else to choose from, once things settle.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct OptionsChanged(Arc<tokio::sync::Notify>);
 
 impl OptionsChanged {
@@ -1171,7 +1401,7 @@ pub(super) async fn say_options(emitter: &Emitter) {
 /// Follow the router: a provider that came, went or got its key changes the
 /// list. The observers stay pending while there is no router.
 pub fn watch(iii: &IIIClient, state: &AppState) -> OptionsChanged {
-    let changed = OptionsChanged(Arc::new(tokio::sync::Notify::new()));
+    let changed = state.desk.changed.clone();
     let (heard, emitter) = (changed.clone(), state.emitter.clone());
     tokio::spawn(async move {
         loop {

@@ -15,6 +15,56 @@ use serde_json::{Value, json};
 use serial_test::serial;
 use uuid::Uuid;
 
+/// The rule of `tests/stored_values.rs`; the update script has its own copy.
+#[tokio::test]
+#[serial]
+async fn redis_stores_what_it_can_read_back() {
+    let Some(adapter) = connect().await else {
+        return;
+    };
+    let scope = format!("e2e-redis-stored-{}", Uuid::new_v4());
+    let nested = |depth: usize| (0..depth).fold(json!(1), |inner, _| json!([inner]));
+    // The path puts 32 levels around the value, and the append one more.
+    let update = |depth: usize| {
+        let ops = vec![UpdateOp::append_at_path(["a"; 32], nested(depth - 33))];
+        adapter.update(&scope, "k", ops)
+    };
+    update(122).await.expect("at the limit");
+    let kept = adapter.get(&scope, "k").await.unwrap();
+    assert!(kept.is_some());
+
+    let key = json!([{ "!": 1, "$serde_json::private::RawValue": 1 }]);
+    let set_key = vec![UpdateOp::set("b", key.clone())];
+    for (error, said) in [
+        (update(123).await.err(), "nested 123 levels"),
+        (
+            adapter.update(&scope, "k", set_key).await.err(),
+            "is reserved",
+        ),
+        (
+            adapter.set(&scope, "k", nested(123)).await.err(),
+            "nested 123 levels",
+        ),
+        (
+            adapter.create(&scope, "new", key.clone()).await.err(),
+            "is reserved",
+        ),
+        (
+            adapter
+                .compare_and_set(&scope, "new", None, Some(key))
+                .await
+                .err(),
+            "is reserved",
+        ),
+    ] {
+        let error = error.expect("refused").to_string();
+        assert!(error.contains(said), "{error}");
+    }
+    assert_eq!(adapter.list_keys(&scope).await.unwrap(), ["k"]);
+    assert_eq!(adapter.get(&scope, "k").await.unwrap(), kept);
+    adapter.delete(&scope, "k").await.expect("cleanup");
+}
+
 // Serial: the dropped-connection test kills every client connection.
 #[tokio::test]
 #[serial]

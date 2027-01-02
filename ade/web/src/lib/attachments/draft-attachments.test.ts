@@ -2,13 +2,19 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Attachment } from '@/types/chat'
 import {
+  carriedPlacing,
   createDraftAttachmentStore,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  draftFromMeta,
+  draftWords,
   mergeSyncedAttachments,
+  placedChips,
+  placesOf,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  withLateFiles,
 } from './draft-attachments'
 
 function chip(id: string, extra: Partial<Attachment> = {}): Attachment {
@@ -113,6 +119,110 @@ describe('reconcileDraftAttachments', () => {
     expect(next?.[1]).toBe(hydrated)
     expect(reconcileDraftAttachments([hydrated], undefined)).toBeUndefined()
   })
+
+  // Prevents: a file at its old place in words another device wrote on.
+  it('takes the place a mark in the new words has', () => {
+    const hydrated = picked('local-1', { attachmentId: 'a_1', offset: 5 })
+    const moved = chip('a_1', { attachmentId: 'a_1', offset: 9 })
+    expect(reconcileDraftAttachments([hydrated], [moved])).toEqual([
+      { ...hydrated, offset: 9 },
+    ])
+  })
+})
+
+describe('draftWords', () => {
+  const at = (id: string, offset?: number, attachmentId?: string) =>
+    chip(id, { attachmentId, ...(offset === undefined ? {} : { offset }) })
+
+  it('has a mark where each stored file stands, and is read back the same', () => {
+    const chips = [at('a_1', 8, 'a_1'), at('a_2', 14, 'a_2')]
+    const draft = draftWords('compare  with ', chips)
+    expect(draft).toBe(
+      'compare @attachment(id="a_1") with @attachment(id="a_2")',
+    )
+    const back = draftFromMeta({
+      draft,
+      draft_attachments: chips.map(({ id, name, size, type }) => ({
+        attachment_id: id,
+        session_id: 's',
+        name,
+        mime: type,
+        size,
+        sha256: '',
+        created_at: 0,
+      })),
+    })
+    expect(back.draftText).toBe('compare  with ')
+    expect(back.draftAttachments).toEqual(chips)
+  })
+
+  it('is the text alone while no file is stored or has a place', () => {
+    const chips = [at('new', 2), at('a_1', undefined, 'a_1')]
+    expect(draftWords('hi there', chips)).toBe('hi there')
+  })
+})
+
+describe('placedChips', () => {
+  it('has a chip where the places have it, and nowhere else', () => {
+    const chips = [chip('a', { offset: 3 }), chip('b')]
+    expect(placedChips(chips, placesOf(chips))).toBe(chips)
+    const placed = placedChips(chips, new Map([['b', 5]]))
+    expect(placed.map(({ offset }) => offset)).toEqual([undefined, 5])
+  })
+})
+
+describe('carriedPlacing', () => {
+  const carried = (before: string, after: string, offset: number) => {
+    const placing = { text: before, places: new Map([['a', offset]]) }
+    return carriedPlacing(placing, after)?.places.get('a')
+  }
+
+  it('keeps the places when something is added behind the words', () => {
+    expect(carried('see  now', 'see  now\n\nand this', 4)).toBe(4)
+    // An action trims what was typed.
+    expect(carried('\n\nsee  now ', 'see  now\n\nand this', 6)).toBe(4)
+    expect(carried('see ', 'see\n\nand this', 4)).toBe(3)
+  })
+
+  // Prevents: a mark in the middle of a word.
+  it('has none for other words', () => {
+    expect(carried('see  now', 'please see  now', 4)).toBeUndefined()
+    expect(carried(' ', 'and this', 1)).toBeUndefined()
+  })
+})
+
+describe('draftFromMeta', () => {
+  const parked = (id: string) => ({
+    attachment_id: id,
+    session_id: 's',
+    name: `${id}.png`,
+    mime: 'image/png',
+    size: 3,
+    sha256: '',
+    created_at: 0,
+  })
+
+  it('puts a file where the words of the draft have its mark', () => {
+    const { draftText, draftAttachments } = draftFromMeta({
+      draft: 'make @attachment(id="a_1") red',
+      draft_attachments: [parked('a_1'), parked('a_2')],
+    })
+    expect(draftText).toBe('make  red')
+    expect(draftAttachments?.map((a) => [a.id, a.offset])).toEqual([
+      ['a_1', 5],
+      ['a_2', undefined],
+    ])
+  })
+
+  it('leaves a draft without marks as it is', () => {
+    expect(draftFromMeta({ draft: 'hi' })).toEqual({ draftText: 'hi' })
+    const { draftText, draftAttachments } = draftFromMeta({
+      draft: 'hi',
+      draft_attachments: [parked('a_1')],
+    })
+    expect(draftText).toBe('hi')
+    expect(draftAttachments?.[0].offset).toBeUndefined()
+  })
 })
 
 describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
@@ -199,12 +309,16 @@ describe('mergeSyncedAttachments', () => {
     const current = [picked('shot'), chip('a_2', { attachmentId: 'a_2' })]
     const file = new File(['x'], 'a_2.png', { type: 'image/png' })
     const next = mergeSyncedAttachments(current, [
-      chip('shot', { attachmentId: 'a_1' }),
+      chip('shot', { attachmentId: 'a_1', name: 'shot-2.png' }),
       chip('a_2', { attachmentId: 'a_2', file, dataUrl: 'data:thumb' }),
       picked('never-attached'),
     ])
     expect(next).toHaveLength(2)
-    expect(next[0]).toMatchObject({ id: 'shot', attachmentId: 'a_1' })
+    expect(next[0]).toMatchObject({
+      id: 'shot',
+      attachmentId: 'a_1',
+      name: 'shot-2.png',
+    })
     expect(next[0].file).toBe(current[0].file)
     expect(next[1]).toMatchObject({ id: 'a_2', file, dataUrl: 'data:thumb' })
   })
@@ -217,4 +331,13 @@ describe('mergeSyncedAttachments', () => {
     expect(mergeSyncedAttachments(current, [])).toBe(current)
     expect(mergeSyncedAttachments([], [chip('a')])).toEqual([])
   })
+})
+
+it('takes only the new file from a composer that was replaced', () => {
+  const theirs = chip('theirs', { attachmentId: 'att_1' })
+  const old = chip('old', { attachmentId: 'att_0' })
+  const late = picked('late')
+  expect(withLateFiles([theirs], [old, late])).toEqual([theirs, late])
+  expect(withLateFiles([theirs, late], [old, late])).toBeUndefined()
+  expect(withLateFiles([theirs], [old])).toBeUndefined()
 })

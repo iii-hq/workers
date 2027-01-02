@@ -8,9 +8,14 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { MessageRule } from '../messages.mjs'
+import { inOrder } from '../mosaic.mjs'
+import { placeTiles } from '../parts.mjs'
+import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
 import { Microphone, RATE, tone } from './microphone.mjs'
+import { badAccept, PersonFiles } from './person-files.mjs'
 import { PRELUDE } from './prelude.mjs'
 import {
   catalog,
@@ -53,8 +58,8 @@ export const DEFAULT_ENV = Object.freeze({
   locale: 'en-US',
   online: true,
   timeZone: 'UTC',
-  // width and height (catalogue 5) only when a test gives them: an app reads 0 by default, as before a host has
-  // measured its pages, and the recorded flows stay as they were.
+  // width and height (catalogue 5), hinge (catalogue 7) and sendsFiles (catalogue 12) only when a test gives them: an
+  // app reads 0, null and false by default, as before a host has measured its pages, and the recorded flows stay as they were.
 })
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
@@ -103,12 +108,15 @@ function paramShown(decl, key, size, values, seen = new Set()) {
 const TOUCHES = new Set(
   [
     ...['press', 'longPress', 'hold', 'shortcut', 'select', 'change', 'commit', 'drop'],
-    ...['link', 'open', 'sort', 'filter', 'check'],
+    ...['link', 'open', 'play', 'sort', 'filter', 'check', 'end'],
   ].map((name) => eventsByName.get(name).tag),
 )
+/** What a field says of its words. On a page or a widget they are the person's as a touch is, for what it saves as it closes. */
+const WRITES = new Set(['change', 'submit', 'edit'].map((name) => eventsByName.get(name).tag))
 const NO_TOUCH = {
   change: new Set(['TextField', 'Slider', 'Dial']),
   select: new Set(['Scroll', 'Lanes']),
+  end: new Set(['Countdown']),
 }
 /** The answers that are one too, as given: presses on words the script chose, as a button of its page is. */
 const PRESSED = {
@@ -118,15 +126,41 @@ const PRESSED = {
 }
 /** How long after one it may, and a widget may open the app or its Chat. */
 const TOUCH_MS = 5_000
+/** How long after one a page may hand on a file, to the clipboard, another app or a folder: its worker may draw it first. */
+const FILE_MS = 60_000
 
 /** The requests that put something over the page until the person answers. */
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
+const BY_ITSELF =
+  'a message or a widget of the Context calls by itself only what its reads names; any other waits for a touch'
+/** The pieces that ask for a file of the worker as they are drawn, and where they have it. */
+const FILES_OF = {
+  Image: (p) => [p.file],
+  Compare: (p) => [p.before, p.after],
+  Markdown: (p) => Object.values(p.images ?? {}).map((image) => image?.file),
+  // One with a poster asks for nothing until it is played.
+  Video: (p) => (p.poster ? [] : [p.src]),
+}
 /** The requests that ask the person something, which no widget may: some host asks before each. */
-const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
+const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile', 'filesPick'])
+
+/** What is wrong with a text for the Chat's field, or null. Control characters and U+FFFC go: one of nothing else is an empty one. */
+function badChatText(value) {
+  const text = typeof value === 'string' ? value : ''
+  const most = catalog.limits.maxChatTextChars
+  if (/[^\p{Cc}\uFFFC]|[\t\n\r]/u.test(text) && text.length <= most) return null
+  return `text is a string of 1 to ${most} characters`
+}
 
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
+
+/** Those of catalogue 11. */
+const CATALOG_11_METHODS = new Set(['filesPick', 'filesSend', 'filesDrop'])
+
+/** The requests that take a file of the worker from catalogue 7 on. */
+const TAKE_FILES = new Set(['clipboardWrite', 'share', 'saveFile'])
 
 const MODIFIERS = ['mod', 'shift', 'alt']
 const NAMED_KEYS = new Set([
@@ -164,7 +198,16 @@ function templateSlot(list, item) {
 const UNTOUCHED = 'nobody pressed, held or chose something on a widget of this app in the last 5 seconds'
 const NOTHING_TO_RECORD_FROM =
   'nobody pressed, held or chose something on this page in the last 5 seconds, or a recording started from it already'
+const NOTHING_TO_CHOOSE_FROM =
+  'nobody pressed, held or chose something on this page in the last 5 seconds, or something else came of it already'
 
+const UNTOUCHED_PAGE = 'nobody pressed, held or chose something on a page of this app in the last 60 seconds'
+
+/** Mosaic.actions. */
+const slotOfActions = 3
+
+const ARROWS = ['left', 'right', 'up', 'down']
+const isWhole = (v, min, max) => Number.isInteger(v) && v >= min && v <= max
 const isFraction = (v) => typeof v === 'number' && v >= 0 && v <= 1
 
 /** A picture in the script's hands (Image.src): nothing else is drawn, an address least of all. */
@@ -177,15 +220,16 @@ const isPoint = ([i], prop) =>
 /**
  * The `select` of the data types (nothing shown optimistically): why `args`
  * are not ones the host would send, or null. `prop(name)` reads the node's
- * prop, `node` is the host's, `clock` its time.
+ * prop, `node` is the host's, `clock` its time, `catalogOfApp` what the app declares.
  */
 const DATA_SELECT = {
-  Chart: ([i], prop, _, clock) => {
+  Chart: ([i], prop, _, clock, catalogOfApp) => {
     // A live chart moves on: the host dropped the first `gone` points and added as many after the last.
     const { at: began, every } = prop('live') ?? {}
     const gone = began > 0 && every > 0 ? Math.max(0, Math.floor((clock - began) / every)) : 0
-    // What is ahead (catalogue 6) goes on after the last one.
-    const points = pointCount(prop('series')) + (prop('kind') === 'bar' ? pointCount(prop('ahead')) : 0)
+    // What is ahead goes on after the last one: of the bars, and since catalogue 8 of a line and an area.
+    const ahead = prop('kind') === 'bar' || catalogOfApp >= 8
+    const points = pointCount(prop('series')) + (ahead ? pointCount(prop('ahead')) : 0)
     return Number.isInteger(i) && i >= gone && i < points + gone ? null : 'is not a point'
   },
   Stat: isPoint,
@@ -206,13 +250,32 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
       ? null
       : 'is not a segment',
-  Sentence: ([id], prop) => (ids(prop('parts')).includes(id) ? null : 'is not a slot'),
+  // The one it is in is no button.
+  Places: ([i], prop) =>
+    Number.isInteger(i) && i >= 0 && i < (prop('titles') ?? []).length && i !== prop('at') ? null : 'is no other place',
+  Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
-  Timeline: ([track, mark], prop) => {
+  Mosaic: ([key], prop, node) => {
+    const keys = node.items.map((it) => it[prop('keyField') || 'key'])
+    if (!keys.includes(key)) return 'is not the key of an item'
+    return inOrder(keys, prop('lead') ?? null)[0] === key ? 'is the first piece, which a press opens,' : null
+  },
+  Timeline: ([track, mark, ...item], prop) => {
     const found = (prop('tracks') ?? []).find((t) => t?.id === track)
     if (!found) return 'is not a track'
-    return mark === null || ids(found.marks).includes(mark) ? null : 'is not a mark of the track'
+    if (!found.spans) {
+      if (item.length) return 'has an item, and the track has no spans'
+      return mark === null || ids(found.marks).includes(mark) ? null : 'is not a mark of the track'
+    }
+    // Catalogue 8: a span, a mark beside them, and a block of a span.
+    const span = found.spans.find((s) => s?.id === mark)
+    if (mark !== null && !span && !ids(found.marks).includes(mark)) return 'is not a span nor a mark of the track'
+    return item[0] === null || ids(span?.items).includes(item[0]) ? null : 'is not an item of the span'
   },
+  // Catalogue 8: null is the middle, or anywhere on a ring with no arcs.
+  Ring: ([arc], prop) => (arc === null || ids(prop('arcs')).includes(arc) ? null : 'is not an arc'),
+  Blocks: ([id], prop) =>
+    typeof id === 'string' && ids(prop('items')).includes(id) ? null : 'is not the id of a block',
   Dial: ([id], prop) => (ids(prop('marks')).includes(id) ? null : 'is not a mark'),
   HeatGrid: ([r, c], prop) => {
     const inside = (i, labels) => Number.isInteger(i) && i >= 0 && i < (labels ?? []).length
@@ -317,6 +380,8 @@ class TestHost {
     this.violations = []
     this.toasts = []
     this.clipboard = []
+    /** What the host fetched for the clipboard (catalogue 7): `{ file, as, mime, size, bytes }`. */
+    this.clipboardFiles = []
     this.menus = []
     this.dialogs = []
     this.shared = []
@@ -354,11 +419,20 @@ class TestHost {
     this.touch = null
     /** The last one on a widget, the end of a hold too: what it may open the app or the Chat from. */
     this.widgetTouch = null
+    /** The last one on a page, whatever used it since: what a file may go on the clipboard from. */
+    this.pageTouch = null
+    /** Requests whose file is on its way: reqId → its method. */
+    this.fetching = new Map()
     /** The touch the last hold began with. */
     this.startOfHold = null
+    /** What may be called while messages are drawn (message.itself), and the files their pieces asked for: node → JSON. */
+    this.rule = new MessageRule()
+    this.askedFiles = new Map()
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
+    /** The person's own files (`iii.files`): what a pick chooses, and what the app keeps. */
+    this.files = new PersonFiles(this)
     this.micAllowed = o.micAllowed ?? false
     this.nextInst = 1
     this.deadline = Number.POSITIVE_INFINITY
@@ -452,6 +526,8 @@ class TestHost {
       delete env.width
       delete env.height
     }
+    if (this.catalog < 7) delete env.hinge
+    if (this.catalog < 12) delete env.sendsFiles
     return {
       catalog: this.catalog,
       features: [...catalog.features],
@@ -528,6 +604,9 @@ class TestHost {
   }
 
   _enqueue(entry, key) {
+    // What is on screen changes with an entry that says so.
+    this.rule.beside(this.deck.length + [...this.widgetMounts.values()].filter((m) => !m.chat).length, this.clock)
+    if (entry[0] === 4 || (entry[0] === 2 && WRITES.has(entry[2]))) this._wrote(entry[1])
     if (entry[0] === 2) this._acted(entry[1], entry[1], entry[2], entry[3])
     else if (entry[0] === 3) this._acted(entry[1], entry[3], entry[4], entry[5])
     const text = JSON.stringify(entry)
@@ -554,15 +633,25 @@ class TestHost {
       this._forgetStart()
       if (phase === 'cancel') return
       // Whoever talked for longer than a touch lasts still opens the Chat.
-    } else this.touch = touch
+    } else {
+      this.touch = touch
+      if (this.deck.some((c) => c.inst === touch.inst)) this.pageTouch = touch
+    }
     if (phase === 'start') this.startOfHold = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
+    this.rule.press(this._inChat(touch.inst) ? touch.inst : 0, touch.at)
+  }
+
+  _wrote(id) {
+    if (!this._inChat(this._instanceOf(id))) this.rule.press(0, this.clock)
   }
 
   /** The hold is over, or its button went: the touch of its start doesn't count any more, another one does. */
   _forgetStart() {
+    if (this.startOfHold) this.rule.takeBack(this._inChat(this.startOfHold.inst) ? this.startOfHold.inst : 0)
     if (this.touch === this.startOfHold) this.touch = null
     if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
+    if (this.pageTouch === this.startOfHold) this.pageTouch = null
   }
 
   /** No touch counts any more: a recording was asked for with it, the person stopped one, or left the page. */
@@ -571,8 +660,8 @@ class TestHost {
     this.widgetTouch = null
   }
 
-  _lately(touch) {
-    return touch !== null && this.clock - touch.at <= TOUCH_MS
+  _lately(touch, ms = TOUCH_MS) {
+    return touch !== null && this.clock - touch.at <= ms
   }
 
   _timerDue() {
@@ -648,9 +737,15 @@ class TestHost {
       else if (e[0] === 23) {
         if (this.ready) this._violation('ready came twice')
         this.ready = e[1]
+        const ofContext = (e[1]?.widgets ?? []).filter((w) => w.context)
+        this.rule = new MessageRule(
+          e[1]?.messages,
+          ofContext.map(({ id, context }) => ({ id, reads: context.reads })),
+        )
       } else this.model.apply(e)
     }
     this.model.endOfMessage()
+    this._filesOfMessages()
     this._watchCountdowns()
     this._holds()
   }
@@ -734,6 +829,8 @@ class TestHost {
       this.touch = { at: this.clock, inst: this.deck.at(-1)?.inst }
       // With no page open the toast is a widget's.
       if (this._fromWidget()) this.widgetTouch = this.touch
+      else this.pageTouch = this.touch
+      this.rule.press(0, this.clock)
     }
     this._enqueue([8, reqId, ok ? 1 : 0, ok ? (value === undefined ? null : value) : value])
   }
@@ -778,16 +875,27 @@ class TestHost {
     this.pending.set(reqId, { method: name ?? method, args })
     const ns = this.ns
     const ui = this.uiAnswers
-    if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
+    const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_11_METHODS.has(name) ? 11 : 1
+    if (this.catalog < since) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
+    // An older host reads no file: the SDK refuses it before this.
+    if (TAKE_FILES.has(name) && args.file !== undefined && this.catalog < 7) {
+      return this._error(reqId, 'unsupported', `${name} takes a file from catalogue 7 on`)
+    }
     // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
-    if (QUESTIONS.has(name) && !this.deck.length) {
+    const own = name === 'openUrl' && this._ownAddress(args.url)
+    // The Chat has where to ask, for a message somebody has just touched.
+    const link = name === 'openUrl' && this._lately(this.widgetTouch) && this._inChat(this.widgetTouch.inst)
+    if (QUESTIONS.has(name) && !own && !link && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
+        if (!this.rule.mayCall(args.fn, this.clock)) {
+          return this._error(reqId, 'forbidden', `${args.fn}: ${BY_ITSELF}`)
+        }
         // Like the device host: the call fails after its timeoutMs (default
         // limits.callTimeoutMsDefault, at most callTimeoutMsMax) on the fake clock.
         const limits = catalog.limits
@@ -822,6 +930,7 @@ class TestHost {
         const inst = this.nextInst++
         this._forgetTouch()
         this.deck.push({ inst, name: args.page, params, reqId })
+        this._otherPage()
         return this._enqueue([6, inst, args.page, params])
       }
       case 'navPop': {
@@ -838,7 +947,10 @@ class TestHost {
         if (!this.ready?.pages.some((p) => p.name === args.name)) {
           return this._error(reqId, 'invalid', `"${args.name}" is not a page of this app`)
         }
-        if (card === this.deck.at(-1)) this._forgetTouch()
+        if (card === this.deck.at(-1)) {
+          this._forgetTouch()
+          this._otherPage()
+        }
         this._unmountCard(card.inst)
         card.inst = this.nextInst++
         card.name = args.name
@@ -873,34 +985,46 @@ class TestHost {
         this.focusRequests.push(args)
         return this._respond(reqId, true, null)
       case 'clipboardWrite':
-        this.clipboard.push(args.text)
-        return this._respond(reqId, true, null)
+        return this._copy(reqId, args)
       case 'openUrl':
+        if (own) {
+          // An address of the worker's own (catalogue 10): the app opens it, and asks nobody.
+          if (this._fromWidget() && !this._lately(this.widgetTouch)) return this._error(reqId, 'forbidden', UNTOUCHED)
+          this.opened.push(args.url)
+          return this._respond(reqId, true, { opened: true })
+        }
         if (!URL_SCHEMES.test(String(args.url))) return this._error(reqId, 'forbidden', 'only http, https and mailto')
         this.opened.push(args.url)
         return this._answer(reqId, ui.openUrl ? () => ui.openUrl(args.url, this) : true, (opened) => ({
           opened: opened === true,
         }))
       case 'share':
+        if (args.file !== undefined) return this._handOver(reqId, name, args, this.shared, null)
+        if (args.text === undefined && args.data === undefined) {
+          return this._error(reqId, 'invalid', 'share takes text, data or a file')
+        }
         this.shared.push(args)
         return this._respond(reqId, true, null)
-      case 'saveFile':
+      case 'saveFile': {
+        const saved = { path: `Downloads/iii/${args.filename}` }
+        if (args.file !== undefined) return this._handOver(reqId, name, args, this.saved, saved)
+        if (args.data === undefined) return this._error(reqId, 'invalid', 'saveFile takes data or a file')
         this.saved.push(args)
-        return this._respond(reqId, true, { path: `Downloads/iii/${args.filename}` })
-      case 'chatStart': {
-        const text = typeof args.text === 'string' ? args.text : ''
-        const most = catalog.limits.maxChatTextChars
-        // Control characters and U+FFFC go: a text of nothing else is an empty one.
-        if (!/[^\p{Cc}\uFFFC]|[\t\n\r]/u.test(text) || text.length > most) {
-          return this._error(reqId, 'invalid', `text is a string of 1 to ${most} characters`)
-        }
-        return this._openChat(reqId, args)
+        return this._respond(reqId, true, saved)
       }
-      case 'chatOpen':
+      case 'chatStart': {
+        const why = badChatText(args.text)
+        return why ? this._error(reqId, 'invalid', why) : this._openChat(reqId, args)
+      }
+      case 'chatOpen': {
         if (typeof args.session !== 'string' || !args.session) {
           return this._error(reqId, 'invalid', 'session is the id of a conversation')
         }
-        return this._openChat(reqId, args)
+        // An app of an older catalogue doesn't know the text: it opens the conversation without it.
+        if (this.catalog < 9) return this._openChat(reqId, { session: args.session })
+        const why = args.text === undefined || args.text === null ? null : badChatText(args.text)
+        return why ? this._error(reqId, 'invalid', why) : this._openChat(reqId, args)
+      }
       case 'micStart':
         return this._startMic(reqId, args)
       case 'micSend': {
@@ -918,6 +1042,12 @@ class TestHost {
           if (ended) this._respond(reqId, true, ended)
           else this._error(reqId, 'invalid', `there is no recording ${args.id}`)
         })
+      case 'filesPick':
+        return this._pickFiles(reqId, args)
+      case 'filesSend':
+        return this.files._send(reqId, args, BY_ITSELF)
+      case 'filesDrop':
+        return this.files._drop(reqId, args.id)
       case 'storageGet':
         return this._respond(reqId, true, { value: this.storage.has(args.key) ? this.storage.get(args.key) : null })
       case 'storageSet': {
@@ -944,9 +1074,129 @@ class TestHost {
     }
   }
 
+  /** An address of the app's own worker, `iii://<ns>/…`, in an app that opens them (catalogue 10). */
+  _ownAddress(url) {
+    return this.catalog >= 10 && String(url).startsWith(`iii://${this.ns}/`)
+  }
+
   /** A request comes from a widget: one is on screen, and none of the app's pages. It doesn't say which. */
   _fromWidget() {
     return !this.deck.length && this.widgetMounts.size > 0
+  }
+
+  /** A message of the Chat, or a widget beside it: there because somebody opened a conversation. */
+  _inChat(inst) {
+    return this.widgetMounts.get(inst)?.chat !== undefined
+  }
+
+  /** What a violation calls the message, or the widget of the Context, `inst`. */
+  _nameInChat(inst) {
+    const { id, chat } = this.widgetMounts.get(inst)
+    return chat === 'context' ? `the widget "${id}" of the Context` : `the message "${id}"`
+  }
+
+  /**
+   * What the pieces of the messages, and of the widgets of the Context, ask for as they are drawn (message.itself): a
+   * file that waits for a press, and a RemoteScreen, are drawn as a failure in the iii app, so a test hears of them.
+   */
+  _filesOfMessages() {
+    for (const [inst, root] of this.model.roots) {
+      if (!this._inChat(inst)) continue
+      const where = this._nameInChat(inst)
+      for (const { id } of this._subtree(root)) {
+        const { type, props = {} } = this.model.view(id)
+        if (type === 'RemoteScreen' && !this.askedFiles.has(id)) {
+          this.askedFiles.set(id, type)
+          if (!this.rule.mayStream(inst)) this._violation(`RemoteScreen ${id} is in ${where}: it is in none`)
+        }
+        const files = (FILES_OF[type]?.(props) ?? []).filter((file) => typeof file?.fn === 'string')
+        const asked = JSON.stringify(files)
+        if (!files.length || this.askedFiles.get(id) === asked) continue
+        this.askedFiles.set(id, asked)
+        for (const { fn } of files) {
+          if (this.rule.mayRead(inst, fn, this.clock)) continue
+          this._violation(`${type} ${id} of ${where} shows a file of ${fn}: ${BY_ITSELF}`)
+        }
+      }
+    }
+  }
+
+  /** `clipboardWrite`: words, or a file (catalogue 7) for a page somebody touched. */
+  _copy(reqId, { text, file, as }) {
+    if ((text === undefined) === (file === undefined)) {
+      return this._error(reqId, 'invalid', 'the clipboard takes text or a file, one of them')
+    }
+    if (file === undefined) {
+      if (!this.rule.mayAct(this.clock)) {
+        return this._error(
+          reqId,
+          'forbidden',
+          'a message or a widget of the Context copies nothing by itself: it waits for a touch',
+        )
+      }
+      this._giveUp('clipboardWrite', 'something else was copied')
+      this.clipboard.push(text)
+      return this._respond(reqId, true, null)
+    }
+    if (as !== 'image' && as !== 'text') return this._error(reqId, 'invalid', 'as is "image" or "text"')
+    if (!this.deck.length) return this._error(reqId, 'forbidden', "a widget can't put a file on the clipboard")
+    if (!this._lately(this.pageTouch, FILE_MS)) return this._error(reqId, 'forbidden', UNTOUCHED_PAGE)
+    this._fetchFor(reqId, 'clipboardWrite', file, as === 'image' ? 'picture' : 'text', ({ bytes, size, mime }) => {
+      this.clipboardFiles.push({ file, as, mime, size, bytes })
+      if (as === 'text') this.clipboard.push(new TextDecoder().decode(bytes))
+      return null
+    })
+  }
+
+  /** `share` and `saveFile` with a file (catalogue 7), for a page somebody touched: in `list` with its type and size, once all of it came. */
+  _handOver(reqId, name, args, list, answer) {
+    const { file, data, filename } = args
+    if (data !== undefined) return this._error(reqId, 'invalid', `${name} takes data or a file, one of them`)
+    if (typeof filename !== 'string' || !filename) return this._error(reqId, 'invalid', 'a file needs a filename')
+    if (!this._lately(this.pageTouch, FILE_MS)) return this._error(reqId, 'forbidden', UNTOUCHED_PAGE)
+    this._fetchFor(reqId, name, file, undefined, ({ size, mime }) => {
+      list.push({ mime, ...args, size })
+      return answer
+    })
+  }
+
+  /**
+   * Fetches `file` for a request, as the host does for a node (media.file), and answers with what `done` makes of it.
+   * `type`: what takes it (files.mjs). A newer copy, or the page or the app that goes, gives it up (`_giveUp`).
+   */
+  _fetchFor(reqId, name, file, type, done) {
+    if (!this._isFile(file)) {
+      return this._error(reqId, 'forbidden', `a file is one of ${this.ns}: its fn is ${this.ns}::…`)
+    }
+    if (name === 'clipboardWrite') this._giveUp(name, 'something else was copied')
+    this.fetching.set(reqId, name)
+    this._answer(reqId, async () => {
+      try {
+        const read = await readWholeFile(file, async (payload) => this._invoke(file.fn, payload), { type })
+        // Given up meanwhile: it was answered, and nothing comes of the file.
+        return this.pending.has(reqId) ? done(read) : null
+      } finally {
+        this.fetching.delete(reqId)
+      }
+    })
+  }
+
+  /** The requests of `method` whose file isn't there yet end here. */
+  _giveUp(method, why) {
+    for (const [reqId, name] of this.fetching) {
+      if (name !== method) continue
+      this.fetching.delete(reqId)
+      this._error(reqId, 'cancelled', why)
+    }
+  }
+
+  /** Another page is on top, or none: nothing is shared any more; with none the app is closed. */
+  _otherPage() {
+    this._giveUp('share', 'the page was left')
+    this.files._left()
+    if (this.deck.length) return
+    this._giveUp('clipboardWrite', 'the app was closed')
+    this._giveUp('saveFile', 'the app was closed')
   }
 
   _openChat(reqId, args) {
@@ -984,9 +1234,24 @@ class TestHost {
     })
   }
 
+  /** `filesPick`: who may ask for files, then what the test says the person chose (`files.next`). */
+  _pickFiles(reqId, args) {
+    const why = badAccept(args.accept)
+    if (why) return this._error(reqId, 'invalid', why)
+    // One on a widget doesn't count, with a page of the app behind it either.
+    const onPage = this._lately(this.touch) && this.deck.some((c) => c.inst === this.touch.inst)
+    if (!onPage) return this._error(reqId, 'forbidden', NOTHING_TO_CHOOSE_FROM)
+    if (this.files.open) return this._error(reqId, 'busy', 'the person is choosing files already')
+    // What opens uses the touch up, whatever comes of it: only `busy` leaves it.
+    this._forgetTouch()
+    this._endHolds()
+    this.files._pick(reqId, args)
+  }
+
   _popTop(result) {
     this._forgetTouch()
     const card = this.deck.pop()
+    this._otherPage()
     this._unmountCard(card.inst)
     if (card.reqId != null) this._respond(card.reqId, true, { result })
   }
@@ -1032,13 +1297,16 @@ class TestHost {
     const inst = this.nextInst++
     this._forgetTouch()
     this.deck.push({ inst, name, params, reqId: null })
+    this._otherPage()
     this._enqueue([6, inst, name, params])
     await this.settle()
     return inst
   }
 
   async unmount(inst) {
+    const top = this.deck.at(-1)
     this.deck = this.deck.filter((c) => c.inst !== inst)
+    if (top !== this.deck.at(-1)) this._otherPage()
     this._unmountCard(inst)
     await this.settle()
   }
@@ -1084,8 +1352,8 @@ class TestHost {
   widgetForm(id, size, params = {}) {
     const decl = this.ready?.widgets?.find((w) => w.id === id)
     if (!decl) throw new Error(`widgetForm: the bundle declares no widget "${id}"`)
-    if (!decl.sizes.includes(size)) {
-      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes.join(' ')})`)
+    if (!decl.sizes?.includes(size)) {
+      throw new Error(`widgetForm: widget "${id}" has no size ${size} (its sizes: ${decl.sizes?.join(' ') ?? 'none'})`)
     }
     const values = {}
     for (const p of decl.params) values[p.key] = params[p.key] !== undefined ? params[p.key] : p.default
@@ -1097,6 +1365,150 @@ class TestHost {
     if (!this.widgetMounts.delete(inst)) throw new Error(`unmountWidget: ${inst} is not a mounted widget`)
     this._unmountCard(inst)
     await this.settle()
+  }
+
+  /**
+   * Mounts message `id` (a declared one, catalogue 10) as the Chat does, for
+   * `calls` of its functions: `{fn, input?, output?, state?}`, `done` when
+   * nothing is said. As a host does, a string longer than
+   * `limits.maxMessageValueChars` in one is cut, a call that isn't of the
+   * message is refused, and a started one of a message that waits for the end
+   * isn't given. Resolves with its instance id.
+   */
+  async mountMessage(id, calls, surface = {}) {
+    const decl = this._messageOf(id)
+    const inst = this.nextInst++
+    const box = { w: 660, h: catalog.limits.maxMessageHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, chat: 'message', params: { calls: this._callsOf(decl, calls) }, surface: box })
+    this.rule.mount(inst, id)
+    this._enqueue([6, inst, id, this.widgetMounts.get(inst).params, { kind: 'message', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The answer went on: the calls of a mounted message as they are now, no remount. */
+  async setMessageCalls(inst, calls) {
+    const m = this._mountedMessage(inst)
+    m.params = { calls: this._callsOf(this._messageOf(m.id), calls) }
+    this._enqueue([11, inst, m.params])
+    await this.settle()
+  }
+
+  /** The conversation has another width: `surface`, no remount. */
+  async resizeMessage(inst, w) {
+    const m = this._mountedMessage(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The message left the screen: `unmount`. */
+  async unmountMessage(inst) {
+    this._mountedMessage(inst)
+    this.widgetMounts.delete(inst)
+    this.rule.unmount(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /**
+   * What the Chat shows for a mounted message: `view` when its body has
+   * something, else `text`, else `rows` (the calls as they are without a
+   * declaration), with the words in `text` (null: none) and in `left` the
+   * calls that keep their rows beside it, by their index.
+   */
+  messageShows(inst) {
+    this._mountedMessage(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    const text = root?.props?.text ?? null
+    const drawn = (root?.slots?.body ?? []).length > 0
+    return { shows: drawn ? 'view' : text ? 'text' : 'rows', text, left: root?.props?.left ?? [] }
+  }
+
+  _messageOf(id) {
+    const decl = this.ready?.messages?.find((m) => m.id === id)
+    if (!decl) throw new Error(`the bundle declares no message "${id}"`)
+    return decl
+  }
+
+  _mountedMessage(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (m?.chat !== 'message') throw new Error(`${inst} is not a mounted message`)
+    return m
+  }
+
+  /**
+   * Mounts widget `id` in the Context of a conversation (catalogue 10), with
+   * `known`: the `params` its `context.of` would answer. Resolves with its
+   * instance id.
+   */
+  async mountContext(id, known = {}, surface = {}) {
+    const decl = this.ready?.widgets?.find((w) => w.id === id)
+    if (!decl?.context) throw new Error(`the bundle declares no widget "${id}" of the Context`)
+    const inst = this.nextInst++
+    const box = { w: 360, h: catalog.limits.maxContextHeight, session: 's1', ...surface }
+    this.widgetMounts.set(inst, { id, chat: 'context', params: { known }, surface: box })
+    this.rule.mount(inst, id, 'context')
+    this._enqueue([6, inst, id, { known }, { kind: 'context', ...box }])
+    await this.settle()
+    return inst
+  }
+
+  /** The worker answered another thing for the conversation: `params`, no remount. */
+  async setKnown(inst, known) {
+    this._mountedContext(inst).params = { known }
+    this._enqueue([11, inst, { known }])
+    await this.settle()
+  }
+
+  /** The pane has another width: `surface`, no remount. */
+  async resizeContext(inst, w) {
+    const m = this._mountedContext(inst)
+    m.surface = { ...m.surface, w }
+    this._enqueue([10, inst, { w, h: m.surface.h }])
+    await this.settle()
+  }
+
+  /** The widget left the pane: `unmount`. */
+  async unmountContext(inst) {
+    this._mountedContext(inst)
+    this.widgetMounts.delete(inst)
+    this.rule.unmount(inst)
+    this._unmountCard(inst)
+    await this.settle()
+  }
+
+  /** What the pane shows for one: `view` when its body has something, else its `text` (null: its line stands for it). */
+  contextShows(inst) {
+    this._mountedContext(inst)
+    const root = this.roots.get(inst) ? this.tree(inst) : null
+    return { shows: (root?.slots?.body ?? []).length > 0 ? 'view' : 'text', text: root?.props?.text ?? null }
+  }
+
+  _mountedContext(inst) {
+    const m = this.widgetMounts.get(inst)
+    if (m?.chat !== 'context') throw new Error(`${inst} is not a mounted widget of the Context`)
+    return m
+  }
+
+  _callsOf(decl, calls) {
+    const max = catalog.limits.maxMessageValueChars
+    const cut = (value) => {
+      if (typeof value === 'string') return value.slice(0, max)
+      if (Array.isArray(value)) return value.map(cut)
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cut(v)]))
+      }
+      return value
+    }
+    return calls
+      .map(({ fn, input = {}, output = null, state = 'done' }) => {
+        if (!decl.of.includes(fn))
+          throw new Error(`message "${decl.id}" is not of ${fn} (its of: ${decl.of.join(', ')})`)
+        return { fn, input: cut(input), output: cut(output), state }
+      })
+      .filter((c) => c.state !== 'started' || decl.when === 'started')
+      .slice(0, catalog.limits.maxMessageCalls)
   }
 
   /** Back on the top card: unmounts it and answers its navPush with `{result: null}`. */
@@ -1119,14 +1531,17 @@ class TestHost {
         ...this.callDeadlines.values(),
         this._nextCountdown(),
         this.microphone.next(),
+        this.files._nextAlarm(),
       )
       if (next > target) break
       this.clock = Math.max(this.clock, next)
       this.microphone.hear()
+      this.files._ring()
       this._expireCalls()
     }
     this.clock = target
     this.microphone.hear()
+    this.files._ring()
     this._expireCalls()
     await this.settle()
   }
@@ -1161,7 +1576,7 @@ class TestHost {
   async env(changes) {
     const diff = {}
     for (const [k, v] of Object.entries(changes)) {
-      if (this.envState[k] !== v) diff[k] = v
+      if (JSON.stringify(this.envState[k]) !== JSON.stringify(v)) diff[k] = v
     }
     Object.assign(this.envState, diff)
     // The app leaves the screen: the system takes the touch, and none before counts when it is back.
@@ -1298,18 +1713,27 @@ class TestHost {
     await this.settle()
   }
 
-  /** A tap. On an Image (catalogue 6) also where, in fractions of the whole picture; not said: its middle. */
-  async press(target, x, y) {
-    const { id, type } = this.find(target)
-    if (type !== 'Image' && x !== undefined) throw new Error('press: only an Image is pressed at a place')
+  /**
+   * A tap. On an Image (catalogue 6) also where, in fractions of the whole picture; not said: its middle. On a Canvas
+   * (catalogue 7) a board and where on it, or null and a place in the world.
+   */
+  async press(target, ...where) {
+    const node = this.find(target)
+    const { id, type } = node
+    if (type === 'Canvas') return this.emit(id, 'press', this._tapped('press', node, where))
+    if (type !== 'Image' && where.some((v) => v !== undefined))
+      throw new Error('press: only an Image or a Canvas is pressed at a place')
     this._touchable('press', id)
-    return this.emit(id, 'press', type === 'Image' ? pictureTap(x, y) : [])
+    return this.emit(id, 'press', type === 'Image' ? pictureTap(...where) : [])
   }
 
-  async longPress(target, args = []) {
-    const { id } = this.find(target)
-    this._touchable('longPress', id)
-    return this.emit(id, 'longPress', args)
+  /** A long press: on a RemoteScreen `[x, y]`, on a Canvas where, as `press`. */
+  async longPress(target, ...where) {
+    const args = Array.isArray(where[0]) ? where[0] : where
+    const node = this.find(target)
+    if (node.type === 'Canvas') return this.emit(node.id, 'longPress', this._tapped('longPress', node, args))
+    this._touchable('longPress', node.id)
+    return this.emit(node.id, 'longPress', args)
   }
 
   /** The person types: each string of `texts` is one edit; the edits of one turn coalesce into one `text` entry. */
@@ -1366,20 +1790,32 @@ class TestHost {
    * The person picks option `index` of a Segmented, or settles on lane
    * `index` of a Lanes (one lane per page): shown at once, then `select`.
    * On a data type, what the event carries: a point's index, a HeatGrid's
-   * row and column, a Timeline's track and mark… A Scroll with snap: the
+   * row and column, a Timeline's track and mark (or, of a track with spans,
+   * track, span and item), a Ring's arc or null… A Scroll with snap: the
    * child its content came to rest at (the last one where several rest at
    * the end of the content: this host has no sizes to tell).
    */
   async select(target, ...args) {
-    const { id, type } = this.find(target)
+    const node = this.find(target)
+    const { id, type } = node
     const n = this.model.nodes.get(id)
     const index = args[0]
+    if (type === 'Canvas') {
+      const { boards, labels } = this._surface('select', node)
+      if (![...boards, ...labels].some((b) => b.id === index)) {
+        throw new Error(`select: ${JSON.stringify(index)} is no board with a place nor label of Canvas ${id}`)
+      }
+      return this.emit(id, 'select', [index])
+    }
     if (Object.hasOwn(DATA_SELECT, type)) {
-      if (type === 'Timeline') args[1] ??= null
+      if (type === 'Timeline') {
+        args[1] ??= null
+        if (this._reader(n)('tracks')?.find((t) => t?.id === index)?.spans) args[2] ??= null
+      }
       const why =
         type === 'Scroll' && this._plainScroll(n)
           ? 'is no place to stop: there is no snap in a widget nor inside another Scroll,'
-          : DATA_SELECT[type](args, this._reader(n), n, this.clock)
+          : DATA_SELECT[type](args, this._reader(n), n, this.clock, this.ready.catalog)
       if (why) throw new Error(`select: ${args.map((a) => JSON.stringify(a)).join(', ')} ${why} of ${type} ${id}`)
       this._subscribed(id, 'select')
       this._enqueue([2, id, eventsByName.get('select').tag, args])
@@ -1396,6 +1832,19 @@ class TestHost {
     n.props.set(selected.tag, index)
     this._enqueue([2, id, eventsByName.get('select').tag, [index]])
     await this.settle()
+  }
+
+  /** The person taps the minus (`by` -1) or the plus (1) of the slot `slot` of a Sentence (catalogue 8): `change [slot, by]`. */
+  async step(target, slot, by) {
+    const node = this.find(target)
+    const { id, type } = node
+    if (type !== 'Sentence') throw new Error(`step: node ${id} is a ${type}`)
+    this._touchable('step', id)
+    const part = (node.props.parts ?? []).find((p) => typeof slot === 'string' && p?.id === slot)
+    if (!part?.step) throw new Error(`step: ${JSON.stringify(slot)} is not a slot of Sentence ${id} that steps`)
+    if (by !== -1 && by !== 1) throw new Error(`step: ${by} is neither -1 nor 1`)
+    if (by < 0 ? part.min : part.max) throw new Error(`step: ${slot} goes no ${by < 0 ? 'lower' : 'higher'}`)
+    await this.emit(id, 'change', [slot, by])
   }
 
   /** A Scroll whose `snap` the host ignores: in a widget, or inside another on the same axis. */
@@ -1544,10 +1993,12 @@ class TestHost {
   /**
    * The person opens a tile of a Treemap (a tap on the selected one): `open
    * [id]`. A picture of a Markdown (catalogue 6), by its address in the
-   * text: `open [address]`.
+   * text: `open [address]`. A pin of a Canvas (catalogue 7): `open [id]`.
    */
   async open(target, tile) {
-    const { id, type, props } = this.find(target)
+    const node = this.find(target)
+    const { id, type, props } = node
+    if (type === 'Canvas') return this.emit(id, 'open', [this._pinned(node, tile)])
     if (type === 'Markdown') {
       // Past the limit, or with a picture the host can't use, it is its alt text.
       const image = Object.entries(props?.images ?? {})
@@ -1575,7 +2026,7 @@ class TestHost {
   /**
    * The person taps a link of a Markdown: `link [href]`. `href` must be in
    * its text, before `limits.maxMarkdownChars` (the host draws no further).
-   * Of an HtmlView (catalogue 6): in its `html`, when it has one.
+   * Of an HtmlView (catalogue 6): in its `html`, when it has one. Of the page that plays on a Canvas (catalogue 7).
    */
   async link(target, href) {
     const node = this.find(target)
@@ -1585,7 +2036,7 @@ class TestHost {
 
   /** Throws when `node` (of a `row`) has no link to `href`. */
   _followable(node, href, row) {
-    if (node.type === 'HtmlView') return this._onPage(node, href, row)
+    if (node.type === 'HtmlView' || node.type === 'Canvas') return this._onPage(node, href, row)
     if (node.type !== 'Markdown') throw new Error(`link: node ${node.id} is a ${node.type}`)
     const text = typeof node.props?.text === 'string' ? node.props.text : ''
     const at = text.indexOf(href)
@@ -1596,15 +2047,28 @@ class TestHost {
   }
 
   _onPage(node, href, row) {
-    const { html, src } = node.props ?? {}
-    const page = typeof html === 'string' ? html.length <= catalog.limits.maxHtmlChars : this._isFile(src)
-    if (!page || row || this._inWidget(node.id)) throw new Error(`link: HtmlView ${node.id} shows no page`)
+    const { id, type, props } = node
+    this._page('link', node, row)
     if (/^\s*(#|javascript:)/i.test(href)) {
-      throw new Error(`link: ${JSON.stringify(href)} stays in the page of HtmlView ${node.id}: nothing is sent`)
+      throw new Error(`link: ${JSON.stringify(href)} stays in the page of ${type} ${id}: nothing is sent`)
     }
+    const { html } = props
     if (typeof html === 'string' && !html.includes(href) && !html.includes(href.replaceAll('&', '&amp;'))) {
-      throw new Error(`link: the page of HtmlView ${node.id} has no ${JSON.stringify(href)}`)
+      throw new Error(`link: the page of ${type} ${id} has no ${JSON.stringify(href)}`)
     }
+  }
+
+  /** Throws when `node` (of a `row`) shows no page for `what` to come from. */
+  _page(what, node, row) {
+    const { id, type, props } = node
+    if (type === 'Canvas') {
+      if (!this._surface(what, node, row).playing) throw new Error(`${what}: no page plays on Canvas ${id}`)
+      return
+    }
+    if (type !== 'HtmlView') throw new Error(`${what}: node ${id} is a ${type}`)
+    const { html, src } = props ?? {}
+    const page = typeof html === 'string' ? html.length <= catalog.limits.maxHtmlChars : this._isFile(src)
+    if (!page || row || this._inWidget(id)) throw new Error(`${what}: HtmlView ${id} shows no page`)
   }
 
   // ── Catalogue 6 ───────────────────────────────────────────────────────────
@@ -1666,9 +2130,18 @@ class TestHost {
       const visible = n.props.get(propByName(n.type, 'visible').tag)
       const path = visible?.[catalog.binding.key]
       if ((path ? at(item, path.split('.')) : visible) === false) return false
-      if (list && n.parent?.id === list.id && n.parent.slot !== templateSlot(list, item)) return false
+      if (!list || n.parent?.id !== list.id) continue
+      if (typesByTag.get(list.type).name !== 'Mosaic') {
+        if (n.parent.slot !== templateSlot(list, item)) return false
+      } else if (n.parent.slot === slotOfActions && this._firstPiece(list) !== row.key) return false
     }
     return true
+  }
+
+  /** The key of the item in a Mosaic's first place, whose buttons are drawn. */
+  _firstPiece(n) {
+    const keys = n.items.map((it) => it[this.model.keyField(n)])
+    return inOrder(keys, n.props.get(propByName(n.type, 'lead').tag) ?? null)[0]
   }
 
   /** The touch is taken away: the button held is canceled. */
@@ -1751,16 +2224,39 @@ class TestHost {
     return { pages, bodies, sheet }
   }
 
-  /** The person moved or enlarged the picture of an Image or a RemoteScreen with `zoom`: `region`, what is in view now. */
+  /**
+   * The person moved or enlarged the picture of an Image or a RemoteScreen with `zoom`: `region`, what is in view now. A
+   * Canvas (catalogue 7) came to rest: the part of the world in its free area, and the zoom.
+   */
   async region(target, region) {
     const node = this.find(target)
     this._movable(node, region)
     await this.emit(node.id, 'region', region.slice())
   }
 
+  /** One finger scrolls the page of a RemoteScreen (catalogue 9), `up` or `down`: once per gesture, and at each turn in it. */
+  async drag(target, way) {
+    const { id, type, props } = this.find(target)
+    if (type !== 'RemoteScreen') throw new Error(`drag: node ${id} is a ${type}`)
+    if (!catalog.enums.dragWay.includes(way)) throw new Error(`drag: ${JSON.stringify(way)} is not up or down`)
+    if (props?.mode === 'view')
+      throw new Error(`drag: RemoteScreen ${id} is only shown (mode view): no finger scrolls it`)
+    this._touchable('drag', id)
+    await this.emit(id, 'drag', [way])
+  }
+
   /** Throws when the person could not bring `region` of the picture of `node` (of a `row`) in view. */
   _movable(node, region, row) {
     const { id, type, props } = node
+    if (type === 'Canvas') {
+      this._surface('region', node, row)
+      const [, , w, h, zoom] = region
+      const fits = region.length === 5 && region.every(Number.isFinite) && w > 0 && h > 0
+      if (fits && zoom > 0 && zoom <= catalog.limits.maxCanvasZoom) return
+      throw new Error(
+        `region: ${JSON.stringify(region)} is not [x, y, w, h, zoom], a part of the world of Canvas ${id}`,
+      )
+    }
     if (type !== 'Image' && type !== 'RemoteScreen') throw new Error(`region: node ${id} is a ${type}`)
     if (props?.zoom !== true || (type === 'Image' && (row || this._inWidget(id)))) {
       throw new Error(`region: ${type} ${id} has no zoom: the person can't move its picture`)
@@ -1837,7 +2333,8 @@ class TestHost {
   /** Throws when the video of `node` (of a `row`) can't be at `seconds`. */
   _playable({ id, type, props }, seconds, row) {
     if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
-    if (row || !this._isFile(props?.src) || this._inWidget(id)) throw new Error(`time: Video ${id} plays nothing`)
+    const still = this._inWidget(id) && this.widgetMounts.get(this._instanceOf(id)).chat !== 'message'
+    if (row || !this._isFile(props?.src) || still) throw new Error(`time: Video ${id} plays nothing`)
     if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
   }
 
@@ -1870,15 +2367,167 @@ class TestHost {
   /**
    * Reads a file as the app does, in parts through `calls`, and checks every
    * answer: `file` is a HostFile, or the Image, Video or HtmlView that has
-   * one. Resolves with `{bytes, size, mime, calls}`; throws at an answer the
-   * app could not use.
+   * one. `as` says what takes a HostFile: a `picture` (of a board, a
+   * Compare, the clipboard) or a `page`. Resolves with `{bytes, size, mime,
+   * calls}`; throws at an answer the app could not use.
    */
-  async readFile(file, options = {}) {
+  async readFile(file, { as, ...options } = {}) {
     const given = file !== null && typeof file === 'object' && typeof file.fn === 'string'
     const node = given ? null : this.find(file)
     const read = given ? file : (node.props?.file ?? node.props?.src)
     if (typeof read?.fn !== 'string') throw new Error(`readFile: ${node?.type} ${node?.id} has no file`)
-    return readWholeFile(read, async (payload) => this._invoke(read.fn, payload), { type: node?.type, ...options })
+    const type = as === 'page' ? 'HtmlView' : (as ?? node?.type)
+    const inst = node && this._instanceOf(node.id)
+    if (node && this._inChat(inst) && !this.rule.mayRead(inst, read.fn, this.clock)) {
+      throw new HostError('forbidden', `readFile: ${read.fn}: ${BY_ITSELF}`)
+    }
+    return readWholeFile(read, async (payload) => this._invoke(read.fn, payload), { type, ...options })
+  }
+
+  // ── Catalogue 7 ───────────────────────────────────────────────────────────
+
+  /**
+   * A Canvas as the person finds it: its boards and labels that have a place, its pins, and the board on which a page
+   * plays. Throws where a host sends nothing for `what`: in a widget and in a `row` it is its label, and it may be hidden.
+   */
+  _surface(what, { id, props }, row) {
+    if (row || this._inWidget(id)) {
+      throw new Error(`${what}: Canvas ${id} is only its label in a ${row ? 'List row' : 'widget'}`)
+    }
+    this._touchable(what, id)
+    const { maxCanvasBoards, maxCanvasLabels, maxCanvasPins } = catalog.limits
+    const boards = placed((props?.boards ?? []).slice(0, maxCanvasBoards))
+    const { board, src } = props?.playing ?? {}
+    return {
+      boards,
+      labels: placedLabels((props?.labels ?? []).slice(0, maxCanvasLabels)),
+      pins: (props?.pins ?? []).slice(0, maxCanvasPins),
+      playing: this._isFile(src) ? (boards.find((b) => b.id === board && b.state !== 'planned') ?? null) : null,
+    }
+  }
+
+  /** The args of a tap on a Canvas (surface.press): `[board, x, y]`, its middle when not said, or `[null, x, y]` in the world. */
+  _tapped(what, node, [id = null, x, y]) {
+    const { boards, playing } = this._surface(what, node)
+    const on = `Canvas ${node.id}`
+    const board = boards.find((b) => b.id === id)
+    if (id !== null && !board) throw new Error(`${what}: ${JSON.stringify(id)} is no board with a place on ${on}`)
+    if (board) {
+      x ??= 0.5
+      y ??= 0.5
+      if (!isFraction(x) || !isFraction(y)) throw new Error(`${what}: ${x}, ${y} is not on ${id} (fractions 0..1)`)
+    } else if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error(`${what}: beside the boards of ${on} it needs a place in the world, not ${x}, ${y}`)
+    }
+    const at = board ? [board.x + x * board.w, board.y + y * board.h] : [x, y]
+    const hit = (list) => pressAt({ x: 0, y: 0, zoom: 1 }, list, at)[0]
+    if (playing && hit([playing]) !== null) {
+      throw new Error(`${what}: a page plays on ${playing.id} of ${on}: what is done there is the page's`)
+    }
+    const over = hit(boards)
+    if (over !== id) throw new Error(`${what}: ${over} is what ${on} draws there, not ${id ?? 'nothing'}`)
+    return [id, x, y]
+  }
+
+  /** The arrow in the title of a playable board of a Canvas tapped (catalogue 7): `play [board]`. */
+  async play(target, board) {
+    const node = this.find(target)
+    if (node.type !== 'Canvas') throw new Error(`play: node ${node.id} is a ${node.type}`)
+    const there = this._surface('play', node).boards.find((b) => b.id === board)
+    if (!there?.playable) {
+      throw new Error(`play: ${JSON.stringify(board)} is no playable board with a place of Canvas ${node.id}`)
+    }
+    await this.emit(node.id, 'play', [board])
+  }
+
+  /** `pin`, when the person can tap it: it is there, on a board that is, with no page over it. */
+  _pinned(node, pin) {
+    const { boards, pins, playing } = this._surface('open', node)
+    const board = pins.find((p) => p?.id === pin)?.board
+    if (!boards.some((b) => b.id === board)) {
+      throw new Error(`open: ${JSON.stringify(pin)} is no pin on a board of Canvas ${node.id}`)
+    }
+    if (playing?.id === board) throw new Error(`open: a page plays on ${board}: no pin is drawn there`)
+    return pin
+  }
+
+  /**
+   * An arrow key (`left`, `right`, `up`, `down`) on a Canvas with the focus: `select` with the board nearest that way
+   * from the selected one (surface.nearest). Resolves with its id, or null: with none that way nothing is sent.
+   */
+  async arrow(target, way) {
+    const node = this.find(target)
+    if (node.type !== 'Canvas') throw new Error(`arrow: node ${node.id} is a ${node.type}`)
+    if (!ARROWS.includes(way)) throw new Error(`arrow: ${JSON.stringify(way)} is not one of ${ARROWS.join(', ')}`)
+    const { boards } = this._surface('arrow', node)
+    const selected = [node.props.selected ?? []].flat().filter((id) => boards.some((b) => b.id === id))
+    if (!selected.length) {
+      throw new Error(`arrow: nothing is selected on Canvas ${node.id}: which one is first hangs on what is in view`)
+    }
+    this._subscribed(node.id, 'select')
+    const id = nearest(boards, selected, way)
+    if (id !== null) await this.emit(node.id, 'select', [id])
+    return id
+  }
+
+  /** Escape on a Canvas while a page plays: `dismiss`. The script stops the page. */
+  async escape(target) {
+    const node = this.find(target)
+    if (node.type !== 'Canvas') throw new Error(`escape: node ${node.id} is a ${node.type}`)
+    // In mode point the person stops pointing; else it is the page's that plays.
+    if (node.props?.mode === 'point') this._surface('escape', node)
+    else this._page('escape', node)
+    await this.emit(node.id, 'dismiss')
+  }
+
+  /**
+   * What the page of an HtmlView, or the one that plays on a Canvas, comes to: `ready`, `error` with its words
+   * (`not_found: …`), and of an HtmlView with `page` the size it is laid out at, `frame` with w, h and scale.
+   */
+  async pageSays(target, event, ...args) {
+    const node = this.find(target)
+    this._said(event, node, args)
+    await this.emit(node.id, event, args)
+  }
+
+  /** Throws when the page of `node` (of a `row`) could not say `event`. */
+  _said(event, node, args, row) {
+    const { id, type, props } = node
+    this._page(event, node, row)
+    if (event === 'ready' && !args.length) return
+    if (event === 'error' && args.length === 1 && typeof args[0] === 'string') return
+    if (event !== 'frame') throw new Error(`pageSays: a page says ready, error with its words, or frame, not ${event}`)
+    if (type !== 'HtmlView' || !(props.page?.w > 0)) throw new Error(`frame: ${type} ${id} has no page of its own size`)
+    const { minPageWidth, maxPageWidth, minPageHeight, maxPageHeight } = catalog.limits
+    const [w, h, scale] = args
+    const size = isWhole(w, minPageWidth, maxPageWidth) && isWhole(h, minPageHeight, maxPageHeight)
+    if (!size || !(scale > 0 && scale <= 1) || args.length !== 3) {
+      throw new Error(`frame: ${args.join(', ')} is not a page's w and h in whole dp and its scale, over 0 and up to 1`)
+    }
+  }
+
+  /**
+   * The person drags a handle of an HtmlView with `page` and `resize` until its page is `w` wide, and lets go: held
+   * within `min` and `max`, caught by a stop close to it (surface.resize). The last `frame` of the drag, then `end`. `h`
+   * for a page with no height, which only the box gives; `scale` how large it is drawn (1). Resolves with the size, `[w, h]`.
+   */
+  async resize(target, w, { h, scale = 1 } = {}) {
+    const node = this.find(target)
+    const { id, props } = node
+    this._page('resize', node)
+    if (node.type !== 'HtmlView' || !(props.page?.w > 0) || !props.resize) {
+      throw new Error(`resize: ${node.type} ${id} has no handles: they come with page and resize`)
+    }
+    this._touchable('resize', id)
+    if (!(scale > 0 && scale <= 1)) throw new Error(`resize: ${scale} is no scale of a page: over 0 and up to 1`)
+    // The handle goes half of what the page grows, as large as it is drawn.
+    const to = resizeTo(props.page, scale, ((w - props.page.w) * scale) / 2, props.resize)
+    const size = [to.w, to.h ?? h]
+    if (size[1] === undefined) throw new Error(`resize: HtmlView ${id} has a page with no height: say h`)
+    const listens = (event) => (this.model.nodes.get(id).props.get(2) ?? 0) & (1 << eventsByName.get(event).tag)
+    if (listens('frame')) await this.pageSays(id, 'frame', ...size, scale)
+    if (listens('end') || !listens('frame')) await this.emit(id, 'end', size)
+    return size
   }
 
   /**
@@ -1931,11 +2580,11 @@ class TestHost {
   _rows(target, what) {
     const { id, type } = this.find(target)
     const n = this.model.nodes.get(id)
-    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List or a DataGrid`)
+    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List, a Mosaic or a DataGrid`)
     return n
   }
 
-  /** A Lanes as the host draws it: `titles`, `counts` (null entries for none), `selected` and its lanes' nodes. */
+  /** A Lanes as the host draws it: `titles`, `counts` (null entries for none), `selected`, `folded` and its lanes' nodes. */
   lanes(target) {
     const node = this.find(target)
     if (node.type !== 'Lanes') throw new Error(`lanes: node ${node.id} is a ${node.type}`)
@@ -1945,8 +2594,32 @@ class TestHost {
       titles,
       counts: titles.map((_, i) => counts[i] ?? null),
       selected: node.props?.selected ?? 0,
+      folded: titles.map((_, i) => node.props?.folded?.[i] === true),
       lanes: node.slots?.lanes ?? [],
     }
+  }
+
+  /**
+   * The tiles of a Tiles in a box `width` dp wide (catalogue 8), by the rules of `parts.tiles` and `parts.heights`: the
+   * ones its layout there draws, in its order, with their place and their node. This host has no sizes of its own:
+   * `heights` says how tall each is by itself (0), `height` the node's own.
+   */
+  tiles(target, width, { heights = {}, height = null } = {}) {
+    const node = this.find(target)
+    if (node.type !== 'Tiles') throw new Error(`tiles: node ${node.id} is a ${node.type}`)
+    if (!(width > 0)) throw new Error(`tiles: ${width} is no width`)
+    const { ids: names = [], layouts, gap } = node.props ?? {}
+    const children = new Map()
+    ;(node.slots?.tiles ?? []).forEach((child, i) => {
+      if (typeof names[i] === 'string' && !children.has(names[i])) children.set(names[i], child)
+    })
+    const there = (id) => children.get(id).props?.visible !== false
+    const placed = placeTiles(
+      width,
+      { ids: [...children.keys()], layouts, gap, height, there },
+      (id) => heights[id] ?? 0,
+    )
+    return placed.tiles.map((t) => ({ ...t, node: children.get(t.id) }))
   }
 
   /**
@@ -1966,11 +2639,13 @@ class TestHost {
   }
 
   _possible(event, node, args, row) {
-    if (event === 'press' || event === 'longPress') this._touchable(event, node, row)
+    if (node.type === 'Canvas') this._surface(event, node, row)
+    else if (event === 'press' || event === 'longPress') this._touchable(event, node, row)
     else if (event === 'hold') this._holdable(node, args[0], row)
     else if (event === 'link') this._followable(node, args[0], row)
     else if (event === 'region') this._movable(node, args, row)
     else if (event === 'time') this._playable(node, args[0], row)
+    else if (node.type === 'HtmlView') this._page(event, node, row)
   }
 
   _itemOf(list, key) {
@@ -1980,13 +2655,15 @@ class TestHost {
   /** The List, and the node of the template of its item `key`, as that row draws it. */
   _templateNode(listTarget, key, node) {
     const list = this.model.nodes.get(this.find(listTarget).id)
-    if (list.type !== typesByName.get('List').tag) throw new Error('itemEmit: not a List')
+    const { name } = typesByTag.get(list.type)
+    if (name !== 'List' && name !== 'Mosaic') throw new Error('itemEmit: not a List nor a Mosaic')
     const item = this._itemOf(list, key)
     if (!item) throw new Error(`itemEmit: no item with key ${JSON.stringify(key)}`)
-    const slot = templateSlot(list, item)
-    const template = list.slots.get(slot)?.[0]
-    if (template === undefined) throw new Error(`itemEmit: the List has no template ${slot - 1}`)
-    const { id, type, props } = this.model.view(node === undefined ? template : this._findIn(template, node))
+    // A piece of a Mosaic has three templates: a node is looked for in all of them.
+    const slots = name === 'Mosaic' ? (node === undefined ? [1] : [1, 2, 3]) : [templateSlot(list, item)]
+    const templates = slots.flatMap((slot) => list.slots.get(slot)?.slice(0, 1) ?? [])
+    if (!templates.length) throw new Error(`itemEmit: the ${name} has no template ${slots[0] - 1}`)
+    const { id, type, props } = this.model.view(node === undefined ? templates[0] : this._findIn(templates, node))
     const read = ([name, value]) => {
       const path = value?.[catalog.binding.key]
       return [name, path ? at(item, path.split('.')) : value]
@@ -1994,8 +2671,8 @@ class TestHost {
     return { list, drawn: { id, type, props: Object.fromEntries(Object.entries(props ?? {}).map(read)) } }
   }
 
-  _findIn(root, target) {
-    const all = [...this._subtree(root)].filter((n) => this._matches(n, target))
+  _findIn(roots, target) {
+    const all = roots.flatMap((root) => [...this._subtree(root)]).filter((n) => this._matches(n, target))
     if (all.length !== 1) throw new Error(`${all.length} template nodes match ${JSON.stringify(target)}`)
     return all[0].id
   }
@@ -2026,6 +2703,7 @@ class TestHost {
   }
 
   dispose() {
+    this.files._end()
     try {
       this.runTimersFn?.dispose()
       this.nextTimerFn?.dispose()

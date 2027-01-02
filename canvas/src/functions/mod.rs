@@ -1,221 +1,312 @@
-//! The worker's public surface: seven functions over one store.
-//!
-//! Every handler is async bus work (state reads and writes over the engine),
-//! reading the live config snapshot per call so a configuration change takes
-//! effect on the next invocation with no restart.
+//! Every function of the worker, listed once: [`every`] registers them on the
+//! engine, and gives `tests/schemas.rs` their schemas.
 
-pub mod create;
-pub mod delete;
-pub mod element;
-pub mod family;
-pub mod get;
+pub mod agents;
+pub mod arrange;
+pub mod block;
+pub mod boards;
+pub mod canvases;
+mod disk;
+pub mod export;
+pub mod files;
+mod handing;
 pub mod list;
-pub mod syntax;
-pub mod update;
-pub mod validate;
+pub mod looks;
+pub mod notes;
+pub mod pictures;
+mod places;
+pub mod rounds;
+pub mod settings;
+mod taking;
+pub mod view;
 
+use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use schemars::schema::{InstanceType, RootSchema, SchemaObject};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
-use crate::configuration::ConfigCell;
-use crate::store::Store;
+use crate::caller::{Caller, SAYS};
+use crate::error::{Res, bad, codes, refuse};
+use crate::worker::Worker;
 
-/// One entry of the wire surface: what a caller sees for one function.
-pub struct FunctionSpec {
-    pub function_id: &'static str,
-    pub description: &'static str,
-    pub request_schema: schemars::schema::RootSchema,
-    pub response_schema: schemars::schema::RootSchema,
+pub const FILE: &str = "canvas::file";
+
+/// What a person alone does. The gate denies them to agents by
+/// `iii-permissions.yaml`, and this worker to any call that says it is an
+/// agent's, whichever way it came.
+pub const PERSONS: [&str; 7] = [
+    "canvas::delete",
+    "canvas::settings",
+    "canvas::hand",
+    "canvas::notes::edit",
+    "canvas::notes::remove",
+    "canvas::notes::send",
+    "canvas::pictures",
+];
+
+/// Where the functions are written down.
+pub trait Book {
+    /// `title` is what a person calls it, and `about` is for agents.
+    fn function<Req, Resp, Fut>(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        serve: fn(Arc<Worker>, Req) -> Fut,
+    ) where
+        Req: DeserializeOwned + JsonSchema + Send + 'static,
+        Resp: Serialize + JsonSchema + Send + 'static,
+        Fut: Future<Output = Res<Resp>> + Send + 'static;
 }
 
-/// Build a schema the same way iii-sdk does at registration, so the snapshot
-/// equals what actually ships.
-fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
+/// All of them, in the order a person would look for one.
+pub fn every(book: &mut impl Book) {
+    canvases::write_down(book);
+    list::write_down(book);
+    arrange::write_down(book);
+    boards::write_down(book);
+    looks::write_down(book);
+    rounds::write_down(book);
+    notes::write_down(book);
+    agents::write_down(book);
+    export::write_down(book);
+    files::write_down(book);
+    pictures::write_down(book);
+    settings::write_down(book);
+}
+
+struct Engine<'a> {
+    iii: &'a IIIClient,
+    worker: &'a Arc<Worker>,
+}
+
+impl Book for Engine<'_> {
+    fn function<Req, Resp, Fut>(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        about: &'static str,
+        serve: fn(Arc<Worker>, Req) -> Fut,
+    ) where
+        Req: DeserializeOwned + JsonSchema + Send + 'static,
+        Resp: Serialize + JsonSchema + Send + 'static,
+        Fut: Future<Output = Res<Resp>> + Send + 'static,
+    {
+        let worker = self.worker.clone();
+        let handler = move |payload: Value| {
+            let answer = answer(id, worker.clone(), serve, payload);
+            async move { answer.await.map_err(Error::from) }
+        };
+        self.iii.register_function(
+            id,
+            RegisterFunction::new_async(handler)
+                .description(about)
+                .metadata(json!({ "title": title }))
+                .request_format(json!(asks::<Req>(id)))
+                .response_format(json!(schema_of::<Resp>())),
+        );
+    }
+}
+
+/// Serves one call: what came over the wire, and what goes back.
+pub async fn answer<Req, Resp, Fut>(
+    id: &str,
+    worker: Arc<Worker>,
+    serve: fn(Arc<Worker>, Req) -> Fut,
+    mut payload: Value,
+) -> Res<Value>
+where
+    Req: DeserializeOwned + JsonSchema,
+    Resp: Serialize,
+    Fut: Future<Output = Res<Resp>>,
+{
+    let caller = Caller::of_call(&payload)?;
+    if caller.agent && PERSONS.contains(&id) {
+        return Err(refuse(
+            codes::FORBIDDEN,
+            format!("{id} is for a person to do: ask them"),
+        ));
+    }
+    if id != FILE
+        && let Some(fields) = payload.as_object_mut()
+    {
+        fields.remove(SAYS);
+    }
+    let answer = caller.serve(serve(worker, read(id, payload)?)).await?;
+    serde_json::to_value(answer).map_err(|error| refuse(codes::BROKEN, error.to_string()))
+}
+
+pub fn register(iii: &IIIClient, worker: &Arc<Worker>) {
+    every(&mut Engine { iii, worker });
+}
+
+/// The request, or where it is wrong and what goes there.
+fn read<Req: DeserializeOwned + JsonSchema>(id: &str, mut payload: Value) -> Res<Req> {
+    match &mut payload {
+        Value::Null => payload = json!({}),
+        // The engine's own marks, such as `_caller_worker_id`.
+        Value::Object(fields) => fields.retain(|name, _| !name.starts_with('_')),
+        _ => {}
+    }
+    serde_path_to_error::deserialize(payload).map_err(|error| {
+        let place = error.path().to_string();
+        let why: String = error.inner().to_string().chars().take(300).collect();
+        // As serde says it, a number has the name of a Rust type.
+        let why = why
+            .replace("expected u32", "expected a whole number, 0 or more")
+            .replace("expected u64", "expected a whole number, 0 or more")
+            .replace("expected usize", "expected a whole number, 0 or more")
+            .replace("expected i32", "expected a whole number");
+        let missing = why.strip_prefix("missing field `");
+        let missing = missing.and_then(|rest| rest.split('`').next());
+        let meant = match (place.as_str(), missing) {
+            (".", Some(field)) => about::<Req>(field),
+            _ => None,
+        };
+        let why = match place.as_str() {
+            "." => why,
+            place => format!("`{place}`: {why}"),
+        };
+        let meant = meant.map(|meant| format!(" ({meant})")).unwrap_or_default();
+        bad(format!(
+            "{why}{meant}. engine::functions::info with {{\"function_id\": \"{id}\"}} says all it takes"
+        ))
+    })
+}
+
+/// The first sentence of what a field is for.
+fn about<Req: JsonSchema>(field: &str) -> Option<String> {
+    let schema = schema_of::<Req>().schema;
+    let field = schema.object?.properties.remove(field)?;
+    let about = field.into_object().metadata?.description?;
+    let first = about.split(". ").next()?.trim_end_matches('.');
+    Some(first.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn schema_of<T: JsonSchema>() -> RootSchema {
     schemars::r#gen::SchemaSettings::draft07()
         .into_generator()
         .into_root_schema_for::<T>()
 }
 
-fn spec<Req, Resp>(function_id: &'static str, description: &'static str) -> FunctionSpec
-where
-    Req: schemars::JsonSchema,
-    Resp: schemars::JsonSchema,
-{
-    FunctionSpec {
-        function_id,
-        description,
-        request_schema: schema_of::<Req>(),
-        response_schema: schema_of::<Resp>(),
+/// What a function takes. Each one an agent may call takes its conversation.
+fn asks<Req: JsonSchema>(id: &str) -> RootSchema {
+    let mut schema = schema_of::<Req>();
+    if id != FILE && !PERSONS.contains(&id) {
+        let mut session = SchemaObject {
+            instance_type: Some(vec![InstanceType::String, InstanceType::Null].into()),
+            ..SchemaObject::default()
+        };
+        let about = session.metadata();
+        about.default = Some(Value::Null);
+        about.description = Some(
+            "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out."
+                .to_string(),
+        );
+        let fields = &mut schema.schema.object().properties;
+        fields.insert(SAYS.to_string(), session.into());
+    }
+    schema
+}
+
+/// A function as callers see it.
+pub struct Spec {
+    pub function_id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub request_schema: RootSchema,
+    pub response_schema: RootSchema,
+}
+
+#[derive(Default)]
+struct Catalog(Vec<Spec>);
+
+impl Book for Catalog {
+    fn function<Req, Resp, Fut>(
+        &mut self,
+        function_id: &'static str,
+        title: &'static str,
+        description: &'static str,
+        _: fn(Arc<Worker>, Req) -> Fut,
+    ) where
+        Req: DeserializeOwned + JsonSchema + Send + 'static,
+        Resp: Serialize + JsonSchema + Send + 'static,
+        Fut: Future<Output = Res<Resp>> + Send + 'static,
+    {
+        self.0.push(Spec {
+            function_id,
+            title,
+            description,
+            request_schema: asks::<Req>(function_id),
+            response_schema: schema_of::<Resp>(),
+        });
     }
 }
 
-/// The full wire-surface catalog, in registration order. Golden-tested in
-/// `tests/schemas.rs`; keep in lockstep with [`register_all`].
-pub fn catalog() -> Vec<FunctionSpec> {
-    vec![
-        spec::<create::Request, create::Response>(create::ID, create::DESC),
-        spec::<get::Request, get::Response>(get::ID, get::DESC),
-        spec::<list::Request, list::Response>(list::ID, list::DESC),
-        spec::<update::Request, update::Response>(update::ID, update::DESC),
-        spec::<delete::Request, delete::Response>(delete::ID, delete::DESC),
-        spec::<syntax::Request, syntax::Response>(syntax::ID, syntax::DESC),
-        spec::<validate::Request, validate::Response>(validate::ID, validate::DESC),
-        spec::<element::AddRequest, element::AddResponse>(element::ADD_ID, element::ADD_DESC),
-        spec::<element::UpdateRequest, element::UpdateResponse>(
-            element::UPDATE_ID,
-            element::UPDATE_DESC,
-        ),
-        spec::<element::DeleteRequest, element::DeleteResponse>(
-            element::DELETE_ID,
-            element::DELETE_DESC,
-        ),
-        spec::<element::ListRequest, element::ListResponse>(element::LIST_ID, element::LIST_DESC),
-    ]
+/// What this worker serves, its events included.
+pub fn catalog() -> Vec<Spec> {
+    let mut catalog = Catalog::default();
+    every(&mut catalog);
+    catalog.0.extend(crate::events::specs());
+    catalog.0
 }
 
-/// Register one function whose handler reads the live config snapshot and the
-/// shared store per call.
-macro_rules! register_canvas {
-    ($iii:expr, $cell:expr, $store:expr, $module:ident) => {{
-        let cell = $cell.clone();
-        let store = $store.clone();
-        $iii.register_function(
-            $module::ID,
-            RegisterFunction::new_async(move |req: $module::Request| {
-                let cell = cell.clone();
-                let store = store.clone();
-                async move {
-                    let cfg = cell.read().await.clone();
-                    $module::handle(&store, req, &cfg)
-                        .await
-                        .map_err(Error::Handler)
-                }
-            })
-            .description($module::DESC),
-        );
-    }};
-}
-
-/// Same as [`register_canvas!`], for the element module's four handlers
-/// (one module, four functions — the ids and handlers are per-call).
-macro_rules! register_element {
-    ($iii:expr, $cell:expr, $store:expr, $id:ident, $desc:ident, $req:ident, $handler:ident) => {{
-        let cell = $cell.clone();
-        let store = $store.clone();
-        $iii.register_function(
-            element::$id,
-            RegisterFunction::new_async(move |req: element::$req| {
-                let cell = cell.clone();
-                let store = store.clone();
-                async move {
-                    let cfg = cell.read().await.clone();
-                    element::$handler(&store, req, &cfg)
-                        .await
-                        .map_err(Error::Handler)
-                }
-            })
-            .description(element::$desc),
-        );
-    }};
-}
-
-pub fn register_all(iii: &Arc<IIIClient>, cell: &ConfigCell, store: &Arc<Store>) {
-    register_canvas!(iii, cell, store, create);
-    register_canvas!(iii, cell, store, get);
-    register_canvas!(iii, cell, store, list);
-    register_canvas!(iii, cell, store, update);
-    register_canvas!(iii, cell, store, delete);
-    register_canvas!(iii, cell, store, syntax);
-    register_canvas!(iii, cell, store, validate);
-    register_element!(iii, cell, store, ADD_ID, ADD_DESC, AddRequest, handle_add);
-    register_element!(
-        iii,
-        cell,
-        store,
-        UPDATE_ID,
-        UPDATE_DESC,
-        UpdateRequest,
-        handle_update
-    );
-    register_element!(
-        iii,
-        cell,
-        store,
-        DELETE_ID,
-        DELETE_DESC,
-        DeleteRequest,
-        handle_delete
-    );
-    register_element!(
-        iii,
-        cell,
-        store,
-        LIST_ID,
-        LIST_DESC,
-        ListRequest,
-        handle_list
-    );
+pub(crate) fn event_schema<T: JsonSchema>() -> RootSchema {
+    schema_of::<T>()
 }
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
 
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Ask {
+        #[serde(default)]
+        edits: Vec<Edit>,
+        /// The round to go back to. To undo one, the one before.
+        round: u32,
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    struct Edit {
+        #[allow(dead_code)]
+        old: String,
+    }
+
     #[test]
-    fn catalog_lists_every_function_in_registration_order() {
-        let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
+    fn a_request_says_where_it_is_wrong() {
+        let read = |payload: Value| read::<Ask>("canvas::ask", payload);
+        let good = read(json!({ "round": 2, "_caller_worker_id": "x" })).unwrap();
+        assert!(good.edits.is_empty() && good.round == 2);
+        let wrong = |payload: Value| read(payload).unwrap_err().message;
+        let more =
+            ". engine::functions::info with {\"function_id\": \"canvas::ask\"} says all it takes";
         assert_eq!(
-            ids,
-            vec![
-                "canvas::create",
-                "canvas::get",
-                "canvas::list",
-                "canvas::update",
-                "canvas::delete",
-                "canvas::syntax",
-                "canvas::validate",
-                "canvas::element::add",
-                "canvas::element::update",
-                "canvas::element::delete",
-                "canvas::element::list",
-            ]
+            wrong(json!({ "edits": [{}] })),
+            format!("`edits[0]`: missing field `old`{more}")
         );
-    }
-
-    /// Function ids are the public wire surface: kebab-case in multi-word
-    /// segments, never snake_case, and always under this worker's namespace.
-    #[test]
-    fn function_ids_follow_the_naming_rule() {
-        for spec in catalog() {
-            assert!(
-                spec.function_id.starts_with("canvas::"),
-                "{} is outside the worker namespace",
-                spec.function_id
-            );
-            assert!(
-                !spec.function_id.contains('_'),
-                "{} uses snake_case; multi-word segments are kebab-case",
-                spec.function_id
-            );
-            assert_eq!(
-                spec.function_id.to_lowercase(),
-                spec.function_id,
-                "{} is not lowercase",
-                spec.function_id
-            );
-        }
-    }
-
-    #[test]
-    fn every_function_carries_a_description() {
-        for spec in catalog() {
-            assert!(
-                spec.description.len() > 40,
-                "{} needs a description a caller can act on",
-                spec.function_id
-            );
-        }
+        // What is missing is said, and no Rust.
+        assert_eq!(
+            wrong(Value::Null),
+            format!("missing field `round` (The round to go back to){more}")
+        );
+        assert_eq!(
+            wrong(json!({ "round": -1 })),
+            format!(
+                "`round`: invalid value: integer `-1`, expected a whole number, 0 or more{more}"
+            )
+        );
+        assert!(wrong(json!({ "edit": [] })).contains("unknown field `edit`"));
+        assert!(wrong(json!({ "edits": "x".repeat(9_000) })).len() < 500);
+        assert!(wrong(json!("text")).contains("invalid type"));
     }
 }

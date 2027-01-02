@@ -12,6 +12,8 @@
 //! all too: a Write outside the project needs both the folder
 //! (`addDirectories`) and the edit mode (`setMode`) not to ask again.
 
+use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -101,23 +103,119 @@ impl Place {
 /// How many symbolic links [`resolve`] follows before it gives up.
 const LINKS_MAX: usize = 40;
 
+/// Folders of macOS's root with nothing in them that still open any file:
+/// `/.vol` by the numbers of its disk and its inode, the others by its path.
+const BACK_WAYS: [&str; 3] = [".vol", ".nofollow", ".resolve"];
+
+/// What `/dev` has that is a file like any other, or tells nothing: the rest
+/// of it is a disk, a terminal, or what a process has open.
+const DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "shm"];
+
 /// `path` (absolute) as the file system reaches it: the longest prefix that
 /// exists, every symbolic link in it resolved (a dangling link's target
 /// too), and the rest folded (`.` dropped, `..` one folder up). None when
-/// `path` is not absolute or a part cannot be read (no permission, a loop).
+/// `path` is not absolute, a part cannot be read (no permission, a loop) or
+/// it goes through one of [`BACK_WAYS`].
 pub fn resolve(path: &str) -> Option<PathBuf> {
-    resolve_in(Path::new(path), 0)
+    follow(Path::new(path), 0)
 }
 
-fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
-    if !path.is_absolute() || links > LINKS_MAX {
+/// Whether `path` (absolute), or a link on its way, does not say which file
+/// it opens, so that no rule on that file knows it: through [`BACK_WAYS`],
+/// `/proc`, or what is in `/dev` but [`DEVICES`]. `/proc/self/cwd` and
+/// `/dev/fd` are others to the program that opens them than to the one that
+/// asks here, `/proc/<pid>` tells of another process, `/dev/sda` is every
+/// file of a disk.
+pub fn goes_a_back_way(path: &str) -> bool {
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        let parts = parts.filter(|part| *part != Component::CurDir);
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    // Link by link: the system would follow them all, and as this process.
+    let mut left = parts(Path::new(path));
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        // A `/` starts again.
+        at.push(&part);
+        if starts_a_back_way(&at) {
+            return true;
+        }
+        if let Ok(target) = std::fs::read_link(&at) {
+            links += 1;
+            if links > LINKS_MAX {
+                return false;
+            }
+            at.pop();
+            left.extend(parts(&target));
+        }
+    }
+    false
+}
+
+/// Whether the last part of `at` is where a way that [`goes_a_back_way`]
+/// names starts.
+fn starts_a_back_way(at: &Path) -> bool {
+    let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    let is_in = |of: &str| folder.as_os_str().eq_ignore_ascii_case(of);
+    BACK_WAYS.contains(&name.as_str())
+        || (is_in("/") && name == "proc")
+        || (is_in("/dev") && !DEVICES.contains(&name.as_str()))
+}
+
+/// Whether a program that reads all that `folder`, a resolved path, holds
+/// [`goes_a_back_way`].
+pub fn holds_a_back_way(folder: &Path) -> bool {
+    [Path::new("/"), Path::new("/dev")].contains(&folder)
+}
+
+fn is_a_back_way(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => {
+            BACK_WAYS.contains(&name.to_string_lossy().to_lowercase().as_str())
+        }
+        _ => false,
+    })
+}
+
+/// `path` without the folder where macOS has the disk itself, through which
+/// each file has a second path: `/System/Volumes/Data/Users/ana/web/.env` is
+/// `/Users/ana/web/.env`. As it is when the two are not the same file.
+fn by_its_first_path(path: PathBuf) -> PathBuf {
+    let mut parts = path.components();
+    let disk = ["system", "volumes", "data"].iter().all(|folder| {
+        let part = parts.find(|part| matches!(part, Component::Normal(_)));
+        part.is_some_and(|part| part.as_os_str().eq_ignore_ascii_case(folder))
+    });
+    let first = Path::new("/").join(parts.as_path());
+    let file = |path: &Path| std::fs::metadata(path).map(|at| (at.dev(), at.ino())).ok();
+    let there = file(&path);
+    match disk && first != Path::new("/") && (there.is_none() || there == file(&first)) {
+        true => first,
+        false => path,
+    }
+}
+
+fn follow(path: &Path, links: usize) -> Option<PathBuf> {
+    if !path.is_absolute() || links > LINKS_MAX || is_a_back_way(path) {
         return None;
     }
     let parts: Vec<Component> = path.components().collect();
     for n in (1..=parts.len()).rev() {
         let prefix: PathBuf = parts[..n].iter().collect();
         match std::fs::canonicalize(&prefix) {
-            Ok(real) => return Some(fold(real, &parts[n..])),
+            Ok(real) => {
+                let real = by_its_first_path(fold(real, &parts[n..]));
+                return (!is_a_back_way(&real)).then_some(real);
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -135,7 +233,7 @@ fn resolve_in(path: &Path, links: usize) -> Option<PathBuf> {
                     for part in &parts[n..] {
                         next.push(part.as_os_str());
                     }
-                    return resolve_in(&next, links + 1);
+                    return follow(&next, links + 1);
                 }
             }
             Err(_) => return None,
@@ -169,6 +267,9 @@ pub struct Request {
     pub asked_ms: u64,
     /// `{session_id, name}` of the sub-agent that asks.
     pub subagent: Option<Value>,
+    /// The choice the harness gives a call of iii's in a conversation with
+    /// limits (`limited.rs`): it keeps what that one says, not Claude Code.
+    pub here: Option<Value>,
 }
 
 impl Request {
@@ -191,15 +292,12 @@ impl Request {
             tool_use_id: event["tool_use_id"].as_str().map(str::to_string),
             asked_ms,
             subagent: None,
+            here: None,
         }
     }
 
     fn text(&self, key: &str) -> Option<String> {
-        self.input[key]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
+        labels::text(&self.input, key)
     }
 
     /// The file a file tool names.
@@ -208,16 +306,28 @@ impl Request {
             .or_else(|| self.text("notebook_path"))
             .or_else(|| self.text("path"))
     }
+
+    /// The address a `fetch` request reaches.
+    fn address(&self) -> String {
+        let address = match self.tool.as_str() {
+            "Monitor" => labels::socket(&self.input),
+            _ => self.text("url"),
+        };
+        address.unwrap_or_default()
+    }
 }
 
 /// `kind` and `kind_label` (contract §1.2).
-pub fn kind(tool: &str, exists: bool) -> (&'static str, String) {
-    if let Some(rest) = tool.strip_prefix("mcp__") {
+pub fn kind(req: &Request, exists: bool) -> (&'static str, String) {
+    if let Some(rest) = req.tool.strip_prefix("mcp__") {
         let server = rest.split("__").next().unwrap_or(rest);
         return ("mcp", format!("MCP tool · {}", labels::server_name(server)));
     }
-    match tool {
+    match req.tool.as_str() {
         "Bash" => ("shell", "Bash command".into()),
+        // It runs a command, or opens a WebSocket.
+        "Monitor" if req.text("command").is_some() => ("shell", "Monitor command".into()),
+        "Monitor" if labels::socket(&req.input).is_some() => ("fetch", "Monitor WebSocket".into()),
         "Edit" | "MultiEdit" | "NotebookEdit" => ("edit", "Edit file".into()),
         "Write" if exists => ("write", "Overwrite file".into()),
         "Write" => ("write", "Create file".into()),
@@ -319,7 +429,7 @@ fn path_details(req: &Request, place: &Place, ctx: &LabelCtx) -> Map<String, Val
 /// `details` per kind (contract §1.3).
 pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
     let ctx = place.label_ctx();
-    let (kind, _) = kind(&req.tool, exists);
+    let (kind, _) = kind(req, exists);
     let i = &req.input;
     let mut d = Map::new();
     match kind {
@@ -405,7 +515,7 @@ pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
             }
         }
         "fetch" => {
-            let url = req.text("url").unwrap_or_default();
+            let url = req.address();
             let scheme = url.split_once(':').map(|(s, _)| s.to_lowercase());
             let (host, path) = labels::url::host_and_path(&url).unwrap_or_default();
             d.insert("url".into(), json!(cut(&url, 2048).0));
@@ -449,6 +559,16 @@ pub fn details(req: &Request, place: &Place, exists: bool) -> Value {
         _ => {
             d.insert("input".into(), small_json(i, 2048));
         }
+    }
+    // What else a Monitor says (a WebSocket's protocols) has no field above.
+    if req.tool == "Monitor" {
+        let mut rest = i.clone();
+        // A second copy would have a long command cut sooner than Bash's.
+        if let ("shell", Some(rest)) = (kind, rest.as_object_mut()) {
+            rest.remove("command");
+            rest.remove("description");
+        }
+        d.insert("input".into(), small_json(&rest, 2048));
     }
     Value::Object(d)
 }
@@ -912,7 +1032,7 @@ pub fn no_always(kind: &str, risk: &Value) -> bool {
 pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Value> {
     let project = place.project_name();
     let ctx = place.label_ctx();
-    let (kind, _) = kind(&req.tool, exists);
+    let (kind, _) = kind(req, exists);
     let mut out = Vec::new();
     let outside_text = |path: &str, verb: &str| {
         let rel = labels::request_path(path, &ctx);
@@ -1011,7 +1131,7 @@ pub fn marks(req: &Request, place: &Place, exists: bool, plain: &str) -> Vec<Val
             }
         }
         "fetch" => {
-            let url = req.text("url").unwrap_or_default();
+            let url = req.address();
             let host = labels::url::host_and_path(&url)
                 .map(|(h, _)| h)
                 .filter(|h| !h.is_empty())
@@ -1232,6 +1352,7 @@ pub fn choices(req: &Request, place: &Place) -> Vec<Value> {
     if !project.is_empty() {
         out.push(json!({ "id": "always_project", "label": ALWAYS_PROJECT, "kind": "allow_always", "scope": "project", "rule": rule(&project) }));
     }
+    out.extend(req.here.clone());
     out.push(json!({ "id": "deny", "label": DENY, "kind": "deny" }));
     out
 }
@@ -1335,7 +1456,7 @@ pub fn object(req: &Request, place: &Place) -> Value {
     let ctx = place.label_ctx();
     let project = place.project_name();
     let plain = labels::plain(&req.tool, &req.input, &ctx, &project, exists);
-    let (kind, kind_label) = kind(&req.tool, exists);
+    let (kind, kind_label) = kind(req, exists);
     let risk = risk(marks(req, place, exists, &plain));
     let mut choices = choices(req, place);
     if no_always(kind, &risk) {
@@ -1574,6 +1695,18 @@ pub fn decide(request: &Value, answer: &Value) -> Decision {
         }
         _ => Decision::Deny { message: note() },
     }
+}
+
+/// Whether the person chose the harness's own "always" ([`Request::here`]) on
+/// the card `request`: for Claude Code it allows the call once ([`decide`]).
+pub fn chose_here(request: &Value, answer: &Value) -> bool {
+    let chosen = crate::cli::ask::chosen(answer).filter(|_| answer["dismissed"] != true);
+    let choices = request["permission"]["choices"].as_array();
+    choices.into_iter().flatten().any(|c| {
+        c["kind"] == "allow_always"
+            && c["rule"]["updates"].is_null()
+            && c["label"].as_str() == chosen
+    })
 }
 
 /// The hook's answer for `decision` (contract §4). `extra`: entries to send

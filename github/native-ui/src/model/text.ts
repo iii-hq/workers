@@ -8,7 +8,8 @@
  * characters of anything, and a step of the script has 250 ms on a phone.
  */
 
-import { type JsonObject, parseUrl } from '@iii-dev/native-ui'
+import { type HostFile, type JsonObject, parseUrl } from '@iii-dev/native-ui'
+import type { Ref } from './api'
 import { beginning, WHOLE } from './much'
 
 export interface Shot {
@@ -39,11 +40,29 @@ export function isReadable(url: string): boolean {
 }
 
 export const MEDIA = 'github::pr::artifact-media'
-/** The bytes of a picture or a video. No key: what a private repository shows is not kept on the device. */
-export const fileOf = (repo: string, number: number, url: string) => ({
-  fn: MEDIA,
-  payload: { repo, number, url } as JsonObject,
-})
+/** How wide the worker makes a picture smaller, in pixels. */
+export const SMALL = [384, 768, 1152, 1600]
+
+/** The bytes there never change: an attachment has an id of its own, and a commit its files. Those of a branch do. */
+export const isFixed = (url: string): boolean =>
+  !/\.\.|%2e/i.test(url) &&
+  /^https:\/\/(?:user-images\.githubusercontent\.com\/|github\.com\/(?:user-attachments\/assets\/|[^/]+\/[^/]+\/(?:assets\/\d+\/|(?:raw|blob)\/[\da-f]{40}\/))|raw\.githubusercontent\.com\/[^/]+\/[^/]+\/[\da-f]{40}\/)/i.test(
+    url,
+  )
+
+/**
+ * The bytes of a video or a picture, of this one with `width` made smaller.
+ * With a key the app keeps them on the device, 7 days at most, those of a
+ * private repository too. So a key says who may see them, and so does the
+ * payload: the worker answers `who` and nobody else. While it isn't known who
+ * that is there is none.
+ */
+export const fileOf = (r: Ref, url: string, who = '', width = 0): HostFile => {
+  const payload: JsonObject = { repo: r.repo, number: r.number, url }
+  if (width) payload.width = width
+  if (who) payload.login = who
+  return { fn: MEDIA, payload, ...(who && isFixed(url) ? { key: who } : {}) }
+}
 
 const attribute = (tag: string, name: string): string => {
   const at = new RegExp(`[\\s"']${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)
@@ -297,6 +316,12 @@ export interface Frame {
   before: Shot | null
 }
 export const framesOf = (text: string): Frame[] => frames(blocks(beginning(text, WHOLE)))
+/** The pictures at `i` and one step from it, the next first, each with how it was. */
+export const around = (all: readonly Frame[], i: number): string[] =>
+  [i, i + 1, i - 1].flatMap((n) => {
+    const f = all[n]
+    return !f || f.video ? [] : f.before ? [f.url, f.before.url] : [f.url]
+  })
 function frames(all: readonly Block[]): Frame[] {
   const out: Frame[] = []
   for (const b of all) {

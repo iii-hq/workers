@@ -268,6 +268,9 @@ pub trait AccountSource: Send + Sync {
         &'a self,
         account: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SignInPlace, AccountError>>;
+    /// The folders of every account, signed in or not, asked anew; none
+    /// without tmux.
+    fn folders(&self) -> BoxFuture<'_, Result<Vec<PathBuf>, AccountError>>;
 }
 
 /// The engine calls [`TmuxAccounts`] makes, so tests can answer them.
@@ -562,6 +565,32 @@ impl<E: Engine> AccountSource for TmuxAccounts<E> {
             sign_in_place(&raw, account, global)
         })
     }
+
+    fn folders(&self) -> BoxFuture<'_, Result<Vec<PathBuf>, AccountError>> {
+        Box::pin(async move {
+            let listed = self
+                .engine
+                .invoke(ACCOUNTS_LIST_FN, json!({}), LIST_TIMEOUT_MS)
+                .await;
+            match listed {
+                Ok(raw) => Ok(account_folders(&raw)),
+                Err(error) if is_function_not_found(&error) => Ok(Vec::new()),
+                Err(error) => Err(self.unavailable(ACCOUNTS_LIST_FN, error)),
+            }
+        })
+    }
+}
+
+/// The folders a `tmux::accounts::list` answer names.
+fn account_folders(raw: &Value) -> Vec<PathBuf> {
+    raw.get("accounts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("dir").and_then(Value::as_str))
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .collect()
 }
 
 /// [`AccountSource::sign_in`] read from a `tmux::accounts::list` answer
