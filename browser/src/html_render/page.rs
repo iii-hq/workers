@@ -12,8 +12,8 @@ use tokio::sync::watch;
 use super::Rendered;
 use super::sealed::Sealed;
 use crate::functions::render_html::{
-    Job, MAX_DATA_BYTES, MAX_MEASURED_BYTES, PageErrorKind, PageErrors, PageSize, PictureFormat,
-    QUALITY, picture_size,
+    Job, MAX_DATA_BYTES, MAX_ERRORS, MAX_MEASURED_BYTES, PageError, PageErrorKind, PageErrors,
+    PageSize, PictureFormat, QUALITY, picture_size,
 };
 use crate::scrapling::cdp::{CdpError, CdpEvent, CdpSession};
 
@@ -36,6 +36,18 @@ const NO_PEERS: &str = "delete globalThis.RTCPeerConnection; \
 
 const READY: &str = include_str!("ready.js");
 const SETTLE: &str = include_str!("settle.js");
+/// Stands in for the chat around an MCP App.
+const APP: &str = include_str!("app.js");
+/// Where the page's own world keeps the promise that the app has its result.
+const APP_HAS_IT: &str = "__iiiAppHasItsResult";
+/// How long a loaded app may take to ask for its call. One that never asks is
+/// drawn as it is.
+const APP_PATIENCE: Duration = Duration::from_secs(3);
+const QUIET: &str = include_str!("quiet.js");
+/// An app that has its result is drawn when nothing changed in it for this
+/// long, or once it had the longer time.
+const APP_STILL: Duration = Duration::from_millis(200);
+const APP_DRAWS: Duration = Duration::from_secs(3);
 /// How long a page may still be loading, or its fonts and pictures be on
 /// their way, before it is drawn as it is. All of it is in the document.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -48,6 +60,12 @@ const AS_JSON: &str = "(it, most) => { const text = JSON.stringify(it) ?? 'null'
 /// event that says why (the page went elsewhere, or crashed) may take.
 const REFUSED: &str = "failed: drawing the page: ";
 const GRACE: Duration = Duration::from_secs(1);
+/// What Chromium says of a document that is gone while something is asked of
+/// it. One that a `javascript:` address replaced goes without an event.
+const GONE: [&str; 2] = [
+    "Execution context was destroyed",
+    "Cannot find context with specified id",
+];
 /// How much of a picture's base64 is read for its size.
 const HEAD_CHARS: usize = 64 * 1024;
 /// Name of the world the worker's scripts run in.
@@ -118,10 +136,18 @@ pub(super) async fn draw(browser: &Sealed, context: &str, job: &Job) -> Result<R
             _ => break,
         }
     }
-    Ok(Rendered {
-        errors: page.errors.into_vec(),
-        ..drawn?
-    })
+    let drawn = drawn.map_err(|why| {
+        if why.starts_with(REFUSED) && GONE.iter().any(|gone| why.contains(gone)) {
+            "left: the page put another in its place".into()
+        } else {
+            why
+        }
+    })?;
+    // The worker's own word comes first, so no page can push it off the list.
+    let mut errors = drawn.errors;
+    errors.extend(page.errors.into_vec());
+    errors.truncate(MAX_ERRORS);
+    Ok(Rendered { errors, ..drawn })
 }
 
 struct Page<'a> {
@@ -375,6 +401,18 @@ async fn work(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": NO_PEERS })
         ),
+        async {
+            let Some(app) = &job.app else {
+                return Ok(Value::Null);
+            };
+            // As a string: `{"__proto__": …}` says something else in a script.
+            let source = format!("{}({}, {})", APP.trim_end(), json!(APP_HAS_IT), json!(app));
+            call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": source }),
+            )
+            .await
+        },
         call(
             "Emulation.setDeviceMetricsOverride",
             json!({
@@ -440,6 +478,41 @@ async fn work(
     run(READY, json!([{ "value": PATIENCE.as_millis() as u64 }]))
         .await?
         .map_err(|why| format!("{REFUSED}{why}"))?;
+    let mut errors = Vec::new();
+    if job.app.is_some() {
+        // The page can break this promise, or hold it for ever. Then it is
+        // drawn as it is.
+        let has_it = call(
+            "Runtime.evaluate",
+            json!({
+                "expression": format!("Promise.resolve(globalThis[{}]).then(() => {{}})", json!(APP_HAS_IT)),
+                "awaitPromise": true,
+            }),
+        );
+        let took = tokio::time::timeout(APP_PATIENCE, has_it).await;
+        if !matches!(took, Ok(Ok(answer)) if thrown(&answer).is_none()) {
+            errors.push(PageError {
+                kind: PageErrorKind::App,
+                text: format!(
+                    "the page didn't take its call within {} s, so it is drawn without: it isn't \
+                     an MCP App, or it is a slow one",
+                    APP_PATIENCE.as_secs()
+                ),
+                line: None,
+            });
+        }
+        let quiet = json!([
+            { "value": APP_STILL.as_millis() as u64 },
+            { "value": APP_DRAWS.as_millis() as u64 },
+        ]);
+        run(QUIET, quiet)
+            .await?
+            .map_err(|why| format!("{REFUSED}{why}"))?;
+        // What the app drew has pictures and fonts too.
+        run(READY, json!([{ "value": PATIENCE.as_millis() as u64 }]))
+            .await?
+            .map_err(|why| format!("{REFUSED}{why}"))?;
+    }
     if job.wait_ms > 0 {
         tokio::time::sleep(Duration::from_millis(job.wait_ms)).await;
     }
@@ -487,6 +560,11 @@ async fn work(
         height: side("height", job.height),
     };
     let area = job.area(page)?;
+    // The document got a process of its own, later than the launch, when the
+    // browser was looked at: once more, before anybody sees the picture.
+    if job.sandboxed && !browser.is_sandboxed().await.map_err(failed)? {
+        return Err("no_sandbox: the page's process runs without a sandbox".into());
+    }
     let mut shot = json!({
         "format": job.format.as_str(),
         "captureBeyondViewport": true,
@@ -520,7 +598,7 @@ async fn work(
         height,
         page,
         measured,
-        errors: Vec::new(),
+        errors,
     })
 }
 

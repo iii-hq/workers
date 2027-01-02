@@ -22,6 +22,18 @@ pub struct DoctorIssue {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct PinnedChromium {
+    pub executable: String,
+    pub sha256: String,
+    /// `start` wins over `settings`.
+    pub from: crate::configuration::PinnedBy,
+    /// Why it draws nothing. Absent when the program is there and has this
+    /// checksum.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct DoctorOutput {
     /// True when sessions can start right now.
     pub ok: bool,
@@ -40,6 +52,10 @@ pub struct DoctorOutput {
     /// found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_source: Option<Source>,
+    /// The one Chromium that draws documents, where the worker's start options
+    /// or its settings name one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_chromium: Option<PinnedChromium>,
     pub headless_default: bool,
     /// Live-tab cap (`max_sessions`).
     pub max_sessions: u64,
@@ -66,6 +82,28 @@ pub struct DoctorOutput {
     /// false, one of `issues` says why and what to do.
     pub recording_available: bool,
     pub issues: Vec<DoctorIssue>,
+}
+
+/// The Chromium that is pinned for drawing now, and whether it can draw.
+pub async fn pinned_chromium(
+    iii: &iii_sdk::IIIClient,
+    known: std::sync::Arc<WorkerConfig>,
+) -> Option<PinnedChromium> {
+    let named = known.render_chromium.clone();
+    let (pin, problem) = match crate::configuration::for_drawing(iii, known, false).await {
+        Ok(now) => {
+            let pin = now.render_chromium.clone()?;
+            let problem = crate::html_render::pin_problem(&pin).await;
+            (pin, problem)
+        }
+        Err(error) => (named?, Some(error)),
+    };
+    Some(PinnedChromium {
+        executable: pin.executable,
+        sha256: pin.sha256,
+        from: crate::configuration::pinned_by(),
+        problem,
+    })
 }
 
 /// Why a tab cannot be recorded right now, or None when it can: what a

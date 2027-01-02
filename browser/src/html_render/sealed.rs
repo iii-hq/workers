@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Turn, room};
+use super::pinned::{Mark, Pinned};
+use super::{Turn, room, sandbox};
 use crate::chromium;
 use crate::config::{BrowserEngine, WorkerConfig};
 use crate::pdf_render::RenderProxy;
@@ -32,6 +33,10 @@ const DISPOSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// starts sooner.
 const CLEAN_TIMEOUT: Duration = Duration::from_millis(300);
 const CLEAN_CHECK: Duration = Duration::from_millis(10);
+/// How long a page's process may take to close itself in.
+const SANDBOX_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long Chromium may take to answer how it runs, all of it.
+const SANDBOX_ANSWER: Duration = Duration::from_secs(5);
 /// Looking at every process takes over a millisecond, and a page with a few
 /// workers takes a gigabyte between two looks; looking at what is free takes
 /// microseconds.
@@ -209,10 +214,71 @@ fn until(so: impl Fn() -> bool) {
 pub(super) struct Sealed {
     client: CdpClient,
     executable: PathBuf,
+    /// Set for the one the settings pin.
+    pinned: Option<Mark>,
+    kind: Kind,
     /// What it had before any page.
     first: Held,
     running: Option<Running>,
 }
+
+/// Which Chromium draws, and how it is started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// The one the worker's settings lead to, without its sandbox where the
+    /// machine lets it have none.
+    Any,
+    /// Whichever of [`chromium::resolve_for_strangers`] runs in a sandbox,
+    /// looked at while it runs, with none of the worker's environment but what
+    /// a browser needs.
+    Sandboxed,
+}
+
+impl Kind {
+    /// What drew without having to be in a sandbox, or saw the worker's
+    /// environment, never gets a page that asks for more.
+    fn serves(self, asked: Self) -> bool {
+        self == asked
+    }
+
+    fn executables(self, config: &WorkerConfig) -> Result<Vec<chromium::Resolved>, String> {
+        let found = match self {
+            Self::Any => vec![executable(config)?],
+            Self::Sandboxed => chromium::resolve_for_strangers(),
+        };
+        if found.is_empty() {
+            return Err(format!(
+                "{}: no Chromium was found that may draw this page; call \
+                 browser::chromium::install, or install Google Chrome or Chromium",
+                chromium::MISSING_CODE
+            ));
+        }
+        Ok(found)
+    }
+}
+
+/// What a sandboxed one sees of the worker's environment: where programs,
+/// temporary files, its language, the time zone, the fonts and, on Windows, the
+/// system are.
+const ENVIRONMENT: &[&str] = &[
+    "PATH",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "FONTCONFIG_FILE",
+    "FONTCONFIG_PATH",
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+];
+/// These lead into its own folder.
+const FOLDERS: &[&str] = &["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"];
 
 /// What a browser runs and holds.
 struct Held {
@@ -318,24 +384,180 @@ fn executable(config: &WorkerConfig) -> Result<chromium::Resolved, String> {
     chromium::resolve_executable(config).ok_or_else(|| chromium::missing_error(config))
 }
 
+/// Whether a Chromium that didn't start says that its sandbox is why. One of
+/// these is what [`chromium::is_no_usable_sandbox`] knows; the others are a
+/// container's, where the tabs' Chromium is not started again without one.
+fn ended_for_its_sandbox(error: &str) -> bool {
+    chromium::is_no_usable_sandbox(error)
+        || error.contains("Failed to move to new namespace")
+        || error.contains("SUID sandbox helper binary was found, but is not configured correctly")
+}
+
+fn no_sandbox_here() -> String {
+    format!(
+        "no_sandbox: this page is only drawn by a Chromium that runs in its sandbox, and none \
+         that was found does; {}",
+        chromium::ALLOW_SANDBOX_HOW
+    )
+}
+
 impl Sealed {
-    pub(super) async fn launch(config: &WorkerConfig, turn: &Turn) -> Result<Self, String> {
-        let resolved = executable(config)?;
-        let no_sandbox = chromium::needs_no_sandbox(&resolved);
-        let launched = match Self::start(&resolved.path, no_sandbox, turn).await {
+    pub(super) async fn launch(
+        config: &WorkerConfig,
+        kind: Kind,
+        pinned: Option<Pinned>,
+        turn: &Turn,
+    ) -> Result<Self, String> {
+        if kind == Kind::Sandboxed && !sandbox::CAN_TELL {
+            return Err(
+                "no_sandbox: this page is only drawn where the worker can see that Chromium \
+                 runs in its sandbox, and so far it can on Linux only"
+                    .to_owned(),
+            );
+        }
+        if let Some(pinned) = pinned {
+            let pinned = pinned.check().await?;
+            let found = chromium::Resolved {
+                path: pinned.path.clone(),
+                source: chromium::Source::Configured,
+            };
+            return Self::launch_sandboxed(&[found], Some(&pinned), turn).await;
+        }
+        let found = kind.executables(config)?;
+        match kind {
+            Kind::Any => Self::launch_any(&found[0], turn).await,
+            Kind::Sandboxed => Self::launch_sandboxed(&found, None, turn).await,
+        }
+    }
+
+    async fn launch_any(resolved: &chromium::Resolved, turn: &Turn) -> Result<Self, String> {
+        let no_sandbox = chromium::needs_no_sandbox(resolved);
+        let launched = match Self::start(&resolved.path, None, Kind::Any, no_sandbox, turn).await {
             Err(error)
                 if !no_sandbox
-                    && crate::session::sandbox_abort_on_cache_copy(&resolved, &error, true) =>
+                    && crate::session::sandbox_abort_on_cache_copy(resolved, &error, true) =>
             {
                 tracing::warn!(%error, "chromium has no usable sandbox here; relaunching without it");
-                Self::start(&resolved.path, true, turn).await
+                Self::start(&resolved.path, None, Kind::Any, true, turn).await
             }
             started => started,
         };
         launched.map_err(|error| format!("failed: {error}"))
     }
 
-    async fn start(executable: &Path, no_sandbox: bool, turn: &Turn) -> Result<Self, String> {
+    /// The first of `found` that starts and runs in a sandbox. None is ever
+    /// started without one, and what each says of itself is not taken for it.
+    async fn launch_sandboxed(
+        found: &[chromium::Resolved],
+        pinned: Option<&Pinned>,
+        turn: &Turn,
+    ) -> Result<Self, String> {
+        let mut no_sandbox = false;
+        let mut failed = None;
+        for resolved in found {
+            if chromium::needs_no_sandbox(resolved) {
+                no_sandbox = true;
+                continue;
+            }
+            let start = Self::start(&resolved.path, pinned, Kind::Sandboxed, false, turn);
+            let error = match start.await {
+                Ok(sealed) => match sealed.is_sandboxed().await {
+                    Ok(true) if !sealed.runs(pinned) => {
+                        sealed.end().await;
+                        "another program than the pinned one runs in it".to_owned()
+                    }
+                    Ok(true) => return Ok(sealed),
+                    Ok(false) => {
+                        tracing::warn!(chromium = %resolved.path.display(), "it runs without a sandbox, so it draws no page of a stranger");
+                        sealed.end().await;
+                        no_sandbox = true;
+                        continue;
+                    }
+                    Err(error) => {
+                        sealed.end().await;
+                        error.to_string()
+                    }
+                },
+                Err(error) => error,
+            };
+            tracing::warn!(chromium = %resolved.path.display(), %error, "it draws no page of a stranger");
+            if ended_for_its_sandbox(&error) {
+                no_sandbox = true;
+            } else {
+                failed = Some(error);
+            }
+        }
+        match failed {
+            Some(error) if !no_sandbox => Err(format!("failed: {error}")),
+            _ => Err(no_sandbox_here()),
+        }
+    }
+
+    /// Whether every process that runs a page is in a sandbox now. An error
+    /// when Chromium doesn't say: that is another thing than none.
+    pub(super) async fn is_sandboxed(&self) -> Result<bool, CdpError> {
+        let look = async { Ok(self.is_closed_in().await? && self.says_sandboxed().await?) };
+        tokio::time::timeout(SANDBOX_ANSWER, look)
+            .await
+            .unwrap_or_else(|_| {
+                Err(CdpError::Transport(format!(
+                    "it didn't say how it runs for {} s",
+                    SANDBOX_ANSWER.as_secs()
+                )))
+            })
+    }
+
+    /// Whether the browser is the pinned program, where there is one. It
+    /// starts its other processes from the file it runs itself; those that run
+    /// pages close themselves in so far that nobody can ask which.
+    fn runs(&self, pinned: Option<&Pinned>) -> bool {
+        pinned.is_none_or(|pinned| {
+            let browser = self.client.process_id();
+            browser.is_some_and(|process| pinned.runs_as(process))
+        })
+    }
+
+    /// By the system's word. A process that starts closes itself in a moment
+    /// later.
+    async fn is_closed_in(&self) -> Result<bool, CdpError> {
+        let until = tokio::time::Instant::now() + SANDBOX_TIMEOUT;
+        let group = self.client.process_id();
+        loop {
+            let pages = self.held().await?.pages;
+            if !pages.is_empty() && pages.iter().all(|page| sandbox::holds(*page, group)) {
+                return Ok(true);
+            }
+            if tokio::time::Instant::now() >= until {
+                return Ok(false);
+            }
+            tokio::time::sleep(CLEAN_CHECK).await;
+        }
+    }
+
+    /// By the arguments it runs with, which a script in front of it may have
+    /// added to. It comes on top of the system's word, never in its place.
+    async fn says_sandboxed(&self) -> Result<bool, CdpError> {
+        let info = self.call("SystemInfo.getInfo", json!({})).await?;
+        let weak = [
+            "--no-sandbox",
+            "--disable-gpu-sandbox",
+            "--disable-seccomp-filter-sandbox",
+            "--no-zygote-sandbox",
+            "--single-process",
+            "--in-process-gpu",
+        ];
+        Ok(info["commandLine"]
+            .as_str()
+            .is_some_and(|line| !weak.iter().any(|weak| line.contains(weak))))
+    }
+
+    async fn start(
+        executable: &Path,
+        pinned: Option<&Pinned>,
+        kind: Kind,
+        no_sandbox: bool,
+        turn: &Turn,
+    ) -> Result<Self, String> {
         let profile = Profile::new()?;
         let proxy =
             RenderProxy::reserve().map_err(|e| format!("failed to reserve a render proxy: {e}"))?;
@@ -349,7 +571,7 @@ impl Sealed {
         let stderr = log
             .try_clone()
             .map_err(|e| format!("cannot write in the browser's folder: {e}"))?;
-        let mut command = Command::new(executable);
+        let mut command = pinned.map_or_else(|| Command::new(executable), Pinned::command);
         command
             .args(ARGS)
             .arg(format!("--proxy-server={nowhere}"))
@@ -360,11 +582,22 @@ impl Sealed {
         if no_sandbox {
             command.arg("--no-sandbox");
         }
+        if kind == Kind::Sandboxed {
+            command.env_clear();
+            command.envs(
+                ENVIRONMENT
+                    .iter()
+                    .filter_map(|name| Some((name, std::env::var_os(name)?))),
+            );
+            command.envs(FOLDERS.iter().map(|name| (name, &profile.path)));
+        }
         let started = async {
             let running = Running::spawn(command, profile, proxy, turn.clone()).await?;
             let mut sealed = Self {
                 client: running.client.clone(),
                 executable: executable.to_path_buf(),
+                pinned: pinned.map(|pinned| pinned.mark.clone()),
+                kind,
                 first: Held {
                     pages: Vec::new(),
                     memory: None,
@@ -513,10 +746,24 @@ impl Sealed {
         })
     }
 
-    /// Whether it still runs, and is the Chromium `config` asks for now.
-    pub(super) fn serves(&self, config: &WorkerConfig) -> bool {
-        !self.client.is_closed()
-            && executable(config).is_ok_and(|resolved| resolved.path == self.executable)
+    /// Whether it still runs, and is what `config` and `kind` ask for now.
+    pub(super) fn serves(
+        &self,
+        config: &WorkerConfig,
+        kind: Kind,
+        pinned: Option<&Pinned>,
+    ) -> bool {
+        if self.client.is_closed() || !self.kind.serves(kind) {
+            return false;
+        }
+        if let Some(pinned) = pinned {
+            // The same file, unchanged since it was read whole.
+            return self.executable == pinned.path && self.pinned.as_ref() == Some(&pinned.mark);
+        }
+        self.pinned.is_none()
+            && kind
+                .executables(config)
+                .is_ok_and(|found| found.iter().any(|it| it.path == self.executable))
     }
 
     /// What its processes hold, what they share counted in each.
@@ -691,6 +938,200 @@ fn memory(_group: u32, _once: bool) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warm_browser_of_another_kind_draws_no_page() {
+        for (warm, asked, serves) in [
+            (Kind::Any, Kind::Any, true),
+            (Kind::Sandboxed, Kind::Sandboxed, true),
+            (Kind::Any, Kind::Sandboxed, false),
+            (Kind::Sandboxed, Kind::Any, false),
+        ] {
+            assert_eq!(warm.serves(asked), serves, "{warm:?} for {asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_sandbox_is_told_from_another_failure() {
+        for words in [
+            "Chromium didn't start: No usable sandbox! If you are running on Ubuntu",
+            "Failed to move to new namespace: PID namespaces supported, but failed: errno = \
+             Operation not permitted",
+            "The SUID sandbox helper binary was found, but is not configured correctly.",
+        ] {
+            assert!(ended_for_its_sandbox(words), "{words}");
+        }
+        assert!(!ended_for_its_sandbox(
+            "error while loading shared libraries: libnss3.so"
+        ));
+    }
+
+    /// Prevents: a stranger's page drawn on the word of Chromium's arguments,
+    /// where the system can't be asked.
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn no_strangers_page_is_drawn_where_the_system_cant_be_asked() {
+        let turns = Arc::new(tokio::sync::Semaphore::new(1));
+        let turn: Turn = Arc::new(turns.acquire_owned().await.unwrap());
+        let launched = Sealed::launch(&WorkerConfig::default(), Kind::Sandboxed, None, &turn).await;
+        let error = launched.err().expect("nobody can tell");
+        assert!(error.starts_with("no_sandbox:"), "{error}");
+    }
+
+    /// Chromiums that are scripts: each says that it ran, then does as told.
+    #[cfg(target_os = "linux")]
+    struct Scripts {
+        dir: PathBuf,
+        found: PathBuf,
+        turn: Turn,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Scripts {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Scripts {
+        async fn new() -> Option<Self> {
+            let required = std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_some();
+            let Some(found) = chromium::resolve_executable(&WorkerConfig::default()) else {
+                assert!(!required, "no Chromium to test with");
+                return None;
+            };
+            if chromium::sandbox_blocked() {
+                assert!(!required, "no sandbox for Chromium");
+                return None;
+            }
+            let dir = std::env::temp_dir().join(format!(
+                "browser-sealed-scripts-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let turns = Arc::new(tokio::sync::Semaphore::new(1));
+            Some(Self {
+                dir,
+                found: found.path,
+                turn: Arc::new(turns.acquire_owned().await.unwrap()),
+            })
+        }
+
+        /// `does` is shell; `$CHROMIUM` is a real one.
+        fn one(&self, name: &str, does: &str) -> chromium::Resolved {
+            use std::os::unix::fs::PermissionsExt;
+
+            // Written by another process: one another test starts meanwhile
+            // would have it open too, and Linux doesn't run a file somebody
+            // writes.
+            let (draft, path) = (self.dir.join("draft"), self.dir.join(name));
+            let text = format!(
+                "#!/bin/sh\nCHROMIUM='{}'\necho {name} >> '{}/ran'\n{does}\n",
+                self.found.display(),
+                self.dir.display()
+            );
+            std::fs::write(&draft, text).unwrap();
+            std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let copied = Command::new("cp").args([&draft, &path]).status();
+            assert!(copied.unwrap().success());
+            chromium::Resolved {
+                path,
+                source: chromium::Source::System,
+            }
+        }
+
+        fn ran(&self) -> String {
+            std::fs::read_to_string(self.dir.join("ran")).unwrap_or_default()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    const CLOSED: &str = r#"exec "$CHROMIUM" "$@""#;
+    #[cfg(target_os = "linux")]
+    const OPEN: &str = r#"exec "$CHROMIUM" "$@" --no-sandbox"#;
+
+    /// Prevents: a stranger's page drawn without a sandbox because nobody
+    /// looked. This Chromium leaves its sandbox off by itself, and is the only
+    /// one there is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn one_that_leaves_its_sandbox_off_is_not_taken() {
+        let Some(scripts) = Scripts::new().await else {
+            return;
+        };
+        let only = [scripts.one("open", OPEN)];
+        let error = Sealed::launch_sandboxed(&only, None, &scripts.turn)
+            .await
+            .err();
+        let error = error.expect("it has no sandbox");
+        assert!(error.starts_with("no_sandbox:"), "{error}");
+        assert_eq!(scripts.ran(), "open\n", "it ran, and was looked at");
+    }
+
+    /// Prevents: a working Chromium that isn't tried, since one before it is
+    /// broken or has no sandbox.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_first_that_starts_in_its_sandbox_is_taken() {
+        let Some(scripts) = Scripts::new().await else {
+            return;
+        };
+        let broken = scripts.one("broken", "echo 'libnss3.so: no such file' >&2; exit 127");
+        let found = [
+            broken.clone(),
+            scripts.one("open", OPEN),
+            scripts.one("closed", CLOSED),
+            scripts.one("later", CLOSED),
+        ];
+        let sealed = Sealed::launch_sandboxed(&found, None, &scripts.turn)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(sealed.executable, found[2].path);
+        sealed.end().await;
+        assert_eq!(scripts.ran(), "broken\nopen\nclosed\n");
+
+        // Alone, a broken one is told as that.
+        let error = Sealed::launch_sandboxed(&[broken], None, &scripts.turn)
+            .await
+            .err();
+        assert!(error.is_some_and(|error| error.starts_with("failed:")));
+    }
+
+    /// Prevents: a check that goes by the arguments alone, and a page of its
+    /// own process that nobody looks at. Both are asked of one that has no
+    /// sandbox and was not started for a stranger's page.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_system_is_asked_and_asked_again_before_the_picture() {
+        use crate::functions::render_html::{Job, RenderHtmlInput};
+
+        let Some(scripts) = Scripts::new().await else {
+            return;
+        };
+        let start = async |does: &str, no_sandbox| {
+            let one = scripts.one("one", does);
+            Sealed::start(&one.path, None, Kind::Any, no_sandbox, &scripts.turn)
+                .await
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        let closed = start(CLOSED, false).await;
+        assert!(closed.is_closed_in().await.unwrap());
+        assert!(closed.is_sandboxed().await.unwrap());
+        closed.end().await;
+
+        let open = start(CLOSED, true).await;
+        assert!(!open.is_closed_in().await.unwrap(), "by the system");
+        assert!(!open.says_sandboxed().await.unwrap(), "by its arguments");
+        let input = json!({ "html": "<p>Hi", "width": 200, "height": 200, "sandboxed": true });
+        let input: RenderHtmlInput = serde_json::from_value(input).unwrap();
+        let job = Job::check(input).unwrap();
+        let context = open.open_context().await.unwrap();
+        let drawn = super::super::page::draw(&open, &context, &job).await;
+        let error = drawn.err().expect("no picture");
+        assert!(error.starts_with("no_sandbox:"), "{error}");
+        open.end().await;
+    }
 
     #[test]
     fn a_browser_is_clean_when_nothing_of_a_page_is_left() {

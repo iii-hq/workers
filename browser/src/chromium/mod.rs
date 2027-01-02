@@ -311,6 +311,44 @@ pub fn resolve_executable(cfg: &WorkerConfig) -> Option<Resolved> {
     SearchEnv::current(cfg).resolve()
 }
 
+/// Most of the machine's own that are tried for a stranger's page: one that
+/// doesn't start takes a while.
+const MOST_SYSTEM: usize = 3;
+
+/// The Chromiums that may draw a page of somebody nobody here knows, the
+/// preferred one first: the downloaded one, whose version is known, then the
+/// machine's own. The config's `executable` and `$CHROME` are the tabs'.
+pub fn resolve_for_strangers() -> Vec<Resolved> {
+    SearchEnv::current(&WorkerConfig::default()).for_strangers()
+}
+
+impl SearchEnv {
+    fn for_strangers(&self) -> Vec<Resolved> {
+        let named = PATH_NAMES
+            .iter()
+            .flat_map(|name| self.path_dirs.iter().map(|dir| dir.join(exe_name(name))));
+        let mut seen = std::collections::HashSet::new();
+        let system = named
+            .chain(self.system_paths.iter().cloned())
+            .filter(|path| is_executable(path))
+            // `google-chrome` is often a link to `google-chrome-stable`.
+            .filter(|path| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())))
+            .take(MOST_SYSTEM)
+            .map(|path| Resolved {
+                path,
+                source: Source::System,
+            });
+        managed_executable(&self.install_dir)
+            .map(|path| Resolved {
+                path,
+                source: Source::Managed,
+            })
+            .into_iter()
+            .chain(system)
+            .collect()
+    }
+}
+
 fn exe_name(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
@@ -675,6 +713,11 @@ pub fn needs_no_sandbox(resolved: &Resolved) -> bool {
 pub fn sandbox_blocked() -> bool {
     userns_sandbox_blocked() || SANDBOX_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// How a machine gets a Chromium that runs in its sandbox.
+pub const ALLOW_SANDBOX_HOW: &str = "install Chromium or Google Chrome from your distribution, \
+     or allow unprivileged user namespaces (in a container, allow `CLONE_NEWUSER` in its seccomp \
+     profile)";
 
 /// What `browser::doctor` says when sessions run unsandboxed.
 pub const NO_SANDBOX_HOW: &str = "install Chromium or Google Chrome from your distribution (its \

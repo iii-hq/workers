@@ -8,7 +8,9 @@
 //! took more memory than it may is ended with it.
 
 mod page;
+mod pinned;
 mod room;
+mod sandbox;
 mod sealed;
 
 use std::sync::{Arc, Mutex};
@@ -18,9 +20,10 @@ use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
 
-use crate::config::WorkerConfig;
+use crate::config::{RenderChromium, WorkerConfig};
 use crate::functions::render_html::{Job, PageError, PageSize};
-use sealed::Sealed;
+use pinned::Pinned;
+use sealed::{Kind, Sealed};
 
 /// Pages drawn at the same time.
 const AT_ONCE: usize = 2;
@@ -85,6 +88,30 @@ fn lock(idle: &Idle) -> std::sync::MutexGuard<'_, Vec<(Sealed, Instant)>> {
     idle.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Why nothing is drawn by the Chromium `pin` names, if that is so. Reads it
+/// whole, but not again while the file is the one that was in order. Only for
+/// telling somebody: what draws is read before each start.
+pub async fn pin_problem(pin: &RenderChromium) -> Option<String> {
+    static IN_ORDER: Mutex<Option<pinned::Mark>> = Mutex::new(None);
+    let known = || IN_ORDER.lock().unwrap_or_else(|p| p.into_inner());
+    let config = WorkerConfig {
+        render_chromium: Some(pin.clone()),
+        ..WorkerConfig::default()
+    };
+    match Pinned::of(&config) {
+        Ok(Some(pinned)) if known().as_ref() == Some(&pinned.mark) => None,
+        Ok(Some(pinned)) => match pinned.check().await {
+            Ok(pinned) => {
+                *known() = Some(pinned.mark);
+                None
+            }
+            Err(error) => Some(error),
+        },
+        Ok(None) => None,
+        Err(error) => Some(error),
+    }
+}
+
 /// Clears the folders of browsers whose worker was killed. For the worker's
 /// start.
 pub async fn sweep() {
@@ -126,7 +153,14 @@ impl Renderer {
                 QUEUE.as_secs()
             ));
         };
-        let browser = self.take(config, &turn).await?;
+        let pinned = Pinned::of(config)?;
+        // The pinned one draws in its sandbox, whoever asks.
+        let kind = if job.sandboxed || pinned.is_some() {
+            Kind::Sandboxed
+        } else {
+            Kind::Any
+        };
+        let browser = self.take(config, kind, pinned, &turn).await?;
         let mut context = None;
         // All of it in the page's time: a browser that waited here for this
         // page may answer nothing any more.
@@ -142,8 +176,10 @@ impl Renderer {
                 job.timeout_ms
             )), true),
         };
+        // One whose page had no sandbox draws no other.
+        let open = matches!(&drawn, Err(why) if why.starts_with("no_sandbox:"));
         let clean = match &context {
-            Some(context) if !spent => browser.forget(context).await,
+            Some(context) if !spent && !open => browser.forget(context).await,
             _ => false,
         };
         if clean {
@@ -165,13 +201,29 @@ impl Renderer {
         Arc::new(turn.expect("the turns are never closed"))
     }
 
-    async fn take(&self, config: &WorkerConfig, turn: &Turn) -> Result<Sealed, String> {
-        let warm = loop {
-            match lock(&self.idle).pop() {
-                Some((browser, _)) if !browser.serves(config) => {}
-                other => break other.map(|(browser, _)| browser),
-            }
+    /// The warm one that fits, or a new one: what drew without a sandbox never
+    /// gets a page that needs one.
+    async fn take(
+        &self,
+        config: &WorkerConfig,
+        kind: Kind,
+        pinned: Option<Pinned>,
+        turn: &Turn,
+    ) -> Result<Sealed, String> {
+        let warm = {
+            let mut idle = lock(&self.idle);
+            let at = idle
+                .iter()
+                .rposition(|(browser, _)| browser.serves(config, kind, pinned.as_ref()));
+            at.map(|at| idle.remove(at).0)
         };
+        if warm.is_none() {
+            // Their memory is needed for the one that starts.
+            let others = std::mem::take(&mut *lock(&self.idle));
+            for (browser, _) in others {
+                browser.end().await;
+            }
+        }
         // What a warm one holds is the page's too.
         let held = warm.as_ref().and_then(Sealed::memory).unwrap_or(0);
         room::fits_one((self.free)().map(|free| free + held))?;
@@ -180,7 +232,7 @@ impl Renderer {
                 browser.set_turn(Some(turn.clone()));
                 Ok(browser)
             }
-            None => Sealed::launch(config, turn).await,
+            None => Sealed::launch(config, kind, pinned, turn).await,
         }
     }
 

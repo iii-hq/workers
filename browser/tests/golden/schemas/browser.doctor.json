@@ -131,6 +131,17 @@
       "recording_available": {
         "description": "Whether browser::recording::start can record a tab of the configured engine: it draws the page, and ffmpeg is on PATH and makes mp4. When false, one of `issues` says why and what to do.",
         "type": "boolean"
+      },
+      "render_chromium": {
+        "description": "The one Chromium that draws documents, where the worker's start options or its settings name one.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PinnedChromium"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "definitions": {
@@ -146,6 +157,56 @@
             "type": "string"
           },
           "what": {
+            "type": "string"
+          }
+        }
+      },
+      "PinnedBy": {
+        "description": "Who said which Chromium draws.",
+        "oneOf": [
+          {
+            "description": "The worker's start options.",
+            "type": "string",
+            "enum": [
+              "start"
+            ]
+          },
+          {
+            "description": "`render_chromium` in the settings.",
+            "type": "string",
+            "enum": [
+              "settings"
+            ]
+          }
+        ]
+      },
+      "PinnedChromium": {
+        "type": "object",
+        "required": [
+          "executable",
+          "from",
+          "sha256"
+        ],
+        "properties": {
+          "executable": {
+            "type": "string"
+          },
+          "from": {
+            "description": "`start` wins over `settings`.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/PinnedBy"
+              }
+            ]
+          },
+          "problem": {
+            "description": "Why it draws nothing. Absent when the program is there and has this checksum.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
             "type": "string"
           }
         }

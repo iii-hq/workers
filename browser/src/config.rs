@@ -279,6 +279,16 @@ pub const DEFAULT_FRAME_DENSITY: f64 = 2.0;
 /// iii-sdk 0.27 64 MiB JSON message limit.
 pub const DEFAULT_RENDER_PDF_MAX_BYTES: u64 = 47 * 1024 * 1024;
 
+/// See [`WorkerConfig::render_chromium`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RenderChromium {
+    /// Absolute path of the program.
+    pub executable: String,
+    /// Its SHA-256, 64 hexadecimal characters.
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkerConfig {
@@ -305,6 +315,17 @@ pub struct WorkerConfig {
     /// use it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
+    /// The one Chromium that draws documents (`browser::render-html`), as
+    /// `{ executable, sha256 }`: the absolute path of the program itself, not
+    /// of a script that starts it, and its SHA-256. With it set only this
+    /// program draws, for every caller and always in its sandbox. A file that
+    /// is missing, can't be read or has another checksum is a refusal, and so
+    /// is one value without the other; no other browser takes its place. The
+    /// tabs never use it. Unset, documents are drawn by the Chromium
+    /// `executable` leads to, or, for a page of somebody unknown, by one that
+    /// runs in its sandbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_chromium: Option<RenderChromium>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
     /// tab), `downloads/`, `recordings/`, and `tabs.json` (open tabs and
@@ -447,6 +468,7 @@ impl Default for WorkerConfig {
             engine: BrowserEngine::Chromium,
             executable: String::new(),
             chromium_provider: None,
+            render_chromium: None,
             data_dir: "./data/browser".to_string(),
             headless: true,
             max_sessions: 4,
@@ -1074,6 +1096,7 @@ mod tests {
         assert!(props.get("engine").is_some());
         assert!(props.get("executable").is_some());
         assert!(props.get("headless").is_some());
+        assert!(props.get("render_chromium").is_some());
         assert_eq!(props["frame_density"]["minimum"], 1.0);
         assert_eq!(props["frame_density"]["maximum"], 3.0);
         assert_eq!(props["frame_density"]["default"], 2.0);

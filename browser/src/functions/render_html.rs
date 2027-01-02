@@ -6,11 +6,14 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 /// Largest document, in bytes.
 pub const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 /// Largest `measure` script, in bytes.
 pub const MAX_MEASURE_BYTES: usize = 1024 * 1024;
+/// Most that what an app is told of its call may take as JSON, in bytes.
+pub const MAX_APP_BYTES: usize = 4 * 1024 * 1024;
 /// Most that what `measure` found may take as JSON, in bytes.
 pub const MAX_MEASURED_BYTES: usize = 1024 * 1024;
 /// Most pixels in one picture.
@@ -122,6 +125,28 @@ pub struct RenderHtmlInput {
     /// Default and most: 30000.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// The page is an MCP App's view: tell it the call it shows, as the chat
+    /// around it would, and draw it once it has. With this, `sandboxed` holds.
+    #[serde(default)]
+    pub app: Option<AppCallInput>,
+    /// Draw only in a Chromium that runs in its sandbox, which is looked at
+    /// while it draws. Where none on the machine does, the answer is
+    /// `no_sandbox`. For a page of somebody the caller doesn't know.
+    #[serde(default)]
+    pub sandboxed: Option<bool>,
+}
+
+/// The call an MCP App shows. The app gets this and nothing else: it can call
+/// no tool, open no link and send no message.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppCallInput {
+    /// The tool's arguments. Without them the app is told `{}`.
+    #[serde(default)]
+    pub arguments: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The tool's result, as MCP has it: `content`, `structuredContent`,
+    /// `isError`, `_meta`.
+    pub result: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The document's size, in CSS pixels: never less than the window's.
@@ -139,9 +164,13 @@ pub enum PageErrorKind {
     /// An address the page or its workers asked for, or tried to go to, and
     /// didn't get.
     Refused,
+    /// The page was given an `app` call and didn't take it in time: the
+    /// picture shows it without.
+    App,
 }
 
-/// Something that went wrong in the page. The words are the page's own.
+/// Something that went wrong in the page. The words are the page's own, but
+/// for `app`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PageError {
     pub kind: PageErrorKind,
@@ -195,6 +224,27 @@ pub struct Job {
     pub clip: Option<ClipInput>,
     pub dark: bool,
     pub timeout_ms: u64,
+    /// What the app is told, as JSON.
+    pub app: Option<String>,
+    pub sandboxed: bool,
+}
+
+/// What an app hears of the chat and of its call, in the words of the standard
+/// (MCP Apps, 2026-01-26).
+fn told(app: AppCallInput, dark: bool, width: u32) -> String {
+    json!({
+        "arguments": app.arguments.unwrap_or_default(),
+        "result": app.result,
+        "context": {
+            "theme": if dark { "dark" } else { "light" },
+            "displayMode": "inline",
+            "availableDisplayModes": ["inline"],
+            "containerDimensions": { "width": width },
+            "platform": "web",
+            "deviceCapabilities": { "touch": false, "hover": false },
+        },
+    })
+    .to_string()
 }
 
 impl Job {
@@ -227,6 +277,17 @@ impl Job {
                 measure.len()
             ));
         }
+        let dark = input.dark.unwrap_or(false);
+        let sandboxed = input.app.is_some() || input.sandboxed.unwrap_or(false);
+        let app = input.app.map(|app| told(app, dark, input.width));
+        if let Some(app) = &app
+            && app.len() > MAX_APP_BYTES
+        {
+            return Err(format!(
+                "too_big: the app's call takes {} bytes, and may take {MAX_APP_BYTES}",
+                app.len()
+            ));
+        }
         let job = Self {
             html: input.html,
             width: input.width,
@@ -237,11 +298,13 @@ impl Job {
             wait_ms: input.wait_ms.unwrap_or(0),
             measure: input.measure,
             clip: input.clip,
-            dark: input.dark.unwrap_or(false),
+            dark,
             timeout_ms: input
                 .timeout_ms
                 .unwrap_or(MAX_TIMEOUT_MS)
                 .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            app,
+            sandboxed,
         };
         if job.wait_ms >= job.timeout_ms {
             return Err(format!(
@@ -416,7 +479,6 @@ pub fn picture_size(format: PictureFormat, bytes: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn input(more: serde_json::Value) -> RenderHtmlInput {
         let mut all = json!({ "html": "<p>Hi", "width": 390, "height": 844 });
@@ -436,6 +498,44 @@ mod tests {
         assert_eq!((job.scale, job.format), (1.0, PictureFormat::Png));
         assert_eq!((job.wait_ms, job.timeout_ms), (0, MAX_TIMEOUT_MS));
         assert!(!job.full_page && !job.dark && job.measure.is_none() && job.clip.is_none());
+    }
+
+    #[test]
+    fn an_app_is_told_its_call_and_is_always_sandboxed() {
+        let call = json!({ "arguments": { "bed": 3 }, "result": { "content": [] } });
+        // It can't ask for less than the sandbox.
+        let job = Job::check(input(
+            json!({ "app": call, "dark": true, "sandboxed": false }),
+        ))
+        .unwrap();
+        assert!(job.sandboxed);
+        let told: serde_json::Value = serde_json::from_str(job.app.as_deref().unwrap()).unwrap();
+        assert_eq!(told["arguments"], json!({ "bed": 3 }));
+        assert_eq!(told["result"], json!({ "content": [] }));
+        assert_eq!(told["context"]["theme"], "dark");
+        assert_eq!(told["context"]["containerDimensions"]["width"], 390);
+
+        // A misspelled field is told, or the picture would hide that it's gone.
+        let mut misspelled = json!({ "html": "<p>Hi", "width": 390, "height": 844 });
+        misspelled["app"] = json!({ "result": {}, "argument": { "bed": 3 } });
+        let error = serde_json::from_value::<RenderHtmlInput>(misspelled).unwrap_err();
+        assert!(error.to_string().contains("`argument`"), "{error}");
+
+        let without = json!({ "app": { "result": {} } });
+        let told = Job::check(input(without)).unwrap().app.unwrap();
+        assert!(told.contains(r#""arguments":{}"#), "{told}");
+
+        let plain = Job::check(input(json!({}))).unwrap();
+        assert!(!plain.sandboxed && plain.app.is_none());
+        assert!(
+            Job::check(input(json!({ "sandboxed": true })))
+                .unwrap()
+                .sandboxed
+        );
+
+        let long = "x".repeat(MAX_APP_BYTES);
+        let error = refused(json!({ "app": { "result": { "text": long } } }));
+        assert!(error.starts_with("too_big:"), "{error}");
     }
 
     #[test]

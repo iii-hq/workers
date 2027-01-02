@@ -411,9 +411,9 @@ pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and retu
      another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
      styles in <style>. measure runs a script beside the page's and returns what it found; \
      errors tells what the page's script threw and the addresses it didn't get, or only their \
-     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
-     timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, \
-     chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless \
+     scheme where Chromium tells no more. app draws an MCP App's view with the call it shows. An \
+     error starts with a code: bad_request, too_big, timeout, too_much_memory, no_memory, \
+     no_sandbox, crashed, left, measure_failed, busy, stopping, chromium_missing or failed. The function is not observable; SDK traces may include the document, an app's call and the picture unless \
      III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
@@ -2777,10 +2777,12 @@ fn register_obscura_install(iii: &Arc<IIIClient>) {
 
 fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let settings = iii.clone();
     iii.register_function(
         DOCTOR_ID,
         RegisterFunction::new_async(move |_req: doctor::DoctorInput| {
             let sx = sx.clone();
+            let settings = settings.clone();
             async move {
                 let cfg = sx.config.load_full();
                 let mut issues = Vec::new();
@@ -2828,6 +2830,18 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
+                let render_chromium = doctor::pinned_chromium(&settings, cfg.clone()).await;
+                let problem = render_chromium.as_ref().and_then(|it| it.problem.clone());
+                if let Some(problem) = problem {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!("no document is drawn: {problem}"),
+                        enable_how: "name the program and its SHA-256, in the worker's start \
+                                     options where they are set, else in the worker config \
+                                     `render_chromium`"
+                            .to_string(),
+                    });
+                }
+
                 let active_sessions = sx.live_count() as u64;
                 if active_sessions >= cfg.max_sessions {
                     issues.push(doctor::DoctorIssue {
@@ -2854,6 +2868,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     chromium_path: chromium_path.map(|p| p.display().to_string()),
                     chromium_version,
                     chromium_source,
+                    render_chromium,
                     headless_default: cfg.headless,
                     max_sessions: cfg.max_sessions,
                     active_sessions,
@@ -3230,13 +3245,18 @@ fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let settings = iii.clone();
     iii.register_function(
         RENDER_HTML_ID,
         RegisterFunction::new_async(move |req: render_html::RenderHtmlInput| {
             let sx = sx.clone();
+            let settings = settings.clone();
             async move {
                 let job = render_html::Job::check(req).map_err(handler_err)?;
-                let config = sx.config.load_full();
+                let known = sx.config.load_full();
+                let config = crate::configuration::for_drawing(&settings, known, job.sandboxed)
+                    .await
+                    .map_err(handler_err)?;
                 let drawn = sx
                     .html_renderer
                     .render(&config, &job)

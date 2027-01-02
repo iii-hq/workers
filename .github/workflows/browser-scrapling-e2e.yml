@@ -175,6 +175,12 @@ jobs:
           ffmpeg -version
           echo "BROWSER_TEST_REQUIRE_ENGINE=1" >> "$GITHUB_ENV"
 
+      # Ubuntu keeps user namespaces, Chromium's sandbox, from a downloaded
+      # browser. browser/tests/render_app.rs draws only in the sandbox.
+      - name: Let Chromium have its sandbox
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Rust formatting
         if: ${{ !matrix.live_view }}
         working-directory: browser

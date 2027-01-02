@@ -155,7 +155,8 @@ on navigation; re-snapshot before acting after any page change.
   and styles in `<style>`.
   `measure` runs your script beside the page and returns what it found, and
   `errors` lists what the page's scripts threw and the addresses it was
-  refused. Read it before you trust the picture.
+  refused. Read it before you trust the picture. `app` draws an MCP App's view
+  with the call it shows.
 - `browser::evaluate` — run a JavaScript expression in the page and get the
   completion value.
 - `browser::execute` — run a multi-step async script in the page: top-level
