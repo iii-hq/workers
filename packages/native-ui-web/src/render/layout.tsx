@@ -18,6 +18,7 @@ import {
   useFire,
   useHost,
 } from './core'
+import { Layers } from './layer'
 import { Children, type NodeComponent, type NodeProps } from './node'
 import { type Snap, SnapRow, useSnap } from './snap'
 
@@ -137,10 +138,16 @@ function Row({ p, parent }: NodeProps): ReactNode {
 function Box({ p, parent }: NodeProps): ReactNode {
   const [v, h] = BOX[p.en('contentAlign') ?? 'topStart'] ?? BOX.topStart
   const attrs = common(p, parent, 'nui-box', { alignItems: v, justifyItems: h })
+  const box = useRef<HTMLDivElement>(null)
+  const inWidget = useContext(InWidgetContext)
+  const scope = useContext(ItemContext)
   return (
-    <div {...attrs}>
-      <Children node={p.node} slot={0} parent="box" />
-    </div>
+    <>
+      <div {...attrs} ref={box} data-hover={p.node.slots.get(2)?.length && !inWidget ? '' : undefined}>
+        <Children node={p.node} slot={0} parent="box" />
+      </div>
+      {inWidget ? null : <Layers p={p} parent={parent} box={box} inTemplate={scope !== null} />}
+    </>
   )
 }
 

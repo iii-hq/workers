@@ -12,6 +12,10 @@ export const NOTES: Record<string, string> = {
 - \`wrap\` flows the children onto more lines, \`gap\` apart both ways.
 - With \`align="stretch"\` give it a height: a \`height\`, a \`weight\` in its Column. With none it takes all the height there is on a phone, and what comes after it has none left; on a desktop and in the preview here it is as tall as its tallest child. In a vertical Scroll there is no height to take, and on a phone each child keeps its own.
 `,
+  Box: `
+- \`above\` (catalogue 13) lies over the page on top of the Box and moves nothing: names over the field they complete, a panel over its button. It has no ground of its own, so put a raised [Card](/card) in it, and a \`Scroll\` where it may be long. \`onDismiss\` is a press outside, Escape or Back: take it out then.
+- \`hover\` (catalogue 13) shows at the Box's end while a pointer is over it, in a List's template too. A finger never sees it: have the same in a long press.
+`,
   Scroll: `
 - For content of a modest, known size. A long or growing collection belongs in a [List](/list), which is virtualized.
 - \`onRefresh\` arms pull to refresh: the host shows the spinner at once and keeps it until the script sets \`refreshing\` false.
@@ -246,6 +250,7 @@ defineApp({ pages: { root: Root }, messages: [report] })
 - A \`primary\` Button in it is filled with the ink, its words white on black or black on white, never the worker's colour; the others are a wash of the ink.
 - A Band in a Band is a shade deeper. One, at the foot of a [message](/message), is enough.
 - \`ground="black"\` is for words over a picture or a [FileFace](/file-face): near-black with light ink in both themes, as wide as its words with \`alignSelf="start"\`.
+- \`fill="#F68D1F"\` (catalogue 13) is a colour of your own, the same in both themes: the answers of a question, each in its own. The ink is black or white, whichever is read better on it. For corners put it in a \`Card flush\`.
 `,
   FileFace: `
 - It fills the box it is in, so give that a height: a \`Column\`, a \`Box\`, a piece of a [Mosaic](/mosaic).

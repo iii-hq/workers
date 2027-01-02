@@ -1636,6 +1636,27 @@
   }
 }
 
+/* What a Box has over the page (layer.tsx): over every page, under sheets and menus. */
+.nui-root .nui-above,
+.nui-root .nui-hover {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+}
+
+.nui-root .nui-above {
+  flex-direction: column;
+  /* The shadow of a raised Card goes past it. */
+  overflow: clip;
+  overflow-clip-margin: 40px;
+}
+
+.nui-root .nui-above-in {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
 .nui-root .nui-sheet-layer,
 .nui-root .nui-dialog-layer {
   position: absolute;

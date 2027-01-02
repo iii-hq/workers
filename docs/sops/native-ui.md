@@ -302,9 +302,10 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
   and `onDrag`, `Image.mark`; catalogue 10: `Band`; catalogue 11:
   `iii.files`; catalogue 12: `FileFace`, `FileView`, `Mosaic`, `Band.ground`,
-  `Page.titleEnd`; catalogue 13: `MessageField`, `Card.kind`, `Badge.solid`); an iii app with an older catalogue then shows
+  `Page.titleEnd`; catalogue 13: `MessageField`, `Card.kind`, `Box.above`,
+  `Band.fill`); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
-  (from `ready`). An app that asks `iii.env.catalog` and has another way where
+  (from `ready`). An app that asks `drawsCatalog(n)` and has another way where
   a piece is missing keeps the lower number (the SDK's README, "The catalogue
   an app needs").
 

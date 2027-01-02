@@ -43,7 +43,10 @@ const TEXTS = [
     look: ['quick brown', 'lazy dog, and nobody sees it', 'days'].map(word(LONG, as)),
   })),
   { text: `${LONG}\n\n${LONG}\n`, look: [] },
-  { text: `https://example.com/${'a'.repeat(120)}/and-a-name-that-never-ends`, look: [{ from: 0, to: 150, as: 'link' }] },
+  {
+    text: `https://example.com/${'a'.repeat(120)}/and-a-name-that-never-ends`,
+    look: [{ from: 0, to: 150, as: 'link' }],
+  },
   { text: 'a   b      c\td  \n   e 😀 日本語の文章 مرحبا', look: [{ from: 0, to: 6, as: 'code' }] },
 ]
 

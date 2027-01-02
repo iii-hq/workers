@@ -134,7 +134,8 @@ or its own `catalog` where the pages need a newer one),
 (`FileFace`, `FileView`, `Mosaic`, `Band.ground`, `Page.titleEnd`), `catalog: 13` for catalogue 13
 (`MessageField`, `Text.fontWeight`, `solid` on a `Badge` and an `Avatar`,
 `Chip.count`, `Markdown.size` and `names`, `ListRow.compact` and `titleWeight`,
-`Card.kind` and `flush`, `ListDetail.listWidth`, `Page.onPress`), and give the worker's descriptor the same
+`Card.kind` and `flush`, `ListDetail.listWidth`, `Page.onPress`, `Box.above` and
+`hover`, `Band.fill`), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what). Three fail instead
@@ -162,6 +163,13 @@ app, whatever it declares, where this README says so: catalogues 9 and 11, all
 of them, and, of catalogue 7, a file given to a request.
 Read it in a component or a handler: as the bundle loads, the app hasn't said
 it yet and it is 1.
+
+**`drawsCatalog(13)` asks the same and hears of one more case.** The number is
+cumulative, and the iii app of one system may have a catalogue before all that
+came earlier: it says its number as it is, and the others in `iii.env.draws`.
+`drawsCatalog(n)` is true for both, so ask it where a piece doesn't lean on
+those of the catalogues between. A bundle that declares a number is still held
+to `iii.env.catalog`.
 
 Widgets (catalogue 4, below) don't raise it: each declaration carries its
 own catalogue, so the pages keep running on older apps, and a widget's view
@@ -1817,7 +1825,7 @@ const take = (name: string) => write(replaceRange(words(), asked()!.range, `@${n
   so a button can put `**` around the words. `iii.ui.focus` and `autofocus` work
   as on a `TextField`. Nothing it says is a touch for `iii.mic` or `iii.files`.
 
-An app that runs on older ones asks `iii.env.catalog >= 13` and has a `TextField`
+An app that runs on older ones asks `drawsCatalog(13)` and has a `TextField`
 there: a `MessageField` would be a neutral box. What the catalogue gave older
 pieces needs no asking where it only looks better:
 
@@ -1844,12 +1852,35 @@ pieces needs no asking where it only looks better:
   groups, where the menu has lines. Without an anchor the menu of a computer opens
   where the pointer is.
 - **`Page.onPress`**: the title and its subtitle are a button.
+- **`Box.above`**: what lies over the page on top of the Box, and moves nothing: the
+  names that complete a word over the field, a panel over its button. It is as wide
+  as the Box, or as its child says; never taller than the room over the Box, so
+  have a `Scroll` in a long one. It has no ground of its own: put a raised `Card`
+  in it. `onDismiss` is a press outside, Escape or Back: take it out then.
+- **`Box.hover`**: buttons at the Box's end while a pointer is over it. A finger has
+  none, so the same things are in a long press. In a List's template too.
+
+  ```tsx
+  <Box above={<Card kind="raised" width={392} visible={open()}>…</Card>} onDismiss={() => setOpen(false)}>
+    <IconButton icon="plus" label="Add" onPress={() => setOpen(true)} />
+  </Box>
+  // In a row of a List:
+  <Card kind="plain" onLongPress={(m) => menu(m)}>
+    <Box hover={<Card kind="raised"><IconButton icon="reply" label="Reply" onPress={(m) => reply(m)} /></Card>}>…</Box>
+  </Card>
+  ```
+
+- **`Band.fill`**: `#RRGGBB`, a colour of your own, the same in both themes. What is
+  in it is black or white, whichever is read better: text, icons and buttons need
+  no tone. For corners put it in a `Card flush`.
 - Five icons, which the build doesn't tell an app that declares less:
   `folder-search`, `message-square-quote`, `message-square-text`, `smile`,
   `square-pen`.
 
-The rules themselves, `@iii-dev/native-ui/field`, in plain JS: where a run goes
-when the text changes, what a key does, how tall it is. An app needs none of it.
+The rules themselves, in plain JS: `@iii-dev/native-ui/field` (where a run goes
+when the text changes, what a key does, how tall it is) and
+`@iii-dev/native-ui/layer` (where what a Box has over the page lies, the ink on
+a colour). An app needs none of them.
 
 ### Home widgets (catalogue 4)
 
@@ -2140,7 +2171,7 @@ the host checks:
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
-| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host), `sendsFiles` (catalogue 12: the app sends files itself, `filesTo`; `false` on a phone and an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
+| `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host), `sendsFiles` (catalogue 12: the app sends files itself, `filesTo`; `false` on a phone and an older host); `catalog` (the catalogue the iii app draws, sent by every one; 1 as the bundle loads; it never changes, so `onEnv` doesn't tell of it), `draws` (catalogue 13: those after it that the app draws already, while one between is missing; `drawsCatalog(n)` looks at both); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session, { text? })`: one that exists, with `text` in its field (catalogue 9; `unsupported` in an older app). Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
@@ -2760,7 +2791,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog8-time.json` | Catalogue 8: a Timeline with spans, one of them of blocks, picked with three arguments; a Chart with its way ahead, a cone, marks and labels, one of its points ahead picked |
 | `catalog9-screen.json` | Catalogue 9, in an app that declares 1 and asks: a RemoteScreen with a foot and a mark, a finger that goes up and down, an Image with the mark, a conversation opened with a text |
 | `catalog11-files.json` | Catalogue 11, in an app that declares 1 and asks: files chosen and refused, a photo sent in one request and a film in two, a document dropped as it goes, nothing chosen, two picks at once, a file that changed since |
-| `catalog13-pieces.json` | Catalogue 13: what the older pieces were given, bound to the items of two Lists: rooms in compact rows, a message in a plain Card held for a menu with a line in it, then in a quiet one; the list's width set and taken away |
+| `catalog13-pieces.json` | Catalogue 13: what the older pieces were given, bound to the items of two Lists: rooms in compact rows, a message in a plain Card held for a menu with a line in it, then in a quiet one, with a button in its Box's `hover` and a Band in a colour of its own; the list's width set and taken away; a panel `above` a Box that comes and is dismissed |
 | `catalog13-field.json` | Catalogue 13: a MessageField written in, a name taken from a list with the arrow keys and Tab, a look that came too late, files pasted, sent with Enter; the other pieces with what it gave them |
 
 A `text` entry of a MessageField has the caret, and is replayed by its count: the
@@ -2794,7 +2825,8 @@ Context) and
 `vectors/files.json` (the person's files, `media.files` and `media.pieces`:
 what is left of a name, the type, what `accept` takes, the ways a phone offers,
 what a pick says of the files chosen, the placeholders filled, where the pieces
-of a file begin and how many go in one request) and `vectors/field.json` (a
+of a file begin and how many go in one request), `vectors/layer.json` (`layer`: where what a Box has above it and
+at its end lies, and the ink on a colour) and `vectors/field.json` (a
 MessageField, `field`: places in a text and between the halves of a pair, what
 changed between two texts, where the runs go, which looks are taken, how tall it
 is, what a key does, what a clipboard is, a text that is too long, and whole

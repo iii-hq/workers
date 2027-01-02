@@ -330,12 +330,17 @@ function defaultOf(node: ElementNode, tag: number): unknown {
 
 export const Column = /* @__PURE__ */ make<ColumnProps>('Column')
 export const Row = /* @__PURE__ */ make<RowProps>('Row')
+/**
+ * Its children on top of each other. Catalogue 13: `above` is what lies over
+ * the page on top of it, until `onDismiss`, and `hover` what shows at its end
+ * while a pointer is over it. Neither takes room.
+ */
 export const Box = /* @__PURE__ */ make<BoxProps>('Box')
 
 /**
  * A Column filled with the worker's own colour, its tile's (catalogue 10):
  * what is in it is drawn in the ink of that colour. A Band in a Band is a
- * shade deeper.
+ * shade deeper. Catalogue 13: `fill` is a colour of your own, #RRGGBB.
  */
 export const Band = /* @__PURE__ */ make<BandProps>('Band')
 
@@ -484,7 +489,7 @@ const LOOK = 19
  * pasted or dropped are `onFiles`, each like one of `iii.files.pick`.
  *
  * An iii app of an older catalogue draws its neutral placeholder: ask
- * `iii.env.catalog >= 13` and use a TextField there.
+ * `drawsCatalog(13)` and use a TextField there.
  */
 export function MessageField(props: MessageFieldProps): JSX.Element {
   const p = props as AnyProps
